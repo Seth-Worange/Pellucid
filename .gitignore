@@ -1,0 +1,35 @@
+# Node.js 和 pnpm
+node_modules/
+.pnpm-store/
+npm-debug.log*
+pnpm-debug.log*
+
+# TypeScript、WXT 和 Electron 生成文件
+dist/
+out/
+release/
+.vite/
+.wxt/
+.output/
+*.tsbuildinfo
+coverage/
+
+# 本地环境变量和开发密钥
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# 本地数据库、原文快照、附件和导出文件
+/.pellucid/
+/*.db
+/*.db-*
+/*.sqlite
+/*.sqlite-*
+/*.sqlite3
+/*.sqlite3-*
+
+# 操作系统文件
+.DS_Store
+Thumbs.db
+Desktop.ini

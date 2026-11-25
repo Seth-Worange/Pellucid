@@ -1,0 +1,47 @@
+# Pellucid
+
+Pellucid 是一个本地优先的个人阅读与知识提炼工作台。在 Chrome 原网页上划词、标注和追问，在桌面端阅读 PDF、Markdown 和网页快照。两个入口共享来源、批注和对话，用户审阅并确认的知识卡片与研究笔记可增量导出到 Obsidian 或 Notion。
+
+## 开发顺序
+
+| 阶段 | 交付范围 | 验收场景 |
+| --- | --- | --- |
+| 1 · 网页精读 | Chrome 原页划词、高亮和批注，首次保存时归档正文，侧边栏按选区或全文追问，精选内容生成可编辑笔记，增量导出 Markdown 和 Obsidian | 阅读一篇中英文技术文章，重开网页后恢复高亮。从回答中保存知识点并导出，在 Obsidian 手写一段内容，再次导出时只更新 Pellucid 管理区。 |
+| 2 · 桌面阅读和 Notion | PDF 与 Markdown 共用本地核心，桌面可继续查看网页快照及其批注。增加基于官方 API 的 Notion 导出。 | 导入一份带双栏和公式的 PDF 与一份本地 Markdown，两者均可定位原文、标注和问答。Notion 重复导出更新同一页中的指定区块。 |
+| 3 · 深度研究 | PDF 版面解析、OCR 和多模态解释，跨文档检索，完整备份与恢复，按需接入本地 MCP。 | 针对多份材料提出同一个问题，引用可以跳回各自的版本与位置。通过备份恢复后，来源、批注和知识卡片仍可追溯。 |
+
+## 本地核心与客户端
+
+- **本地核心**采用 Node.js 24 LTS、TypeScript、Fastify 和 pnpm workspace。SQLite 保存关系数据，文件系统保存 PDF、净化的 Markdown 快照和图片。首版使用 `node:sqlite` 与 FTS5，并把数据库访问集中在本地核心。部署桌面版前验证 Electron 内嵌 Node 对 SQLite、FTS5 和备份接口的支持。 [Node.js SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html) · [Fastify](https://github.com/fastify/fastify) · [SQLite FTS5](https://www.sqlite.org/fts5.html)
+- **Chrome 扩展**采用 WXT、React、TypeScript 和 Manifest V3。内容脚本负责选区、定位和原页高亮，侧边栏负责批注、问答和知识卡片。按站点授权，网页脚本无法读取配对令牌或模型密钥。服务暂时离线时，仅保留最少量待提交操作，恢复后凭操作 ID 去重。 [WXT](https://wxt.dev/guide/installation.html) · [Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
+- **桌面端**采用 Electron 和 React，复用本地核心。PDF.js 提供渲染、文本层与基础阅读能力，Pellucid 在其上增加标注与截图。Markdown 采用 CodeMirror 6 和 remark/rehype，支持源码和预览切换、搜索、目录、代码、表格、公式与相对路径图片。PDF 基础体验包括连续滚动、翻页、缩放、目录、搜索和区域摘录。可移植标注导出与高保真布局解析分步实现。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) · [PDF.js](https://github.com/mozilla/pdf.js) · [CodeMirror](https://github.com/codemirror/dev) · [remark](https://github.com/remarkjs/remark)
+- **本地通信**采用 `127.0.0.1` 上的版本化 REST API 与 SSE。扩展使用配对令牌，核心校验请求来源及 `Host`，并把模型密钥保存在系统凭据存储。桌面渲染进程使用受限 IPC。网页快照和 PDF 内容都按不可信文档处理，允许用户检查向云端模型发送的片段，导出需由用户明确触发。
+
+## 来源、版本与定位
+
+`Source` 代表原始材料，`SourceVersion` 保存某次归档的内容哈希与快照位置，`DocumentBlock` 保存章节、段落或页码及正文索引。`Annotation`、`Conversation` 和 `Message` 保留阅读过程。`Citation` 将回答关联到具体版本和位置，`Insight` 与 `Note` 记录用户确认的知识和笔记，`Export` 保存目标、上次导出版本及冲突状态。所有关联使用稳定 ID。
+
+- **网页**在首次高亮或用户主动保存时归档。使用 Readability 从 DOM 副本提取正文并生成净化的 Markdown，同时保留原始 URL、采集时间、正文版本和内容哈希。原页锚点基于独立的规范化文本，避免把 DOM 文本偏移直接套到清洗后的 Markdown 上。定位依次检查原文与偏移是否一致、原文和前后缀是否唯一匹配，再检查有限范围内的近似匹配。遇到歧义时保留摘录、提示重新关联，并允许打开归档版本。 [W3C Web Annotation Data Model](https://www.w3.org/TR/annotation-model/) · [Mozilla Readability](https://github.com/mozilla/readability) · [Hypothesis 文本锚点](https://github.com/hypothesis/dom-anchor-text-quote)
+- **本地文件**以内容哈希识别版本并保留原路径元数据。PDF 锚点记录页码、相对页面的归一化矩形和可用的引用文本，区域摘录另存图片。Markdown 锚点结合标题路径、块位置及引用文本。文件变更时保留旧版本及引用，允许用户检查并重新定位旧批注。
+
+## 问答和知识提炼
+
+上下文按选区、邻近段落、当前来源的相关批注、正文和必要的对话历史组装。短文在预算内纳入全文，长文保持选区及邻近内容的优先级，用章节结构与 FTS5 补足全文检索。中文检索单独检验短关键词与中英混排，三元分词覆盖不了的短词可通过受限字面搜索补足。后续按真实检索质量决定是否加入向量检索。 [FTS5 三元分词器](https://www.sqlite.org/fts5.html#the_trigram_tokenizer)
+
+模型通过适配器提供流式问答，首版使用一个正式支持该用法的 OpenAI 兼容服务。每条证据带引用 ID，界面可跳转到网页高亮、PDF 页码或 Markdown 段落。回答呈现原文证据、个人批注与模型推断的来源。对话支持标星、选取回答片段和将多轮问答提炼为知识卡片。笔记草稿结合全文、批注和精选卡片，审阅后导出，并保留来源关系。
+
+## 增量导出与恢复
+
+- **Markdown 和 Obsidian**以稳定笔记 ID 绑定文件，Frontmatter 保存来源 ID 和笔记 ID。导出器只更新一对标记内的管理区，写入前比对既有内容和上次导出指纹。管理区被手工编辑、标记丢失或目标发生并发修改时，展示差异并保留文件。原子替换和本地导出记录支持故障恢复。
+- **Notion**以笔记 ID 绑定 Page ID，并保存管理容器及子 Block ID。导出前读取目标区并比对版本，更新受管理区块，保留用户在其他区块写下的内容。创建请求结果不确定时先查找并核对目标，再决定是否重试。 [Notion 追加区块](https://developers.notion.com/reference/patch-block-children) · [Notion 更新区块](https://developers.notion.com/reference/update-a-block)
+- **本地备份**覆盖一致性 SQLite 快照、附件清单和哈希。核心提供单向可重复导出，归档、批注和聊天离线可读，云端问答与 Notion 推送需要网络。
+
+## 开源组件与集成
+
+Pellucid 独立维护数据模型与本地核心。PDF.js 和 Mozilla Readability 是 Apache-2.0 组件。Hypothesis Client 可供研究原页标注与锚点恢复，实际引入的小库逐项核对版本与许可证。Obsidian Web Clipper 可供研究提取与导出交互。Gamma 的 PDF、Agent 和 MCP 工作流可用于验证设计，源码复用需先确认其 AGPL-3.0 义务及 Pellucid 的发行方式。项目自身许可证留待所有者确定。 [PDF.js 许可证](https://github.com/mozilla/pdf.js/blob/master/LICENSE) · [Mozilla Readability](https://github.com/mozilla/readability) · [Hypothesis Client](https://github.com/hypothesis/client) · [Obsidian Web Clipper](https://github.com/obsidianmd/obsidian-clipper) · [Gamma](https://github.com/tim4431/gamma)
+
+本地 MCP 在核心数据模型稳定后接入，优先开放来源检索、归档正文、批注和知识卡片的只读访问。浏览器和桌面客户端继续复用本地核心 API。 [MCP 传输规范](https://modelcontextprotocol.io/specification/latest/basic/transports)
+
+## Windows 环境记录
+
+已检查 Git 2.53.0、Node.js 24.15.0、npm 11.12.1、pnpm 11.25.0 和 Chrome 158.0.8127.37。Node 内置 SQLite 为 3.51.3，已实测创建 FTS5 表并执行英文和中文检索。Python 3.11.4 已可用，留作后续 PDF 解析候选环境。第一阶段所需的基础工具已齐备，项目依赖随正式开发锁定。
