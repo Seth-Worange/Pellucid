@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { HUB_URL, type AnswerEvent, type ContextPreview, type Reading, type Source } from '../../shared/protocol.ts';
+import { HUB_URL, type AnswerEvent, type ContextPreview, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { createHub, type HubOptions } from './server.ts';
 import { exportMarkdown } from './export.ts';
 import { hash, openStore } from './store.ts';
@@ -17,7 +17,7 @@ const selection = { exact: '中国茶叶与气候', prefix: '', suffix: '', star
 async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-test-'));
   const token = randomUUID();
-  const hub = createHub({ dataDir, token, answer, vault: dataDir });
+  const hub = createHub({ dataDir, token, answer, vault: dataDir, maxContextChars: 10_000 });
   t.after(async () => {
     await hub.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -38,12 +38,12 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
-test('captures, versions, and annotates a page without duplicating a retried highlight', async t => {
+test('captures, versions, colors, updates, lists, and deletes annotations without duplicating retries', async t => {
   const { hub, auth, call, capture, reading } = await fixture(t);
   assert.equal((await hub.inject({ url: '/v1/status', headers: { host: auth.host } })).statusCode, 401);
   assert.equal((await hub.inject({ url: '/v1/status', headers: { ...auth, origin: 'https://example.com' } })).statusCode, 403);
   assert.equal((await hub.inject({ url: '/v1/status', headers: { ...auth, host: 'example.com' } })).statusCode, 403);
-  const annotation = { id: randomUUID(), anchor: selection };
+  const annotation = { id: randomUUID(), anchor: selection, color: 'sky' as const };
   const first = await capture(selection.exact, annotation);
   assert.deepEqual(await capture(selection.exact, annotation), first);
   const second = await capture(`${selection.exact}\n\n新的段落`);
@@ -53,15 +53,28 @@ test('captures, versions, and annotates a page without duplicating a retried hig
 
   const path = `/v1/sources/${first.id}`;
   assert.equal((await call(`${path}/archive?version=${first.versionId}`)).json().markdown, selection.exact);
-  assert.equal((await call(`${path}/annotations/${annotation.id}`, { comment: '注意海拔' }, 'PUT')).statusCode, 200);
+  assert.equal((await call(`${path}/annotations/${annotation.id}`, { comment: '注意海拔', color: 'sage' }, 'PUT')).statusCode, 200);
   const state = await reading();
-  assert.deepEqual(state.annotations, [{ ...annotation, comment: '注意海拔', versionId: first.versionId }]);
+  assert.deepEqual(state.annotations, [{ id: annotation.id, anchor: selection, color: 'sage', comment: '注意海拔', versionId: first.versionId }]);
+
+  const listed = (await call('/v1/sources?q=随笔')).json<{ sources: SourceSummary[] }>().sources;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.annotationCount, 1);
+  assert.equal((await call(path)).json<{ reading: Reading }>().reading.source.id, first.id);
+
+  assert.equal((await call(`${path}/annotations/${annotation.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await reading()).annotations.length, 0);
 });
 
-test('previews a bounded context before streaming, then exports without overwriting manual notes', async t => {
+test('previews a bounded context before streaming Q&A and note synthesis, then exports without overwriting manual notes', async t => {
   let calls = 0;
-  const { call, capture, reading } = await fixture(t, async function* (_input, context) {
+  const { call, capture, reading } = await fixture(t, async function* (input, context) {
     calls++;
+    if (input.mode === 'synthesize') {
+      assert.ok(context.citations.some(item => item.kind === 'insight'));
+      yield '# 核心笔记\n\n- 海拔决定香气 [E1]';
+      return;
+    }
     assert.ok(context.citations.some(item => item.text.includes('海拔改变茶叶香气')));
     yield '海拔会影响香气';
     yield ' [E1]。';
@@ -85,6 +98,14 @@ test('previews a bounded context before streaming, then exports without overwrit
   assert.equal(calls, 1);
   assert.equal((await reading()).turns[0]?.citations[0]?.id, 'E1');
   assert.equal((await call(`${path}/insights`, { turnId: question.id, text: '海拔会影响香气 [E1]。' })).statusCode, 200);
+
+  const synthInput = { id: randomUUID(), question: '整理结构化笔记', mode: 'synthesize' as const };
+  const synthPreview = (await call(`${path}/context`, synthInput)).json<ContextPreview>();
+  const synthStream = await call(`${path}/synthesize`, { ...synthInput, contextHash: synthPreview.hash });
+  assert.equal(synthStream.statusCode, 200, synthStream.body);
+  const synthEvents = synthStream.body.trim().split('\n\n').map(line => JSON.parse(line.slice(6)) as SynthesizeEvent);
+  assert.equal(synthEvents.at(-1)?.type, 'done');
+  assert.equal((await reading()).turns.length, 1);
 
   const output = await call(`${path}/export`, { body: '第一版笔记' });
   assert.equal(output.statusCode, 200, output.body);

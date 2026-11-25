@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
-import Fastify from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { HUB_URL, MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, sourceUrl } from '../../shared/protocol.ts';
-import type { AnswerEvent, Turn } from '../../shared/protocol.ts';
+import { HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, sourceUrl } from '../../shared/protocol.ts';
+import type { AnswerEvent, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { prepareContext, type Answer } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { HttpError, openStore } from './store.ts';
@@ -12,6 +12,7 @@ import { HttpError, openStore } from './store.ts';
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
 const uuid = z.uuid();
+const color = z.enum(HIGHLIGHT_COLORS);
 const url = z.string().max(8_192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
 });
@@ -21,9 +22,12 @@ const anchor = z.object({
 });
 const capture = z.object({
   url, title: z.string().trim().min(1).max(400), markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS),
-  annotation: z.object({ id: uuid, anchor }).optional(),
+  annotation: z.object({ id: uuid, anchor, color: color.optional() }).optional(),
 });
-const question = z.object({ id: uuid, question: z.string().trim().min(1).max(4_000), selection: anchor.optional() });
+const question = z.object({
+  id: uuid, question: z.string().trim().min(1).max(4_000),
+  selection: anchor.optional(), mode: z.enum(['qa', 'synthesize']).optional(),
+});
 const ask = question.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) });
 const note = z.object({ body: z.string().max(60_000) });
 
@@ -32,11 +36,11 @@ export interface HubOptions {
   dataDir: string;
   vault?: string;
   answer?: Answer;
+  maxContextChars?: number;
 }
 
-function event(value: AnswerEvent) {
-  return `data: ${JSON.stringify(value)}\n\n`;
-}
+const sse = (value: AnswerEvent | SynthesizeEvent) => `data: ${JSON.stringify(value)}\n\n`;
+const eventType = 'text/event-stream; charset=utf-8';
 
 export function createHub(options: HubOptions) {
   const app = Fastify({ bodyLimit: 2 * 1024 * 1024 });
@@ -56,7 +60,7 @@ export function createHub(options: HubOptions) {
       return reply.code(401).send({ message: '请检查 Pellucid 配对令牌' });
     }
   });
-  app.register(cors, { origin: extensionOrigin, methods: ['GET', 'POST', 'PUT'], allowedHeaders: ['Authorization', 'Content-Type'] });
+  app.register(cors, { origin: extensionOrigin, methods: ['GET', 'POST', 'PUT', 'DELETE'], allowedHeaders: ['Authorization', 'Content-Type'] });
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) return reply.code(error.status).send({ message: error.message });
     if (error instanceof z.ZodError) return reply.code(400).send({ message: `请求数据无效（${error.issues[0]?.path.join('.') || 'body'}）` });
@@ -67,19 +71,63 @@ export function createHub(options: HubOptions) {
     return reply.code(500).send({ message: '本地服务无法完成请求' });
   });
 
+  function streamAI(
+    reply: FastifyReply, sourceId: string,
+    run: (signal: AbortSignal) => AsyncIterable<string>,
+    finish: (full: string) => AnswerEvent | SynthesizeEvent,
+  ) {
+    if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
+    running.add(sourceId);
+    const connection = new AbortController();
+    const timeout = AbortSignal.timeout(120_000);
+    const signal = AbortSignal.any([connection.signal, timeout]);
+    const disconnect = () => connection.abort();
+    reply.raw.once('close', disconnect);
+
+    async function* chunks() {
+      let full = '';
+      try {
+        for await (const chunk of run(signal)) {
+          signal.throwIfAborted();
+          const text = chunk.slice(0, 32_000 - full.length);
+          full += text;
+          if (text) yield sse({ type: 'delta', text });
+          if (full.length >= 32_000) break;
+        }
+        signal.throwIfAborted();
+        if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
+        yield sse(finish(full));
+      } catch (error) {
+        if (!connection.signal.aborted) {
+          const message = timeout.aborted ? '模型响应超时' : error instanceof HttpError ? error.message : '请求中断，请重试';
+          yield sse({ type: 'error', message });
+        }
+      } finally {
+        reply.raw.off('close', disconnect);
+        running.delete(sourceId);
+      }
+    }
+    return reply.type(eventType).send(Readable.from(chunks()));
+  }
+
   app.get('/v1/status', () => ({ aiEnabled: Boolean(options.answer) }));
+  app.get('/v1/sources', request => {
+    const { q } = z.object({ q: z.string().max(200).optional() }).parse(request.query);
+    return { sources: store.listSources(q) };
+  });
   app.get('/v1/page', request => {
     const id = store.idForUrl(z.object({ url }).parse(request.query).url);
     return { reading: id ? store.reading(id) : null };
   });
   app.get('/v1/annotations', request => {
     const id = store.idForUrl(z.object({ url }).parse(request.query).url);
-    return { annotations: id ? store.annotations(id) : [] };
+    return { sourceId: id ?? null, annotations: id ? store.annotations(id) : [] };
   });
   app.post('/v1/captures', request => ({ source: store.capture(capture.parse(request.body)) }));
 
   app.register((api, _options, done) => {
     const id = (request: { params: unknown }) => z.object({ id: uuid }).parse(request.params).id;
+    api.get('/', request => ({ reading: store.reading(id(request)) }));
     api.get('/archive', request => {
       const { version } = z.object({ version: uuid.optional() }).parse(request.query);
       const source = store.source(id(request));
@@ -87,12 +135,20 @@ export function createHub(options: HubOptions) {
     });
     api.put('/annotations/:annotationId', request => {
       const { annotationId } = z.object({ annotationId: uuid }).parse(request.params);
-      const { comment } = z.object({ comment: z.string().max(8_000) }).parse(request.body);
-      return { annotations: store.comment(id(request), annotationId, comment) };
+      const patch = z.object({ comment: z.string().max(8_000).optional(), color: color.optional() }).parse(request.body);
+      return { annotations: store.updateAnnotation(id(request), annotationId, patch) };
+    });
+    api.delete('/annotations/:annotationId', request => {
+      const { annotationId } = z.object({ annotationId: uuid }).parse(request.params);
+      return { annotations: store.deleteAnnotation(id(request), annotationId) };
     });
     api.post('/insights', request => {
       const { turnId, text } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(32_000) }).parse(request.body);
       return { reading: store.insight(id(request), turnId, text) };
+    });
+    api.delete('/insights/:insightId', request => {
+      const { insightId } = z.object({ insightId: uuid }).parse(request.params);
+      return { reading: store.deleteInsight(id(request), insightId) };
     });
     api.put('/note', request => {
       store.saveNote(id(request), note.parse(request.body).body);
@@ -104,7 +160,7 @@ export function createHub(options: HubOptions) {
     });
     api.post('/context', request => {
       if (!options.answer) throw new HttpError(503, '请先配置模型并重启 Pellucid');
-      return prepareContext(store, store.reading(id(request)), question.parse(request.body));
+      return prepareContext(store, store.reading(id(request)), question.parse(request.body), options.maxContextChars);
     });
     api.post('/ask', (request, reply) => {
       const answer = options.answer;
@@ -113,49 +169,28 @@ export function createHub(options: HubOptions) {
       const sourceId = id(request);
       const reading = store.reading(sourceId);
       const existing = reading.turns.find(turn => turn.id === input.id);
-      const eventType = 'text/event-stream; charset=utf-8';
-      if (existing?.question === input.question) return reply.type(eventType).send(event({ type: 'done', turn: existing }));
+      if (existing?.question === input.question) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
       if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
-      if (running.has(sourceId)) throw new HttpError(409, '此来源还有问答正在进行');
-      const context = prepareContext(store, reading, input);
+      const context = prepareContext(store, reading, input, options.maxContextChars);
       if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-      running.add(sourceId);
-      const connection = new AbortController();
-      const timeout = AbortSignal.timeout(120_000);
-      const signal = AbortSignal.any([connection.signal, timeout]);
-      const disconnect = () => connection.abort();
-      reply.raw.once('close', disconnect);
-
-      async function* stream() {
-        let full = '';
-        try {
-          for await (const chunk of answer!(input, context, signal)) {
-            signal.throwIfAborted();
-            const text = chunk.slice(0, 32_000 - full.length);
-            full += text;
-            if (text) yield event({ type: 'delta', text });
-            if (full.length >= 32_000) break;
-          }
-          signal.throwIfAborted();
-          if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
-          const turn: Turn = {
-            id: input.id, question: input.question, answer: full,
-            citations: context.citations.filter(citation => full.includes(`[${citation.id}]`)),
-          };
-          store.saveTurn(sourceId, turn);
-          yield event({ type: 'done', turn });
-        } catch (error) {
-          if (!connection.signal.aborted) {
-            const message = timeout.aborted ? '模型响应超时' : error instanceof HttpError ? error.message : '问答中断，请重试';
-            yield event({ type: 'error', message });
-          }
-        } finally {
-          reply.raw.off('close', disconnect);
-          running.delete(sourceId);
-        }
-      }
-
-      return reply.type(eventType).send(Readable.from(stream()));
+      return streamAI(reply, sourceId, signal => answer(input, context, signal), full => {
+        const turn: Turn = {
+          id: input.id, question: input.question, answer: full,
+          citations: context.citations.filter(citation => full.includes(`[${citation.id}]`)),
+        };
+        store.saveTurn(sourceId, turn);
+        return { type: 'done', turn };
+      });
+    });
+    api.post('/synthesize', (request, reply) => {
+      const answer = options.answer;
+      if (!answer) throw new HttpError(503, '请先配置模型并重启 Pellucid');
+      const input = { ...ask.parse(request.body), mode: 'synthesize' as const };
+      const sourceId = id(request);
+      const reading = store.reading(sourceId);
+      const context = prepareContext(store, reading, input, options.maxContextChars);
+      if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
+      return streamAI(reply, sourceId, signal => answer(input, context, signal), full => ({ type: 'done', note: full }));
     });
     done();
   }, { prefix: '/v1/sources/:id' });

@@ -24,7 +24,8 @@ try {
   console.warn(`问答配置无效 · ${error instanceof Error ? error.message : '请检查 .env'}`);
 }
 const vault = process.env.PELLUCID_VAULT?.trim();
-const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined });
+const maxContextChars = Number(process.env.PELLUCID_AI_CONTEXT_CHARS) || undefined;
+const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined, maxContextChars });
 await app.listen({ host: hub.hostname, port: Number(hub.port) });
 console.log(`Pellucid 已启动 · ${HUB_URL}`);
 console.log(`配对令牌位于 ${tokenPath}`);

@@ -11,5 +11,8 @@ export default defineConfig({
     permissions: ['sidePanel', 'scripting', 'storage', 'activeTab'],
     host_permissions: ['http://127.0.0.1/*'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
+    web_accessible_resources: [
+      { resources: ['sidepanel.html'], matches: ['http://*/*', 'https://*/*'] },
+    ],
   },
 });

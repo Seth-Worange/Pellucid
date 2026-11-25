@@ -1,6 +1,23 @@
 export const HUB_URL = 'http://127.0.0.1:37741';
 export const MAX_ARCHIVE_CHARS = 400_000;
 export const MAX_QUOTE_CHARS = 3_000;
+export const HIGHLIGHT_COLORS = ['amber', 'sage', 'sky', 'rose'] as const;
+
+export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
+export type SourceKind = 'web' | 'pdf' | 'markdown';
+export type PanelMode = 'floating' | 'sidepanel';
+
+export interface AppearanceSettings {
+  panelMode: PanelMode;
+  opacity: number;
+  blur: number;
+}
+
+export const DEFAULT_APPEARANCE: AppearanceSettings = {
+  panelMode: 'floating',
+  opacity: 0.62,
+  blur: 16,
+};
 
 export interface Anchor {
   exact: string;
@@ -14,27 +31,35 @@ export interface Annotation {
   id: string;
   versionId: string;
   anchor: Anchor;
+  color: HighlightColor;
   comment: string;
 }
 
 export interface Source {
   id: string;
+  kind: SourceKind;
   versionId: string;
   url: string;
   title: string;
+}
+
+export interface SourceSummary extends Source {
+  annotationCount: number;
+  insightCount: number;
+  updatedAt: string;
 }
 
 export interface Capture {
   url: string;
   title: string;
   markdown: string;
-  annotation?: { id: string; anchor: Anchor };
+  annotation?: { id: string; anchor: Anchor; color?: HighlightColor };
 }
 
 export interface Citation {
   id: string;
   versionId: string;
-  kind: 'selection' | 'document' | 'annotation';
+  kind: 'selection' | 'document' | 'annotation' | 'insight';
   text: string;
   anchor?: Anchor;
 }
@@ -64,6 +89,7 @@ export interface Question {
   id: string;
   question: string;
   selection?: Anchor;
+  mode?: 'qa' | 'synthesize';
 }
 
 export interface ContextPreview {
@@ -78,16 +104,26 @@ export type AnswerEvent =
   | { type: 'done'; turn: Turn }
   | { type: 'error'; message: string };
 
+export type SynthesizeEvent =
+  | { type: 'delta'; text: string }
+  | { type: 'done'; note: string }
+  | { type: 'error'; message: string };
+
 export type ReaderRequest =
   | { type: 'reader:status' }
   | { type: 'reader:capture' }
   | { type: 'reader:refresh' }
-  | { type: 'reader:locate'; anchor: Anchor };
+  | { type: 'reader:locate'; anchor: Anchor }
+  | { type: 'reader:drawer'; open: 'toggle' | 'open' | 'close' }
+  | { type: 'reader:appearance'; appearance: AppearanceSettings };
 
 export type BackgroundRequest =
   | { type: 'page:annotations' }
-  | { type: 'page:capture'; capture: Capture; selection?: Anchor }
-  | { type: 'panel:sync' };
+  | { type: 'page:appearance' }
+  | { type: 'page:capture'; capture: Capture; selection?: Anchor; open?: 'comment' | 'ask' }
+  | { type: 'page:annotation-action'; sourceId?: string; annotationId: string; action: 'color' | 'comment' | 'delete'; color?: HighlightColor }
+  | { type: 'panel:sync' }
+  | { type: 'panel:switch-mode'; mode: PanelMode };
 
 export type RequestResult<T> = { ok: true; data: T } | { ok: false; message: string };
 
