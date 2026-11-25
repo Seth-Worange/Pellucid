@@ -19,12 +19,22 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   blur: 16,
 };
 
+export interface PdfRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface Anchor {
   exact: string;
   prefix: string;
   suffix: string;
   start: number;
   pageHash: string;
+  page?: number;
+  rects?: PdfRect[];
+  imageAsset?: string;
 }
 
 export interface Annotation {
@@ -47,6 +57,25 @@ export interface SourceSummary extends Source {
   annotationCount: number;
   insightCount: number;
   updatedAt: string;
+}
+
+export interface LocalMarkdownImport {
+  path?: string;
+  title?: string;
+  markdown?: string;
+}
+
+export interface LocalPdfImport {
+  path?: string;
+  title?: string;
+  base64?: string;
+}
+
+export interface CreateAnnotation {
+  id: string;
+  anchor: Anchor;
+  color?: HighlightColor;
+  comment?: string;
 }
 
 export interface Capture {

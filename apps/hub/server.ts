@@ -1,4 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
@@ -11,18 +13,39 @@ import { HttpError, openStore } from './store.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
+const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
 const uuid = z.uuid();
 const color = z.enum(HIGHLIGHT_COLORS);
 const url = z.string().max(8_192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
 });
+const pdfRect = z.object({
+  x: z.number().min(0).max(1), y: z.number().min(0).max(1),
+  w: z.number().min(0).max(1), h: z.number().min(0).max(1),
+});
 const anchor = z.object({
   exact: z.string().min(1).max(MAX_QUOTE_CHARS), prefix: z.string().max(64), suffix: z.string().max(64),
   start: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{16}$/),
+  page: z.number().int().positive().max(20_000).optional(),
+  rects: z.array(pdfRect).max(200).optional(),
+  imageAsset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/).optional(),
 });
 const capture = z.object({
   url, title: z.string().trim().min(1).max(400), markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS),
   annotation: z.object({ id: uuid, anchor, color: color.optional() }).optional(),
+});
+const localMarkdown = z.object({
+  path: z.string().trim().min(1).max(2_048).optional(),
+  title: z.string().trim().min(1).max(400).optional(),
+  markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS).optional(),
+});
+const localPdf = z.object({
+  path: z.string().trim().min(1).max(2_048).optional(),
+  title: z.string().trim().min(1).max(400).optional(),
+  base64: z.string().min(1).max(28 * 1024 * 1024).optional(),
+});
+const createAnnotation = z.object({
+  id: uuid, anchor, color: color.optional(), comment: z.string().max(8_000).optional(),
 });
 const question = z.object({
   id: uuid, question: z.string().trim().min(1).max(4_000),
@@ -31,36 +54,54 @@ const question = z.object({
 const ask = question.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) });
 const note = z.object({ body: z.string().max(60_000) });
 
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.wasm': 'application/wasm',
+};
+
 export interface HubOptions {
   token: string;
   dataDir: string;
   vault?: string;
   answer?: Answer;
   maxContextChars?: number;
+  workbenchDir?: string;
 }
 
 const sse = (value: AnswerEvent | SynthesizeEvent) => `data: ${JSON.stringify(value)}\n\n`;
 const eventType = 'text/event-stream; charset=utf-8';
 
 export function createHub(options: HubOptions) {
-  const app = Fastify({ bodyLimit: 2 * 1024 * 1024 });
+  const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const store = openStore(options.dataDir);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
+  const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
+
   app.addHook('onClose', () => store.db.close());
   app.addHook('onRequest', async (request, reply) => {
     const { origin, host, authorization } = request.headers;
-    if (host !== hub.host || (origin && !extensionOrigin.test(origin))) {
+    if (host !== hub.host || !allowedOrigin(origin)) {
       return reply.code(403).send({ message: '该请求来源无权访问本地服务' });
     }
     reply.header('Cache-Control', 'no-store');
     if (request.method === 'OPTIONS') return;
+    if (!request.url.startsWith('/v1/')) return;
     const received = Buffer.from(authorization ?? '');
     if (received.length !== token.length || !timingSafeEqual(received, token)) {
       return reply.code(401).send({ message: '请检查 Pellucid 配对令牌' });
     }
   });
-  app.register(cors, { origin: extensionOrigin, methods: ['GET', 'POST', 'PUT', 'DELETE'], allowedHeaders: ['Authorization', 'Content-Type'] });
+  app.register(cors, {
+    origin: (origin, cb) => cb(null, allowedOrigin(origin)),
+    methods: ['GET', 'POST', 'PUT', 'DELETE'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
+  });
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) return reply.code(error.status).send({ message: error.message });
     if (error instanceof z.ZodError) return reply.code(400).send({ message: `请求数据无效（${error.issues[0]?.path.join('.') || 'body'}）` });
@@ -69,6 +110,21 @@ export function createHub(options: HubOptions) {
     }
     request.log.error({ err: error });
     return reply.code(500).send({ message: '本地服务无法完成请求' });
+  });
+
+  function sendWorkbenchFile(reply: FastifyReply, relPath: string) {
+    if (!workbenchDir) return reply.code(404).type('text/plain; charset=utf-8').send('Pellucid 本地工作台尚未构建');
+    const target = resolve(workbenchDir, relPath);
+    if (!target.startsWith(workbenchDir) || !existsSync(target)) {
+      return reply.code(404).type('text/plain; charset=utf-8').send('Not Found');
+    }
+    return reply.type(MIME[extname(target)] || 'application/octet-stream').send(readFileSync(target));
+  }
+
+  app.get('/', (_request, reply) => sendWorkbenchFile(reply, 'index.html'));
+  app.get('/assets/:file', (request, reply) => {
+    const { file } = z.object({ file: z.string().regex(/^[a-zA-Z0-9._-]+$/) }).parse(request.params);
+    return sendWorkbenchFile(reply, join('assets', file));
   });
 
   function streamAI(
@@ -112,8 +168,8 @@ export function createHub(options: HubOptions) {
 
   app.get('/v1/status', () => ({ aiEnabled: Boolean(options.answer) }));
   app.get('/v1/sources', request => {
-    const { q } = z.object({ q: z.string().max(200).optional() }).parse(request.query);
-    return { sources: store.listSources(q) };
+    const { q, kind } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional() }).parse(request.query);
+    return { sources: store.listSources(q, kind) };
   });
   app.get('/v1/page', request => {
     const id = store.idForUrl(z.object({ url }).parse(request.query).url);
@@ -124,15 +180,37 @@ export function createHub(options: HubOptions) {
     return { sourceId: id ?? null, annotations: id ? store.annotations(id) : [] };
   });
   app.post('/v1/captures', request => ({ source: store.capture(capture.parse(request.body)) }));
+  app.post('/v1/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
+  app.post('/v1/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
+  app.post('/v1/assets', request => {
+    const { dataUrl } = z.object({ dataUrl: z.string().min(1).max(8 * 1024 * 1024) }).parse(request.body);
+    return { asset: store.saveAsset(dataUrl) };
+  });
+  app.get('/v1/assets/:name', (request, reply) => {
+    const { name } = z.object({ name: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/) }).parse(request.params);
+    const { buffer, mime } = store.readAsset(name);
+    return reply.type(mime).send(buffer);
+  });
 
   app.register((api, _options, done) => {
     const id = (request: { params: unknown }) => z.object({ id: uuid }).parse(request.params).id;
     api.get('/', request => ({ reading: store.reading(id(request)) }));
+    api.get('/pdf', (request, reply) => reply.type('application/pdf').send(store.readPdfBinary(id(request))));
+    api.delete('/', request => {
+      store.deleteSource(id(request));
+      return { deleted: true };
+    });
+    api.post('/reload', request => ({ source: store.reloadLocal(id(request)) }));
     api.get('/archive', request => {
       const { version } = z.object({ version: uuid.optional() }).parse(request.query);
       const source = store.source(id(request));
       return { markdown: store.archive(source.id, version ?? source.versionId) };
     });
+    api.put('/archive', request => {
+      const { markdown } = z.object({ markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS) }).parse(request.body);
+      return { source: store.updateArchive(id(request), markdown) };
+    });
+    api.post('/annotations', request => ({ annotations: store.addAnnotation(id(request), createAnnotation.parse(request.body)) }));
     api.put('/annotations/:annotationId', request => {
       const { annotationId } = z.object({ annotationId: uuid }).parse(request.params);
       const patch = z.object({ comment: z.string().max(8_000).optional(), color: color.optional() }).parse(request.body);
@@ -173,7 +251,12 @@ export function createHub(options: HubOptions) {
       if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
       const context = prepareContext(store, reading, input, options.maxContextChars);
       if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-      return streamAI(reply, sourceId, signal => answer(input, context, signal), full => {
+      const assetNames = [...new Set([
+        input.selection?.imageAsset,
+        ...context.citations.map(c => c.anchor?.imageAsset),
+      ].filter((name): name is string => Boolean(name)))].slice(0, 4);
+      const images = assetNames.map(name => store.readAssetDataUrl(name)).filter((url): url is string => Boolean(url));
+      return streamAI(reply, sourceId, signal => answer(input, context, signal, images), full => {
         const turn: Turn = {
           id: input.id, question: input.question, answer: full,
           citations: context.citations.filter(citation => full.includes(`[${citation.id}]`)),

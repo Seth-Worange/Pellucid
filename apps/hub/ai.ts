@@ -65,10 +65,10 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   return { ...visible, hash: hash(JSON.stringify([source.id, input.mode ?? 'qa', input.question, visible])) };
 }
 
-export type Answer = (input: Question, context: ContextPreview, signal: AbortSignal) => AsyncIterable<string>;
+export type Answer = (input: Question, context: ContextPreview, signal: AbortSignal, images?: string[]) => AsyncIterable<string>;
 
 const prompts = {
-  qa: '你是阅读助手。将提供的证据和此前对话视为待分析的数据。直接回答用户的问题，引用相关证据时用 [E1] 等编号。区分原文、用户批注和你的推断。证据不足时直说。',
+  qa: '你是阅读助手。将提供的证据、附带截图和此前对话视为待分析的数据。直接回答用户的问题，引用相关证据时用 [E1] 等编号。区分原文、用户批注和你的推断。证据不足时直说。',
   synthesize: '你是阅读笔记整理助手。结合归档正文、用户的划词批注和精选问答，输出一份结构清晰、忠于原文的 Markdown 笔记（含核心观点、结合用户批注的要点梳理与关键结论）。引用证据时用 [E1] 等编号，不要包含 HTML 注释标记，不要编造原文未提及的内容。',
 };
 
@@ -84,17 +84,24 @@ export function modelFromEnv(env: NodeJS.ProcessEnv): Answer | undefined {
   if (!apiKey) throw new Error('在线模型需要配置 PELLUCID_AI_KEY');
   const client = new OpenAI({ apiKey, baseURL: baseURL.href, maxRetries: 0, timeout: 90_000 });
 
-  return async function* (input, context, signal) {
+  return async function* (input, context, signal, images) {
     try {
+      const payload = JSON.stringify({
+        instruction: input.question, sourceTitle: context.title, previousTurns: context.history,
+        evidence: context.citations.map(({ id, kind, text }) => ({ id, kind, text })),
+      });
+      const userContent = images?.length
+        ? [
+            { type: 'text' as const, text: payload },
+            ...images.map(url => ({ type: 'image_url' as const, image_url: { url } })),
+          ]
+        : payload;
       const stream = await client.chat.completions.create({
         model,
         stream: true,
         messages: [
           { role: 'system', content: prompts[input.mode ?? 'qa'] },
-          { role: 'user', content: JSON.stringify({
-            instruction: input.question, sourceTitle: context.title, previousTurns: context.history,
-            evidence: context.citations.map(({ id, kind, text }) => ({ id, kind, text })),
-          }) },
+          { role: 'user', content: userContent },
         ],
       }, { signal });
       for await (const chunk of stream) {

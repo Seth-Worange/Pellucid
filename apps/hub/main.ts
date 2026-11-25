@@ -25,9 +25,10 @@ try {
 }
 const vault = process.env.PELLUCID_VAULT?.trim();
 const maxContextChars = Number(process.env.PELLUCID_AI_CONTEXT_CHARS) || undefined;
-const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined, maxContextChars });
+const workbenchDir = resolve(import.meta.dirname, '../desktop/dist');
+const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined, maxContextChars, workbenchDir });
 await app.listen({ host: hub.hostname, port: Number(hub.port) });
-console.log(`Pellucid 已启动 · ${HUB_URL}`);
+console.log(`Pellucid 已启动 · 本地工作台 ${HUB_URL}`);
 console.log(`配对令牌位于 ${tokenPath}`);
 if (!answer) console.log('AI 问答待配置，网页归档和导出可用。');
 

@@ -8,8 +8,10 @@
     "dev:hub": "node --env-file-if-exists=.env --watch apps/hub/main.ts",
     "start": "node --env-file-if-exists=.env apps/hub/main.ts",
     "dev:extension": "pnpm --filter @pellucid/extension dev",
-    "build": "pnpm --filter @pellucid/extension build",
-    "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck",
+    "dev:desktop": "pnpm --filter @pellucid/desktop dev",
+    "desktop": "pnpm --filter @pellucid/desktop build && pnpm --filter @pellucid/desktop start",
+    "build": "pnpm --filter @pellucid/extension build && pnpm --filter @pellucid/desktop build",
+    "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck && pnpm --filter @pellucid/desktop typecheck",
     "test": "node --test apps/hub/*.test.ts"
   },
   "devDependencies": {

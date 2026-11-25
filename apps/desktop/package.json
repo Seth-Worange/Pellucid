@@ -1,0 +1,26 @@
+{
+  "name": "@pellucid/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "electron electron/main.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "eventsource-parser": "^3.0.0",
+    "lucide-react": "^0.577.0",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "electron": "^45.4.1",
+    "vite": "^8.3.8"
+  }
+}
