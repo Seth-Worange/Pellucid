@@ -1,0 +1,63 @@
+:root {
+  color: #242b25;
+  background: #f6f5ee;
+  font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --paper: #fffef9;
+  --line: #dedfd4;
+  --muted: #5e685f;
+  --green: #254939;
+  --green-soft: #e9efe6;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 260px; }
+button, input, textarea { font: inherit; }
+button { display: inline-flex; gap: 6px; align-items: center; justify-content: center; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--green); cursor: pointer; }
+button:hover:not(:disabled) { background: var(--green-soft); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+button.primary:hover:not(:disabled) { background: #35644d; }
+:focus-visible { outline: 2px solid #527b62; outline-offset: 2px; }
+input, textarea { width: 100%; min-width: 0; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
+  background: #fff; color: inherit; }
+textarea { display: block; resize: vertical; }
+label, summary { font-weight: 600; }
+summary { cursor: pointer; }
+p, h1, h2, blockquote, pre { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 20px; line-height: 1.3; letter-spacing: -.02em; }
+h2 { font-size: 14px; line-height: 1.45; }
+pre { white-space: pre-wrap; font: 12px/1.55 ui-monospace, Consolas, monospace; max-height: 260px; overflow: auto; }
+code { color: var(--green); font: .89em ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+blockquote { border-left: 2px solid #c4a257; padding-left: 10px; }
+svg { flex-shrink: 0; }
+
+.masthead { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 12px 15px; border-bottom: 1px solid var(--line); background: var(--paper); }
+.brand { display: flex; align-items: center; gap: 8px; font: 600 22px/1.2 Georgia, serif; color: var(--green); }
+.connection { border-color: transparent; font-size: 12px; white-space: nowrap; }
+.dot { display: block; height: 7px; width: 7px; border-radius: 50%; background: #8b8474; }
+.dot.online { background: #4e795b; }
+main { max-width: 640px; margin: 0 auto; padding: 17px 15px 24px; display: grid; gap: 13px; }
+.source, .stack, .setup, .composer, .answer, .archive, .annotation, .citation, form { display: grid; gap: 9px; min-width: 0; }
+.domain, .muted { color: var(--muted); font-size: 13px; }
+.domain { font: 12px/1.3 ui-monospace, Consolas, monospace; }
+.surface { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); min-width: 0; }
+.setup > svg { color: var(--green); }
+.setup > button, form > button, .answer > button { justify-self: start; }
+.actions, .section-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 7px; row-gap: 5px; }
+.section-head { justify-content: space-between; }
+.source .actions button { background: transparent; border-color: transparent; padding-left: 0; }
+.source .actions button:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+.sections { display: flex; padding: 3px; background: #ebece3; border-radius: 9px; gap: 2px; }
+.sections button { flex: 1; background: transparent; border-color: transparent; white-space: nowrap; color: var(--muted); }
+.sections button[aria-pressed='true'] { color: var(--green); background: var(--paper); border-color: var(--line); }
+.sections button span { font-size: 12px; }
+.notice, .error { font-size: 13px; padding: 8px 11px; border-radius: 7px; border: 1px solid #ccd9cc; color: var(--green); background: var(--green-soft); }
+.error { color: #862f28; background: #fff1ec; border-color: #eacbc4; }
+.preserve { white-space: pre-wrap; }
+.selection { display: grid; gap: 6px; justify-items: start; }
+.selection blockquote { max-height: 100px; overflow: auto; }
+.preview details { border-top: 1px solid var(--line); padding-top: 7px; }
+details pre, details blockquote { margin-top: 8px; }
+button.reference { display: inline; padding: 0 4px; margin: 0 2px; font-size: 11px; background: var(--green-soft); vertical-align: baseline; }

@@ -1,0 +1,19 @@
+{
+  "name": "pellucid",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=24 <25" },
+  "scripts": {
+    "dev:hub": "node --env-file-if-exists=.env --watch apps/hub/main.ts",
+    "start": "node --env-file-if-exists=.env apps/hub/main.ts",
+    "dev:extension": "pnpm --filter @pellucid/extension dev",
+    "build": "pnpm --filter @pellucid/extension build",
+    "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck",
+    "test": "node --test apps/hub/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

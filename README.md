@@ -2,6 +2,30 @@
 
 Pellucid 是一个本地优先的个人阅读与知识提炼工作台。在 Chrome 原网页上划词、标注和追问，在桌面端阅读 PDF、Markdown 和网页快照。两个入口共享来源、批注和对话，用户审阅并确认的知识卡片与研究笔记可增量导出到 Obsidian 或 Notion。
 
+## 运行网页精读版
+
+需要 Node.js 24 和 Chrome 116 或更新版本。依赖已安装、扩展已构建时，在仓库根目录直接启动本地服务。
+
+```powershell
+node.exe --env-file-if-exists=.env apps/hub/main.ts
+```
+
+首次检出或需要重新构建扩展时，使用 pnpm 11 安装依赖并打包，然后运行上面的启动命令。
+
+```powershell
+pnpm install --frozen-lockfile --store-dir .pnpm-store
+pnpm build
+```
+
+1. 打开 `chrome://extensions`，启用开发者模式，选择「加载已解压的扩展程序」，选择 `apps/extension/.output/chrome-mv3`。
+2. 打开一篇普通网页，从 Chrome 的拼图菜单把 Pellucid 固定到工具栏，再点工具栏上的图标。将本地服务输出路径里的 `pairing-token` 粘贴到侧边栏并连接。
+3. 在侧边栏点「在此网站启用」，Chrome 询问权限时点「允许」。看到「选中文字开始精读」后，在原网页选中正文，然后点击选区旁的「高亮」或「问 AI」。首次操作归档正文，批注可在侧边栏编辑，重开页面时会恢复高亮。问答提交前可以查看将发送的正文、批注和对话摘录。
+4. 在「笔记」中插入阅读摘记并编辑草稿。补充批注或收藏后，可更新标记内的阅读摘记。设置 `PELLUCID_VAULT` 后，导出写入 Vault 的 `Pellucid/` 目录。留空时写入 `.pellucid/exports/`。再次导出只更新管理区，文件其他部分可在 Obsidian 自由编辑。
+
+需要配置问答或 Vault 时，首次执行 `Copy-Item .env.example .env`。问答需要在 `.env` 中配置 `PELLUCID_AI_MODEL`、`PELLUCID_AI_BASE_URL` 和在线服务的 `PELLUCID_AI_KEY`，重启服务后重新连接扩展。模型服务须兼容流式 Chat Completions。本机模型允许 `http://localhost` 或回环地址。网页归档、批注和 Markdown 导出可独立使用。
+
+首版的配对令牌、SQLite 和正文归档默认存放在 `.pellucid/`，模型密钥从忽略提交的 `.env` 读取。`pnpm dev:hub` 可自动重载本地服务，`pnpm typecheck` 和 `pnpm test` 用于验证变更。
+
 ## 开发顺序
 
 | 阶段 | 交付范围 | 验收场景 |
@@ -15,7 +39,7 @@ Pellucid 是一个本地优先的个人阅读与知识提炼工作台。在 Chro
 - **本地核心**采用 Node.js 24 LTS、TypeScript、Fastify 和 pnpm workspace。SQLite 保存关系数据，文件系统保存 PDF、净化的 Markdown 快照和图片。首版使用 `node:sqlite` 与 FTS5，并把数据库访问集中在本地核心。部署桌面版前验证 Electron 内嵌 Node 对 SQLite、FTS5 和备份接口的支持。 [Node.js SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html) · [Fastify](https://github.com/fastify/fastify) · [SQLite FTS5](https://www.sqlite.org/fts5.html)
 - **Chrome 扩展**采用 WXT、React、TypeScript 和 Manifest V3。内容脚本负责选区、定位和原页高亮，侧边栏负责批注、问答和知识卡片。按站点授权，网页脚本无法读取配对令牌或模型密钥。服务暂时离线时，仅保留最少量待提交操作，恢复后凭操作 ID 去重。 [WXT](https://wxt.dev/guide/installation.html) · [Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 - **桌面端**采用 Electron 和 React，复用本地核心。PDF.js 提供渲染、文本层与基础阅读能力，Pellucid 在其上增加标注与截图。Markdown 采用 CodeMirror 6 和 remark/rehype，支持源码和预览切换、搜索、目录、代码、表格、公式与相对路径图片。PDF 基础体验包括连续滚动、翻页、缩放、目录、搜索和区域摘录。可移植标注导出与高保真布局解析分步实现。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) · [PDF.js](https://github.com/mozilla/pdf.js) · [CodeMirror](https://github.com/codemirror/dev) · [remark](https://github.com/remarkjs/remark)
-- **本地通信**采用 `127.0.0.1` 上的版本化 REST API 与 SSE。扩展使用配对令牌，核心校验请求来源及 `Host`，并把模型密钥保存在系统凭据存储。桌面渲染进程使用受限 IPC。网页快照和 PDF 内容都按不可信文档处理，允许用户检查向云端模型发送的片段，导出需由用户明确触发。
+- **本地通信**采用 `127.0.0.1` 上的版本化 REST API 与 SSE。扩展使用配对令牌，核心校验请求来源及 `Host`。桌面端计划通过受限 IPC 访问核心，并接入系统凭据存储。网页快照和 PDF 内容都按不可信文档处理，允许用户检查向云端模型发送的片段，导出需由用户明确触发。
 
 ## 来源、版本与定位
 
@@ -38,7 +62,7 @@ Pellucid 是一个本地优先的个人阅读与知识提炼工作台。在 Chro
 
 ## 开源组件与集成
 
-Pellucid 独立维护数据模型与本地核心。PDF.js 和 Mozilla Readability 是 Apache-2.0 组件。Hypothesis Client 可供研究原页标注与锚点恢复，实际引入的小库逐项核对版本与许可证。Obsidian Web Clipper 可供研究提取与导出交互。Gamma 的 PDF、Agent 和 MCP 工作流可用于验证设计，源码复用需先确认其 AGPL-3.0 义务及 Pellucid 的发行方式。项目自身许可证留待所有者确定。 [PDF.js 许可证](https://github.com/mozilla/pdf.js/blob/master/LICENSE) · [Mozilla Readability](https://github.com/mozilla/readability) · [Hypothesis Client](https://github.com/hypothesis/client) · [Obsidian Web Clipper](https://github.com/obsidianmd/obsidian-clipper) · [Gamma](https://github.com/tim4431/gamma)
+Pellucid 独立维护数据模型与本地核心。首版采用 Mozilla Readability 提取正文，使用 Turndown 转换 Markdown。Hypothesis Client 与 Obsidian Web Clipper 用作标注和剪藏交互参考。桌面端计划采用 PDF.js，Gamma 的 PDF、Agent 和 MCP 工作流可用于验证设计，源码复用涉及 AGPL-3.0。项目自身许可证留待所有者确定。 [PDF.js 许可证](https://github.com/mozilla/pdf.js/blob/master/LICENSE) · [Mozilla Readability](https://github.com/mozilla/readability) · [Turndown](https://github.com/mixmark-io/turndown) · [Hypothesis Client](https://github.com/hypothesis/client) · [Obsidian Web Clipper](https://github.com/obsidianmd/obsidian-clipper) · [Gamma](https://github.com/tim4431/gamma)
 
 本地 MCP 在核心数据模型稳定后接入，优先开放来源检索、归档正文、批注和知识卡片的只读访问。浏览器和桌面客户端继续复用本地核心 API。 [MCP 传输规范](https://modelcontextprotocol.io/specification/latest/basic/transports)
 

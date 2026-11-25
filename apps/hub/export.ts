@@ -1,0 +1,63 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { hash, HttpError, replaceFile, type Store } from './store.ts';
+import type { Source } from '../../shared/protocol.ts';
+
+const START = '<!-- PELLUCID:START -->';
+const END = '<!-- PELLUCID:END -->';
+
+function conflict(message: string): never {
+  throw new HttpError(409, `${message}。草稿已保存在 Pellucid。`);
+}
+
+export function exportMarkdown(store: Store, source: Source, body: string, dataDir: string, vault?: string) {
+  store.saveNote(source.id, body);
+  if (body.includes(START) || body.includes(END)) throw new HttpError(400, '草稿包含导出标记，请移除后重试');
+  if (vault && (!existsSync(vault) || !lstatSync(vault).isDirectory())) {
+    throw new HttpError(400, '配置的 Obsidian Vault 目录不存在');
+  }
+  const parent = realpathSync(vault || dataDir);
+  const directory = join(parent, vault ? 'Pellucid' : 'exports');
+  mkdirSync(directory, { recursive: true });
+  if (realpathSync(directory) !== resolve(directory)) throw new HttpError(409, '导出目录指向其他位置');
+
+  const db = store.db;
+  const name = source.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
+  db.prepare('INSERT OR IGNORE INTO exports (source_id, directory, filename) VALUES (?, ?, ?)')
+    .run(source.id, directory, `${name}-${source.id}.md`);
+  const record = db.prepare('SELECT filename, hash, pending_hash FROM exports WHERE source_id = ? AND directory = ?')
+    .get(source.id, directory)!;
+  const path = join(directory, String(record.filename));
+  if (existsSync(path) && !lstatSync(path).isFile()) conflict('导出目标不是普通文件');
+  const existing = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  if (existing === null && record.hash) conflict('上次导出的文件已被移动或删除');
+
+  const newline = existing?.includes('\r\n') ? '\r\n' : '\n';
+  const generated = [START, `来源：<${source.url}>`, '', body.replace(/\r?\n/g, newline).trim(), END].join(newline);
+  const nextHash = hash(generated);
+  let previousHash: string | null = null;
+  let output: string;
+  if (existing !== null) {
+    const start = existing.indexOf(START);
+    const end = existing.indexOf(END) + END.length;
+    if (start < 0 || end - END.length < start || existing.lastIndexOf(START) !== start || existing.lastIndexOf(END) !== end - END.length) {
+      conflict('导出标记丢失或重复，已保留文件');
+    }
+    previousHash = hash(existing.slice(start, end));
+    if (previousHash !== record.hash && previousHash !== record.pending_hash) conflict('导出管理区已被手动修改，已保留文件');
+    output = existing.slice(0, start) + generated + existing.slice(end);
+  } else {
+    output = ['---', `pellucid_source_id: ${source.id}`, `pellucid_note_id: ${source.id}`, '---', '', generated, ''].join(newline);
+  }
+
+  if (output !== existing) {
+    const current = existsSync(path) && lstatSync(path).isFile() ? readFileSync(path, 'utf8') : null;
+    if (current !== existing || (current === null && existsSync(path))) conflict('导出期间目标文件发生变化');
+    db.prepare('UPDATE exports SET hash = ?, pending_hash = ? WHERE source_id = ? AND directory = ?')
+      .run(previousHash, nextHash, source.id, directory);
+    replaceFile(path, output);
+  }
+  db.prepare('UPDATE exports SET hash = ?, pending_hash = NULL WHERE source_id = ? AND directory = ?')
+    .run(nextHash, source.id, directory);
+  return { path };
+}
