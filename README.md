@@ -20,7 +20,7 @@ pnpm build
 1. 打开 `chrome://extensions`，启用开发者模式，选择「加载已解压的扩展程序」，选择 `apps/extension/.output/chrome-mv3`。
 2. 打开一篇普通网页，从 Chrome 的拼图菜单把 Pellucid 固定到工具栏，再点工具栏上的图标。将本地服务输出路径里的 `pairing-token` 粘贴到侧边栏并连接。
 3. 在侧边栏点「在此网站启用」，Chrome 询问权限时点「允许」。看到「选中文字开始精读」后，在原网页选中正文，然后点击选区旁的「高亮」或「问 AI」。首次操作归档正文，批注可在侧边栏编辑，重开页面时会恢复高亮。问答提交前可以查看将发送的正文、批注和对话摘录。
-4. 在「笔记」中插入阅读摘记并编辑草稿。补充批注或收藏后，可更新标记内的阅读摘记。设置 `PELLUCID_VAULT` 后，导出写入 Vault 的 `Pellucid/` 目录。留空时写入 `.pellucid/exports/`。再次导出只更新管理区，文件其他部分可在 Obsidian 自由编辑。
+4. 在「笔记」中插入阅读摘记并手写记录。手写区自动保存。使用「AI 整理」生成候选稿后，选中要采纳的文字，再插入手写笔记。桌面端与 Chrome 侧栏同时修改时，会显示两个版本供你核对和合并。设置 `PELLUCID_VAULT` 后，Markdown 导出写入 Vault 的 `Pellucid/` 目录。留空时写入 `.pellucid/exports/`。再次导出只更新管理区，文件其他部分可在 Obsidian 自由编辑。
 
 需要配置问答或 Vault 时，首次执行 `Copy-Item .env.example .env`。问答需要在 `.env` 中配置 `PELLUCID_AI_MODEL`、`PELLUCID_AI_BASE_URL` 和在线服务的 `PELLUCID_AI_KEY`，重启服务后重新连接扩展。模型服务须兼容流式 Chat Completions。本机模型允许 `http://localhost` 或回环地址。网页归档、批注和 Markdown 导出可独立使用。
 
@@ -37,9 +37,9 @@ pnpm build
 ## 本地核心与客户端
 
 - **本地核心**采用 Node.js 24 LTS、TypeScript、Fastify 和 pnpm workspace。SQLite 保存关系数据，文件系统保存 PDF、净化的 Markdown 快照和图片。首版使用 `node:sqlite` 与 FTS5，并把数据库访问集中在本地核心。部署桌面版前验证 Electron 内嵌 Node 对 SQLite、FTS5 和备份接口的支持。 [Node.js SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html) · [Fastify](https://github.com/fastify/fastify) · [SQLite FTS5](https://www.sqlite.org/fts5.html)
-- **Chrome 扩展**采用 WXT、React、TypeScript 和 Manifest V3。内容脚本负责选区、定位和原页高亮，侧边栏负责批注、问答和知识卡片。按站点授权，网页脚本无法读取配对令牌或模型密钥。服务暂时离线时，仅保留最少量待提交操作，恢复后凭操作 ID 去重。 [WXT](https://wxt.dev/guide/installation.html) · [Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
+- **Chrome 扩展**采用 WXT、React、TypeScript 和 Manifest V3。内容脚本负责选区、定位和原页高亮，Chrome 原生侧边栏负责批注、问答和知识卡片。按站点授权，网页脚本无法读取配对令牌或模型密钥。服务暂时离线时，仅保留最少量待提交操作，恢复后凭操作 ID 去重。 [WXT](https://wxt.dev/guide/installation.html) · [Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 - **桌面端**采用 Electron 和 React，复用本地核心。PDF.js 提供渲染、文本层与基础阅读能力，Pellucid 在其上增加标注与截图。Markdown 采用 CodeMirror 6 和 remark/rehype，支持源码和预览切换、搜索、目录、代码、表格、公式与相对路径图片。PDF 基础体验包括连续滚动、翻页、缩放、目录、搜索和区域摘录。可移植标注导出与高保真布局解析分步实现。 [Electron 安全指南](https://www.electronjs.org/docs/latest/tutorial/security) · [PDF.js](https://github.com/mozilla/pdf.js) · [CodeMirror](https://github.com/codemirror/dev) · [remark](https://github.com/remarkjs/remark)
-- **本地通信**采用 `127.0.0.1` 上的版本化 REST API 与 SSE。扩展使用配对令牌，核心校验请求来源及 `Host`。桌面端计划通过受限 IPC 访问核心，并接入系统凭据存储。网页快照和 PDF 内容都按不可信文档处理，允许用户检查向云端模型发送的片段，导出需由用户明确触发。
+- **本地通信**采用 `127.0.0.1` 上的版本化 REST API 与 SSE。核心校验请求来源、`Host` 和 API 路由的配对令牌。桌面端从应用资源加载界面，由 Electron 主进程验证核心身份并代理 API 请求。用户可在问答前查看发送给模型的正文、批注、对话摘录和截图。
 
 ## 来源、版本与定位
 
@@ -57,7 +57,7 @@ pnpm build
 ## 增量导出与恢复
 
 - **Markdown 和 Obsidian**以稳定笔记 ID 绑定文件，Frontmatter 保存来源 ID 和笔记 ID。导出器只更新一对标记内的管理区，写入前比对既有内容和上次导出指纹。管理区被手工编辑、标记丢失或目标发生并发修改时，展示差异并保留文件。原子替换和本地导出记录支持故障恢复。
-- **Notion**以笔记 ID 绑定 Page ID，并保存管理容器及子 Block ID。导出前读取目标区并比对版本，更新受管理区块，保留用户在其他区块写下的内容。创建请求结果不确定时先查找并核对目标，再决定是否重试。 [Notion 追加区块](https://developers.notion.com/reference/patch-block-children) · [Notion 更新区块](https://developers.notion.com/reference/update-a-block)
+- **Notion**以笔记 ID 绑定 Page ID。导出时核对管理区的指纹，再用 Notion Markdown API 按原文替换管理区，保留区外内容。旧版页面首次同步会追加管理区并保留已有内容。创建请求结果不确定时先查找并核对目标。 [Notion 定向更新](https://developers.notion.com/reference/update-page-markdown)
 - **本地备份**覆盖一致性 SQLite 快照、附件清单和哈希。核心提供单向可重复导出，归档、批注和聊天离线可读，云端问答与 Notion 推送需要网络。
 
 ## 开源组件与集成

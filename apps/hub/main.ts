@@ -25,8 +25,17 @@ try {
 }
 const vault = process.env.PELLUCID_VAULT?.trim();
 const maxContextChars = Number(process.env.PELLUCID_AI_CONTEXT_CHARS) || undefined;
+const notionToken = process.env.PELLUCID_NOTION_TOKEN?.trim();
+const notionParentId = process.env.PELLUCID_NOTION_PARENT_ID?.trim();
+const notion = notionToken && notionParentId
+  ? {
+      token: notionToken,
+      parentId: notionParentId,
+      parentType: process.env.PELLUCID_NOTION_PARENT_TYPE === 'database' ? 'database' as const : 'page' as const,
+    }
+  : undefined;
 const workbenchDir = resolve(import.meta.dirname, '../desktop/dist');
-const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined, maxContextChars, workbenchDir });
+const app = createHub({ token, dataDir, answer, vault: vault ? resolve(vault) : undefined, maxContextChars, workbenchDir, notion });
 await app.listen({ host: hub.hostname, port: Number(hub.port) });
 console.log(`Pellucid 已启动 · 本地工作台 ${HUB_URL}`);
 console.log(`配对令牌位于 ${tokenPath}`);

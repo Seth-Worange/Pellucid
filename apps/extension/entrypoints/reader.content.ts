@@ -1,6 +1,6 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, sourceUrl } from '../../../shared/protocol.ts';
+import { HIGHLIGHT_COLORS, sourceUrl } from '../../../shared/protocol.ts';
 import type { Annotation, AppearanceSettings, BackgroundRequest, HighlightColor, ReaderRequest, RequestResult } from '../../../shared/protocol.ts';
 import { anchorFor, locator, textIndex } from '../lib/anchors';
 import { capturePage } from '../lib/capture';
@@ -15,7 +15,6 @@ const SWATCHES: Record<HighlightColor, { label: string; dot: string; ring: strin
 
 const ICON_COMMENT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>';
 const ICON_AI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2c1.15 4.55 4.25 7.65 8.8 8.8-4.55 1.15-7.65 4.25-8.8 8.8-1.15-4.55-4.25-7.65-8.8-8.8 4.55-1.15 7.65-4.25 8.8-8.8Z"/><circle cx="12" cy="12" r="1.45" fill="currentColor" stroke="none"/></svg>';
-const ICON_DELETE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
 
 export default defineContentScript({
   // Each enabled site is registered by the side panel after the browser grants access.
@@ -25,14 +24,6 @@ export default defineContentScript({
     if (!document.body || document.querySelector('pellucid-tools')) return;
     const element = document.createElement('pellucid-tools');
     const shadow = element.attachShadow({ mode: 'closed' });
-
-    const drawer = document.createElement('aside');
-    drawer.className = 'drawer';
-    drawer.setAttribute('aria-label', 'Pellucid 阅读面板');
-    const frame = document.createElement('iframe');
-    frame.className = 'drawer-frame';
-    frame.title = 'Pellucid';
-    drawer.append(frame);
 
     const toolbar = document.createElement('div');
     toolbar.className = 'bar';
@@ -71,20 +62,12 @@ export default defineContentScript({
     askBtn.setAttribute('aria-label', '向 AI 提问');
     askBtn.innerHTML = ICON_AI;
 
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'action danger';
-    deleteBtn.title = '删除高亮';
-    deleteBtn.setAttribute('aria-label', '删除高亮');
-    deleteBtn.innerHTML = ICON_DELETE;
-    deleteBtn.hidden = true;
-
     const status = document.createElement('span');
     status.className = 'status';
     status.setAttribute('role', 'status');
 
-    toolbar.append(swatches, divider, commentBtn, askBtn, deleteBtn, status);
-    shadow.append(drawer, toolbar);
+    toolbar.append(swatches, divider, commentBtn, askBtn, status);
+    shadow.append(toolbar);
     document.body.append(element);
 
     const sheet = new CSSStyleSheet();
@@ -98,34 +81,6 @@ export default defineContentScript({
         from { opacity: 0; transform: translateY(4px) scale(0.96); }
         to { opacity: 1; transform: translateY(0) scale(1); }
       }
-      .drawer {
-        position: fixed; top: 12px; right: 12px; bottom: 12px; z-index: 2147483646;
-        width: min(392px, calc(100vw - 24px));
-        border-radius: 18px; overflow: hidden;
-        background: rgba(252, 253, 255, var(--glass-alpha));
-        -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(185%);
-        backdrop-filter: blur(var(--glass-blur)) saturate(185%);
-        border: 1px solid rgba(255, 255, 255, 0.68);
-        box-shadow:
-          0 20px 50px rgba(15, 23, 42, 0.18),
-          0 2px 8px rgba(15, 23, 42, 0.08),
-          0 0 0 0.5px rgba(15, 23, 42, 0.08),
-          inset 0 1px 0 rgba(255, 255, 255, 0.90);
-        opacity: 0; pointer-events: none;
-        transform: translateX(calc(100% + 24px));
-        transition:
-          transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
-          opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-          background-color 180ms ease;
-      }
-      .drawer.open {
-        opacity: 1; pointer-events: auto;
-        transform: translateX(0);
-      }
-      .drawer-frame {
-        display: block; width: 100%; height: 100%; border: 0; background: transparent;
-      }
-
       .bar {
         position: fixed; z-index: 2147483647; display: flex; align-items: center; gap: 4px;
         padding: 6px 8px; border-radius: 999px;
@@ -191,26 +146,12 @@ export default defineContentScript({
         color: #0b5ec9;
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 0 0 1px rgba(43, 136, 235, 0.35);
       }
-      .action.danger:hover:not(:disabled) {
-        transform: scale(1.12);
-        background: rgba(228, 92, 112, 0.18);
-        color: #be123c;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 0 0 1px rgba(228, 92, 112, 0.35);
-      }
       .action:active:not(:disabled) { transform: scale(0.93); }
       button:disabled { opacity: 0.44; cursor: default; }
       button:focus-visible { outline: 2px solid #2b88eb; outline-offset: 2px; }
       .status:not(:empty) { padding: 0 6px 0 4px; font-size: 12px; font-weight: 500; color: rgba(15, 23, 42, 0.68); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
       @media (prefers-color-scheme: dark) {
-        .drawer {
-          background: rgba(20, 22, 29, var(--glass-alpha));
-          border-color: rgba(255, 255, 255, 0.14);
-          box-shadow:
-            0 22px 54px rgba(0, 0, 0, 0.56),
-            0 0 0 0.5px rgba(255, 255, 255, 0.08),
-            inset 0 1px 0 rgba(255, 255, 255, 0.18);
-        }
         .bar {
           background: rgba(24, 27, 35, var(--glass-alpha));
           border-color: rgba(255, 255, 255, 0.15);
@@ -235,11 +176,6 @@ export default defineContentScript({
           color: #93d0ff;
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.40);
         }
-        .action.danger:hover:not(:disabled) {
-          background: rgba(244, 102, 122, 0.22);
-          color: #fda4af;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(244, 102, 122, 0.40);
-        }
         .status { color: rgba(235, 240, 248, 0.76); }
       }
     `);
@@ -261,12 +197,9 @@ export default defineContentScript({
       highlightSets.set(color, set);
     }
 
-    let appearance: AppearanceSettings = DEFAULT_APPEARANCE;
-    let drawerOpen = false;
     let selected: Range | null = null;
     let activeEntry: Annotation | null = null;
     let activeColor: HighlightColor = 'amber';
-    let sourceId: string | null = null;
     let entries: Annotation[] = [];
     let rendered: Array<{ entry: Annotation; range: Range }> = [];
     let page = sourceUrl(location.href);
@@ -276,17 +209,8 @@ export default defineContentScript({
     let statusTimer: number | undefined;
 
     function applyAppearance(next: AppearanceSettings) {
-      appearance = next;
       element.style.setProperty('--glass-alpha', String(next.opacity));
       element.style.setProperty('--glass-blur', `${next.blur}px`);
-    }
-
-    function setDrawer(open: boolean) {
-      drawerOpen = open;
-      if (open && !frame.src) {
-        frame.src = `${browser.runtime.getURL('/sidepanel.html')}?mode=floating`;
-      }
-      drawer.classList.toggle('open', open);
     }
 
     function redraw() {
@@ -311,7 +235,6 @@ export default defineContentScript({
       const url = sourceUrl(location.href);
       if (url !== page) {
         page = url;
-        sourceId = null;
         entries = [];
         activeEntry = null;
         for (const set of highlightSets.values()) set.clear();
@@ -320,7 +243,6 @@ export default defineContentScript({
       }
       const data = await message<{ sourceId: string | null; annotations: Annotation[] }>({ type: 'page:annotations' }).catch(() => null);
       if (data && number === requestNumber && sourceUrl(location.href) === url && !ctx.isInvalid) {
-        sourceId = data.sourceId;
         entries = data.annotations;
         redraw();
       }
@@ -344,7 +266,6 @@ export default defineContentScript({
     function setMode(entry: Annotation | null) {
       activeEntry = entry;
       askBtn.hidden = Boolean(entry);
-      deleteBtn.hidden = !entry;
       for (const [color, btn] of colorButtons) {
         btn.setAttribute('aria-pressed', String(entry ? (entry.color || 'amber') === color : false));
       }
@@ -352,7 +273,7 @@ export default defineContentScript({
 
     function setDisabled(disabled: boolean) {
       busy = disabled;
-      commentBtn.disabled = askBtn.disabled = deleteBtn.disabled = disabled;
+      commentBtn.disabled = askBtn.disabled = disabled;
       for (const btn of colorButtons.values()) btn.disabled = disabled;
     }
 
@@ -393,14 +314,12 @@ export default defineContentScript({
         const result = await message<{ queued: boolean; sourceId?: string }>({
           type: 'page:capture', capture, selection: options.open === 'ask' ? anchor : undefined, open: options.open,
         });
-        if (result.sourceId) sourceId = result.sourceId;
         if (id) {
           requestNumber++;
           entries.push({ id, anchor, color, comment: '', versionId: '' });
           redraw();
           window.getSelection()?.removeAllRanges();
         }
-        if (options.open && appearance.panelMode === 'floating') setDrawer(true);
         flashStatus(result.queued ? '待同步' : options.open === 'ask' ? '已发往问答' : options.open === 'comment' ? '已打开批注' : '已高亮');
       } catch (error) {
         flashStatus(errorMessage(error), 2_600);
@@ -409,24 +328,18 @@ export default defineContentScript({
       }
     }
 
-    async function editExisting(action: 'color' | 'comment' | 'delete', color?: HighlightColor) {
+    async function editExisting(action: 'color' | 'comment', color?: HighlightColor) {
       if (!activeEntry || busy) return;
       const target = activeEntry;
       setDisabled(true);
       try {
-        await message({ type: 'page:annotation-action', sourceId: sourceId ?? undefined, annotationId: target.id, action, color });
+        await message({ type: 'page:annotation-action', annotationId: target.id, action, color });
         if (action === 'color' && color) {
           activeColor = color;
           entries = entries.map(item => item.id === target.id ? { ...item, color } : item);
           redraw();
           flashStatus('已换色', 1_000);
-        } else if (action === 'delete') {
-          entries = entries.filter(item => item.id !== target.id);
-          redraw();
-          toolbar.hidden = true;
-          activeEntry = null;
         } else {
-          if (appearance.panelMode === 'floating') setDrawer(true);
           toolbar.hidden = true;
           activeEntry = null;
         }
@@ -438,7 +351,7 @@ export default defineContentScript({
     }
 
     function onDocumentClick(event: MouseEvent) {
-      if (busy || event.composedPath().includes(element)) return;
+      if (!event.isTrusted || busy || event.composedPath().includes(element)) return;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed && selection.toString().trim()) return;
       const hit = rendered.find(({ range }) => {
@@ -459,31 +372,27 @@ export default defineContentScript({
       }
     }
 
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && drawerOpen) setDrawer(false);
-    }
-
     for (const [color, btn] of colorButtons) {
       btn.addEventListener('mousedown', event => event.preventDefault());
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', event => {
+        if (!event.isTrusted) return;
         if (activeEntry) void editExisting('color', color);
         else void saveNew({ color });
       });
     }
-    for (const btn of [commentBtn, askBtn, deleteBtn]) {
+    for (const btn of [commentBtn, askBtn]) {
       btn.addEventListener('mousedown', event => event.preventDefault());
     }
-    commentBtn.addEventListener('click', () => {
+    commentBtn.addEventListener('click', event => {
+      if (!event.isTrusted) return;
       if (activeEntry) void editExisting('comment');
       else void saveNew({ color: activeColor, open: 'comment' });
     });
-    askBtn.addEventListener('click', () => { void saveNew({ open: 'ask' }); });
-    deleteBtn.addEventListener('click', () => { void editExisting('delete'); });
+    askBtn.addEventListener('click', event => { if (event.isTrusted) void saveNew({ open: 'ask' }); });
 
     const onScroll = () => { if (selected) showSelection(); else if (activeEntry) toolbar.hidden = true; };
     document.addEventListener('selectionchange', showSelection);
     document.addEventListener('click', onDocumentClick);
-    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('scroll', onScroll, { passive: true });
     ctx.addEventListener(window, 'wxt:locationchange', () => { void refresh(); });
     const observer = new MutationObserver(() => {
@@ -501,10 +410,6 @@ export default defineContentScript({
         if (value.type === 'reader:capture') return capturePage();
         if (value.type === 'reader:refresh') return refresh();
         if (value.type === 'reader:appearance') { applyAppearance(value.appearance); return true; }
-        if (value.type === 'reader:drawer') {
-          setDrawer(value.open === 'toggle' ? !drawerOpen : value.open === 'open');
-          return drawerOpen;
-        }
         const range = locator(textIndex())(value.anchor);
         if (!range) return false;
         range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -518,7 +423,6 @@ export default defineContentScript({
       browser.runtime.onMessage.removeListener(listener);
       document.removeEventListener('selectionchange', showSelection);
       document.removeEventListener('click', onDocumentClick);
-      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onScroll);
       observer.disconnect();
       clearTimeout(redrawTimer);

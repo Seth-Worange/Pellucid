@@ -1,20 +1,18 @@
 export const HUB_URL = 'http://127.0.0.1:37741';
 export const MAX_ARCHIVE_CHARS = 400_000;
+export const MAX_NOTE_CHARS = 60_000;
 export const MAX_QUOTE_CHARS = 3_000;
 export const HIGHLIGHT_COLORS = ['amber', 'sage', 'sky', 'rose'] as const;
 
 export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
 export type SourceKind = 'web' | 'pdf' | 'markdown';
-export type PanelMode = 'floating' | 'sidepanel';
 
 export interface AppearanceSettings {
-  panelMode: PanelMode;
   opacity: number;
   blur: number;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  panelMode: 'floating',
   opacity: 0.62,
   blur: 16,
 };
@@ -71,6 +69,22 @@ export interface LocalPdfImport {
   base64?: string;
 }
 
+export interface SearchHit {
+  sourceId: string;
+  title: string;
+  kind: SourceKind;
+  hitKind: 'document' | 'annotation' | 'note';
+  snippet: string;
+  annotationId?: string;
+  anchor?: Anchor;
+}
+
+export interface NotionExportResult {
+  pageId: string;
+  url: string;
+  updated: boolean;
+}
+
 export interface CreateAnnotation {
   id: string;
   anchor: Anchor;
@@ -112,6 +126,17 @@ export interface Reading {
   turns: Turn[];
   insights: Insight[];
   note: string | null;
+  noteRevision: number;
+}
+
+export interface NoteVersion {
+  body: string;
+  revision: number;
+}
+
+export interface NoteSaveResult {
+  saved: boolean;
+  note: NoteVersion;
 }
 
 export interface Question {
@@ -126,6 +151,7 @@ export interface ContextPreview {
   title: string;
   citations: Citation[];
   history: Pick<Turn, 'question' | 'answer'>[];
+  imageAssets: string[];
 }
 
 export type AnswerEvent =
@@ -143,16 +169,14 @@ export type ReaderRequest =
   | { type: 'reader:capture' }
   | { type: 'reader:refresh' }
   | { type: 'reader:locate'; anchor: Anchor }
-  | { type: 'reader:drawer'; open: 'toggle' | 'open' | 'close' }
   | { type: 'reader:appearance'; appearance: AppearanceSettings };
 
 export type BackgroundRequest =
   | { type: 'page:annotations' }
   | { type: 'page:appearance' }
   | { type: 'page:capture'; capture: Capture; selection?: Anchor; open?: 'comment' | 'ask' }
-  | { type: 'page:annotation-action'; sourceId?: string; annotationId: string; action: 'color' | 'comment' | 'delete'; color?: HighlightColor }
-  | { type: 'panel:sync' }
-  | { type: 'panel:switch-mode'; mode: PanelMode };
+  | { type: 'page:annotation-action'; annotationId: string; action: 'color' | 'comment'; color?: HighlightColor }
+  | { type: 'panel:sync' };
 
 export type RequestResult<T> = { ok: true; data: T } | { ok: false; message: string };
 

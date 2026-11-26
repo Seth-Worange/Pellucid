@@ -1,17 +1,17 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { hash, HttpError, replaceFile, type Store } from './store.ts';
-import type { Source } from '../../shared/protocol.ts';
+import type { NoteVersion, Source } from '../../shared/protocol.ts';
 
 const START = '<!-- PELLUCID:START -->';
 const END = '<!-- PELLUCID:END -->';
+const ASSET_REF = /assets\/([a-f0-9]{64}\.(?:png|jpg|webp))/g;
 
 function conflict(message: string): never {
   throw new HttpError(409, `${message}。草稿已保存在 Pellucid。`);
 }
 
-export function exportMarkdown(store: Store, source: Source, body: string, dataDir: string, vault?: string) {
-  store.saveNote(source.id, body);
+export function exportMarkdown(store: Store, source: Source, { body, revision }: NoteVersion, dataDir: string, vault?: string) {
   if (body.includes(START) || body.includes(END)) throw new HttpError(400, '草稿包含导出标记，请移除后重试');
   if (vault && (!existsSync(vault) || !lstatSync(vault).isDirectory())) {
     throw new HttpError(400, '配置的 Obsidian Vault 目录不存在');
@@ -57,7 +57,18 @@ export function exportMarkdown(store: Store, source: Source, body: string, dataD
       .run(previousHash, nextHash, source.id, directory);
     replaceFile(path, output);
   }
-  db.prepare('UPDATE exports SET hash = ?, pending_hash = NULL WHERE source_id = ? AND directory = ?')
-    .run(nextHash, source.id, directory);
+  // Copy referenced PDF area screenshots into <exportDir>/assets/ for offline Obsidian rendering
+  const refs = [...new Set([...body.matchAll(ASSET_REF)].map(m => m[1]!))];
+  if (refs.length) {
+    const targetAssets = join(directory, 'assets');
+    mkdirSync(targetAssets, { recursive: true });
+    for (const name of refs) {
+      const src = join(dataDir, 'assets', name);
+      const dest = join(targetAssets, name);
+      if (existsSync(src) && !existsSync(dest)) copyFileSync(src, dest);
+    }
+  }
+  db.prepare('UPDATE exports SET hash = ?, pending_hash = NULL, note_revision = ? WHERE source_id = ? AND directory = ?')
+    .run(nextHash, revision, source.id, directory);
   return { path };
 }

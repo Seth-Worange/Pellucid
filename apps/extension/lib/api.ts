@@ -13,7 +13,7 @@ export async function storedToken(): Promise<string> {
   return typeof token === 'string' ? token : '';
 }
 
-export async function request(path: string, token: string, init: RequestInit = {}) {
+export async function request(path: string, token: string, init: RequestInit = {}, acceptConflict = false) {
   if (!token) throw new ApiError(401, '请先在 Pellucid 侧边栏配对');
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -25,7 +25,7 @@ export async function request(path: string, token: string, init: RequestInit = {
     if (init.signal?.aborted) throw error;
     throw new ApiError(0, '本地服务未连接，请按启动命令运行本地服务');
   }
-  if (!response.ok) {
+  if (!response.ok && !(acceptConflict && response.status === 409)) {
     const failure = await response.json().catch(() => null);
     throw new ApiError(response.status, failure?.message || `本地服务返回 HTTP ${response.status}`);
   }

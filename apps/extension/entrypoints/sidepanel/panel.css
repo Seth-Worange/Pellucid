@@ -91,34 +91,8 @@ body {
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(165%); backdrop-filter: blur(var(--glass-blur)) saturate(165%);
 }
 
-/* Floating drawer mode: host Shadow DOM owns the rounded liquid-glass backdrop */
-:root[data-mode='floating'],
-:root[data-mode='floating'] body {
-  background: transparent;
-  padding: 0;
-}
-:root[data-mode='floating'] .shell {
-  border-radius: 0;
-  border: 0;
-  box-shadow: none;
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
 /* Minimal appearance settings controls */
 .setting-row { display: grid; gap: 6px; }
-.mode-toggle {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 10px;
-  background: var(--track); border: 1px solid var(--divider);
-}
-.mode-toggle button {
-  min-height: 30px; padding: 0 8px; border: 0; border-radius: 7px;
-  background: transparent; color: var(--ink-muted); font-size: 12.5px; font-weight: 600;
-}
-.mode-toggle button[aria-pressed='true'] {
-  background: var(--pill-active); color: var(--ink); box-shadow: var(--pill-shadow);
-}
 input[type='range'] {
   padding: 0; height: 22px; border: 0; background: transparent; accent-color: var(--sky); cursor: pointer;
 }

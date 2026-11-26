@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createNoteEditor } from '../../shared/note-editor.ts';
+import type { NoteSaveResult } from '../../shared/protocol.ts';
+
+function memoryStorage() {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+}
+
+test('recovers an unsaved draft and keeps both sides of a version conflict', async () => {
+  const storage = memoryStorage();
+  const previous = createNoteEditor('paper', storage, async () => { throw new Error('offline'); });
+  previous.load({ body: 'original', revision: 1 });
+  previous.edit('local changes');
+  await assert.rejects(previous.save(), /offline/);
+
+  let baseRevision = 0;
+  const restored = createNoteEditor('paper', storage, async draft => {
+    baseRevision = draft.baseRevision;
+    return { saved: true, note: { body: draft.body, revision: draft.baseRevision + 1 } };
+  });
+  restored.load({ body: 'other window changes', revision: 2 });
+  assert.deepEqual(restored.getSnapshot(), {
+    body: 'local changes', status: 'conflict', conflict: { body: 'other window changes', revision: 2 },
+  });
+  await assert.rejects(restored.publicationRevision(), /请先核对/);
+  restored.edit('merged changes');
+  assert.deepEqual(await restored.saveMerged(), { body: 'merged changes', revision: 3 });
+  assert.equal(baseRevision, 2);
+  assert.equal(storage.length, 0);
+});
+
+test('serializes edits during a save and rejects publication of an unreviewed change', async () => {
+  const storage = memoryStorage();
+  const firstWrite = Promise.withResolvers<NoteSaveResult>();
+  const writes: Array<{ body: string; baseRevision: number }> = [];
+  const editor = createNoteEditor('paper', storage, async draft => {
+    writes.push(draft);
+    if (writes.length === 1) return firstWrite.promise;
+    return { saved: true, note: { body: draft.body, revision: draft.baseRevision + 1 } };
+  });
+  editor.load({ body: '', revision: 0 });
+  editor.edit('reviewed');
+  const publishing = editor.publicationRevision();
+  editor.edit('new text while saving');
+  firstWrite.resolve({ saved: true, note: { body: 'reviewed', revision: 1 } });
+
+  await assert.rejects(publishing, /笔记已改变/);
+  assert.deepEqual(writes, [
+    { body: 'reviewed', baseRevision: 0 }, { body: 'new text while saving', baseRevision: 1 },
+  ]);
+  assert.equal(await editor.publicationRevision(), 2);
+});
+
+test('one window saving its note preserves another window’s local changes', async () => {
+  const storage = memoryStorage();
+  const initial = { body: 'initial', revision: 1 };
+  const saved = { body: 'first window', revision: 2 };
+  const first = createNoteEditor('paper', storage, async () => ({ saved: true, note: saved }));
+  const second = createNoteEditor('paper', storage, async () => ({ saved: false, note: saved }));
+  first.load(initial);
+  second.load(initial);
+  first.edit(saved.body);
+  second.edit('second window');
+  await first.save();
+  await assert.rejects(second.save(), /另一个窗口/);
+
+  const restored = createNoteEditor('paper', storage, async () => ({ saved: false, note: saved }));
+  restored.load(saved);
+  assert.equal(restored.getSnapshot().body, 'second window');
+  assert.deepEqual(restored.getSnapshot().conflict, saved);
+});
+
+test('blocks writes when an older running Hub omits the note revision', async () => {
+  const editor = createNoteEditor('paper', memoryStorage(), async () => {
+    assert.fail('a Hub without revision support must receive no write');
+  });
+  const oldResponse = { body: 'existing note' } as Parameters<typeof editor.load>[0];
+  editor.load(oldResponse);
+  editor.edit('edited');
+  assert.equal(editor.getSnapshot().status, 'unavailable');
+  assert.equal(editor.getSnapshot().body, 'existing note');
+  await assert.rejects(editor.publicationRevision(), /尚未加载/);
+});

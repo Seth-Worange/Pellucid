@@ -61,7 +61,10 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   }
 
   const history = synthesize ? [] : turns.slice(-3).map(({ question, answer }) => ({ question: question.slice(0, 400), answer: answer.slice(0, 600) }));
-  const visible = { title: source.title, citations, history };
+  const imageAssets = synthesize ? [] : [...new Set([
+    input.selection?.imageAsset, ...citations.map(citation => citation.anchor?.imageAsset),
+  ])].filter((name): name is string => Boolean(name && store.hasAsset(name))).slice(0, 4);
+  const visible = { title: source.title, citations, history, imageAssets };
   return { ...visible, hash: hash(JSON.stringify([source.id, input.mode ?? 'qa', input.question, visible])) };
 }
 
