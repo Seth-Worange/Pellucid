@@ -1,37 +1,65 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronUp, Code2, Copy, Eye,
-  FileText, Globe, Highlighter, ListTree, MapPin, Minus, PanelLeft, PanelRight,
-  PenLine, Plus, RefreshCw, Save, Search, Settings2, Trash2, Upload, X,
+  ArrowLeftRight, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronUp, Code2, Columns2, Columns3, Copy, ExternalLink, Eye,
+  FileText, Globe, Highlighter, History, LayoutPanelLeft, Link2, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
+  Pencil, PenLine, Plus, RefreshCw, Save, Search, Settings2, Sigma, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS } from '../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
 import { createNoteEditor, insertCandidateSelection } from '../../../shared/note-editor.ts';
 import type {
-  Anchor, Annotation, AnswerEvent, Citation, ContextPreview, HighlightColor,
-  NoteSaveResult, NotionExportResult, Question, Reading, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
+  Anchor, Annotation, AnswerEvent, CardProvenance, Citation, ContextPreview, HighlightColor, HubStatus,
+  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent,
 } from '../../../shared/protocol.ts';
+import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
-import { AssetImage, PdfViewer } from './PdfViewer.tsx';
+import { DocumentMarkdown, RichText } from './MarkdownView.tsx';
+import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
+import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
+import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
+import { L, t, type Locale } from './i18n.ts';
 import './desktop.css';
 
-type Section = 'annotations' | 'questions' | 'note';
+type Section = 'annotations' | 'questions' | 'saved' | 'note';
+type SidebarTab = 'library' | 'chats';
+type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
 type FilterKind = 'all' | 'web' | 'pdf' | 'markdown';
 type ThemeMode = 'system' | 'light' | 'dark';
 
 interface DesktopBridge {
   copyToken: () => Promise<boolean>;
+  copyImage?: (dataUrl: string) => Promise<boolean>;
+  openExternal?: (url: string) => Promise<boolean>;
   pickMarkdownFile: () => Promise<string | null>;
   pickPdfFile: () => Promise<string | null>;
+  pickDirectory: () => Promise<string | null>;
   setTheme: (mode: ThemeMode) => Promise<void>;
 }
 
 const desktopBridge = (window as unknown as { pellucidDesktop?: DesktopBridge }).pellucidDesktop;
-const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
-const COLOR_NAMES: Record<HighlightColor, string> = { amber: '琥珀黄', sage: '苔藓绿', sky: '晴空蓝', rose: '珊瑚红' };
-const LABELS: Record<Citation['kind'], string> = { selection: '选区原文', document: '归档正文', annotation: '我的批注', insight: '精选问答' };
+const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, saved: 2, note: 3 };
+const COLOR_NAMES: Record<HighlightColor, [string, string]> = {
+  amber: ['琥珀黄', 'Amber'],
+  sage: ['苔藓绿', 'Sage'],
+  sky: ['晴空蓝', 'Sky'],
+  rose: ['珊瑚红', 'Rose'],
+};
+const CITE_LABELS: Record<Citation['kind'], [string, string]> = {
+  selection: ['引自选区', 'Selection'],
+  document: ['引自', 'Quoted from'],
+  annotation: ['引自批注', 'Note'],
+  insight: ['引自收录', 'Saved Q&A'],
+};
+
+type DeliveryApproval = { destination?: string; page?: string; images?: string[] };
+function readDeliveryApproval(key: string): DeliveryApproval {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || '{}');
+    return value && typeof value === 'object' ? value : {};
+  } catch { return {}; }
+}
 
 async function hubRequest(path: string, token: string, init: RequestInit = {}, acceptConflict = false) {
   const headers = new Headers(init.headers);
@@ -106,6 +134,78 @@ function makeAnchor(range: Range, root: HTMLElement): Anchor | null {
   };
 }
 
+function stripMarkdownForMatch(raw: string): string {
+  return raw
+    .replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+    .replace(/(^|\n)\s*>\s?/g, '$1')
+    .replace(/(^|\n)\s*[-*+]\s+/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null {
+  const { segments } = buildTextIndex(root);
+  const cleaned = stripMarkdownForMatch(rawText);
+  const needle = cleaned.replace(/\s+/g, '').toLowerCase();
+  if (needle.length < 4) return null;
+
+  let compact = '';
+  const map: Array<{ sIdx: number; offset: number }> = [];
+  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+    const data = segments[sIdx]!.node.data;
+    for (let i = 0; i < data.length; i++) {
+      const ch = data[i]!;
+      if (!/\s/.test(ch)) {
+        compact += ch.toLowerCase();
+        map.push({ sIdx, offset: i });
+      }
+    }
+  }
+
+  const makeSpan = (startIdx: number, endIdx: number): Range | null => {
+    if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return null;
+    const first = map[startIdx]!;
+    const last = map[endIdx - 1]!;
+    const range = document.createRange();
+    range.setStart(segments[first.sIdx]!.node, first.offset);
+    range.setEnd(segments[last.sIdx]!.node, Math.min(segments[last.sIdx]!.node.data.length, last.offset + 1));
+    return range;
+  };
+
+  const fullPos = compact.indexOf(needle);
+  if (fullPos >= 0) return makeSpan(fullPos, fullPos + needle.length);
+
+  for (const probeLen of [44, 28, 18]) {
+    if (needle.length < probeLen) continue;
+    const head = needle.slice(0, probeLen);
+    const startPos = compact.indexOf(head);
+    if (startPos < 0) continue;
+    const tail = needle.slice(-probeLen);
+    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.5), needle.length + 240));
+    const tailPos = compact.indexOf(tail, startPos + Math.min(probeLen, Math.floor(needle.length * 0.4)));
+    if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
+      return makeSpan(startPos, tailPos + tail.length);
+    }
+    return makeSpan(startPos, Math.min(compact.length, startPos + needle.length));
+  }
+
+  const sentences = cleaned.split(/(?<=[.!?。！？])\s+/).map(s => s.trim()).filter(s => s.length >= 12);
+  for (const sent of sentences) {
+    const sNeedle = sent.replace(/\s+/g, '').toLowerCase();
+    const pos = compact.indexOf(sNeedle);
+    if (pos >= 0) return makeSpan(pos, pos + sNeedle.length);
+  }
+  return null;
+}
+
 function locateInReader(anchor: Anchor, root: HTMLElement): Range | null {
   const { text, segments } = buildTextIndex(root);
   let pos = text.startsWith(anchor.exact, anchor.start) ? anchor.start : text.indexOf(anchor.exact);
@@ -158,31 +258,187 @@ function App() {
   const [token, setToken] = useState(() => desktopBridge ? 'desktop' : localStorage.getItem('pellucid-token') || '');
   const [tokenInput, setTokenInput] = useState(() => desktopBridge ? '' : localStorage.getItem('pellucid-token') || '');
   const [connected, setConnected] = useState(false);
-  const [ai, setAI] = useState(false);
-  const [notion, setNotion] = useState(false);
+  const [hubStatus, setHubStatus] = useState<HubStatus>({ aiEnabled: false, ocrEnabled: false, notionEnabled: false, parserEnabled: false });
   const [authError, setAuthError] = useState('');
 
   // Mature desktop shell state: collapsible panels, theme, Liquid Glass settings, modals
   const [showLeft, setShowLeft] = useState(true);
   const [showRight, setShowRight] = useState(true);
+  const [winWidth, setWinWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
+  const [leftRatio, setLeftRatio] = useState(() => {
+    const saved = Number(localStorage.getItem('pellucid-left-ratio'));
+    return saved >= 0.12 && saved <= 0.32 ? saved : 0.18;
+  });
+  const [rightRatio, setRightRatio] = useState(() => {
+    const saved = Number(localStorage.getItem('pellucid-right-ratio'));
+    return saved >= 0.18 && saved <= 0.48 ? saved : 0.28;
+  });
+
+  useEffect(() => {
+    const onResize = () => setWinWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Compute responsive pane widths proportionally with center-pane protection
+  const { leftWidth, rightWidth, leftMax, rightMax } = (() => {
+    const minCenter = 380;
+    const minL = 180;
+    const minR = 260;
+    const maxL = Math.min(420, Math.max(minL, Math.round(winWidth * 0.32)));
+    const maxR = Math.min(680, Math.max(minR, Math.round(winWidth * 0.48)));
+    let l = showLeft ? Math.round(Math.max(minL, Math.min(maxL, winWidth * leftRatio))) : 0;
+    let r = showRight ? Math.round(Math.max(minR, Math.min(maxR, winWidth * rightRatio))) : 0;
+    const avail = Math.max(0, winWidth - minCenter);
+    if (l + r > avail && l + r > 0) {
+      const k = avail / (l + r);
+      if (showLeft) l = Math.max(160, Math.round(l * k));
+      if (showRight) r = Math.max(240, Math.round(r * k));
+    }
+    return {
+      leftWidth: l || 240,
+      rightWidth: r || 360,
+      leftMax: Math.max(minL, Math.min(maxL, winWidth - minCenter - (showRight ? r : 0))),
+      rightMax: Math.max(minR, Math.min(maxR, winWidth - minCenter - (showLeft ? l : 0))),
+    };
+  })();
   const [showSettings, setShowSettings] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [copiedToken, setCopiedToken] = useState(false);
 
+  const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem('pellucid-locale') === 'en' ? 'en' : 'zh'));
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('pellucid-theme') as ThemeMode) || 'system');
-  const [glassAlpha, setGlassAlpha] = useState(() => Number(localStorage.getItem('pellucid-glass-alpha')) || DEFAULT_APPEARANCE.opacity);
-  const [glassBlur, setGlassBlur] = useState(() => Number(localStorage.getItem('pellucid-glass-blur')) || DEFAULT_APPEARANCE.blur);
+  const [palette, setPalette] = useState<ColorPalette>(() => (localStorage.getItem('pellucid-palette') as ColorPalette) || 'codex');
+  const [sysDark, setSysDark] = useState(() => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSysDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const resolvedMode: 'light' | 'dark' = theme === 'system' ? (sysDark ? 'dark' : 'light') : theme;
+  const glassKey = `${resolvedMode}:${palette}`;
+  const [glassPrefs, setGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('pellucid-glass-prefs') || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
+  const glassAlpha = glassPrefs[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity;
+  const glassBlur = glassPrefs[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur;
+  const setGlassAlpha = (v: number) => {
+    setGlassPrefs(prev => {
+      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur } };
+      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  const setGlassBlur = (v: number) => {
+    setGlassPrefs(prev => {
+      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity, blur: v } };
+      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  const resetGlass = () => {
+    setGlassPrefs(prev => {
+      const next = { ...prev };
+      delete next[glassKey];
+      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  const [toolbarGlassPrefs, setToolbarGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('pellucid-toolbar-glass-prefs') || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  });
+  const toolbarGlassAlpha = toolbarGlassPrefs[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity;
+  const toolbarGlassBlur = toolbarGlassPrefs[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur;
+  const setToolbarGlassAlpha = (v: number) => {
+    setToolbarGlassPrefs(prev => {
+      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur } };
+      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  const setToolbarGlassBlur = (v: number) => {
+    setToolbarGlassPrefs(prev => {
+      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity, blur: v } };
+      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  const resetToolbarGlass = () => {
+    setToolbarGlassPrefs(prev => {
+      const next = { ...prev };
+      delete next[glassKey];
+      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      return next;
+    });
+  };
+  useEffect(() => {
+    localStorage.setItem('pellucid-locale', locale);
+  }, [locale]);
+  const [swapInspector, setSwapInspector] = useState(() => localStorage.getItem('pellucid-swap-inspector') === '1');
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const layoutMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!layoutMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) setLayoutMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [layoutMenuOpen]);
+
+  const applyLayoutPreset = (preset: LayoutPreset) => {
+    if (preset === 'classic') { setShowLeft(true); setShowRight(true); setSwapInspector(false); localStorage.setItem('pellucid-swap-inspector', '0'); }
+    else if (preset === 'swapped') { setShowLeft(true); setShowRight(true); setSwapInspector(true); localStorage.setItem('pellucid-swap-inspector', '1'); }
+    else if (preset === 'focus') { setShowLeft(false); setShowRight(true); setSwapInspector(false); localStorage.setItem('pellucid-swap-inspector', '0'); }
+    else if (preset === 'zen') { setShowLeft(false); setShowRight(false); }
+    setLayoutMenuOpen(false);
+  };
+  const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
+  const [fontZh, setFontZh] = useState(() => localStorage.getItem('pellucid-font-zh') || 'yahei');
+  const [uiFontSize, setUiFontSize] = useState(() => Number(localStorage.getItem('pellucid-ui-font-size')) || 14);
 
   const [sources, setSources] = useState<SourceSummary[]>([]);
+  const [allSources, setAllSources] = useState<SourceSummary[]>([]);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<FilterKind>('all');
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
+  const [openTabs, setOpenTabs] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem('pellucid-open-tabs') || '[]');
+      return Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === 'string'))] : [];
+    } catch { return []; }
+  });
+  const [visitedTabs, setVisitedTabs] = useState<string[]>(() => selectedId ? [selectedId] : []);
+  const initializedTabs = useRef(false);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+  const [editSourceTitle, setEditSourceTitle] = useState('');
+  const [editSourceUrl, setEditSourceUrl] = useState('');
+  const [savingSourceMeta, setSavingSourceMeta] = useState(false);
+  const [sourceMetaErr, setSourceMetaErr] = useState('');
+  const [copiedSourceId, setCopiedSourceId] = useState<string | null>(null);
+  const [openSectionHint, setOpenSectionHint] = useState<{ sourceId: string; section: Section; seq: number }>();
   const [importPath, setImportPath] = useState('');
+  const [importUrl, setImportUrl] = useState('');
+  const [webImportMode, setWebImportMode] = useState<'link' | 'archive'>(() => (desktopBridge ? 'link' : 'archive'));
+  const [cacheWebImages, setCacheWebImages] = useState(true);
+  const [importingUrl, setImportingUrl] = useState(false);
+  const [showQuickUrl, setShowQuickUrl] = useState(false);
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'appearance' | 'model' | 'local' | 'export' | 'connection'>('appearance');
+  const importBackdropDownRef = useRef(false);
 
-  // Sync theme + Liquid Glass CSS variables to documentElement
+  // Sync theme + palette + Liquid Glass CSS variables to documentElement
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'system') root.removeAttribute('data-theme');
@@ -192,6 +448,11 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.setAttribute('data-palette', palette);
+    localStorage.setItem('pellucid-palette', palette);
+  }, [palette]);
+
+  useEffect(() => {
     document.documentElement.style.setProperty('--glass-alpha', String(glassAlpha));
     document.documentElement.style.setProperty('--glass-blur', `${glassBlur}px`);
     localStorage.setItem('pellucid-glass-alpha', String(glassAlpha));
@@ -199,8 +460,44 @@ function App() {
   }, [glassAlpha, glassBlur]);
 
   useEffect(() => {
-    if (selectedId) localStorage.setItem('pellucid-last-source', selectedId);
+    document.documentElement.style.setProperty('--toolbar-glass-alpha', String(toolbarGlassAlpha));
+    document.documentElement.style.setProperty('--toolbar-glass-blur', `${toolbarGlassBlur}px`);
+  }, [toolbarGlassAlpha, toolbarGlassBlur]);
+
+  useEffect(() => {
+    const enMap: Record<string, string> = {
+      system: "'Segoe UI Variable Text', 'Segoe UI', system-ui",
+      inter: "'Inter', 'Segoe UI Variable Text', system-ui",
+      google: "'Google Sans', 'Roboto', 'Segoe UI', system-ui",
+      sf: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial",
+      georgia: "Georgia, 'Times New Roman', serif",
+      mono: "'JetBrains Mono', 'Cascadia Mono', Consolas, monospace",
+    };
+    const zhMap: Record<string, string> = {
+      yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif",
+      pingfang: "'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', sans-serif",
+      noto: "'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei UI', sans-serif",
+      serif: "'Noto Serif SC', 'Source Han Serif SC', 'SimSun', serif",
+      kaiti: "'LXGW WenKai', 'KaiTi', 'STKaiti', serif",
+    };
+    document.documentElement.style.setProperty('--ui-font-en', enMap[fontEn] || enMap.system!);
+    document.documentElement.style.setProperty('--ui-font-zh', zhMap[fontZh] || zhMap.yahei!);
+    document.documentElement.style.setProperty('--ui-font-size', `${uiFontSize}px`);
+    localStorage.setItem('pellucid-font-en', fontEn);
+    localStorage.setItem('pellucid-font-zh', fontZh);
+    localStorage.setItem('pellucid-ui-font-size', String(uiFontSize));
+  }, [fontEn, fontZh, uiFontSize]);
+
+  useEffect(() => {
+    if (selectedId) {
+      localStorage.setItem('pellucid-last-source', selectedId);
+      setOpenTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
+      setVisitedTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
+      tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else localStorage.removeItem('pellucid-last-source');
   }, [selectedId]);
+
+  useEffect(() => { localStorage.setItem('pellucid-open-tabs', JSON.stringify(openTabs)); }, [openTabs]);
 
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
@@ -223,15 +520,20 @@ function App() {
   const connect = useCallback(async (value: string, save = false) => {
     setAuthError('');
     try {
-      const status = await api<{ aiEnabled: boolean; notionEnabled?: boolean }>('/v1/status', value);
+      const status = await api<Partial<HubStatus>>('/v1/status', value);
       if (save && !desktopBridge) localStorage.setItem('pellucid-token', value);
       setToken(value);
       setConnected(true);
-      setAI(status.aiEnabled);
-      setNotion(Boolean(status.notionEnabled));
+      setHubStatus({
+        ...status,
+        aiEnabled: Boolean(status.aiEnabled),
+        ocrEnabled: Boolean(status.ocrEnabled),
+        notionEnabled: Boolean(status.notionEnabled),
+        parserEnabled: Boolean(status.parserEnabled),
+      });
     } catch (err) {
       setConnected(false);
-      setAuthError(err instanceof Error ? err.message : '连接失败');
+      setAuthError(err instanceof Error ? err.message : L(locale, '连接失败', 'Connection failed'));
     }
   }, []);
 
@@ -245,16 +547,20 @@ function App() {
     if (query.trim()) params.set('q', query.trim());
     if (kindFilter !== 'all') params.set('kind', kindFilter);
     const qs = params.toString() ? `?${params.toString()}` : '';
-    const [data, hitData] = await Promise.all([
+    const [data, allData, hitData] = await Promise.all([
       api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token),
+      (qs ? api<{ sources: SourceSummary[] }>('/v1/sources', token) : Promise.resolve(null)),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
     setSources(data.sources);
+    setAllSources(allData ? allData.sources : data.sources);
     setSearchHits(hitData.hits);
-    setSelectedId(current => {
-      if (current && data.sources.some(s => s.id === current)) return current;
-      return current && query.trim() ? current : (data.sources[0]?.id ?? null);
-    });
+    if (!initializedTabs.current) {
+      initializedTabs.current = true;
+      const available = allData?.sources ?? data.sources;
+      setOpenTabs(items => items.filter(id => available.some(source => source.id === id)));
+      setSelectedId(current => current && available.some(source => source.id === current) ? current : (data.sources[0]?.id ?? null));
+    }
   }, [connected, kindFilter, query, token]);
 
   useEffect(() => {
@@ -262,10 +568,92 @@ function App() {
     return () => clearTimeout(timer);
   }, [loadSources]);
 
+  const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive') => {
+    const target = rawUrl.trim();
+    if (!target) return;
+    const mode = modeOverride ?? webImportMode;
+    setImportError('');
+    setImportingUrl(true);
+    try {
+      const { source } = await api<{ source: Source }>('/v1/web/import', token, {
+        url: target,
+        mode,
+        ...(mode === 'archive' ? { cacheImages: cacheWebImages } : {}),
+      });
+      setImportUrl('');
+      setShowQuickUrl(false);
+      setShowImport(false);
+      await loadSources();
+      setSelectedId(source.id);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : L(locale, '网页抓取失败', 'Failed to import webpage'));
+    } finally {
+      setImportingUrl(false);
+    }
+  }, [cacheWebImages, loadSources, locale, token, webImportMode]);
+
+  // Global paste listener: pasting an http(s) URL outside any text input opens URL import ready to go!
+  useEffect(() => {
+    if (!connected) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      const text = e.clipboardData?.getData('text/plain')?.trim() || '';
+      if (/^https?:\/\/\S+$/i.test(text)) {
+        e.preventDefault();
+        setImportUrl(text);
+        setImportError('');
+        setShowImport(true);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [connected]);
+
+  async function saveSourceMeta(id: string) {
+    setSavingSourceMeta(true);
+    setSourceMetaErr('');
+    try {
+      await api<{ source: Source }>(`/v1/sources/${id}`, token, {
+        title: editSourceTitle.trim(),
+        ...(editSourceUrl.trim() ? { url: editSourceUrl.trim() } : {}),
+      }, 'PUT');
+      setExpandedSourceId(null);
+      await loadSources();
+    } catch (err) {
+      setSourceMetaErr(err instanceof Error ? err.message : L(locale, '保存失败', 'Failed to save'));
+    } finally {
+      setSavingSourceMeta(false);
+    }
+  }
+
+  function copySourceUrl(id: string, targetUrl: string) {
+    void navigator.clipboard?.writeText(targetUrl).then(() => {
+      setCopiedSourceId(id);
+      window.setTimeout(() => setCopiedSourceId(cur => (cur === id ? null : cur)), 1500);
+    }).catch(() => {});
+  }
+
+  function toggleExpandSource(item: SourceSummary) {
+    setSourceMetaErr('');
+    if (expandedSourceId === item.id) {
+      setExpandedSourceId(null);
+    } else {
+      setExpandedSourceId(item.id);
+      setEditSourceTitle(item.title);
+      setEditSourceUrl(item.kind === 'web' ? item.url : '');
+    }
+  }
+
   async function importByPath(event: FormEvent) {
     event.preventDefault();
     setImportError('');
     const target = importPath.trim();
+    if (/^https?:\/\//i.test(target)) {
+      await importByUrl(target);
+      if (!importError) setImportPath('');
+      return;
+    }
     const endpoint = /\.pdf$/i.test(target) ? '/v1/local/pdf' : '/v1/local/markdown';
     try {
       const { source } = await api<{ source: Source }>(endpoint, token, { path: target });
@@ -274,7 +662,7 @@ function App() {
       await loadSources();
       setSelectedId(source.id);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : '导入失败');
+      setImportError(err instanceof Error ? err.message : L(locale, '导入失败', 'Import failed'));
     }
   }
 
@@ -322,7 +710,7 @@ function App() {
         setSelectedId(source.id);
         return;
       }
-      if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error('仅支持导入 .pdf、.md、.markdown 或 .txt 文件');
+      if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error(L(locale, '仅支持导入 .pdf、.md、.markdown 或 .txt 文件', 'Only .pdf, .md, .markdown, or .txt files are supported'));
       const markdown = await file.text();
       const title = file.name.replace(/\.(md|markdown|txt)$/i, '');
       const { source } = await api<{ source: Source }>('/v1/local/markdown', token, { title, markdown });
@@ -343,25 +731,48 @@ function App() {
 
   async function removeSource(id: string) {
     await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
-    if (selectedId === id) setSelectedId(null);
+    closeTab(id);
     await loadSources();
   }
 
-  const activeSource = sources.find(s => s.id === selectedId) ?? null;
+  function closeTab(id: string) {
+    const index = openTabs.indexOf(id);
+    setOpenTabs(items => items.filter(item => item !== id));
+    setVisitedTabs(items => items.filter(item => item !== id));
+    setSelectedId(current => current === id ? (openTabs[index + 1] ?? openTabs[index - 1] ?? null) : current);
+  }
+
+  async function clearSourceChat(id: string) {
+    await api(`/v1/sources/${id}/turns`, token, undefined, 'DELETE');
+    await loadSources();
+  }
+
+  const chatSessions = useMemo(
+    () => allSources.filter(s => (s.turnCount ?? 0) > 0),
+    [allSources],
+  );
+
+  const openSourceInChat = useCallback((id: string) => {
+    setSelectedId(id);
+    setShowRight(true);
+    setOpenSectionHint({ sourceId: id, section: 'questions', seq: Date.now() });
+  }, []);
+
+  const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
 
   if (!connected) {
     return <div className="auth-page">
       <section className="modal-card stack auth-card">
         <div className="brand"><span className="brand-mark" /> Pellucid</div>
         {desktopBridge ? (
-          <button className="primary" onClick={() => void connect(token)}>重连本地核心</button>
+          <button className="primary" onClick={() => void connect(token)}>{L(locale, '重连本地核心', 'Reconnect Local Hub')}</button>
         ) : <>
-          <p className="muted">输入 `.pellucid/pairing-token` 中的 48 位配对令牌连接本地阅读核心。</p>
+          <p className="muted">{L(locale, '输入 `.pellucid/pairing-token` 中的 48 位配对令牌连接本地阅读核心。', 'Enter the 48-character pairing token from `.pellucid/pairing-token` to connect.')}</p>
           <form className="stack" onSubmit={e => { e.preventDefault(); void connect(tokenInput.trim(), true); }}>
-            <label htmlFor="tok">配对令牌</label>
+            <label htmlFor="tok">{L(locale, '配对令牌', 'Pairing Token')}</label>
             <input id="tok" type="password" autoComplete="off" value={tokenInput} onChange={e => setTokenInput(e.target.value)} />
             <div className="actions">
-              <button className="primary" disabled={!tokenInput.trim()}>连接核心服务</button>
+              <button className="primary" disabled={!tokenInput.trim()}>{L(locale, '连接核心服务', 'Connect Hub')}</button>
             </div>
           </form>
         </>}
@@ -372,126 +783,388 @@ function App() {
 
   return <div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}`}
+    data-locale={locale}
     onDragOver={e => { e.preventDefault(); setDragging(true); }}
     onDragLeave={e => { if (e.currentTarget === e.target) setDragging(false); }}
     onDrop={e => {
       e.preventDefault();
       setDragging(false);
       const file = e.dataTransfer.files?.[0];
-      if (file) void importRawFile(file);
+      if (file) { void importRawFile(file); return; }
+      const droppedText = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+      if (/^https?:\/\/\S+/i.test(droppedText.trim())) {
+        void importByUrl(droppedText.trim().split(/\r?\n/)[0]!);
+      }
     }}
   >
     <header className="titlebar">
       <div className="titlebar-left no-drag">
         <div className="brand"><span className="brand-mark" /> Pellucid</div>
         <span className="titlebar-sep" />
-        <button className="icon-btn sm" aria-pressed={showLeft} title="切换资料库侧栏 (Ctrl+B)" onClick={() => setShowLeft(v => !v)}>
+        <button className="icon-btn sm" aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
           <PanelLeft size={16} strokeWidth={1.8} />
         </button>
-        <button className="tool-btn" title="导入本地 PDF 或 Markdown" onClick={() => { setShowImport(true); setImportError(''); }}>
-          <Plus size={14} strokeWidth={2} /> 导入
+        <button className="tool-btn" title={L(locale, '导入本地文件或网页链接', 'Import PDF, Markdown, or Web URL')} onClick={() => { setShowImport(true); setImportError(''); }}>
+          <Plus size={14} strokeWidth={2} /> {t(locale, 'btn.import')}
         </button>
       </div>
 
       <div className="titlebar-center">
-        {activeSource ? <>
-          <span className="doc-kind-chip mono">
-            {activeSource.kind === 'pdf' ? 'PDF' : activeSource.kind === 'markdown' ? 'MD' : 'WEB'}
-          </span>
-          <span className="titlebar-doc-title">{activeSource.title}</span>
-        </> : <span className="muted">本地阅读与知识提炼工作台</span>}
+        {tabIds.length === 0 && <span className="muted">{t(locale, 'app.subtitle')}</span>}
       </div>
 
       <div className="titlebar-right no-drag">
-        <button className="icon-btn sm" aria-pressed={showRight} title="切换右侧精读栏 (Ctrl+\)" onClick={() => setShowRight(v => !v)}>
+        <div className="layout-menu-wrap" ref={layoutMenuRef}>
+          <button
+            className="icon-btn sm"
+            aria-pressed={layoutMenuOpen}
+            title={L(locale, '切换界面布局组合', 'Switch layout preset')}
+            onClick={() => setLayoutMenuOpen(v => !v)}
+          >
+            <LayoutPanelLeft size={15} strokeWidth={1.8} />
+          </button>
+          {layoutMenuOpen && (
+            <div className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
+              <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
+              <button type="button" className={`layout-option${showLeft && showRight && !swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('classic')}>
+                <Columns3 size={14} /> <span>{t(locale, 'layout.classic')}</span> <span className="muted">{t(locale, 'layout.classicDesc')}</span>
+              </button>
+              <button type="button" className={`layout-option${showLeft && showRight && swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('swapped')}>
+                <ArrowLeftRight size={14} /> <span>{t(locale, 'layout.swapped')}</span> <span className="muted">{t(locale, 'layout.swappedDesc')}</span>
+              </button>
+              <button type="button" className={`layout-option${!showLeft && showRight ? ' active' : ''}`} onClick={() => applyLayoutPreset('focus')}>
+                <Columns2 size={14} /> <span>{t(locale, 'layout.focus')}</span> <span className="muted">{t(locale, 'layout.focusDesc')}</span>
+              </button>
+              <button type="button" className={`layout-option${!showLeft && !showRight ? ' active' : ''}`} onClick={() => applyLayoutPreset('zen')}>
+                <Maximize2 size={14} /> <span>{t(locale, 'layout.zen')}</span> <span className="muted">{t(locale, 'layout.zenDesc')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
         </button>
-        <button className="icon-btn sm" title="偏好设置与连接状态" onClick={() => setShowSettings(true)}>
+        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} onClick={() => { setSettingsTab('appearance'); setShowSettings(true); }}>
           <Settings2 size={16} strokeWidth={1.8} />
         </button>
       </div>
     </header>
 
+    {tabIds.length > 0 && <div className="source-tabs-bar">
+      <div className="source-tabs" ref={tabsRef} role="tablist" aria-label={L(locale, '打开的资料', 'Open sources')}>
+        {tabIds.map((id, index) => {
+          const source = allSources.find(item => item.id === id);
+          const Icon = source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
+          const active = id === selectedId;
+          const label = source?.title ?? L(locale, '正在加载', 'Loading');
+          return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
+            <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
+              className="source-tab-select" title={label} tabIndex={active ? 0 : -1} onClick={() => setSelectedId(id)} onKeyDown={event => {
+                const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+                if (!offset) return;
+                event.preventDefault();
+                const next = tabIds[(index + offset + tabIds.length) % tabIds.length]!;
+                setSelectedId(next);
+                document.getElementById(`source-tab-${next}`)?.focus();
+              }}><Icon size={14} /><span>{label}</span></button>
+            <button type="button" className="source-tab-close" onClick={() => closeTab(id)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
+          </div>;
+        })}
+      </div>
+      <button type="button" className="icon-btn sm" title={L(locale, '打开文件或链接', 'Open file or link')}
+        aria-label={L(locale, '打开文件或链接', 'Open file or link')} onClick={() => { setShowImport(true); setImportError(''); }}><Plus size={15} /></button>
+    </div>}
+
     <div className="app-body">
-      {showLeft && (
-        <aside className="sidebar" aria-label="本地资料库">
-          <div className="sidebar-controls">
-            <div className="search-field">
-              <Search size={14} strokeWidth={1.8} />
-              <input type="search" placeholder="检索标题、正文或批注…" value={query} onChange={e => setQuery(e.target.value)} />
-            </div>
-            <div className="filter-pills">
-              {([['all', '全部'], ['pdf', 'PDF'], ['markdown', 'MD'], ['web', '网页']] as const).map(([key, label]) => (
-                <button key={key} aria-pressed={kindFilter === key} onClick={() => setKindFilter(key)}>{label}</button>
-              ))}
-            </div>
+      {showLeft && <>
+        <aside className="sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库与历史问答', 'Library and chat history')}>
+          <div className="sidebar-mode-bar" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'library'}
+              className={`sidebar-mode-btn${sidebarTab === 'library' ? ' active' : ''}`}
+              onClick={() => setSidebarTab('library')}
+            >
+              <BookOpen size={13} /> {t(locale, 'sidebar.library')}
+              <span className="tab-count tabular">{allSources.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'chats'}
+              className={`sidebar-mode-btn${sidebarTab === 'chats' ? ' active' : ''}`}
+              onClick={() => setSidebarTab('chats')}
+            >
+              <History size={13} /> {t(locale, 'sidebar.chats')}
+              <span className="tab-count tabular">{chatSessions.length}</span>
+            </button>
           </div>
 
-          <div className="source-list">
-            {sources.length === 0 && !searchHits.length && (
-              <div className="empty-pad stack">
-                <p className="muted">暂无资料</p>
-                <button className="tool-btn" onClick={() => setShowImport(true)}><Upload size={14} /> 导入 PDF / Markdown</button>
+          {sidebarTab === 'library' ? <>
+            <div className="sidebar-controls">
+              <div className="sidebar-search-row">
+                <div className="search-field">
+                  <Search size={14} strokeWidth={1.8} />
+                  <input type="search" placeholder={t(locale, 'sidebar.search')} value={query} onChange={e => setQuery(e.target.value)} />
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-pressed={showQuickUrl}
+                  title={L(locale, '粘贴网页链接直接读取', 'Paste a webpage URL to read')}
+                  onClick={() => { setShowQuickUrl(v => !v); setImportError(''); }}
+                >
+                  <Link2 size={14} strokeWidth={1.8} />
+                </button>
               </div>
-            )}
-            {sources.map(item => {
-              const subtitle = item.kind === 'web'
-                ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })()
-                : item.url.startsWith('file://') ? decodeURIComponent(item.url.split('/').pop() || item.kind) : (item.kind === 'pdf' ? '本地 PDF' : '本地文档');
-              return <div key={item.id} className={selectedId === item.id ? 'source-item active' : 'source-item'} onClick={() => setSelectedId(item.id)}>
-                <div className="source-item-head">
-                  <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                  <span className="source-item-title">{item.title}</span>
-                  <button className="icon-btn xs danger small-del" title="删除资料" aria-label="删除资料"
-                    onClick={e => { e.stopPropagation(); void removeSource(item.id); }}>
-                    <Trash2 size={13} strokeWidth={1.8} />
+              {showQuickUrl && (
+                <form className="url-quick-wrap" onSubmit={e => { e.preventDefault(); void importByUrl(importUrl); }}>
+                  <div className="url-quick-bar">
+                    <input
+                      type="url"
+                      autoFocus
+                      placeholder={L(locale, '粘贴 https:// 网页或 PDF 链接…', 'Paste https:// article or PDF URL…')}
+                      value={importUrl}
+                      disabled={importingUrl}
+                      onChange={e => setImportUrl(e.target.value)}
+                    />
+                    <button type="submit" className="primary" disabled={importingUrl || !importUrl.trim()}>
+                      {importingUrl ? L(locale, '处理中…', 'Loading…') : webImportMode === 'link' ? L(locale, '收录', 'Add') : L(locale, '归档', 'Save')}
+                    </button>
+                  </div>
+                  {desktopBridge && (
+                    <div className="web-mode-mini">
+                      <button type="button" aria-pressed={webImportMode === 'link'} onClick={() => setWebImportMode('link')}>
+                        <Globe size={11} /> {L(locale, '仅收录链接（在线精读）', 'Link only (Live)')}
+                      </button>
+                      <button type="button" aria-pressed={webImportMode === 'archive'} onClick={() => setWebImportMode('archive')}>
+                        <FileText size={11} /> {L(locale, '保存到本地', 'Save offline')}
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
+              {showQuickUrl && importError && <p className="error sidebar-inline-err">{importError}</p>}
+              <div className="filter-pills">
+                {([
+                  ['all', t(locale, 'filter.all')],
+                  ['pdf', t(locale, 'filter.pdf')],
+                  ['markdown', t(locale, 'filter.markdown')],
+                  ['web', t(locale, 'filter.web')],
+                ] as const).map(([key, label]) => (
+                  <button key={key} aria-pressed={kindFilter === key} onClick={() => setKindFilter(key)}>{label}</button>
+                ))}
+              </div>
+            </div>
+
+            <div className="source-list">
+              {sources.length === 0 && !searchHits.length && (
+                <div className="empty-pad stack">
+                  <p className="muted">{t(locale, 'sidebar.empty')}</p>
+                  <button className="tool-btn" onClick={() => setShowImport(true)}>
+                    <Upload size={14} /> {L(locale, '导入文件 / 网页链接', 'Import File or URL')}
                   </button>
                 </div>
-                <div className="source-item-meta">
-                  <span className="mono meta-sub">{subtitle}</span>
-                  <span className="mono tabular">{item.annotationCount} 批注</span>
-                </div>
-              </div>;
-            })}
-            {searchHits.length > 0 && <div className="search-hits">
-              <div className="search-hits-title mono muted">全文与批注命中 · {searchHits.length}</div>
-              {searchHits.map((hit, idx) => (
-                <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => setSelectedId(hit.sourceId)}>
-                  <div className="search-hit-head">
-                    <span className="search-hit-title">{hit.title}</span>
-                    <span className="mono muted">{hit.hitKind === 'annotation' ? '批注' : hit.hitKind === 'note' ? '笔记' : '正文'}</span>
+              )}
+              {sources.map(item => {
+                const isExpanded = expandedSourceId === item.id;
+                const subtitle = item.kind === 'web'
+                  ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })()
+                  : item.url.startsWith('file://')
+                    ? decodeURIComponent(item.url.split('/').pop() || item.kind)
+                    : (item.kind === 'pdf' ? L(locale, '本地 PDF', 'Local PDF') : L(locale, '本地 Markdown', 'Local Markdown'));
+                return <div key={item.id} className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`} onClick={() => setSelectedId(item.id)}>
+                  <div className="source-item-head">
+                    <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
+                    <span className="source-item-title">{item.title}</span>
+                    <div className="source-item-actions" onClick={e => e.stopPropagation()}>
+                      {item.kind === 'web' && (
+                        <button
+                          type="button"
+                          className="icon-btn xs"
+                          title={copiedSourceId === item.id ? L(locale, '已复制链接', 'Copied URL') : L(locale, '复制网页链接', 'Copy URL')}
+                          aria-label={L(locale, '复制网页链接', 'Copy URL')}
+                          onClick={() => copySourceUrl(item.id, item.url)}
+                        >
+                          {copiedSourceId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        aria-pressed={isExpanded}
+                        title={item.kind === 'web' ? L(locale, '展开查看或编辑链接与标题', 'Expand to view or edit URL & title') : L(locale, '重命名', 'Rename')}
+                        aria-label={L(locale, '编辑资料信息', 'Edit source details')}
+                        onClick={() => toggleExpandSource(item)}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button className="icon-btn xs danger small-del" title={L(locale, '删除资料', 'Delete source')} aria-label={L(locale, '删除资料', 'Delete source')}
+                        onClick={() => void removeSource(item.id)}>
+                        <Trash2 size={13} strokeWidth={1.8} />
+                      </button>
+                    </div>
                   </div>
-                  <p className="search-hit-snippet">{hit.snippet}</p>
-                </button>
+                  <div className="source-item-meta">
+                    <span
+                      className={`mono meta-sub${item.kind === 'web' ? ' clickable' : ''}`}
+                      title={item.kind === 'web' ? `${item.url}\n${L(locale, '点击展开完整链接', 'Click to expand full URL')}` : item.url}
+                      onClick={item.kind === 'web' ? e => { e.stopPropagation(); toggleExpandSource(item); } : undefined}
+                    >
+                      {subtitle}
+                    </span>
+                    <span className="mono tabular meta-counts">
+                      {item.annotationCount > 0 ? `${item.annotationCount} ${t(locale, 'sidebar.annotations')}` : ''}
+                      {item.annotationCount > 0 && (item.turnCount ?? 0) > 0 ? ' · ' : ''}
+                      {(item.turnCount ?? 0) > 0 ? `${item.turnCount} ${t(locale, 'sidebar.turns')}` : (item.annotationCount === 0 ? `0 ${t(locale, 'sidebar.annotations')}` : '')}
+                    </span>
+                  </div>
+                  {isExpanded && (
+                    <form
+                      className="source-url-drawer"
+                      onClick={e => e.stopPropagation()}
+                      onSubmit={e => { e.preventDefault(); void saveSourceMeta(item.id); }}
+                    >
+                      <input
+                        type="text"
+                        value={editSourceTitle}
+                        placeholder={L(locale, '资料标题', 'Title')}
+                        disabled={savingSourceMeta}
+                        onChange={e => setEditSourceTitle(e.target.value)}
+                      />
+                      {item.kind === 'web' && (
+                        <input
+                          type="url"
+                          className="mono"
+                          value={editSourceUrl}
+                          placeholder="https://..."
+                          disabled={savingSourceMeta}
+                          onFocus={e => e.currentTarget.select()}
+                          onChange={e => setEditSourceUrl(e.target.value)}
+                        />
+                      )}
+                      {sourceMetaErr && <p className="error">{sourceMetaErr}</p>}
+                      <div className="source-url-drawer-actions">
+                        {item.kind === 'web' && (
+                          <button type="button" onClick={() => copySourceUrl(item.id, editSourceUrl || item.url)}>
+                            {copiedSourceId === item.id ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制链接', 'Copy URL')}</>}
+                          </button>
+                        )}
+                        <button type="button" onClick={() => setExpandedSourceId(null)}>{L(locale, '取消', 'Cancel')}</button>
+                        <button type="submit" className="primary" disabled={savingSourceMeta || !editSourceTitle.trim()}>
+                          {L(locale, '保存', 'Save')}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>;
+              })}
+              {searchHits.length > 0 && <div className="search-hits">
+                <div className="search-hits-title mono muted">{L(locale, `全文与批注命中 · ${searchHits.length}`, `Matches · ${searchHits.length}`)}</div>
+                {searchHits.map((hit, idx) => (
+                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => setSelectedId(hit.sourceId)}>
+                    <div className="search-hit-head">
+                      <span className="search-hit-title">{hit.title}</span>
+                      <span className="mono muted">
+                        {hit.hitKind === 'annotation' ? L(locale, '批注', 'Note') : hit.hitKind === 'note' ? L(locale, '笔记', 'Draft') : L(locale, '正文', 'Text')}
+                      </span>
+                    </div>
+                    <p className="search-hit-snippet">{hit.snippet}</p>
+                  </button>
+                ))}
+              </div>}
+            </div>
+          </> : (
+            <div className="source-list">
+              {chatSessions.length === 0 ? (
+                <div className="empty-pad stack">
+                  <p className="muted">{L(locale, '暂无历史问答记录', 'No chat history yet')}</p>
+                  <p className="field-hint">{L(locale, '打开任意文档并在右侧「问答」中提问后，历史会话会自动汇总于此。', 'Open any source and ask a question in Chat — all conversations will appear here.')}</p>
+                </div>
+              ) : chatSessions.map(item => (
+                <div key={item.id} className={selectedId === item.id ? 'source-item active' : 'source-item'} onClick={() => openSourceInChat(item.id)}>
+                  <div className="source-item-head">
+                    <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
+                    <span className="source-item-title">{item.title}</span>
+                    <button
+                      className="icon-btn xs danger small-del"
+                      title={L(locale, '清空此文档的聊天记录', 'Clear chat history')}
+                      aria-label={L(locale, '清空此文档的聊天记录', 'Clear chat history')}
+                      onClick={e => { e.stopPropagation(); void clearSourceChat(item.id); }}
+                    >
+                      <Trash2 size={13} strokeWidth={1.8} />
+                    </button>
+                  </div>
+                  {item.lastQuestion && <p className="sidebar-chat-preview">{item.lastQuestion}</p>}
+                  <div className="source-item-meta">
+                    <span className="mono tabular">{item.turnCount ?? 0} {t(locale, 'sidebar.turns')}</span>
+                    {item.insightCount > 0 && <span className="mono tabular">{item.insightCount} {t(locale, 'tab.saved')}</span>}
+                  </div>
+                </div>
               ))}
-            </div>}
-          </div>
+            </div>
+          )}
         </aside>
-      )}
+        <PaneResizer
+          locale={locale}
+          side="left"
+          value={leftWidth}
+          min={180}
+          max={leftMax}
+          defaultValue={Math.round(winWidth * 0.18)}
+          onChange={w => {
+            const ratio = Math.max(0.12, Math.min(0.32, w / Math.max(1, winWidth)));
+            setLeftRatio(ratio);
+            localStorage.setItem('pellucid-left-ratio', ratio.toFixed(4));
+          }}
+        />
+      </>}
 
-      {selectedId ? (
+      {tabIds.map(id => (id === selectedId || visitedTabs.includes(id)) && (
+        <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`} hidden={id !== selectedId}>
         <DocumentWorkspace
-          key={selectedId}
-          sourceId={selectedId}
+          sourceId={id}
+          active={id === selectedId}
           token={token}
-          ai={ai}
-          notion={notion}
+          locale={locale}
+          hubStatus={hubStatus}
+          chatSessions={chatSessions}
+          openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
           showRight={showRight}
+          swapInspector={swapInspector}
+          rightWidth={rightWidth}
+          rightMax={rightMax}
+          rightDefault={Math.round(winWidth * 0.28)}
+          onRightWidthChange={w => {
+            const ratio = Math.max(0.18, Math.min(0.48, w / Math.max(1, winWidth)));
+            setRightRatio(ratio);
+            localStorage.setItem('pellucid-right-ratio', ratio.toFixed(4));
+          }}
           onOpenRight={() => setShowRight(true)}
+          onSwitchSourceToChat={openSourceInChat}
+          onClearSourceChat={id => void clearSourceChat(id)}
+          onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
+          onStatusChange={setHubStatus}
           onChanged={() => void loadSources()}
         />
-      ) : (
+        </div>
+      ))}
+      {!selectedId && (
         <main className="empty-workspace">
           <div className="empty-hero">
             <Highlighter size={28} strokeWidth={1.6} />
-            <h2>打开一篇文档开始精读</h2>
-            <p className="muted">支持本地 PDF 论文与书籍、双向同步 Markdown 以及 Chrome 扩展归档的网页。直接把文件拖进窗口即可导入。</p>
+            <h2>{L(locale, '打开一篇文档开始精读', 'Open a Document to Begin')}</h2>
+            <p className="muted">
+              {L(locale, '支持本地 PDF 论文与书籍、双向同步 Markdown，以及直接粘贴网页链接读取归档。把文件或链接拖进窗口即可导入。', 'Read local PDFs, two-way synced Markdown, or paste any webpage URL to capture and read. Drag files or links anywhere to import.')}
+            </p>
             <div className="actions">
               {desktopBridge ? <>
-                <button className="primary" onClick={() => void pickNativePdf()}><BookOpen size={15} /> 打开本地 PDF</button>
-                <button onClick={() => void pickNativeMarkdown()}><FileText size={15} /> 打开本地 Markdown</button>
+                <button className="primary" onClick={() => void pickNativePdf()}><BookOpen size={15} /> {L(locale, '打开本地 PDF', 'Open PDF')}</button>
+                <button onClick={() => void pickNativeMarkdown()}><FileText size={15} /> {L(locale, '打开 Markdown', 'Open Markdown')}</button>
+                <button onClick={() => { setShowImport(true); setImportError(''); }}><Link2 size={15} /> {L(locale, '粘贴网页链接', 'Paste Web URL')}</button>
               </> : (
-                <button className="primary" onClick={() => setShowImport(true)}><Upload size={15} /> 导入本地文档</button>
+                <button className="primary" onClick={() => setShowImport(true)}><Upload size={15} /> {L(locale, '导入文档或网页', 'Import File or URL')}</button>
               )}
             </div>
           </div>
@@ -500,36 +1173,89 @@ function App() {
     </div>
 
     {showImport && (
-      <div className="modal-backdrop" onClick={() => setShowImport(false)}>
-        <section className="modal-card stack" onClick={e => e.stopPropagation()} role="dialog" aria-label="导入本地文档">
+      <div
+        className="modal-backdrop"
+        onPointerDown={e => { importBackdropDownRef.current = e.target === e.currentTarget; }}
+        onClick={e => {
+          if (importBackdropDownRef.current && e.target === e.currentTarget) setShowImport(false);
+          importBackdropDownRef.current = false;
+        }}
+      >
+        <section className="modal-card glass-modal stack" onClick={e => e.stopPropagation()} role="dialog" aria-label={L(locale, '导入资料', 'Import Source')}>
           <div className="section-head">
-            <h2>导入本地文档</h2>
-            <button className="icon-btn sm" onClick={() => setShowImport(false)} aria-label="关闭"><X size={16} /></button>
+            <h2>{L(locale, '导入资料', 'Import Source')}</h2>
+            <button className="icon-btn sm" onClick={() => setShowImport(false)} aria-label={L(locale, '关闭', 'Close')}><X size={16} /></button>
           </div>
+          <form className="stack" onSubmit={e => { e.preventDefault(); void importByUrl(importUrl); }}>
+            <label htmlFor="imp-url" className="field-title"><Link2 size={13} /> {L(locale, '粘贴网页链接（支持多章节文档、文章与在线 PDF）', 'Paste Webpage, Docs Site, or PDF URL')}</label>
+            <div className="inline-form">
+              <input
+                id="imp-url"
+                type="url"
+                placeholder="https://..."
+                value={importUrl}
+                disabled={importingUrl}
+                onChange={e => setImportUrl(e.target.value)}
+              />
+              <button className="primary" disabled={importingUrl || !importUrl.trim()}>
+                {importingUrl
+                  ? L(locale, '处理中…', 'Loading…')
+                  : webImportMode === 'link'
+                    ? L(locale, '收录链接', 'Add Link')
+                    : L(locale, '存到本地', 'Save Local')}
+              </button>
+            </div>
+            <div className="import-mode-opts">
+              {desktopBridge && (
+                <button
+                  type="button"
+                  className={`import-mode-card${webImportMode === 'link' ? ' active' : ''}`}
+                  onClick={() => setWebImportMode('link')}
+                >
+                  <strong><Globe size={13} /> {L(locale, '仅收录链接（在线精读）', 'Link Only (Live View)')}</strong>
+                  <span className="muted">{L(locale, '不占空间，原生支持多章节跳转与图片，随时划词问 AI', 'Zero local storage, full chapters & images, live highlights & AI')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`import-mode-card${webImportMode === 'archive' ? ' active' : ''}`}
+                onClick={() => setWebImportMode('archive')}
+              >
+                <strong><FileText size={13} /> {L(locale, '保存到本地（离线归档）', 'Save Offline (Markdown)')}</strong>
+                <span className="muted">{L(locale, '抓取正文为本地 Markdown，支持全文搜索与离线阅读', 'Saves Markdown locally for offline reading & full-text search')}</span>
+              </button>
+            </div>
+            {webImportMode === 'archive' && (
+              <label className="web-cache-check muted">
+                <input type="checkbox" checked={cacheWebImages} onChange={e => setCacheWebImages(e.target.checked)} />
+                <span>{L(locale, '同时将网页图片缓存到本地（彻底离线可读）', 'Also cache webpage images locally for full offline reading')}</span>
+              </label>
+            )}
+          </form>
           {desktopBridge ? (
             <div className="import-grid">
               <button className="import-tile" type="button" onClick={() => void pickNativePdf()}>
                 <BookOpen size={20} strokeWidth={1.7} />
-                <strong>本地 PDF</strong>
-                <span className="muted">支持目录、划词与框选截图</span>
+                <strong>{L(locale, '本地 PDF', 'Local PDF')}</strong>
+                <span className="muted">{L(locale, '支持目录、划词与框选截图', 'Outline, highlights & region snip')}</span>
               </button>
               <button className="import-tile" type="button" onClick={() => void pickNativeMarkdown()}>
                 <FileText size={20} strokeWidth={1.7} />
-                <strong>本地 Markdown</strong>
-                <span className="muted">编辑与原文件双向同步</span>
+                <strong>{L(locale, '本地 Markdown', 'Local Markdown')}</strong>
+                <span className="muted">{L(locale, '编辑与原文件双向同步', 'Two-way sync with local file')}</span>
               </button>
             </div>
           ) : (
             <label className="upload-btn">
-              <Upload size={15} strokeWidth={1.8} /> 选择本地 .pdf / .md 文件
+              <Upload size={15} strokeWidth={1.8} /> {L(locale, '选择本地 .pdf / .md 文件', 'Choose local .pdf / .md file')}
               <input type="file" accept=".pdf,.md,.markdown,.txt" hidden onChange={e => void importByFile(e)} />
             </label>
           )}
           <form className="stack" onSubmit={e => void importByPath(e)}>
-            <label htmlFor="imp-path" className="muted">或按绝对路径导入</label>
+            <label htmlFor="imp-path" className="muted">{L(locale, '或按本地绝对路径导入', 'Or import by local file path')}</label>
             <div className="inline-form">
-              <input id="imp-path" placeholder="例如 C:\Papers\paper.pdf 或 D:\Notes\note.md" value={importPath} onChange={e => setImportPath(e.target.value)} />
-              <button className="primary" disabled={!importPath.trim()}>导入</button>
+              <input id="imp-path" placeholder={L(locale, '例如 C:\\Papers\\paper.pdf 或 D:\\Notes\\note.md', 'e.g. C:\\Papers\\paper.pdf or D:\\Notes\\note.md')} value={importPath} onChange={e => setImportPath(e.target.value)} />
+              <button disabled={!importPath.trim()}>{t(locale, 'btn.import')}</button>
             </div>
           </form>
           {importError && <p className="error">{importError}</p>}
@@ -538,76 +1264,57 @@ function App() {
     )}
 
     {showSettings && (
-      <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
-        <section className="modal-card stack settings-modal" onClick={e => e.stopPropagation()} role="dialog" aria-label="偏好设置">
-          <div className="section-head">
-            <h2>偏好设置</h2>
-            <button className="icon-btn sm" onClick={() => setShowSettings(false)} aria-label="关闭"><X size={16} /></button>
-          </div>
-
-          <div className="settings-group stack">
-            <div className="setting-row">
-              <span>外观主题</span>
-              <div className="seg-group">
-                {([['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']] as const).map(([key, label]) => (
-                  <button key={key} className="seg-btn" aria-pressed={theme === key} onClick={() => setTheme(key)}>{label}</button>
-                ))}
-              </div>
-            </div>
-
-            <div className="setting-slider">
-              <div className="section-head">
-                <span>液态玻璃透明度</span>
-                <span className="mono tabular muted">{Math.round(glassAlpha * 100)}%</span>
-              </div>
-              <input type="range" min={0.25} max={0.9} step={0.01} value={glassAlpha}
-                onChange={e => setGlassAlpha(Number(e.target.value))} />
-            </div>
-
-            <div className="setting-slider">
-              <div className="section-head">
-                <span>液态玻璃模糊度</span>
-                <span className="mono tabular muted">{glassBlur}px</span>
-              </div>
-              <input type="range" min={4} max={32} step={1} value={glassBlur}
-                onChange={e => setGlassBlur(Number(e.target.value))} />
-            </div>
-          </div>
-
-          <div className="settings-group stack">
-            <div className="section-head">
-              <span>本地核心服务</span>
-              <span className="status-pill"><span className="dot online" /> 已连接</span>
-            </div>
-            <div className="service-badges">
-              <span className="mono">AI 问答：{ai ? '已启用' : '待配置 .env'}</span>
-              <span className="mono">Notion 同步：{notion ? '已启用' : '未配置'}</span>
-            </div>
-            <div className="inline-form">
-              {!desktopBridge && <input type="password" value={tokenInput} onChange={e => setTokenInput(e.target.value)} aria-label="配对令牌" />}
-              {desktopBridge && (
-                <button type="button" onClick={() => {
-                  void desktopBridge.copyToken().then(ok => {
-                    if (ok) { setCopiedToken(true); setTimeout(() => setCopiedToken(false), 1600); }
-                  });
-                }}>
-                  {copiedToken ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制令牌</>}
-                </button>
-              )}
-              <button type="button" onClick={() => void connect(desktopBridge ? token : tokenInput.trim(), true)}>重连</button>
-            </div>
-            {authError && <p className="error">{authError}</p>}
-          </div>
-        </section>
-      </div>
+      <SettingsModal
+        token={token}
+        tokenInput={tokenInput}
+        setTokenInput={setTokenInput}
+        authError={authError}
+        status={hubStatus}
+        locale={locale}
+        setLocale={setLocale}
+        theme={theme}
+        setTheme={setTheme}
+        palette={palette}
+        setPalette={setPalette}
+        glassAlpha={glassAlpha}
+        setGlassAlpha={setGlassAlpha}
+        glassBlur={glassBlur}
+        setGlassBlur={setGlassBlur}
+        onResetGlass={resetGlass}
+        toolbarGlassAlpha={toolbarGlassAlpha}
+        setToolbarGlassAlpha={setToolbarGlassAlpha}
+        toolbarGlassBlur={toolbarGlassBlur}
+        setToolbarGlassBlur={setToolbarGlassBlur}
+        onResetToolbarGlass={resetToolbarGlass}
+        fontEn={fontEn}
+        setFontEn={setFontEn}
+        fontZh={fontZh}
+        setFontZh={setFontZh}
+        uiFontSize={uiFontSize}
+        setUiFontSize={setUiFontSize}
+        onResetFontSize={() => setUiFontSize(14)}
+        hasDesktopBridge={Boolean(desktopBridge)}
+        initialTab={settingsTab}
+        onCopyToken={desktopBridge ? () => desktopBridge.copyToken() : undefined}
+        onPickDirectory={desktopBridge ? () => desktopBridge.pickDirectory() : undefined}
+        onReconnect={v => connect(desktopBridge ? token : v, true)}
+        onStatusChange={setHubStatus}
+        onClose={() => setShowSettings(false)}
+        apiFetch={api}
+      />
     )}
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight, onChanged }: {
-  sourceId: string; token: string; ai: boolean; notion: boolean;
-  showRight: boolean; onOpenRight: () => void; onChanged: () => void;
+function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onClearSourceChat, onOpenSettings, onStatusChange, onChanged }: {
+  sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus; chatSessions: SourceSummary[];
+  openSectionHint?: { section: Section; seq: number };
+  showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
+  onOpenRight: () => void; onSwitchSourceToChat: (id: string) => void; onClearSourceChat: (id: string) => void;
+  onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void;
 }) {
+  const ai = hubStatus.aiEnabled;
+  const notion = hubStatus.notionEnabled;
   const [reading, setReading] = useState<Reading | null>(null);
   const [markdown, setMarkdown] = useState('');
   const [editBody, setEditBody] = useState('');
@@ -621,24 +1328,85 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
   const [mdMatchIdx, setMdMatchIdx] = useState(0);
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
-  const [section, setSection] = useState<Section>('annotations');
+  const [section, setSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
+  useEffect(() => {
+    if (openSectionHint) setSection(openSectionHint.section);
+  }, [openSectionHint]);
+  const [savedFilter, setSavedFilter] = useState<'all' | 'cards' | 'answers'>('all');
+  const [ephemeralMode, setEphemeralMode] = useState(false);
+  const [ephemeralTurns, setEphemeralTurns] = useState<Reading['turns']>([]);
+  const [activeModel, setActiveModel] = useState(() => hubStatus.aiModel || '');
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => hubStatus.aiReasoningEffort ?? 'auto');
+
+  useEffect(() => {
+    if (hubStatus.aiModel) setActiveModel(hubStatus.aiModel);
+  }, [hubStatus.aiModel]);
+
+  useEffect(() => {
+    if (hubStatus.aiReasoningEffort) setReasoningEffort(hubStatus.aiReasoningEffort);
+  }, [hubStatus.aiReasoningEffort]);
+
+  const handleSelectModel = (modelId: string) => {
+    setActiveModel(modelId);
+    if (desktopBridge) {
+      void api<{ status: HubStatus }>('/v1/settings', token, { aiModel: modelId }, 'PUT')
+        .then(res => onStatusChange(res.status))
+        .catch(() => {});
+    }
+  };
+
+  const handleChangeEffort = (effort: ReasoningEffort) => {
+    setReasoningEffort(effort);
+    if (desktopBridge) {
+      void api<{ status: HubStatus }>('/v1/settings', token, { aiReasoningEffort: effort }, 'PUT')
+        .then(res => onStatusChange(res.status))
+        .catch(() => {});
+    }
+  };
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
   const [selection, setSelection] = useState<Anchor>();
   const [toolbar, setToolbar] = useState<FloatingToolbarState | null>(null);
   const [pdfLocate, setPdfLocate] = useState<{ page: number; seq: number }>();
+  const [pdfCiteFlash, setPdfCiteFlash] = useState<PdfCiteFlash | null>(null);
 
   const [question, setQuestion] = useState('');
   const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [lastContext, setLastContext] = useState<{ input: Question; context: ContextPreview }>();
+  const temporaryApproval = useRef<DeliveryApproval>({});
   const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [distillPreview, setDistillPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
+  const [distillPartial, setDistillPartial] = useState<string>();
+  const [notionReview, setNotionReview] = useState<{ target: NotionExportTarget; revision: number }>();
+  const [deepParsing, setDeepParsing] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState<string>();
+  const [pendingSelection, setPendingSelection] = useState<Anchor>();
+  const [partialThinking, setPartialThinking] = useState('');
+  const [thinkingSeconds, setThinkingSeconds] = useState(0);
   const [partial, setPartial] = useState('');
+  const [queuedQuestions, setQueuedQuestions] = useState<QueuedQuestion[]>([]);
+  const queuedRef = useRef<QueuedQuestion[]>([]);
+  const composerRef = useRef({ question, selection });
+  composerRef.current = { question, selection };
+  function updateQueue(update: (items: QueuedQuestion[]) => QueuedQuestion[]) {
+    queuedRef.current = update(queuedRef.current);
+    setQueuedQuestions(queuedRef.current);
+  }
+  const citeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [candidate, setCandidate] = useState('');
   const [buildingCandidate, setBuildingCandidate] = useState<string>();
   const [evidence, setEvidence] = useState<Citation>();
+  const [chatError, setChatError] = useState<{ message: string; retryItem?: QueuedQuestion } | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
   const articleRef = useRef<HTMLElement>(null);
+  const webLiveRef = useRef<WebLiveViewerHandle>(null);
+  const [webViewMode, setWebViewMode] = useState<'live' | 'archive'>('archive');
+  const [webLiveUrl, setWebLiveUrl] = useState<string>('');
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
   const pendingStream = useRef<AbortController | null>(null);
   const path = `/v1/sources/${sourceId}`;
   const noteField = useRef<HTMLTextAreaElement>(null);
@@ -668,18 +1436,30 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     setMarkdown(md);
     setEditBody(md);
     setArchiveVersion(r.source.versionId);
+    if (r.source.kind === 'web') {
+      setWebLiveUrl(cur => cur || r.source.url);
+      if (md === WEB_LIVE_ARCHIVE && desktopBridge) setWebViewMode('live');
+    }
   }, [path, token]);
 
   useEffect(() => {
-    void load().catch(err => setError(err instanceof Error ? err.message : '加载失败'));
+    setWebLiveUrl('');
+    setWebViewMode('archive');
+  }, [sourceId]);
+
+  useEffect(() => {
+    void load().catch(err => setError(err instanceof Error ? err.message : L(locale, '加载失败', 'Failed to load')));
     return () => { pendingStream.current?.abort(); };
   }, [load]);
 
   const isPdf = reading?.source.kind === 'pdf';
+  const isWeb = reading?.source.kind === 'web';
+  const isLinkOnlyWeb = isWeb && markdown === WEB_LIVE_ARCHIVE;
+  const inLiveWeb = Boolean(isWeb && desktopBridge && webViewMode === 'live');
 
   // Ctrl+F for Markdown/Web reader
   useEffect(() => {
-    if (isPdf) return;
+    if (isPdf || !active) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -692,11 +1472,11 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPdf, showMdFind]);
+  }, [active, isPdf, showMdFind]);
 
   // Paint 4-color CSS Custom Highlights inside Markdown/Web reader
   useEffect(() => {
-    if (isPdf || readerMode !== 'read' || !articleRef.current || !reading || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
+    if (!active || isPdf || readerMode !== 'read' || !articleRef.current || !reading || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
     const root = articleRef.current;
     const sets = new Map<HighlightColor, Highlight>();
     for (const color of HIGHLIGHT_COLORS) {
@@ -711,7 +1491,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     return () => {
       for (const color of HIGHLIGHT_COLORS) CSS.highlights.delete(`pellucid-${color}`);
     };
-  }, [isPdf, markdown, readerMode, reading]);
+  }, [active, isPdf, markdown, readerMode, reading]);
 
   const mdMatches = useMemo(() => {
     const q = mdFindQuery.trim().toLowerCase();
@@ -751,7 +1531,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     setNotice('');
     setBusy(true);
     try { await action(); }
-    catch (err) { setError(err instanceof Error ? err.message : '操作失败'); }
+    catch (err) { setError(err instanceof Error ? err.message : L(locale, '操作失败', 'Operation failed')); }
     finally { setBusy(false); }
   }
 
@@ -799,6 +1579,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     const id = crypto.randomUUID();
     setToolbar(null);
     window.getSelection()?.removeAllRanges();
+    webLiveRef.current?.clearNativeSelection();
     void perform(async () => {
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations`, token, { id, anchor, color });
       setReading(cur => cur && { ...cur, annotations });
@@ -819,6 +1600,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     const id = crypto.randomUUID();
     setToolbar(null);
     window.getSelection()?.removeAllRanges();
+    webLiveRef.current?.clearNativeSelection();
     void perform(async () => {
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations`, token, { id, anchor, color: 'amber' });
       setReading(cur => cur && { ...cur, annotations });
@@ -847,55 +1629,276 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     });
   }
 
+  function flashReaderRange(range: Range) {
+    range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
+      CSS.highlights.set('pellucid-cite', new Highlight(range));
+      if (citeTimerRef.current) clearTimeout(citeTimerRef.current);
+      citeTimerRef.current = setTimeout(() => { CSS.highlights.delete('pellucid-cite'); }, 4200);
+    }
+  }
+
   function locateAnchor(anchor: Anchor) {
     if (reading?.source.kind === 'pdf') {
-      if (anchor.page) setPdfLocate({ page: anchor.page, seq: Date.now() });
+      if (anchor.page) {
+        setPdfCiteFlash({ page: anchor.page, rects: anchor.rects, text: anchor.exact, seq: Date.now() });
+      }
+      return;
+    }
+    if (inLiveWeb || (isWeb && desktopBridge && anchor.pageUrl)) {
+      if (!inLiveWeb) {
+        setWebLiveUrl(anchor.pageUrl || reading?.source.url || '');
+        setWebViewMode('live');
+        window.setTimeout(() => webLiveRef.current?.locate({ anchor }), 350);
+      } else {
+        webLiveRef.current?.locate({ anchor });
+      }
       return;
     }
     setReaderMode('read');
     requestAnimationFrame(() => {
       if (!articleRef.current) return;
       const range = locateInReader(anchor, articleRef.current);
-      if (!range) { setNotice('正文中未找到该段定位（可能已编辑）'); return; }
-      range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (!range) { setNotice(L(locale, '正文中未找到该段定位（可能已编辑）', 'Passage not found in document (it may have been edited)')); return; }
+      flashReaderRange(range);
     });
   }
 
-  function previewQuestion(event: FormEvent) {
-    event.preventDefault();
-    const input: Question = { id: crypto.randomUUID(), question: question.trim(), selection, mode: 'qa' };
-    void perform(async () => {
-      setPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
+  function locateCitation(citation: Citation) {
+    if (reading?.source.kind === 'pdf') {
+      setPdfCiteFlash({
+        page: citation.anchor?.page,
+        rects: citation.anchor?.rects,
+        text: citation.anchor?.exact || citation.text,
+        seq: Date.now(),
+      });
+      return;
+    }
+    if (inLiveWeb || (isWeb && desktopBridge && citation.anchor?.pageUrl)) {
+      if (!inLiveWeb) {
+        setWebLiveUrl(citation.anchor?.pageUrl || reading?.source.url || '');
+        setWebViewMode('live');
+        window.setTimeout(() => webLiveRef.current?.locate({ anchor: citation.anchor, text: citation.text }), 350);
+      } else {
+        webLiveRef.current?.locate({ anchor: citation.anchor, text: citation.text });
+      }
+      return;
+    }
+    setReaderMode('read');
+    requestAnimationFrame(() => {
+      if (!articleRef.current) return;
+      if (citation.anchor) {
+        const exactRange = locateInReader(citation.anchor, articleRef.current);
+        if (exactRange) { flashReaderRange(exactRange); return; }
+      }
+      const range = locateCitationInRoot(articleRef.current, citation.text || citation.anchor?.exact || '');
+      if (range) { flashReaderRange(range); return; }
+      setNotice(L(locale, '正文中未找到该段定位（可能原网页内容已变动）', 'Passage not found in document'));
     });
+  }
+
+  function handleSelectCitation(citation: Citation) {
+    setEvidence(citation);
+    locateCitation(citation);
+  }
+
+  async function runAskStream(target: { input: Question; context: ContextPreview }, signal: AbortSignal) {
+    setPartial('');
+    setPartialThinking('');
+    setThinkingSeconds(0);
+    let thinkStart: number | null = null;
+    let finished = false;
+    const res = await hubRequest(`${path}/ask`, token, {
+      method: 'POST', signal, body: JSON.stringify({ ...target.input, contextHash: target.context.hash }),
+    });
+    await consumeSSE<AnswerEvent>(res, event => {
+      if (event.type === 'error') throw new Error(event.message);
+      if (event.type === 'thinking') {
+        if (thinkStart === null) thinkStart = Date.now();
+        setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
+        setPartialThinking(t => t + event.text);
+      }
+      if (event.type === 'delta') {
+        if (thinkStart !== null) {
+          setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
+          thinkStart = null;
+        }
+        setPartial(t => t + event.text);
+      }
+      if (event.type === 'done') {
+        if (target.input.ephemeral) {
+          setEphemeralTurns(cur => [...cur.filter(t => t.id !== event.turn.id), event.turn]);
+        } else {
+          setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== event.turn.id), event.turn] });
+        }
+        finished = true;
+      }
+    });
+    if (!finished) throw new Error(L(locale, '连接中断，请重试', 'Connection interrupted, please retry'));
+  }
+
+  function restoreQuestion(item: QueuedQuestion) {
+    if (!composerRef.current.question.trim() && !composerRef.current.selection) {
+      composerRef.current = { question: item.input.question, selection: item.input.selection };
+      setQuestion(item.input.question);
+      setSelection(item.input.selection);
+      return true;
+    }
+    updateQueue(items => [{ ...item, retry: true }, ...items]);
+    return false;
+  }
+
+  async function sendQuestionNow(item: QueuedQuestion, approved?: ContextPreview) {
+    if (pendingStream.current) return;
+    let effectiveInput = item.input;
+    const controller = new AbortController();
+    pendingStream.current = controller;
+    setChatError(null);
+    setStreaming(true);
+    setPendingQuestion(effectiveInput.question);
+    setPendingSelection(effectiveInput.selection);
+    let ok = false;
+    await perform(async () => {
+      try {
+        if (!approved && inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
+          const snap = await webLiveRef.current.extractPage();
+          if (snap && snap.text.trim().length > 0) {
+            effectiveInput = {
+              ...effectiveInput,
+              livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) },
+            };
+          }
+        }
+        controller.signal.throwIfAborted();
+        const context: ContextPreview = approved ?? await (await hubRequest(`${path}/context`, token, {
+          method: 'POST', body: JSON.stringify(effectiveInput), signal: controller.signal,
+        })).json();
+        controller.signal.throwIfAborted();
+        const delivery = context.delivery;
+        const approvalKey = `pellucid-delivery:${sourceId}`;
+        const savedApproval = effectiveInput.ephemeral ? temporaryApproval.current : readDeliveryApproval(approvalKey);
+        const sameDestination = delivery?.key === savedApproval.destination;
+        const previous = sameDestination ? savedApproval : {};
+        const knownImages = Array.isArray(previous.images) ? previous.images : [];
+        const reviewEnabled = localStorage.getItem(REVIEW_EVERY_SEND_KEY) === '1';
+        const newPage = Boolean(delivery?.livePageKey && delivery.livePageKey !== previous.page);
+        const newImages = context.imageAssets.some(asset => !knownImages.includes(asset));
+        const changedDestination = !sameDestination && (delivery?.external || Boolean(savedApproval.destination));
+        if (!approved && (!item.autoSend || reviewEnabled || !delivery || changedDestination || newPage || newImages)) {
+          setPreview({ input: effectiveInput, context });
+          return;
+        }
+        await runAskStream({ input: effectiveInput, context }, controller.signal);
+        setLastContext({ input: effectiveInput, context });
+        if (delivery) {
+          const nextApproval = {
+            destination: delivery.key, page: delivery.livePageKey ?? previous.page,
+            images: [...new Set([...knownImages, ...context.imageAssets])].slice(-64),
+          };
+          try {
+            if (effectiveInput.ephemeral) temporaryApproval.current = nextApproval;
+            else localStorage.setItem(approvalKey, JSON.stringify(nextApproval));
+          } catch { /* A later send will ask again if approval could not be saved. */ }
+        }
+        ok = true;
+      } catch (err) {
+        const returnedToComposer = restoreQuestion(item);
+        if (!controller.signal.aborted) setChatError({
+          message: err instanceof Error ? err.message : L(locale, '请求失败，请重试', 'Request failed, please retry'),
+          retryItem: returnedToComposer ? item : undefined,
+        });
+      } finally {
+        pendingStream.current = null;
+        setStreaming(false);
+        setPendingQuestion(undefined);
+        setPendingSelection(undefined);
+        setPartial('');
+        setPartialThinking('');
+      }
+    });
+    if (ok) {
+      const next = queuedRef.current.find(entry => !entry.retry);
+      if (next) startQueuedQuestion(next);
+    }
+  }
+
+  function startQueuedQuestion(item: QueuedQuestion) {
+    if (pendingStream.current) return;
+    updateQueue(items => items.filter(entry => entry.input.id !== item.input.id));
+    void sendQuestionNow(item);
+  }
+
+  function submitQuestion(text: string, autoSend: boolean) {
+    const clean = text.trim();
+    if (!clean || preview || (busy && !streaming)) return;
+    const input: Question = {
+      id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
+      ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
+      reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
+      ...(ephemeralMode ? { ephemeral: true } : {}),
+    };
+    const item = { input, autoSend };
+    composerRef.current = { question: '', selection: undefined };
+    setQuestion('');
+    setSelection(undefined);
+    if (pendingStream.current) updateQueue(items => [...items, item]);
+    else void sendQuestionNow(item);
   }
 
   function ask() {
+    if (!preview || pendingStream.current) return;
+    const current = preview;
+    setPreview(undefined);
+    void sendQuestionNow({ input: current.input, autoSend: false }, current.context);
+  }
+
+  function cancelAsk() {
     if (!preview) return;
+    restoreQuestion({ input: preview.input, autoSend: false });
+    setPreview(undefined);
+  }
+
+  function previewDistill() {
+    const input: Question = {
+      id: crypto.randomUUID(),
+      question: '请将当前多轮追问对话压缩提炼为一张结构清晰、可直接归档的 Q&A 知识卡片',
+      mode: 'distill',
+    };
+    void perform(async () => {
+      setDistillPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
+    });
+  }
+
+  function runDistill() {
+    if (!distillPreview) return;
     void perform(async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
-      let finished = false;
+      let finished: { text: string; provenance: CardProvenance } | undefined;
+      setDistillPartial('');
       try {
-        const res = await hubRequest(`${path}/ask`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...preview.input, contextHash: preview.context.hash }),
+        const res = await hubRequest(`${path}/synthesize`, token, {
+          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...distillPreview.input, contextHash: distillPreview.context.hash }),
         });
-        await consumeSSE<AnswerEvent>(res, event => {
+        await consumeSSE<SynthesizeEvent>(res, event => {
           if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'delta') setPartial(t => t + event.text);
-          if (event.type === 'done') {
-            setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== event.turn.id), event.turn] });
-            finished = true;
-          }
+          if (event.type === 'delta') setDistillPartial(current => (current ?? '') + event.text);
+          if (event.type === 'done' && event.provenance) finished = { text: event.note, provenance: event.provenance };
         });
-        if (!finished) throw new Error('连接中断，请重试');
-        setPreview(undefined);
-        setQuestion('');
-        setSelection(undefined);
+        if (controller.signal.aborted) return;
+        if (!finished) throw new Error(L(locale, '提炼中断，请重试', 'Distillation interrupted, please retry'));
+        // Auto-persist distilled knowledge card immediately so it survives reloads/switching docs
+        const saved = await api<{ reading: Reading }>(`${path}/knowledge-cards`, token, finished);
+        setReading(saved.reading);
+        setDistillCard(finished);
+        setDistillPreview(undefined);
+        onChanged();
+        setNotice(L(locale, '知识卡已自动收录至「收录」', 'Knowledge Card saved to Saved tab'));
       } catch (err) {
         if (!controller.signal.aborted) throw err;
       } finally {
         pendingStream.current = null;
-        setPartial('');
+        setDistillPartial(undefined);
       }
     });
   }
@@ -928,10 +1931,10 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
           if (event.type === 'done') finished = event.note;
         });
         if (controller.signal.aborted) return;
-        if (finished === undefined) throw new Error('整理中断，请重试');
+        if (finished === undefined) throw new Error(L(locale, '整理中断，请重试', 'Synthesis interrupted, please retry'));
         setCandidate(finished);
         setSynthPreview(undefined);
-        setNotice('AI 候选稿已生成，可选中文字插入手写笔记');
+        setNotice(L(locale, 'AI 候选稿已生成，可选中文字插入手写笔记', 'AI candidate draft ready — select text to insert into your draft'));
       } catch (err) {
         if (!controller.signal.aborted) throw err;
       } finally {
@@ -941,60 +1944,166 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     });
   }
 
+  async function handleSaveLiveSnapshot(snap: LivePageSnapshot) {
+    if (!reading) return;
+    setSavingSnapshot(true);
+    try {
+      await perform(async () => {
+        const { source } = await api<{ source: Source }>('/v1/web/import', token, {
+          url: snap.url,
+          mode: 'archive',
+          cacheImages: true,
+          title: snap.title || reading.source.title,
+          markdown: snap.markdown,
+        });
+        if (source.id === reading.source.id) {
+          await load();
+          onChanged();
+          setNotice(L(locale, '已将当前网页及图片保存到本地离线归档，可随时切换「离线」查看', 'Saved current page & images offline — switch to Offline anytime'));
+        } else {
+          onChanged();
+          setNotice(L(locale, `已将章节「${source.title}」另存为本地离线归档`, `Saved chapter "${source.title}" as a local offline archive`));
+        }
+      });
+    } finally {
+      setSavingSnapshot(false);
+    }
+  }
+
+  function handleOpenMarkdownLink(href: string) {
+    if (isWeb && desktopBridge) {
+      setWebLiveUrl(href);
+      setWebViewMode('live');
+      if (inLiveWeb) webLiveRef.current?.navigate(href);
+      return;
+    }
+    if (desktopBridge?.openExternal) void desktopBridge.openExternal(href);
+    else window.open(href, '_blank', 'noopener,noreferrer');
+  }
+
   const isLocalFile = Boolean(reading?.source.kind === 'markdown' && reading.source.url.startsWith('file://'));
+  const indexPdf = useCallback(async (text: string) => {
+    if (!archiveVersion) return;
+    const { source } = await api<{ source: Source }>(`${path}/archive`, token, { markdown: text, baseVersion: archiveVersion }, 'PUT');
+    setMarkdown(text);
+    setArchiveVersion(source.versionId);
+  }, [archiveVersion, path, token]);
 
   return <>
     <main className="reader-pane">
       {isPdf && reading ? (
         <PdfViewer
+          active={active}
+          locale={locale}
           sourceId={sourceId}
           token={token}
           annotations={reading.annotations}
-          needsIndex={markdown === '[PDF 正在建立全文索引]'}
+          needsIndex={markdown === PDF_PENDING_ARCHIVE && !deepParsing}
+          parserEnabled={hubStatus.parserEnabled}
+          parserBusy={busy}
+          parseStatus={deepParsing ? 'parsing' : reading.source.parseStatus}
           activeAnnotationId={toolbar?.mode === 'edit' ? toolbar.annotation.id : undefined}
+          toolbarOpen={Boolean(toolbar)}
           locateTarget={pdfLocate}
+          citeFlash={pdfCiteFlash}
           onToolbar={setToolbar}
-          onIndexed={async text => {
-            await api(`${path}/archive`, token, { markdown: text }, 'PUT');
-            setMarkdown(text);
+          onIndexed={indexPdf}
+          onDeepParse={async () => {
+            setDeepParsing(true);
+            try {
+              await perform(async () => {
+                await api(`${path}/parse`, token, {});
+                await load();
+                onChanged();
+                setNotice(L(locale, '已完成 PDF 深度解析并更新全文索引', 'Deep PDF parse completed and index updated'));
+              });
+            } finally {
+              setDeepParsing(false);
+            }
           }}
+          onNotice={setNotice}
           onError={setError}
+        />
+      ) : inLiveWeb && reading ? (
+        <WebLiveViewer
+          ref={webLiveRef}
+          key={reading.source.id}
+          locale={locale}
+          initialUrl={webLiveUrl || reading.source.url}
+          rootUrl={reading.source.url}
+          annotations={reading.annotations}
+          hasOfflineArchive={!isLinkOnlyWeb}
+          savingSnapshot={savingSnapshot}
+          onToolbar={setToolbar}
+          onSaveSnapshot={snap => void handleSaveLiveSnapshot(snap)}
+          onSwitchToArchive={() => { setToolbar(null); setWebViewMode('archive'); }}
+          onOpenExternal={desktopBridge?.openExternal ? url => void desktopBridge.openExternal!(url) : undefined}
+          onNotice={setNotice}
         />
       ) : (
         <div className="md-shell">
           <div className="reader-subbar">
             <div className="subbar-group">
+              {isWeb && desktopBridge && (
+                <div className="seg-group">
+                  <button className="seg-btn" aria-pressed={false} onClick={() => { setToolbar(null); setWebLiveUrl(reading?.source.url || ''); setWebViewMode('live'); }}>
+                    <Globe size={13} strokeWidth={1.8} /> {L(locale, '在线', 'Live')}
+                  </button>
+                  <button className="seg-btn" aria-pressed={true}>
+                    <FileText size={13} strokeWidth={1.8} /> {L(locale, '离线', 'Offline')}
+                  </button>
+                </div>
+              )}
               {headings.length > 0 && (
                 <button className="tool-btn" aria-pressed={showOutline} onClick={() => setShowOutline(v => !v)}>
-                  <ListTree size={14} strokeWidth={1.8} /> 目录
+                  <ListTree size={14} strokeWidth={1.8} /> {t(locale, 'pdf.outline')}
+                </button>
+              )}
+              {isWeb && reading?.source.url && (
+                <button
+                  type="button"
+                  className="tool-btn"
+                  title={reading.source.url}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(reading.source.url).then(() => {
+                      setNotice(L(locale, '已复制网页链接', 'Web URL copied'));
+                    }).catch(() => {});
+                  }}
+                >
+                  <Copy size={13} strokeWidth={1.8} /> {L(locale, '复制链接', 'Copy URL')}
+                </button>
+              )}
+              {isWeb && !desktopBridge && reading?.source.url && (
+                <button className="tool-btn" onClick={() => window.open(reading.source.url, '_blank', 'noopener,noreferrer')}>
+                  <ExternalLink size={13} strokeWidth={1.8} /> {L(locale, '打开原网页', 'Open Original')}
                 </button>
               )}
               {reading?.source.kind === 'markdown' && (
                 <div className="seg-group">
                   <button className="seg-btn" aria-pressed={readerMode === 'read'} onClick={() => setReaderMode('read')}>
-                    <Eye size={13} strokeWidth={1.8} /> 阅读
+                    <Eye size={13} strokeWidth={1.8} /> {L(locale, '阅读', 'Read')}
                   </button>
                   <button className="seg-btn" aria-pressed={readerMode === 'source'} onClick={() => { setToolbar(null); setReaderMode('source'); }}>
-                    <Code2 size={13} strokeWidth={1.8} /> 源码
+                    <Code2 size={13} strokeWidth={1.8} /> {L(locale, '源码', 'Source')}
                   </button>
                 </div>
               )}
               {isLocalFile && (
-                <button className="icon-btn sm" title="从磁盘重新读取最新文件" disabled={busy}
-                  onClick={() => void perform(async () => { await api(`${path}/reload`, token, {}); await load(); onChanged(); setNotice('已同步磁盘最新版本'); })}>
+                <button className="icon-btn sm" title={L(locale, '从磁盘重新读取最新文件', 'Reload from disk')} disabled={busy}
+                  onClick={() => void perform(async () => { await api(`${path}/reload`, token, {}); await load(); onChanged(); setNotice(L(locale, '已同步磁盘最新版本', 'Reloaded latest file from disk')); })}>
                   <RefreshCw size={14} strokeWidth={1.8} />
                 </button>
               )}
             </div>
             <div className="subbar-group">
-              <button className="icon-btn sm" title="缩小字号" onClick={() => setFontSize(s => Math.max(13, s - 1))}>
+              <button className="icon-btn sm" title={L(locale, '缩小字号', 'Decrease font size')} onClick={() => setFontSize(s => Math.max(13, s - 1))}>
                 <Minus size={14} strokeWidth={1.8} />
               </button>
               <span className="mono muted tabular">{fontSize}px</span>
-              <button className="icon-btn sm" title="放大字号" onClick={() => setFontSize(s => Math.min(22, s + 1))}>
+              <button className="icon-btn sm" title={L(locale, '放大字号', 'Increase font size')} onClick={() => setFontSize(s => Math.min(22, s + 1))}>
                 <Plus size={14} strokeWidth={1.8} />
               </button>
-              <button className="icon-btn sm" aria-pressed={showMdFind} title="文档内搜索 (Ctrl+F)"
+              <button className="icon-btn sm" aria-pressed={showMdFind} title={L(locale, '文档内搜索 (Ctrl+F)', 'Find in document (Ctrl+F)')}
                 onClick={() => { setShowMdFind(v => !v); requestAnimationFrame(() => mdFindInputRef.current?.focus()); }}>
                 <Search size={14} strokeWidth={1.8} />
               </button>
@@ -1003,8 +2112,8 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
 
           <div className="md-body">
             {showOutline && headings.length > 0 && (
-              <nav className="outline-drawer" aria-label="文档目录">
-                <div className="drawer-label">文档目录</div>
+              <nav className="outline-drawer" aria-label={L(locale, '文档目录', 'Document outline')}>
+                <div className="drawer-label">{L(locale, '文档目录', 'Outline')}</div>
                 {headings.map(item => (
                   <button key={item.id} className={`outline-item level-${item.level}`}
                     onClick={() => document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
@@ -1020,7 +2129,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
                   <Search size={14} strokeWidth={1.8} />
                   <input
                     ref={mdFindInputRef}
-                    placeholder="在正文中查找…"
+                    placeholder={L(locale, '在正文中查找…', 'Find in text…')}
                     value={mdFindQuery}
                     onChange={e => setMdFindQuery(e.target.value)}
                     onKeyDown={e => {
@@ -1032,7 +2141,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
                     }}
                   />
                   <span className="mono muted tabular">
-                    {mdFindQuery.trim() ? (mdMatches.length ? `${mdMatchIdx + 1}/${mdMatches.length}` : '无匹配') : ''}
+                    {mdFindQuery.trim() ? (mdMatches.length ? `${mdMatchIdx + 1}/${mdMatches.length}` : L(locale, '无匹配', 'No match')) : ''}
                   </span>
                   <button className="icon-btn sm" disabled={!mdMatches.length} onClick={() => {
                     const next = (mdMatchIdx - 1 + mdMatches.length) % mdMatches.length;
@@ -1051,7 +2160,13 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
               {readerMode === 'read' ? (
                 <div className="prose-scroller" onScroll={() => setToolbar(null)}>
                   <article ref={articleRef} className="prose" style={{ fontSize }} onMouseUp={handleArticleMouseUp}>
-                    <DocumentMarkdown markdown={markdown} />
+                    <DocumentMarkdown
+                      markdown={markdown}
+                      token={token}
+                      sourceUrl={reading?.source.url}
+                      onOpenLink={handleOpenMarkdownLink}
+                      locale={locale}
+                    />
                   </article>
                 </div>
               ) : (
@@ -1063,9 +2178,9 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
                       await load();
                       onChanged();
                       setReaderMode('read');
-                      setNotice(isLocalFile ? '已保存并写回本地文件' : '已保存新版本');
-                    })}><Save size={15} strokeWidth={1.8} /> 保存正文</button>
-                    <button onClick={() => { setEditBody(markdown); setReaderMode('read'); }}>取消</button>
+                      setNotice(isLocalFile ? L(locale, '已保存并写回本地文件', 'Saved and synced to disk') : L(locale, '已保存新版本', 'Saved new version'));
+                    })}><Save size={15} strokeWidth={1.8} /> {L(locale, '保存正文', 'Save')}</button>
+                    <button onClick={() => { setEditBody(markdown); setReaderMode('read'); }}>{L(locale, '取消', 'Cancel')}</button>
                   </div>
                 </div>
               )}
@@ -1076,6 +2191,7 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
     </main>
 
     <FloatingToolbar
+      locale={locale}
       state={toolbar}
       busy={busy}
       onHighlight={handleToolbarHighlight}
@@ -1085,34 +2201,54 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
       onClose={() => setToolbar(null)}
     />
 
-    {showRight && (
-      <aside className="inspector" aria-label="批注、问答与笔记">
-        <nav className="tabs" aria-label="精读工作台">
+    {showRight && <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}`}>
+      <PaneResizer
+        locale={locale}
+        side={swapInspector ? 'left' : 'right'}
+        value={rightWidth}
+        min={260}
+        max={rightMax}
+        defaultValue={rightDefault}
+        onChange={onRightWidthChange}
+      />
+      <aside className="inspector" style={{ width: rightWidth }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
+        <nav className="tabs tabs-4" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
           <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
           <button aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
-            批注 <span className="tab-count tabular">{reading?.annotations.length ?? 0}</span>
+            {t(locale, 'tab.annotations')} <span className="tab-count tabular">{reading?.annotations.length ?? 0}</span>
           </button>
           <button aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
-            问答 <span className="tab-count tabular">{reading?.turns.length ?? 0}</span>
+            {t(locale, 'tab.questions')} <span className="tab-count tabular">{(ephemeralMode ? ephemeralTurns.length : reading?.turns.length) ?? 0}</span>
           </button>
-          <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>笔记</button>
+          <button aria-pressed={section === 'saved'} onClick={() => setSection('saved')}>
+            {t(locale, 'tab.saved')} <span className="tab-count tabular">{reading?.insights.length ?? 0}</span>
+          </button>
+          <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>{t(locale, 'tab.note')}</button>
         </nav>
 
-        <div className="inspector-body">
-          {error && <p className="error" role="alert">{error}</p>}
-          {notice && <p className="notice" role="status">{notice}</p>}
+        <div className={`inspector-body${section === 'questions' ? ' chat-mode' : ''}`}>
+          {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
+          {notice && <p className="notice inspector-banner" role="status">{notice}</p>}
 
           {reading && section === 'annotations' && <section className="stack">
             {reading.annotations.length === 0 && (
-              <p className="muted empty-pad">在正文中划选文字（或框选 PDF 区域）即可高亮批注；点击已有高亮可随时换色或删除。</p>
+              <p className="muted empty-pad">
+                {L(locale, '在正文中划选文字（或框选 PDF 区域）即可高亮批注；点击已有高亮可随时换色或删除。', 'Select text (or snip a PDF region) to highlight and annotate; click any highlight to recolor or delete.')}
+              </p>
             )}
-            {reading.annotations.map(item => <AnnotationCard key={item.id} annotation={item} token={token} busy={busy}
+            {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
+              ocrEnabled={hubStatus.ocrEnabled}
               autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
+              askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
+              ocrAsset={async asset => {
+                const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
+                return res.text;
+              }}
               update={patch => void perform(async () => {
                 const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
                 setReading(cur => cur && { ...cur, annotations });
                 onChanged();
-                if (patch.comment !== undefined) setNotice('批注已保存');
+                if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
               })}
               remove={() => void perform(async () => {
                 const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
@@ -1121,247 +2257,402 @@ function DocumentWorkspace({ sourceId, token, ai, notion, showRight, onOpenRight
               })} />)}
           </section>}
 
-          {reading && section === 'questions' && <section className="stack">
-            {reading.turns.map(turn => <AnswerCard key={turn.id} turn={turn} busy={busy} cite={setEvidence}
-              save={text => void perform(async () => {
-                setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId: turn.id, text })).reading);
+          {reading && section === 'questions' && (
+            <ChatPanel
+              locale={locale}
+              sourceId={sourceId}
+              sourceTitle={reading.source.title}
+              sourceKind={reading.source.kind}
+              hasAnnotations={reading.annotations.length > 0}
+              turns={ephemeralMode ? ephemeralTurns : reading.turns}
+              insights={reading.insights}
+              chatSessions={chatSessions}
+              hubStatus={hubStatus}
+              token={token}
+              busy={busy}
+              ephemeralMode={ephemeralMode}
+              onToggleEphemeral={() => {
+                setEphemeralMode(v => {
+                  const next = !v;
+                  if (!next) setEphemeralTurns([]);
+                  return next;
+                });
+              }}
+              onDeleteTurn={turnId => {
+                if (ephemeralMode) {
+                  setEphemeralTurns(cur => cur.filter(t => t.id !== turnId));
+                  return;
+                }
+                void perform(async () => {
+                  setReading((await api<{ reading: Reading }>(`${path}/turns/${turnId}`, token, undefined, 'DELETE')).reading);
+                  onChanged();
+                });
+              }}
+              onClearTurns={() => {
+                if (ephemeralMode) { setEphemeralTurns([]); return; }
+                void perform(async () => {
+                  setReading((await api<{ reading: Reading }>(`${path}/turns`, token, undefined, 'DELETE')).reading);
+                  onChanged();
+                });
+              }}
+              onSwitchSourceToChat={onSwitchSourceToChat}
+              onClearSourceChat={targetId => {
+                if (targetId === sourceId) {
+                  void perform(async () => {
+                    setReading((await api<{ reading: Reading }>(`${path}/turns`, token, undefined, 'DELETE')).reading);
+                    onChanged();
+                  });
+                } else {
+                  onClearSourceChat(targetId);
+                }
+              }}
+              activeModel={activeModel}
+              onSelectModel={handleSelectModel}
+              reasoningEffort={reasoningEffort}
+              onChangeReasoningEffort={handleChangeEffort}
+              selection={selection}
+              question={question}
+              setQuestion={setQuestion}
+              streaming={streaming}
+              pendingQuestion={pendingQuestion}
+              pendingSelection={pendingSelection}
+              partialThinking={partialThinking}
+              thinkingSeconds={thinkingSeconds}
+              partial={partial}
+              queuedQuestions={queuedQuestions}
+              onRemoveQueued={qid => updateQueue(items => items.filter(item => item.input.id !== qid))}
+              onStartQueued={startQueuedQuestion}
+              preview={preview}
+              lastContext={lastContext}
+              distillPreview={distillPreview}
+              distillCard={distillCard}
+              distillPartial={distillPartial}
+              evidence={evidence}
+              chatError={chatError?.message || (section === 'questions' ? error : '')}
+              onRetryError={chatError?.retryItem && composerRef.current.question === chatError.retryItem.input.question &&
+                composerRef.current.selection === chatError.retryItem.input.selection ? () => {
+                const retry = chatError.retryItem!;
+                setChatError(null);
+                composerRef.current = { question: '', selection: undefined };
+                setQuestion('');
+                setSelection(undefined);
+                void sendQuestionNow(retry);
+              } : undefined}
+              onDismissError={() => { setChatError(null); setError(''); }}
+              onSelectCitation={handleSelectCitation}
+              onCloseEvidence={() => {
+                setEvidence(undefined);
+                setPdfCiteFlash(null);
+                if (typeof CSS !== 'undefined' && 'highlights' in CSS) CSS.highlights.delete('pellucid-cite');
+              }}
+              onClearSelection={() => setSelection(undefined)}
+              onSubmitQuestion={submitQuestion}
+              onConfirmAsk={ask}
+              onCancelAsk={cancelAsk}
+              onStopStream={() => pendingStream.current?.abort()}
+              onSaveInsight={(turnId, text) => void perform(async () => {
+                setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId, text })).reading);
                 onChanged();
-                setNotice('已保存到精选问答');
-              })} />)}
-            {evidence && <section className="card stack">
-              <div className="section-head">
-                <h2>引用 {evidence.id} · {LABELS[evidence.kind]}</h2>
-                <button className="icon-btn sm" onClick={() => setEvidence(undefined)} aria-label="关闭"><X size={15} /></button>
+                setNotice(L(locale, '已收录至「收录」标签页', 'Saved to Saved tab'));
+              })}
+              onInsertInsightToNote={md => {
+                if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
+                const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
+                noteEditor.edit(next);
+                setSection('note');
+                setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
+              }}
+              onOpenSavedTab={() => setSection('saved')}
+              onPreviewDistill={previewDistill}
+              onConfirmDistill={runDistill}
+              onCancelDistill={() => { if (busy) pendingStream.current?.abort(); else setDistillPreview(undefined); }}
+              onDismissDistillCard={() => setDistillCard(undefined)}
+              onLocateCitation={locateCitation}
+              onOpenModelSettings={onOpenSettings}
+            />
+          )}
+
+          {reading && section === 'saved' && (
+            <section className="stack saved-tab-body">
+              <div className="saved-filter-bar">
+                {([
+                  ['all', `${t(locale, 'saved.all')} (${reading.insights.length})`],
+                  ['cards', `${t(locale, 'saved.cards')} (${reading.insights.filter(i => Boolean(i.provenance)).length})`],
+                  ['answers', `${t(locale, 'saved.answers')} (${reading.insights.filter(i => !i.provenance).length})`],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`saved-filter-pill${savedFilter === key ? ' active' : ''}`}
+                    onClick={() => setSavedFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-              <pre>{evidence.text}</pre>
-              {evidence.anchor && <div className="actions"><button onClick={() => locateAnchor(evidence.anchor!)}><MapPin size={14} /> 定位正文</button></div>}
-            </section>}
-            {partial && <article className="card stack"><h2>正在回答</h2><RichText text={partial} citations={[]} onCite={() => {}} /></article>}
-            {!ai ? <p className="muted empty-pad">在 <code>.env</code> 配置 <code>PELLUCID_AI_MODEL</code> 并重启服务即可开启问答。</p> : <form className="card stack" onSubmit={previewQuestion}>
-              {selection && <div className="selection">
-                {selection.imageAsset && <AssetImage asset={selection.imageAsset} token={token} />}
-                <blockquote>{selection.exact}</blockquote>
-                <button type="button" className="ghost" onClick={() => { setSelection(undefined); setPreview(undefined); }}>清除选区</button>
-              </div>}
-              <label htmlFor="q">{selection ? '针对选区提问' : '针对全文提问'}</label>
-              <textarea id="q" rows={3} placeholder="输入你的问题…" value={question} disabled={busy}
-                onChange={e => { setQuestion(e.target.value); setPreview(undefined); }} />
-              <div className="actions"><button className="primary" disabled={busy || !question.trim()}>预览发送内容</button></div>
-            </form>}
-            {preview && <PreviewCard key={preview.context.hash} preview={preview.context} token={token} busy={busy} label="发送给模型"
-              onConfirm={ask} onCancel={() => busy ? pendingStream.current?.abort() : setPreview(undefined)} />}
-          </section>}
+              {(() => {
+                const list = reading.insights.slice().reverse().filter(item => (
+                  savedFilter === 'cards' ? Boolean(item.provenance)
+                    : savedFilter === 'answers' ? !item.provenance
+                      : true
+                ));
+                if (list.length === 0) {
+                  return (
+                    <div className="chat-empty-state">
+                      <div className="chat-empty-icon"><Bookmark size={20} /></div>
+                      <h3>
+                        {savedFilter === 'cards'
+                          ? L(locale, '还没有提炼的知识卡', 'No Knowledge Cards Yet')
+                          : savedFilter === 'answers'
+                            ? L(locale, '还没有收录的问答', 'No Saved Replies Yet')
+                            : L(locale, '还没有收录内容', 'Nothing Saved Yet')}
+                      </h3>
+                      <p className="muted">
+                        {L(locale, '在「问答」中点击回答下方的「收录」可保存单条回答；点击右上角知识卡图标可将多轮对话提炼为结构化知识卡并自动收录。', 'Click Save below any AI reply to keep it here, or distill multi-turn chats into a structured Knowledge Card.')}
+                      </p>
+                    </div>
+                  );
+                }
+                return list.map(item => (
+                  <SavedInsightCard
+                    key={item.id}
+                    locale={locale}
+                    item={item}
+                    turns={reading.turns}
+                    busy={busy}
+                    onCite={handleSelectCitation}
+                    onInsert={() => {
+                      if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
+                      const md = insightMarkdown(item, reading.turns);
+                      const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
+                      noteEditor.edit(next);
+                      setSection('note');
+                      setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
+                    }}
+                    onDelete={() => void perform(async () => {
+                      setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
+                      onChanged();
+                    })}
+                  />
+                ));
+              })()}
+            </section>
+          )}
 
           {reading && section === 'note' && <section className="stack">
-            {reading.insights.length > 0 && <details className="card">
-              <summary>精选问答 · <span className="mono tabular">{reading.insights.length}</span></summary>
-              <div className="stack insight-list">
-                {reading.insights.map(item => <div key={item.id} className="insight-row">
-                  <blockquote>{item.text}</blockquote>
-                  <button className="icon-btn sm danger" disabled={busy} aria-label="移除" onClick={() => void perform(async () => {
-                    setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
-                    onChanged();
-                  })}><Trash2 size={14} /></button>
-                </div>)}
-              </div>
-            </details>}
-            {synthPreview && <PreviewCard preview={synthPreview.context} token={token} busy={busy} label="生成候选稿"
+            {synthPreview && <PreviewCard locale={locale} preview={synthPreview.context} token={token} busy={busy} label={L(locale, '生成候选稿', 'Generate Draft')}
               onConfirm={runSynthesize} onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />}
             <div className="card stack">
               <div className="section-head">
-                <label htmlFor="note">手写笔记</label>
+                <label htmlFor="note">{L(locale, '手写笔记', 'Reading Draft')}</label>
                 <div className="actions">
-                  {ai && <button disabled={busy} onClick={previewSynthesize}><PenLine size={14} /> AI 整理</button>}
+                  {ai && <button disabled={busy} onClick={previewSynthesize}><PenLine size={14} /> {L(locale, 'AI 整理', 'AI Synthesize')}</button>}
                   <button disabled={busy || !canEditNote} onClick={() => void perform(async () => { noteEditor.edit(updateExcerpt(note, reading)); })}>
-                    {note.includes(EXCERPT_START) ? '更新摘记' : '插入摘记'}
+                    {note.includes(EXCERPT_START) ? L(locale, '更新摘记', 'Update Excerpts') : L(locale, '插入摘记', 'Insert Excerpts')}
                   </button>
                 </div>
               </div>
               <textarea id="note" ref={noteField} rows={13} maxLength={MAX_NOTE_CHARS}
-                disabled={!canEditNote} placeholder="记录你的思考"
+                disabled={!canEditNote} placeholder={L(locale, '记录你的思考', 'Write your reading notes…')}
                 value={note} onChange={event => noteEditor.edit(event.target.value)} />
               <p className="muted" role="status">
-                {{ loading: '正在加载笔记', unavailable: '笔记暂不可编辑', saved: '已保存', editing: '等待自动保存', saving: '正在保存',
-                  failed: '自动保存失败，可重试', conflict: '有来自另一个窗口的修改' }[noteView.status]}
+                {({
+                  loading: L(locale, '正在加载笔记', 'Loading draft…'),
+                  unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
+                  saved: L(locale, '已保存', 'Saved'),
+                  editing: L(locale, '等待自动保存', 'Unsaved changes…'),
+                  saving: L(locale, '正在保存', 'Saving…'),
+                  failed: L(locale, '自动保存失败，可重试', 'Autosave failed — retry'),
+                  conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
+                })[noteView.status]}
               </p>
               {noteView.message && <p className="error" role="alert">{noteView.message}</p>}
               {noteView.conflict && <div className="stack">
-                <label htmlFor="note-conflict">另一窗口已保存的版本</label>
+                <label htmlFor="note-conflict">{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
                 <textarea id="note-conflict" rows={5} value={noteView.conflict.body} readOnly />
-                <p className="muted">对照两个版本，在手写区合并后保存。</p>
-                <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>已核对，保存手写区</button>
+                <p className="muted">{L(locale, '对照两个版本，在手写区合并后保存。', 'Compare both versions, merge into your draft, then save.')}</p>
+                <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存手写区', 'Save Merged Draft')}</button>
               </div>}
               <div className="actions">
                 <button disabled={busy || !['editing', 'failed'].includes(noteView.status)}
-      onClick={() => void perform(() => noteEditor.save())}>立即保存</button>
+                  onClick={() => void perform(() => noteEditor.save())}>{L(locale, '立即保存', 'Save Now')}</button>
                 <button className="primary" disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()} onClick={() => void perform(async () => {
                   const res = await api<{ path: string }>(`${path}/export`, token, { revision: await noteEditor.publicationRevision() });
-                  setNotice(`已导出到 ${res.path}`);
-                })}><ArrowUpRight size={14} /> 导出 Markdown</button>
+                  setNotice(L(locale, `已导出到 ${res.path}`, `Exported to ${res.path}`));
+                })}><ArrowUpRight size={14} /> {L(locale, '导出 Markdown', 'Export Markdown')}</button>
                 {notion && <button disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()} onClick={() => void perform(async () => {
-                  const res = await api<NotionExportResult>(`${path}/export/notion`, token, { revision: await noteEditor.publicationRevision() });
-                  setNotice(res.updated ? `已同步到 Notion：${res.url}` : 'Notion 已是最新版本');
-                })}><ArrowUpRight size={14} /> 同步 Notion</button>}
+                  const revision = await noteEditor.publicationRevision();
+                  const { target } = await api<{ target: NotionExportTarget }>(`${path}/export/notion/target`, token);
+                  setNotionReview({ target, revision });
+                })}><ArrowUpRight size={14} /> {L(locale, '同步 Notion', 'Sync Notion')}</button>}
               </div>
             </div>
+            {notionReview && <div className="card stack">
+              <h2>{L(locale, '确认 Notion 发布目标', 'Confirm Notion Target')}</h2>
+              <p>{notionReview.target.parentType === 'database' ? L(locale, '目标数据库', 'Database') : L(locale, '目标父页面', 'Parent page')} <code>{notionReview.target.parentId}</code></p>
+              <p>{notionReview.target.pageId ? <>{L(locale, '更新已绑定页面', 'Update linked page')} <code>{notionReview.target.pageId}</code></> : L(locale, '在当前目标下创建或恢复已发起的页面', 'Create or resume page under this target')}</p>
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={() => void perform(async () => {
+                  if (await noteEditor.publicationRevision() !== notionReview.revision) {
+                    setNotionReview(undefined);
+                    throw new Error(L(locale, '笔记已经修改，请重新确认发布', 'Draft changed; please confirm again'));
+                  }
+                  const res = await api<NotionExportResult>(`${path}/export/notion`, token, {
+                    revision: notionReview.revision, confirmation: notionReview.target.confirmation,
+                  });
+                  setNotionReview(undefined);
+                  setNotice(res.updated ? L(locale, `已同步到 Notion：${res.url}`, `Synced to Notion: ${res.url}`) : L(locale, 'Notion 已是最新版本', 'Notion is already up to date'));
+                })}>{L(locale, '确认发布', 'Publish')}</button>
+                <button disabled={busy} onClick={() => setNotionReview(undefined)}>{L(locale, '取消', 'Cancel')}</button>
+              </div>
+            </div>}
             {(candidate || buildingCandidate !== undefined) && <div className="card stack">
-              <label htmlFor="note-candidate">AI 候选稿</label>
+              <label htmlFor="note-candidate">{L(locale, 'AI 候选稿', 'AI Candidate Draft')}</label>
               <textarea id="note-candidate" ref={candidateField} rows={8} readOnly
-                value={buildingCandidate ?? candidate} placeholder="正在生成候选稿…" />
-              <p className="muted">选中要采纳的文字，插入手写笔记的光标处。</p>
+                value={buildingCandidate ?? candidate} placeholder={L(locale, '正在生成候选稿…', 'Generating candidate draft…')} />
+              <p className="muted">{L(locale, '选中要采纳的文字，插入手写笔记的光标处。', 'Highlight text above to insert it at your draft cursor.')}</p>
               <div className="actions">
                 <button type="button" disabled={busy || !canEditNote || !candidate} onClick={() => void perform(async () => {
                   if (noteField.current && candidateField.current) insertCandidateSelection(noteField.current, candidateField.current, noteEditor.edit);
-                })}>插入选中文字</button>
-                <button type="button" disabled={busy} onClick={() => setCandidate('')}>丢弃候选稿</button>
+                })}>{L(locale, '插入选中文字', 'Insert Selection')}</button>
+                <button type="button" disabled={busy} onClick={() => setCandidate('')}>{L(locale, '丢弃候选稿', 'Discard')}</button>
               </div>
             </div>}
           </section>}
         </div>
       </aside>
-    )}
+    </div>}
   </>;
 }
 
-function DocumentMarkdown({ markdown }: { markdown: string }) {
-  const blocks: ReactNode[] = [];
-  const lines = markdown.split(/\r?\n/);
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.trim().startsWith('```')) {
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.trim().startsWith('```')) { code.push(lines[i]!); i++; }
-      i++;
-      blocks.push(<pre key={`code-${i}`}>{code.join('\n')}</pre>);
-      continue;
-    }
-    const heading = line.match(/^(#{1,3})\s+(.*)$/);
-    if (heading) {
-      const level = heading[1]!.length;
-      const content = renderInlinePlain(heading[2]!);
-      if (level === 1) blocks.push(<h1 key={`h-${i}`} id={`h-${i}`}>{content}</h1>);
-      else if (level === 2) blocks.push(<h2 key={`h-${i}`} id={`h-${i}`}>{content}</h2>);
-      else blocks.push(<h3 key={`h-${i}`} id={`h-${i}`}>{content}</h3>);
-      i++;
-      continue;
-    }
-    if (/^[-*_]{3,}\s*$/.test(line.trim())) { blocks.push(<hr key={`hr-${i}`} />); i++; continue; }
-    if (line.trim().startsWith('> ')) {
-      const quote: string[] = [];
-      while (i < lines.length && lines[i]!.trim().startsWith('> ')) { quote.push(lines[i]!.trim().slice(2)); i++; }
-      blocks.push(<blockquote key={`q-${i}`}>{renderInlinePlain(quote.join(' '))}</blockquote>);
-      continue;
-    }
-    if (/^(?:[-*]|\d+\.)\s+/.test(line.trim())) {
-      const items: ReactNode[] = [];
-      while (i < lines.length && /^(?:[-*]|\d+\.)\s+/.test(lines[i]!.trim())) {
-        items.push(<li key={`li-${i}`}>{renderInlinePlain(lines[i]!.trim().replace(/^(?:[-*]|\d+\.)\s+/, ''))}</li>);
-        i++;
-      }
-      blocks.push(<ul key={`ul-${i}`}>{items}</ul>);
-      continue;
-    }
-    if (!line.trim()) { i++; continue; }
-    const para = [line.trim()];
-    i++;
-    while (i < lines.length && lines[i]!.trim() && !/^(#{1,3}\s+|```|>\s+|[-*]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())) {
-      para.push(lines[i]!);
-      i++;
-    }
-    blocks.push(<p key={`p-${i}`}>{renderInlinePlain(para.join(' '))}</p>);
-  }
-  return <>{blocks}</>;
+function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: {
+  locale: Locale;
+  side: 'left' | 'right';
+  value: number;
+  min: number;
+  max: number;
+  defaultValue: number;
+  onChange: (next: number) => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)')}
+      title={L(locale, '拖动调整宽度，双击恢复默认', 'Drag to resize, double-click to reset')}
+      className={`pane-resizer${dragging ? ' dragging' : ''}`}
+      onDoubleClick={() => onChange(defaultValue)}
+      onPointerDown={e => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = value;
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
+        setDragging(true);
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+        const onMove = (ev: PointerEvent) => {
+          const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
+          onChange(Math.max(min, Math.min(max, Math.round(startW + delta))));
+        };
+        const onUp = () => {
+          setDragging(false);
+          document.body.style.cursor = '';
+          document.body.style.userSelect = '';
+          el.removeEventListener('pointermove', onMove);
+          el.removeEventListener('pointerup', onUp);
+          el.removeEventListener('pointercancel', onUp);
+        };
+        el.addEventListener('pointermove', onMove);
+        el.addEventListener('pointerup', onUp);
+        el.addEventListener('pointercancel', onUp);
+      }}
+    />
+  );
 }
 
-function renderInlinePlain(text: string): ReactNode[] {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, idx) => {
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={idx}>{part.slice(1, -1)}</code>;
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    return part;
-  });
-}
-
-function RichText({ text, citations, onCite }: { text: string; citations: Citation[]; onCite: (c: Citation) => void }) {
-  return <div className="markdown">{text.split(/\r?\n\r?\n/).map((para, pIdx) => (
-    <p key={pIdx}>{para.split(/(\[E\d+\]|`[^`]+`|\*\*[^*]+\*\*)/g).map((part, idx) => {
-      if (part.startsWith('[E') && part.endsWith(']')) {
-        const c = citations.find(item => `[${item.id}]` === part);
-        return c ? <button key={idx} className="reference" onClick={() => onCite(c)}>{c.id}</button> : part;
-      }
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={idx}>{part.slice(1, -1)}</code>;
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={idx}>{part.slice(2, -2)}</strong>;
-      return part;
-    })}</p>
-  ))}</div>;
-}
-
-function AnnotationCard({ annotation, token, busy, autoFocus, update, remove, locate }: {
-  annotation: Annotation; token: string; busy: boolean; autoFocus: boolean;
-  update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void; locate: () => void;
+function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset }: {
+  locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
+  update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
+  locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
   const [comment, setComment] = useState(annotation.comment);
+  const [ocring, setOcring] = useState(false);
+  const [ocrErr, setOcrErr] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { setComment(annotation.comment); }, [annotation.comment]);
   useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
   const activeColor = annotation.color || 'amber';
   return <article className="card stack">
-    {annotation.anchor.imageAsset && <AssetImage asset={annotation.anchor.imageAsset} token={token} />}
+    {annotation.anchor.imageAsset && <AssetImage asset={annotation.anchor.imageAsset} token={token} locale={locale} />}
     <blockquote className={`quote-${activeColor}`}>
       {annotation.anchor.page && <span className="mono muted">p.{annotation.anchor.page} · </span>}
+      {annotation.anchor.pageUrl && (
+        <span className="ann-page-url mono muted" title={annotation.anchor.pageUrl}>
+          {(() => { try { const u = new URL(annotation.anchor.pageUrl); return decodeURIComponent(u.pathname).replace(/^\/|\/$/g, '') || u.hostname; } catch { return annotation.anchor.pageUrl; } })()} ·{' '}
+        </span>
+      )}
       {annotation.anchor.exact}
     </blockquote>
-    <textarea ref={ref} rows={2} placeholder="写下你的批注…" value={comment} onChange={e => setComment(e.target.value)} />
+    {comment.includes('$') && (
+      <div className="comment-math-preview">
+        <RichText locale={locale} text={comment} citations={[]} onCite={() => {}} />
+      </div>
+    )}
+    <textarea ref={ref} rows={2} placeholder={L(locale, '写下你的批注（支持 $...$ / $$...$$ 公式）…', 'Add a note (supports $...$ / $$...$$ math)…')} value={comment} onChange={e => setComment(e.target.value)} />
+    {ocrErr && <p className="error">{ocrErr}</p>}
     <div className="card-footer">
       <div className="swatches">
         {HIGHLIGHT_COLORS.map(color => <button key={color} type="button" className={`swatch swatch-${color}`}
-          aria-label={COLOR_NAMES[color]} aria-pressed={activeColor === color} disabled={busy} onClick={() => update({ color })} />)}
+          aria-label={locale === 'en' ? COLOR_NAMES[color][1] : COLOR_NAMES[color][0]} aria-pressed={activeColor === color} disabled={busy} onClick={() => update({ color })} />)}
       </div>
       <div className="actions">
-        <button className="icon-btn sm" title="定位正文" onClick={locate}><MapPin size={14} /></button>
-        <button className="icon-btn sm danger" title="删除高亮" onClick={remove}><Trash2 size={14} /></button>
-        <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>保存</button>
+        {annotation.anchor.imageAsset && ocrEnabled && (
+          <button className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')}
+            onClick={() => {
+              setOcrErr('');
+              setOcring(true);
+              void ocrAsset(annotation.anchor.imageAsset!)
+                .then(text => setComment(cur => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text)))
+                .catch(err => setOcrErr(err instanceof Error ? err.message : L(locale, '公式识别失败', 'Formula OCR failed')))
+                .finally(() => setOcring(false));
+            }}>
+            <Sigma size={14} />
+          </button>
+        )}
+        <button className="icon-btn sm" title={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} onClick={askAbout}><MessageSquare size={14} /></button>
+        <button className="icon-btn sm" title={L(locale, '定位正文', 'Locate in document')} onClick={locate}><MapPin size={14} /></button>
+        <button className="icon-btn sm danger" title={L(locale, '删除高亮', 'Delete highlight')} onClick={remove}><Trash2 size={14} /></button>
+        <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>{L(locale, '保存', 'Save')}</button>
       </div>
     </div>
   </article>;
 }
 
-function AnswerCard({ turn, busy, cite, save }: { turn: Turn; busy: boolean; cite: (c: Citation) => void; save: (t: string) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  return <article className="card stack">
-    <h2>{turn.question}</h2>
-    <div ref={ref}><RichText text={turn.answer} citations={turn.citations} onCite={cite} /></div>
-    <div className="actions">
-      <button disabled={busy} onMouseDown={e => e.preventDefault()} onClick={() => {
-        const sel = window.getSelection();
-        const part = sel?.anchorNode && sel.focusNode && ref.current?.contains(sel.anchorNode) && ref.current.contains(sel.focusNode) ? sel.toString().trim() : '';
-        save(part || turn.answer);
-      }}><Bookmark size={14} /> 收藏回答或选区</button>
-    </div>
-  </article>;
-}
-
-function PreviewCard({ preview, token, busy, label, onConfirm, onCancel }: {
-  preview: ContextPreview; token: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void;
+function PreviewCard({ locale, preview, token, busy, label, onConfirm, onCancel }: {
+  locale: Locale; preview: ContextPreview; token: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void;
 }) {
-  const [loadedImages, setLoadedImages] = useState<string[]>([]);
   return <section className="card stack">
-    <h2>发送给模型的内容</h2>
-    <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> 段证据</p>
-    {preview.citations.map(c => <details key={c.id}><summary><span className="mono">{c.id}</span> · {LABELS[c.kind]}</summary><pre>{c.text}</pre></details>)}
+    <h2>{L(locale, '发送给模型的内容', 'Context Sent to Model')}</h2>
+    <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> {L(locale, '段证据', 'excerpts')}</p>
+    {preview.citations.map(c => (
+      <details key={c.id}>
+        <summary><span className="mono">{c.id}</span> · {locale === 'en' ? CITE_LABELS[c.kind][1] : CITE_LABELS[c.kind][0]}</summary>
+        <pre>{c.text}</pre>
+      </details>
+    ))}
     {preview.history.length > 0 && <details>
-      <summary>最近 {preview.history.length} 轮对话</summary>
+      <summary>{L(locale, `最近 ${preview.history.length} 轮对话`, `Last ${preview.history.length} turns`)}</summary>
       {preview.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
     </details>}
     {preview.imageAssets.length > 0 && <details open>
-      <summary>随请求发送的 {preview.imageAssets.length} 张截图</summary>
-      {preview.imageAssets.map(asset =>
-        <AssetImage key={asset} asset={asset} token={token} onLoad={() => setLoadedImages(images => [...images, asset])} />)}
+      <summary>{L(locale, `随请求发送的 ${preview.imageAssets.length} 张截图`, `${preview.imageAssets.length} attached snapshots`)}</summary>
+      {preview.imageAssets.map(asset => <AssetImage key={asset} asset={asset} token={token} locale={locale} />)}
     </details>}
     <div className="actions">
-      <button className="primary" disabled={busy || !preview.imageAssets.every(asset => loadedImages.includes(asset))} onClick={onConfirm}>{label}</button>
-      <button onClick={onCancel}>{busy ? '停止' : '取消'}</button>
+      <button className="primary" disabled={busy} onClick={onConfirm}>{label}</button>
+      <button onClick={onCancel}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
     </div>
   </section>;
 }
@@ -1378,10 +2669,7 @@ function updateExcerpt(note: string, reading: Reading) {
     const comment = item.comment ? `\n\n${item.comment}` : '';
     return `${quote}${image}${comment}`;
   }));
-  if (reading.insights.length) blocks.push('## 精选问答', ...reading.insights.map(item => {
-    const turn = reading.turns.find(t => t.id === item.turnId);
-    return turn ? `**${turn.question}**\n\n${item.text}` : item.text;
-  }));
+  if (reading.insights.length) blocks.push('## 精选问答', ...reading.insights.map(item => insightMarkdown(item, reading.turns)));
   if (!blocks.length) throw new Error('保存批注或收藏回答后即可整理摘记');
   const generated = `${EXCERPT_START}\n${blocks.join('\n\n')}\n${EXCERPT_END}`;
   const start = note.indexOf(EXCERPT_START);

@@ -6,6 +6,7 @@ pnpm-debug.log*
 
 # TypeScript、WXT 和 Electron 生成文件
 dist/
+dist-hub/
 out/
 release/
 .vite/

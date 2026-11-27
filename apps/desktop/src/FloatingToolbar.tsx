@@ -2,19 +2,21 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HIGHLIGHT_COLORS } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, HighlightColor } from '../../../shared/protocol.ts';
+import { L, type Locale } from './i18n.ts';
 
 export type FloatingToolbarState =
   | { mode: 'create'; rect: { left: number; right: number; top: number; bottom: number }; anchor: Anchor }
   | { mode: 'edit'; rect: { left: number; right: number; top: number; bottom: number }; annotation: Annotation };
 
-const SWATCH_META: Record<HighlightColor, { label: string; dot: string; ring: string }> = {
-  amber: { label: '琥珀黄高亮', dot: '#f0b429', ring: 'rgba(240, 180, 41, 0.34)' },
-  sage: { label: '苔藓绿高亮', dot: '#28a96e', ring: 'rgba(40, 169, 110, 0.34)' },
-  sky: { label: '晴空蓝高亮', dot: '#2b88eb', ring: 'rgba(43, 136, 235, 0.34)' },
-  rose: { label: '珊瑚红高亮', dot: '#e45c70', ring: 'rgba(228, 92, 112, 0.34)' },
+const SWATCH_META: Record<HighlightColor, { zh: string; en: string; dot: string; ring: string }> = {
+  amber: { zh: '琥珀黄高亮', en: 'Amber highlight', dot: '#f0b429', ring: 'rgba(240, 180, 41, 0.34)' },
+  sage: { zh: '苔藓绿高亮', en: 'Sage highlight', dot: '#28a96e', ring: 'rgba(40, 169, 110, 0.34)' },
+  sky: { zh: '晴空蓝高亮', en: 'Sky highlight', dot: '#2b88eb', ring: 'rgba(43, 136, 235, 0.34)' },
+  rose: { zh: '珊瑚红高亮', en: 'Rose highlight', dot: '#e45c70', ring: 'rgba(228, 92, 112, 0.34)' },
 };
 
 interface Props {
+  locale: Locale;
   state: FloatingToolbarState | null;
   busy: boolean;
   onHighlight: (color: HighlightColor) => void;
@@ -24,7 +26,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, onDelete, onClose }: Props) {
+export function FloatingToolbar({ locale, state, busy, onHighlight, onComment, onAskAI, onDelete, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 });
 
@@ -34,7 +36,6 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
     const height = ref.current.offsetHeight || 42;
     const center = (state.rect.left + state.rect.right) / 2;
     const left = Math.max(10, Math.min(center - width / 2, window.innerWidth - width - 10));
-    // Place snugly above selection (gap 10px); flip below if near the top window bar
     const preferTop = state.rect.top - height - 10;
     const top = preferTop >= 48 ? preferTop : Math.min(window.innerHeight - height - 10, state.rect.bottom + 10);
     setPos({ left, top });
@@ -44,7 +45,9 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
     if (!state) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     const onPointerDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-keep-selection="true"]')) return;
+      if (ref.current && !ref.current.contains(target)) onClose();
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('mousedown', onPointerDown, true);
@@ -56,8 +59,10 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
 
   if (!state) return null;
   const activeColor = state.mode === 'edit' ? (state.annotation.color || 'amber') : null;
+  const commentLabel = state.mode === 'edit'
+    ? L(locale, '编辑批注', 'Edit note')
+    : L(locale, '添加批注', 'Add note');
 
-  // Render in document.body so no ancestor backdrop-filter/transform can offset position: fixed
   return createPortal(
     <div
       ref={ref}
@@ -65,33 +70,37 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
       style={{ left: pos.left, top: pos.top }}
       onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
       role="toolbar"
-      aria-label="高亮与批注工具栏"
+      aria-label={L(locale, '高亮与批注工具栏', 'Highlight and annotation toolbar')}
     >
       <div className="glass-swatches">
-        {HIGHLIGHT_COLORS.map(color => (
-          <button
-            key={color}
-            type="button"
-            className="glass-swatch"
-            disabled={busy}
-            title={SWATCH_META[color].label}
-            aria-label={SWATCH_META[color].label}
-            aria-pressed={activeColor === color}
-            style={{
-              ['--dot' as string]: SWATCH_META[color].dot,
-              ['--ring' as string]: SWATCH_META[color].ring,
-            }}
-            onClick={() => onHighlight(color)}
-          />
-        ))}
+        {HIGHLIGHT_COLORS.map(color => {
+          const meta = SWATCH_META[color];
+          const label = locale === 'en' ? meta.en : meta.zh;
+          return (
+            <button
+              key={color}
+              type="button"
+              className="glass-swatch"
+              disabled={busy}
+              title={label}
+              aria-label={label}
+              aria-pressed={activeColor === color}
+              style={{
+                ['--dot' as string]: meta.dot,
+                ['--ring' as string]: meta.ring,
+              }}
+              onClick={() => onHighlight(color)}
+            />
+          );
+        })}
       </div>
       <span className="glass-divider" />
       <button
         type="button"
         className="glass-action comment"
         disabled={busy}
-        title={state.mode === 'edit' ? '编辑批注' : '添加批注'}
-        aria-label={state.mode === 'edit' ? '编辑批注' : '添加批注'}
+        title={commentLabel}
+        aria-label={commentLabel}
         onClick={onComment}
       >
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -105,8 +114,8 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
           type="button"
           className="glass-action ai"
           disabled={busy}
-          title="向 AI 提问"
-          aria-label="向 AI 提问"
+          title={L(locale, '向 AI 提问', 'Ask AI')}
+          aria-label={L(locale, '向 AI 提问', 'Ask AI')}
           onClick={onAskAI}
         >
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -119,8 +128,8 @@ export function FloatingToolbar({ state, busy, onHighlight, onComment, onAskAI, 
           type="button"
           className="glass-action danger"
           disabled={busy}
-          title="删除高亮"
-          aria-label="删除高亮"
+          title={L(locale, '删除高亮', 'Delete highlight')}
+          aria-label={L(locale, '删除高亮', 'Delete highlight')}
           onClick={onDelete}
         >
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

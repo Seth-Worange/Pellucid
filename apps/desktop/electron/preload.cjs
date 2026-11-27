@@ -2,7 +2,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pellucidDesktop', {
   copyToken: () => ipcRenderer.invoke('pellucid:copy-token'),
+  copyImage: (dataUrl) => ipcRenderer.invoke('pellucid:copy-image', dataUrl),
+  openExternal: (url) => ipcRenderer.invoke('pellucid:open-external', url),
   pickMarkdownFile: () => ipcRenderer.invoke('pellucid:pick-markdown'),
   pickPdfFile: () => ipcRenderer.invoke('pellucid:pick-pdf'),
+  pickDirectory: () => ipcRenderer.invoke('pellucid:pick-directory'),
   setTheme: (mode) => ipcRenderer.invoke('pellucid:set-theme', mode),
 });

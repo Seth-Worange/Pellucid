@@ -27,6 +27,7 @@ export function createNoteEditor(
   let pendingWrite: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
+  let uncertainWrite = false;
 
   function update(next: NoteView) {
     view = next;
@@ -118,12 +119,13 @@ export function createNoteEditor(
       return;
     }
     if (remote.revision <= (view.conflict?.revision ?? saved.revision)) return;
-    if (view.body !== saved.body && view.body !== remote.body) {
+    if ((view.body !== saved.body || uncertainWrite) && view.body !== remote.body) {
       update({ body: view.body, status: 'conflict', conflict: remote });
       clearTimeout(timer);
       return;
     }
     saved = remote;
+    uncertainWrite = false;
     clearRecovery();
     update({ body: remote.body, status: 'saved' });
   }
@@ -134,7 +136,7 @@ export function createNoteEditor(
     if (view.conflict) {
       update({ ...view, body });
       retain(saved.revision);
-    } else if (body === saved.body && !pendingWrite) {
+    } else if (body === saved.body && !pendingWrite && !uncertainWrite) {
       clearRecovery();
       update({ body, status: 'saved' });
     } else {
@@ -152,11 +154,16 @@ export function createNoteEditor(
     }
     if (!saved) throw new Error('笔记尚未加载');
     if (view.conflict) throw new Error('请先核对并合并另一个窗口的修改');
-    if (view.body === saved.body && view.status !== 'failed') return saved;
+    if (view.body === saved.body && !uncertainWrite) {
+      clearRecovery();
+      update({ body: saved.body, status: 'saved' });
+      return saved;
+    }
     const outgoing = { body: view.body, baseRevision: saved.revision };
     update({ ...view, status: 'saving' });
     pendingWrite = (async () => {
       const result = await write(outgoing);
+      uncertainWrite = false;
       if (!result.saved && view.body !== result.note.body) {
         update({ body: view.body, status: 'conflict', conflict: result.note });
         retain(outgoing.baseRevision);
@@ -175,6 +182,7 @@ export function createNoteEditor(
       await pendingWrite;
     } catch (error) {
       if (!view.conflict) {
+        uncertainWrite = true;
         update({ body: view.body, status: 'failed', message: error instanceof Error ? error.message : '保存失败' });
         retain(outgoing.baseRevision);
       }
@@ -207,6 +215,7 @@ export function createNoteEditor(
     async saveMerged() {
       if (view.conflict) {
         saved = view.conflict;
+        uncertainWrite = false;
         update({ body: view.body, status: 'editing' });
         retain(saved.revision);
       }

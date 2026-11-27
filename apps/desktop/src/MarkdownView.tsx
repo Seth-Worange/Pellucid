@@ -1,0 +1,387 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { Check, Copy, ExternalLink } from 'lucide-react';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
+import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
+import { L, type Locale } from './i18n.ts';
+import { AssetImage } from './PdfViewer.tsx';
+
+const remoteImgCache = new Map<string, string>();
+
+function RemoteImage({
+  src, alt, token, referer, locale = 'zh', onOpenLink,
+}: {
+  src: string;
+  alt: string;
+  token?: string;
+  referer?: string;
+  locale?: Locale;
+  onOpenLink?: (url: string) => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string>(() => remoteImgCache.get(src) || '');
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    const cached = remoteImgCache.get(src);
+    if (cached) {
+      setBlobUrl(cached);
+      return;
+    }
+    if (!token) {
+      setBlobUrl(src);
+      return;
+    }
+    let alive = true;
+    const params = new URLSearchParams({ url: src });
+    if (referer && /^https?:\/\//i.test(referer)) params.set('referer', referer);
+    fetch(`/v1/web/image?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(res => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.blob();
+      })
+      .then(blob => {
+        if (!alive) return;
+        const objectUrl = URL.createObjectURL(blob);
+        if (remoteImgCache.size > 160) {
+          const oldest = remoteImgCache.keys().next().value;
+          if (oldest) {
+            const oldUrl = remoteImgCache.get(oldest);
+            if (oldUrl) URL.revokeObjectURL(oldUrl);
+            remoteImgCache.delete(oldest);
+          }
+        }
+        remoteImgCache.set(src, objectUrl);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (alive) setFailed(true);
+      });
+    return () => { alive = false; };
+  }, [referer, src, token]);
+
+  if (failed) {
+    return (
+      <span className="remote-img-fallback muted">
+        {L(locale, '图片暂无法加载', 'Image unavailable')}：{alt || src}
+        {onOpenLink && (
+          <button type="button" className="md-link-btn" onClick={() => onOpenLink(src)}>
+            <ExternalLink size={12} /> {L(locale, '打开原图', 'Open')}
+          </button>
+        )}
+      </span>
+    );
+  }
+  if (!blobUrl) {
+    return <span className="asset-placeholder muted">{L(locale, '正在加载图片…', 'Loading image…')}</span>;
+  }
+  return <img className="asset-thumb" src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
+}
+
+function MathBlock({ expr, display }: { expr: string; display: boolean }) {
+  const html = katex.renderToString(expr.trim(), {
+    displayMode: display,
+    throwOnError: false,
+    strict: false,
+    trust: false,
+  });
+  return display
+    ? <div className="math-block" dangerouslySetInnerHTML={{ __html: html }} />
+    : <span className="math-inline" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="code-block">
+      <div className="code-block-head">
+        <span className="mono">{lang || 'code'}</span>
+        <button
+          type="button"
+          className="code-copy-btn"
+          onClick={() => {
+            void navigator.clipboard?.writeText(code).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            }).catch(() => {});
+          }}
+        >
+          {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
+        </button>
+      </div>
+      <pre><code>{code}</code></pre>
+    </div>
+  );
+}
+
+const ASSET_PATH = /^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/;
+
+function renderInline(
+  raw: string,
+  options: {
+    token?: string;
+    sourceUrl?: string;
+    locale?: Locale;
+    citations?: Citation[];
+    onCite?: (c: Citation) => void;
+    onOpenLink?: (url: string) => void;
+  } = {},
+): ReactNode[] {
+  const text = normalizeMathDelimiters(raw);
+  const pattern = /(\[E\d+\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\$\$[^$\n]+?\$\$|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  return text.split(pattern).map((part, idx) => {
+    if (!part) return null;
+    if (options.citations && options.onCite && part.startsWith('[E') && part.endsWith(']')) {
+      const c = options.citations.find(item => `[${item.id}]` === part);
+      return c ? <button key={idx} type="button" className="reference" onClick={() => options.onCite!(c)}>{c.id}</button> : part;
+    }
+    if (part.startsWith('![')) {
+      const m = part.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+      if (m) {
+        const alt = m[1] || L(options.locale ?? 'zh', '图片', 'Image');
+        const src = m[2]!;
+        const assetMatch = src.match(ASSET_PATH);
+        if (assetMatch && options.token) {
+          return <AssetImage key={idx} asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />;
+        }
+        if (/^https?:\/\//.test(src)) {
+          return <RemoteImage key={idx} src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenLink={options.onOpenLink} />;
+        }
+      }
+    }
+    if (part.startsWith('[') && part.includes('](') && part.endsWith(')')) {
+      const m = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (m) {
+        const label = m[1]!;
+        const href = m[2]!;
+        return (
+          <a
+            key={idx}
+            href={href}
+            className="md-link"
+            title={href}
+            onClick={e => {
+              e.preventDefault();
+              if (options.onOpenLink) options.onOpenLink(href);
+              else window.open(href, '_blank', 'noopener,noreferrer');
+            }}
+          >
+            {label}
+          </a>
+        );
+      }
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={idx}>{part.slice(1, -1)}</code>;
+    if (part.startsWith('$$') && part.endsWith('$$') && part.length > 4) return <MathBlock key={idx} expr={part.slice(2, -2)} display={false} />;
+    if (part.startsWith('$') && part.endsWith('$') && part.length > 2) return <MathBlock key={idx} expr={part.slice(1, -1)} display={false} />;
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={idx}>{renderInline(part.slice(2, -2), options)}</strong>;
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) return <em key={idx}>{renderInline(part.slice(1, -1), options)}</em>;
+    return part;
+  });
+}
+
+function splitTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed);
+}
+
+function renderBlocks(
+  markdown: string,
+  options: {
+    token?: string;
+    sourceUrl?: string;
+    locale?: Locale;
+    citations?: Citation[];
+    onCite?: (c: Citation) => void;
+    onOpenLink?: (url: string) => void;
+    headingIds?: boolean;
+    copyableCode?: boolean;
+  } = {},
+): ReactNode[] {
+  const locale = options.locale ?? 'zh';
+  const blocks: ReactNode[] = [];
+  const lines = normalizeMathDelimiters(markdown).split(/\r?\n/);
+  const inlineOpts = {
+    token: options.token,
+    sourceUrl: options.sourceUrl,
+    locale,
+    citations: options.citations,
+    onCite: options.onCite,
+    onOpenLink: options.onOpenLink,
+  };
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (!trimmed) { i++; continue; }
+
+    // Fenced code block
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim().split(/\s+/)[0] || '';
+      const code: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i]!.trim().startsWith('```')) { code.push(lines[i]!); i++; }
+      i++;
+      const joined = code.join('\n');
+      blocks.push(
+        options.copyableCode
+          ? <CodeBlock key={`code-${i}`} lang={lang} code={joined} locale={locale} />
+          : <pre key={`code-${i}`}>{joined}</pre>,
+      );
+      continue;
+    }
+
+    // Block math $$ ... $$
+    if (trimmed.startsWith('$$')) {
+      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
+        blocks.push(<MathBlock key={`math-${i}`} expr={trimmed.slice(2, -2)} display />);
+        i++;
+        continue;
+      }
+      const expr: string[] = [trimmed.slice(2)];
+      i++;
+      while (i < lines.length && !lines[i]!.trim().endsWith('$$')) { expr.push(lines[i]!); i++; }
+      if (i < lines.length) {
+        const last = lines[i]!.trim();
+        if (last.length > 2) expr.push(last.slice(0, -2));
+        i++;
+      }
+      blocks.push(<MathBlock key={`math-${i}`} expr={expr.join('\n')} display />);
+      continue;
+    }
+
+    // Standalone image ![alt](src)
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+    if (imgMatch) {
+      const alt = imgMatch[1] || L(locale, '图片', 'Image');
+      const src = imgMatch[2]!;
+      const assetMatch = src.match(ASSET_PATH);
+      if (assetMatch && options.token) {
+        blocks.push(<figure key={`img-${i}`} className="md-figure"><AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} /></figure>);
+      } else if (/^https?:\/\//.test(src)) {
+        blocks.push(
+          <figure key={`img-${i}`} className="md-figure">
+            <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenLink={options.onOpenLink} />
+          </figure>,
+        );
+      } else {
+        blocks.push(<p key={`img-${i}`} className="muted">[{alt}: {src}]</p>);
+      }
+      i++;
+      continue;
+    }
+
+    // GFM Table
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i]!.trim().includes('|') && !/^\s*$/.test(lines[i]!)) {
+        rows.push(splitTableRow(lines[i]!));
+        i++;
+      }
+      blocks.push(
+        <div key={`tbl-${i}`} className="md-table-wrap">
+          <table className="md-table">
+            <thead>
+              <tr>{headers.map((h, idx) => <th key={idx}>{renderInline(h, inlineOpts)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr key={rIdx}>{headers.map((_, cIdx) => <td key={cIdx}>{renderInline(row[cIdx] ?? '', inlineOpts)}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
+    // Headings H1-H4
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      const level = heading[1]!.length;
+      const content = renderInline(heading[2]!, inlineOpts);
+      const hid = options.headingIds ? `h-${i}` : undefined;
+      if (level === 1) blocks.push(<h1 key={`h-${i}`} id={hid}>{content}</h1>);
+      else if (level === 2) blocks.push(<h2 key={`h-${i}`} id={hid}>{content}</h2>);
+      else if (level === 3) blocks.push(<h3 key={`h-${i}`} id={hid}>{content}</h3>);
+      else blocks.push(<h4 key={`h-${i}`} id={hid}>{content}</h4>);
+      i++;
+      continue;
+    }
+
+    if (/^[-*_]{3,}\s*$/.test(trimmed)) { blocks.push(<hr key={`hr-${i}`} />); i++; continue; }
+
+    // Blockquote
+    if (trimmed.startsWith('> ')) {
+      const quote: string[] = [];
+      while (i < lines.length && lines[i]!.trim().startsWith('> ')) { quote.push(lines[i]!.trim().slice(2)); i++; }
+      blocks.push(<blockquote key={`q-${i}`}>{renderInline(quote.join(' '), inlineOpts)}</blockquote>);
+      continue;
+    }
+
+    // Bullet / Task / Ordered list
+    if (/^(?:[-*]|\d+\.)\s+/.test(trimmed)) {
+      const isOrdered = /^\d+\.\s+/.test(trimmed);
+      const items: ReactNode[] = [];
+      while (i < lines.length && /^(?:[-*]|\d+\.)\s+/.test(lines[i]!.trim())) {
+        const rawItem = lines[i]!.trim().replace(/^(?:[-*]|\d+\.)\s+/, '');
+        const task = rawItem.match(/^\[( |x|X)\]\s+(.*)$/);
+        if (task) {
+          const checked = task[1]!.toLowerCase() === 'x';
+          items.push(
+            <li key={`li-${i}`} className="md-task">
+              <input type="checkbox" readOnly checked={checked} aria-label={checked ? L(locale, '已完成', 'Completed') : L(locale, '未完成', 'Incomplete')} />
+              <span>{renderInline(task[2]!, inlineOpts)}</span>
+            </li>,
+          );
+        } else {
+          items.push(<li key={`li-${i}`}>{renderInline(rawItem, inlineOpts)}</li>);
+        }
+        i++;
+      }
+      blocks.push(isOrdered ? <ol key={`ol-${i}`}>{items}</ol> : <ul key={`ul-${i}`}>{items}</ul>);
+      continue;
+    }
+
+    // Paragraph (always advances at least one line)
+    const para = [trimmed];
+    i++;
+    while (
+      i < lines.length
+      && lines[i]!.trim()
+      && !/^(#{1,4}\s+|```|\$\$|>\s+|[-*]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
+      && !(lines[i]!.trim().includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!))
+    ) {
+      para.push(lines[i]!.trim());
+      i++;
+    }
+    blocks.push(<p key={`p-${i}`}>{renderInline(para.join(' '), inlineOpts)}</p>);
+  }
+
+  return blocks;
+}
+
+export function DocumentMarkdown({
+  markdown, token, sourceUrl, onOpenLink, locale = 'zh',
+}: {
+  markdown: string;
+  token?: string;
+  sourceUrl?: string;
+  onOpenLink?: (url: string) => void;
+  locale?: Locale;
+}) {
+  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, locale, headingIds: true, copyableCode: true })}</>;
+}
+
+export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {
+  return <div className="markdown">{renderBlocks(text, { locale, citations, onCite, copyableCode: true })}</div>;
+}

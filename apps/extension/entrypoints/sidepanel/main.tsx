@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, sourceUrl } from '../../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, insightMarkdown, sourceUrl } from '../../../../shared/protocol.ts';
 import { createNoteEditor, insertCandidateSelection } from '../../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation, ContextPreview,
@@ -598,7 +598,10 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           <summary>精选问答 · <span className="mono tabular">{reading.insights.length}</span></summary>
           <div className="stack insight-list">
             {reading.insights.map(item => <div key={item.id} className="insight-row">
-              <blockquote>{item.text}</blockquote>
+              {item.provenance ? <MarkdownText text={item.text} citations={item.provenance.citations} onCite={citation => {
+                setEvidence(citation);
+                setSection('questions');
+              }} /> : <blockquote>{item.text}</blockquote>}
               <button className="icon-btn danger" disabled={busy} aria-label="移除精选" onClick={() => void perform(async () => {
                 setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
               })}><Trash2 size={15} strokeWidth={1.8} /></button>
@@ -832,6 +835,7 @@ function updateExcerpt(note: string, reading: Reading) {
   if (reading.annotations.length) blocks.push('## 阅读批注', ...reading.annotations.map(item =>
     `${item.anchor.exact.split(/\r?\n/).map(line => `> ${line}`).join('\n')}${item.comment ? `\n\n${item.comment}` : ''}`));
   if (reading.insights.length) blocks.push('## 精选问答', ...reading.insights.map(item => {
+    if (item.provenance) return insightMarkdown(item, reading.turns);
     const turn = reading.turns.find(turn => turn.id === item.turnId);
     const text = turn ? `**${turn.question}**\n\n${item.text}` : item.text;
     const citations = turn?.citations.filter(citation => item.text.includes(`[${citation.id}]`));

@@ -1,0 +1,324 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+  AI_PROTOCOLS,
+  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type ReasoningEffort,
+} from '../../shared/protocol.ts';
+import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
+import type { NotionConfig } from './notion.ts';
+import { HttpError, replaceFile } from './store.ts';
+
+interface StoredSettings {
+  aiProtocol?: AiProtocol;
+  aiBaseUrl?: string;
+  aiModel?: string;
+  aiVisionModel?: string;
+  aiFavoriteModels?: ModelOption[];
+  aiReasoningEffort?: ReasoningEffort;
+  aiKey?: string;
+  aiKeyEndpoint?: string;
+  aiContextChars?: number;
+  vault?: string;
+  notionToken?: string;
+  notionParentId?: string;
+  notionParentType?: 'page' | 'database';
+  parserUrl?: string;
+}
+
+export interface RuntimeDefaults {
+  dataDir: string;
+  vault?: string;
+  answer?: Answer;
+  ocr?: OcrFormula;
+  maxContextChars?: number;
+  notion?: NotionConfig;
+  parserUrl?: string;
+  env?: NodeJS.ProcessEnv;
+  aiFetch?: typeof fetch;
+}
+
+export function validateEndpointUrl(raw: string, label: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, `${label} 格式无效`);
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.username || parsed.password) throw new HttpError(400, label + '不能包含用户名或密码');
+  if (parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) {
+    throw new HttpError(400, `${label} 必须使用 HTTPS（本机地址除外）`);
+  }
+  return parsed.href;
+}
+
+const DEFAULT_AI_ENDPOINT = 'https://api.openai.com/v1';
+
+function isCliProtocol(protocol: AiProtocol) {
+  return protocol === 'codex-cli' || protocol === 'claude-cli';
+}
+
+function endpointKey(value: string) {
+  try {
+    const url = new URL(value || DEFAULT_AI_ENDPOINT);
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+    return url.href;
+  } catch {
+    return value;
+  }
+}
+
+function parseProtocol(raw: unknown): AiProtocol {
+  return typeof raw === 'string' && (AI_PROTOCOLS as readonly string[]).includes(raw)
+    ? raw as AiProtocol
+    : 'openai';
+}
+
+export function createRuntimeConfig(defaults: RuntimeDefaults) {
+  const filePath = join(defaults.dataDir, 'settings.json');
+  const env = defaults.env ?? {};
+  let stored: StoredSettings = {};
+  if (existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') stored = parsed as StoredSettings;
+    } catch {
+      stored = {};
+    }
+  }
+
+  const envProtocol = parseProtocol(env.PELLUCID_AI_PROTOCOL);
+  const envEndpoint = (env.PELLUCID_AI_BASE_URL || defaultBaseUrlForProtocol(envProtocol)).trim();
+  if (stored.aiKey && !stored.aiKeyEndpoint && stored.aiBaseUrl) {
+    stored.aiKeyEndpoint = endpointKey(stored.aiBaseUrl);
+  }
+
+  function effective(settings = stored) {
+    const aiProtocol = parseProtocol(settings.aiProtocol ?? envProtocol);
+    const fallbackUrl = defaultBaseUrlForProtocol(aiProtocol);
+    const aiBaseUrl = (settings.aiBaseUrl ?? (aiProtocol === envProtocol ? envEndpoint : fallbackUrl)).trim() || fallbackUrl;
+    const aiModel = (settings.aiModel ?? env.PELLUCID_AI_MODEL ?? '').trim();
+    const aiVisionModel = (settings.aiVisionModel ?? env.PELLUCID_AI_VISION_MODEL ?? '').trim();
+    const aiFavoriteModels: ModelOption[] = Array.isArray(settings.aiFavoriteModels)
+      ? settings.aiFavoriteModels.map(m => ({
+          id: m.id,
+          label: m.label,
+          capabilities: m.capabilities ?? inferModelCapabilities(m.id),
+        }))
+      : [];
+    const aiReasoningEffort: ReasoningEffort = settings.aiReasoningEffort ?? 'auto';
+    const selectedEndpoint = endpointKey(aiBaseUrl);
+    const aiKey = settings.aiKey !== undefined
+      ? settings.aiKeyEndpoint === selectedEndpoint ? settings.aiKey.trim() : ''
+      : selectedEndpoint === endpointKey(envEndpoint) ? (env.PELLUCID_AI_KEY || '').trim() : '';
+    const aiContextChars = settings.aiContextChars ?? defaults.maxContextChars ?? (Number(env.PELLUCID_AI_CONTEXT_CHARS) || 24_000);
+    const rawVault = (settings.vault ?? defaults.vault ?? env.PELLUCID_VAULT ?? '').trim();
+    const notionToken = (settings.notionToken ?? defaults.notion?.token ?? env.PELLUCID_NOTION_TOKEN ?? '').trim();
+    const notionParentId = (settings.notionParentId ?? defaults.notion?.parentId ?? env.PELLUCID_NOTION_PARENT_ID ?? '').trim();
+    const notionParentType: 'page' | 'database' =
+      settings.notionParentType ?? defaults.notion?.parentType ?? (env.PELLUCID_NOTION_PARENT_TYPE === 'database' ? 'database' : 'page');
+    const rawParser = (settings.parserUrl ?? defaults.parserUrl ?? env.PELLUCID_PARSER_URL ?? '').trim();
+    return {
+      aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey, aiContextChars,
+      rawVault, notionToken, notionParentId, notionParentType, rawParser,
+    };
+  }
+
+  function build(settings: StoredSettings, strict = false) {
+    const cfg = effective(settings);
+    let answer: Answer | undefined;
+    let ocr: OcrFormula | undefined;
+    let notion: NotionConfig | undefined;
+    let parserUrl: string | undefined;
+    const hasCustomAi = settings.aiProtocol !== undefined
+      || settings.aiModel !== undefined
+      || settings.aiBaseUrl !== undefined
+      || settings.aiKey !== undefined
+      || settings.aiVisionModel !== undefined
+      || settings.aiReasoningEffort !== undefined;
+    if (!hasCustomAi && defaults.answer) {
+      answer = defaults.answer;
+      ocr = defaults.ocr;
+    } else if (isCliProtocol(cfg.aiProtocol)) {
+      const modelConfig = {
+        protocol: cfg.aiProtocol,
+        model: cfg.aiModel,
+        visionModel: cfg.aiVisionModel,
+        reasoningEffort: cfg.aiReasoningEffort,
+        fetchImpl: defaults.aiFetch,
+      };
+      answer = modelFromConfig(modelConfig);
+      ocr = cfg.aiProtocol === 'codex-cli' ? ocrFromConfig(modelConfig) : undefined;
+    } else if (cfg.aiModel) {
+      try {
+        const endpoint = new URL(validateEndpointUrl(cfg.aiBaseUrl, '模型服务地址'));
+        if (cfg.aiKey || ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
+          const modelConfig = {
+            protocol: cfg.aiProtocol,
+            baseUrl: cfg.aiBaseUrl,
+            model: cfg.aiModel,
+            visionModel: cfg.aiVisionModel,
+            reasoningEffort: cfg.aiReasoningEffort,
+            apiKey: cfg.aiKey,
+            fetchImpl: defaults.aiFetch,
+          };
+          answer = modelFromConfig(modelConfig);
+          ocr = ocrFromConfig(modelConfig);
+        }
+      } catch (error) {
+        if (strict) throw new HttpError(400, error instanceof Error ? error.message : '模型配置无效');
+        answer = undefined;
+        ocr = undefined;
+      }
+    } else {
+      answer = undefined;
+      ocr = defaults.ocr;
+    }
+
+    const hasCustomNotion = settings.notionToken !== undefined || settings.notionParentId !== undefined || settings.notionParentType !== undefined;
+    if (!hasCustomNotion && defaults.notion) {
+      notion = defaults.notion;
+    } else if (cfg.notionToken && cfg.notionParentId) {
+      notion = { token: cfg.notionToken, parentId: cfg.notionParentId, parentType: cfg.notionParentType, fetchImpl: defaults.notion?.fetchImpl };
+    } else {
+      notion = undefined;
+    }
+
+    const vault = cfg.rawVault ? resolve(cfg.rawVault) : undefined;
+    const maxContextChars = Math.max(4_000, Math.min(120_000, Math.round(cfg.aiContextChars || 24_000)));
+    if (cfg.rawParser) {
+      try {
+        parserUrl = validateEndpointUrl(cfg.rawParser, '外部解析服务地址');
+      } catch (error) {
+        if (strict) throw error;
+        parserUrl = undefined;
+      }
+    } else {
+      parserUrl = undefined;
+    }
+    const modelScope = JSON.stringify([cfg.aiProtocol, endpointKey(cfg.aiBaseUrl), cfg.aiModel, cfg.aiVisionModel, cfg.aiReasoningEffort]);
+    const cli = isCliProtocol(cfg.aiProtocol);
+    const endpoint = new URL(URL.canParse(cfg.aiBaseUrl) ? endpointKey(cfg.aiBaseUrl) : defaultBaseUrlForProtocol(cfg.aiProtocol));
+    const delivery = {
+      key: JSON.stringify([cfg.aiProtocol, cli ? '' : endpoint.href]),
+      label: cli ? (cfg.aiProtocol === 'codex-cli' ? 'Codex CLI' : 'Claude CLI') : endpoint.origin + endpoint.pathname.replace(/\/$/, ''),
+      external: cli || !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname),
+    };
+    const activeModelId = cfg.aiModel || (cfg.aiProtocol === 'codex-cli' ? 'Codex 默认' : cfg.aiProtocol === 'claude-cli' ? 'Claude 默认' : '');
+    const favMatch = cfg.aiFavoriteModels.find(m => m.id === cfg.aiModel);
+    return {
+      answer, ocr, notion, vault, maxContextChars, parserUrl, modelScope, delivery,
+      aiModel: activeModelId,
+      aiProtocol: cfg.aiProtocol,
+      aiModelCapabilities: cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined,
+      aiReasoningEffort: cfg.aiReasoningEffort,
+      aiVisionModel: cfg.aiVisionModel,
+      aiFavoriteModels: cfg.aiFavoriteModels,
+    };
+  }
+
+  let active = build(stored);
+
+  function view(): HubSettingsView {
+    const cfg = effective();
+    return {
+      aiProtocol: cfg.aiProtocol,
+      aiBaseUrl: cfg.aiBaseUrl,
+      aiModel: cfg.aiModel,
+      aiVisionModel: cfg.aiVisionModel,
+      aiFavoriteModels: cfg.aiFavoriteModels,
+      aiReasoningEffort: cfg.aiReasoningEffort,
+      aiContextChars: active.maxContextChars,
+      hasAiKey: Boolean(cfg.aiKey),
+      vault: cfg.rawVault,
+      notionParentId: cfg.notionParentId,
+      notionParentType: cfg.notionParentType,
+      hasNotionToken: Boolean(cfg.notionToken),
+      parserUrl: cfg.rawParser,
+    };
+  }
+
+  function status(): HubStatus {
+    return {
+      aiEnabled: Boolean(active.answer),
+      ocrEnabled: Boolean(active.ocr),
+      notionEnabled: Boolean(active.notion),
+      parserEnabled: Boolean(active.parserUrl),
+      aiModel: active.answer ? active.aiModel : undefined,
+      aiProtocol: active.answer ? active.aiProtocol : undefined,
+      aiModelCapabilities: active.answer ? active.aiModelCapabilities : undefined,
+      aiReasoningEffort: active.aiReasoningEffort,
+      aiVisionModel: active.aiVisionModel || undefined,
+      aiFavoriteModels: active.aiFavoriteModels,
+    };
+  }
+
+  function resolveKeyForEndpoint(targetBaseUrl?: string): string {
+    const cfg = effective();
+    if (!targetBaseUrl) return cfg.aiKey;
+    return endpointKey(targetBaseUrl) === endpointKey(cfg.aiBaseUrl) ? cfg.aiKey : '';
+  }
+
+  function update(patch: HubSettingsPatch) {
+    const next: StoredSettings = { ...stored };
+    if (patch.aiProtocol !== undefined) next.aiProtocol = parseProtocol(patch.aiProtocol);
+    if (patch.aiBaseUrl !== undefined) {
+      const val = patch.aiBaseUrl.trim();
+      if (val) validateEndpointUrl(val, '模型服务地址');
+      next.aiBaseUrl = val || undefined;
+    }
+    if (patch.aiModel !== undefined) next.aiModel = patch.aiModel.trim();
+    if (patch.aiVisionModel !== undefined) next.aiVisionModel = patch.aiVisionModel.trim();
+    if (patch.aiFavoriteModels !== undefined) {
+      const seen = new Set<string>();
+      next.aiFavoriteModels = patch.aiFavoriteModels
+        .filter(m => m && typeof m.id === 'string' && m.id.trim() && !seen.has(m.id.trim()))
+        .slice(0, 30)
+        .map(m => {
+          const id = m.id.trim();
+          seen.add(id);
+          return { id, label: m.label?.trim() || undefined, capabilities: m.capabilities ?? inferModelCapabilities(id) };
+        });
+    }
+    if (patch.aiReasoningEffort !== undefined) next.aiReasoningEffort = patch.aiReasoningEffort;
+    const nextEndpoint = endpointKey(effective(next).aiBaseUrl);
+    if (patch.aiKey !== undefined) {
+      next.aiKey = patch.aiKey.trim();
+      next.aiKeyEndpoint = nextEndpoint;
+    } else if (nextEndpoint !== endpointKey(effective().aiBaseUrl)) {
+      delete next.aiKey;
+      delete next.aiKeyEndpoint;
+    }
+    if (patch.aiContextChars !== undefined) next.aiContextChars = Math.max(4_000, Math.min(120_000, Math.round(patch.aiContextChars)));
+    if (patch.vault !== undefined) next.vault = patch.vault.trim();
+    if (patch.notionToken !== undefined) next.notionToken = patch.notionToken.trim();
+    if (patch.notionParentId !== undefined) next.notionParentId = patch.notionParentId.trim();
+    if (patch.notionParentType !== undefined) next.notionParentType = patch.notionParentType;
+    if (patch.parserUrl !== undefined) {
+      const val = patch.parserUrl.trim();
+      if (val) validateEndpointUrl(val, '外部解析服务地址');
+      next.parserUrl = val;
+    }
+
+    const updated = build(next, true);
+    replaceFile(filePath, JSON.stringify(next, null, 2));
+    stored = next;
+    active = updated;
+    return { settings: view(), status: status() };
+  }
+
+  return {
+    get answer() { return active.answer; },
+    get ocr() { return active.ocr; },
+    get notion() { return active.notion; },
+    get vault() { return active.vault; },
+    get maxContextChars() { return active.maxContextChars; },
+    get parserUrl() { return active.parserUrl; },
+    get modelScope() { return active.modelScope; },
+    get delivery() { return active.delivery; },
+    view,
+    status,
+    resolveKeyForEndpoint,
+    update,
+  };
+}

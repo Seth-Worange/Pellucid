@@ -1,0 +1,55 @@
+import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { packager } from '@electron/packager';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const desktopDir = resolve(here, '..');
+const repoRoot = resolve(desktopDir, '../..');
+const hubOut = join(desktopDir, 'dist-hub/hub.mjs');
+const stageDir = join(desktopDir, 'out/stage');
+const releaseDir = join(repoRoot, 'release');
+
+// 1. Bundle local Hub into a single self-contained ESM file for Electron's built-in Node 24
+await build({
+  entryPoints: [join(repoRoot, 'apps/hub/main.ts')],
+  outfile: hubOut,
+  bundle: true,
+  platform: 'node',
+  target: 'node24',
+  format: 'esm',
+  external: ['node:*'],
+  banner: {
+    js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+  },
+});
+
+// 2. Stage minimal app payload (no node_modules needed at runtime!)
+rmSync(stageDir, { recursive: true, force: true });
+mkdirSync(stageDir, { recursive: true });
+writeFileSync(join(stageDir, 'package.json'), JSON.stringify({
+  name: 'pellucid',
+  productName: 'Pellucid',
+  version: '0.1.0',
+  type: 'module',
+  main: 'electron/main.mjs',
+}, null, 2));
+cpSync(join(desktopDir, 'electron'), join(stageDir, 'electron'), { recursive: true });
+cpSync(join(desktopDir, 'dist'), join(stageDir, 'dist'), { recursive: true });
+cpSync(join(desktopDir, 'dist-hub'), join(stageDir, 'dist-hub'), { recursive: true });
+
+// 3. Package standalone Windows app (reuses cached Electron 45 binary)
+process.env.ELECTRON_MIRROR ||= 'https://npmmirror.com/mirrors/electron/';
+const appPaths = await packager({
+  dir: stageDir,
+  out: releaseDir,
+  name: 'Pellucid',
+  platform: 'win32',
+  arch: 'x64',
+  overwrite: true,
+  asar: false, // keep dist-hub/hub.mjs spawnable directly by ELECTRON_RUN_AS_NODE
+  electronVersion: '45.4.1',
+});
+
+console.log('已打包独立桌面应用：', appPaths[0]);

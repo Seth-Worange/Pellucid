@@ -5,12 +5,15 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, sourceUrl } from '../../shared/protocol.ts';
-import type { AnswerEvent, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
-import { prepareContext, type Answer } from './ai.ts';
+import { AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import type { AnswerEvent, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
+import { listAvailableModels, prepareContext, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
-import { exportNotion, type NotionConfig } from './notion.ts';
-import { HttpError, openStore } from './store.ts';
+import { scanLocalAiProviders } from './local-ai.ts';
+import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
+import { createRuntimeConfig } from './settings.ts';
+import { hash, HttpError, openStore } from './store.ts';
+import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
@@ -28,6 +31,7 @@ const anchor = z.object({
   exact: z.string().min(1).max(MAX_QUOTE_CHARS), prefix: z.string().max(64), suffix: z.string().max(64),
   start: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{16}$/),
   page: z.number().int().positive().max(20_000).optional(),
+  pageUrl: z.string().max(2_048).optional(),
   rects: z.array(pdfRect).max(200).optional(),
   imageAsset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/).optional(),
 });
@@ -48,13 +52,85 @@ const localPdf = z.object({
 const createAnnotation = z.object({
   id: uuid, anchor, color: color.optional(), comment: z.string().max(8_000).optional(),
 });
+const reasoningEffort = z.enum(REASONING_EFFORTS);
 const question = z.object({
   id: uuid, question: z.string().trim().min(1).max(4_000),
-  selection: anchor.optional(), mode: z.enum(['qa', 'synthesize']).optional(),
+  selection: anchor.optional(),
+  livePage: z.object({
+    url: url.pipe(z.string().max(2_048)),
+    title: z.string().max(400).optional(),
+    text: z.string().max(160_000),
+  }).optional(),
+  mode: z.enum(['qa', 'synthesize', 'distill']).optional(),
+  model: z.string().trim().max(160).optional(),
+  reasoningEffort: reasoningEffort.optional(),
+  ephemeral: z.boolean().optional(),
 });
 const ask = question.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) });
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
+const drawingCoord = z.number().min(-100).max(100);
+const drawingPoint = z.object({ x: drawingCoord, y: drawingCoord });
+const drawing = z.object({
+  id: uuid, page: z.number().int().positive().max(100_000),
+  kind: z.enum(['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note']),
+  color: z.string().regex(/^#[0-9a-f]{6}$/i), strokeWidth: z.number().positive().max(30).optional(),
+  rect: drawingPoint.extend({ w: z.number().min(0).max(100), h: z.number().min(0).max(100) }).optional(),
+  line: z.object({ x0: drawingCoord, y0: drawingCoord, x1: drawingCoord, y1: drawingCoord }).optional(),
+  points: z.array(drawingPoint).max(50_000).optional(), pos: drawingPoint.optional(), text: z.string().max(32_000).optional(),
+});
+const drawingEdit = z.object({
+  id: uuid, upsert: z.array(drawing).max(10_000), remove: z.array(uuid).max(10_000), legacy: z.array(drawing).max(10_000).optional(),
+});
 const publishNote = z.object({ revision: z.number().int().positive() });
+const aiProtocol = z.enum(AI_PROTOCOLS);
+const modelOptionSchema = z.object({
+  id: z.string().trim().min(1).max(160),
+  label: z.string().max(160).optional(),
+  capabilities: z.object({
+    reasoning: z.boolean().optional(),
+    reasoningEfforts: z.array(reasoningEffort).optional(),
+    vision: z.boolean().optional(),
+    pdf: z.boolean().optional(),
+    tools: z.boolean().optional(),
+    text: z.boolean().optional(),
+    contextWindow: z.number().int().positive().optional(),
+  }).optional(),
+});
+const settingsPatch = z.object({
+  aiProtocol: aiProtocol.optional(),
+  aiBaseUrl: z.string().max(512).optional(),
+  aiModel: z.string().max(160).optional(),
+  aiVisionModel: z.string().max(160).optional(),
+  aiFavoriteModels: z.array(modelOptionSchema).max(30).optional(),
+  aiReasoningEffort: reasoningEffort.optional(),
+  aiKey: z.string().max(512).optional(),
+  aiContextChars: z.number().int().min(4_000).max(120_000).optional(),
+  vault: z.string().max(2_048).optional(),
+  notionToken: z.string().max(512).optional(),
+  notionParentId: z.string().max(160).optional(),
+  notionParentType: z.enum(['page', 'database']).optional(),
+  parserUrl: z.string().max(512).optional(),
+});
+const modelListBody = z.object({
+  aiProtocol: aiProtocol.default('openai'),
+  aiBaseUrl: z.string().max(512).optional(),
+  aiKey: z.string().max(512).optional(),
+});
+const ocrBody = z.object({
+  asset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/),
+  kind: z.enum(['formula', 'table', 'text']).default('formula'),
+});
+const card = z.object({
+  text: z.string().trim().min(1).max(32_000),
+  provenance: z.object({
+    turnIds: z.array(uuid).min(1).max(6),
+    citations: z.array(z.object({
+      id: z.string().regex(/^E[1-9]\d*$/), versionId: uuid,
+      kind: z.enum(['selection', 'document', 'annotation', 'insight']),
+      text: z.string().min(1).max(120_000), anchor: anchor.optional(),
+    })).max(100),
+  }),
+});
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -64,16 +140,25 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
 };
 
 export interface HubOptions {
   token: string;
+  settingsToken?: string;
   dataDir: string;
   vault?: string;
   answer?: Answer;
+  ocr?: OcrFormula;
   maxContextChars?: number;
   workbenchDir?: string;
   notion?: NotionConfig;
+  parserUrl?: string;
+  parserFetch?: typeof fetch;
+  aiFetch?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
 }
 
 const sse = (value: AnswerEvent | SynthesizeEvent) => `data: ${JSON.stringify(value)}\n\n`;
@@ -82,10 +167,22 @@ const eventType = 'text/event-stream; charset=utf-8';
 export function createHub(options: HubOptions) {
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const store = openStore(options.dataDir);
+  const runtime = createRuntimeConfig(options);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
+  const parsing = new Set<string>();
   const notionExports = new Set<string>();
   const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
+
+  function aiContext(reading: Reading, input: Question) {
+    const context = prepareContext(store, reading, input, runtime.maxContextChars);
+    const { key, ...delivery } = runtime.delivery;
+    const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
+    return {
+      ...context, delivery: { ...delivery, key: hash(key), livePageKey },
+      hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort])),
+    };
+  }
 
   app.addHook('onClose', () => store.db.close());
   app.addHook('onRequest', async (request, reply) => {
@@ -127,6 +224,9 @@ export function createHub(options: HubOptions) {
   app.get('/health', (request, reply) => {
     const { nonce } = z.object({ nonce: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.query);
     const proof = createHmac('sha256', options.token).update(`pellucid-hub:${nonce}`).digest('hex');
+    if (options.settingsToken) {
+      reply.header('X-Pellucid-Settings-Proof', createHmac('sha256', options.settingsToken).update(`pellucid-settings:${nonce}`).digest('hex'));
+    }
     return reply.header('X-Pellucid-Proof', proof).code(204).send();
   });
   app.get('/assets/:file', (request, reply) => {
@@ -136,8 +236,9 @@ export function createHub(options: HubOptions) {
 
   function streamAI(
     reply: FastifyReply, sourceId: string,
-    run: (signal: AbortSignal) => AsyncIterable<string>,
-    finish: (full: string) => AnswerEvent | SynthesizeEvent,
+    run: (signal: AbortSignal) => AsyncIterable<AnswerChunk>,
+    finish: (full: string, thinking: string) => AnswerEvent | SynthesizeEvent,
+    emitThinking = true,
   ) {
     if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
     running.add(sourceId);
@@ -149,17 +250,26 @@ export function createHub(options: HubOptions) {
 
     async function* chunks() {
       let full = '';
+      let thinking = '';
       try {
-        for await (const chunk of run(signal)) {
+        for await (const rawChunk of run(signal)) {
           signal.throwIfAborted();
-          const text = chunk.slice(0, 32_000 - full.length);
+          const kind = typeof rawChunk === 'string' ? 'text' : rawChunk.kind;
+          const piece = typeof rawChunk === 'string' ? rawChunk : rawChunk.text;
+          if (!piece) continue;
+          if (kind === 'thinking') {
+            const slice = piece.slice(0, 24_000 - thinking.length);
+            thinking += slice;
+            if (slice && emitThinking) yield sse({ type: 'thinking', text: slice });
+            continue;
+          }
+          const text = piece.slice(0, 32_000 - full.length);
           full += text;
           if (text) yield sse({ type: 'delta', text });
-          if (full.length >= 32_000) break;
         }
         signal.throwIfAborted();
         if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
-        yield sse(finish(full));
+        yield sse(finish(full, thinking.trim()));
       } catch (error) {
         if (!connection.signal.aborted) {
           const message = timeout.aborted ? '模型响应超时' : error instanceof HttpError ? error.message : '请求中断，请重试';
@@ -180,7 +290,44 @@ export function createHub(options: HubOptions) {
         return reply.code(401).send({ message: '请检查 Pellucid 配对令牌' });
       }
     });
-    api.get('/status', () => ({ aiEnabled: Boolean(options.answer), notionEnabled: Boolean(options.notion) }));
+    const requireSettingsToken = (header: string | string[] | undefined) => {
+      const expected = Buffer.from(options.settingsToken ?? '');
+      const provided = Buffer.from(typeof header === 'string' ? header : '');
+      if (!expected.length || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+        throw new HttpError(403, '请在已连接的 Pellucid 桌面应用中执行此设置操作');
+      }
+    };
+    api.get('/status', () => runtime.status());
+    api.get('/settings', () => ({ settings: runtime.view() }));
+    api.put('/settings', request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      return runtime.update(settingsPatch.parse(request.body));
+    });
+    api.post('/models/list', async request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      const body = modelListBody.parse(request.body ?? {});
+      const apiKey = body.aiKey?.trim() || runtime.resolveKeyForEndpoint(body.aiBaseUrl);
+      const models = await listAvailableModels(
+        { protocol: body.aiProtocol, baseUrl: body.aiBaseUrl, apiKey },
+        AbortSignal.timeout(15_000),
+        options.aiFetch,
+      );
+      return { models };
+    });
+    api.get('/ai/local-scan', async request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      const providers = await scanLocalAiProviders(options.aiFetch);
+      return { providers };
+    });
+    api.post('/ocr/formula', async request => {
+      const ocr = runtime.ocr;
+      if (!ocr) throw new HttpError(503, '请先在设置中配置支持视觉输入的模型');
+      const { asset, kind } = ocrBody.parse(request.body);
+      const image = store.readAssetDataUrl(asset);
+      if (!image) throw new HttpError(404, '找不到该截图资源');
+      const text = await ocr(image, kind, AbortSignal.timeout(60_000));
+      return { text: normalizeMathDelimiters(text) };
+    });
     api.get('/sources', request => {
       const { q, kind } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional() }).parse(request.query);
       return { sources: store.listSources(q, kind) };
@@ -198,6 +345,64 @@ export function createHub(options: HubOptions) {
       return { sourceId: id ?? null, annotations: id ? store.annotations(id) : [] };
     });
     api.post('/captures', request => ({ source: store.capture(capture.parse(request.body)) }));
+    api.post('/web/import', async request => {
+      const body = z.object({
+        url: z.string().trim().min(1).max(8_192),
+        mode: z.enum(['link', 'archive']).default('archive'),
+        cacheImages: z.boolean().optional(),
+        title: z.string().trim().max(400).optional(),
+        markdown: z.string().trim().max(MAX_ARCHIVE_CHARS).optional(),
+      }).parse(request.body);
+
+      if (body.mode === 'link') {
+        let knownId: string | undefined;
+        try { knownId = store.idForUrl(body.url); } catch { /* handled by web URL validation */ }
+        if (knownId) return { source: store.source(knownId) };
+        const meta = await fetchWebMetadata(body.url, options.aiFetch);
+        if (meta.kind === 'pdf') {
+          return { source: store.importPdf({ title: meta.title, base64: meta.base64 }) };
+        }
+        return {
+          source: store.capture({
+            url: meta.url,
+            title: body.title || meta.title,
+            markdown: WEB_LIVE_ARCHIVE,
+          }),
+        };
+      }
+
+      if (body.markdown && body.markdown.length >= 20) {
+        const normalizedUrl = sourceUrl(body.url);
+        let md = body.markdown;
+        if (body.cacheImages) {
+          md = await cacheMarkdownImages(md, normalizedUrl, dataUrl => store.saveAsset(dataUrl), options.aiFetch);
+        }
+        return {
+          source: store.capture({
+            url: normalizedUrl,
+            title: body.title || normalizedUrl,
+            markdown: md,
+          }),
+        };
+      }
+
+      const fetched = await fetchWebSource(body.url, options.aiFetch);
+      if (fetched.kind === 'pdf') {
+        return { source: store.importPdf({ title: fetched.title, base64: fetched.base64 }) };
+      }
+      const markdown = body.cacheImages
+        ? await cacheMarkdownImages(fetched.markdown, fetched.url, dataUrl => store.saveAsset(dataUrl), options.aiFetch)
+        : fetched.markdown;
+      return { source: store.capture({ url: fetched.url, title: body.title || fetched.title, markdown }) };
+    });
+    api.get('/web/image', async (request, reply) => {
+      const { url: imgUrl, referer } = z.object({
+        url: z.string().trim().min(1).max(4_096),
+        referer: z.string().max(2_048).optional(),
+      }).parse(request.query);
+      const { buffer, mime } = await fetchWebImage(imgUrl, referer, options.aiFetch);
+      return reply.header('Cache-Control', 'private, max-age=3600').type(mime).send(buffer);
+    });
     api.post('/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
     api.post('/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
     api.post('/assets', request => {
@@ -213,10 +418,20 @@ export function createHub(options: HubOptions) {
     api.register((api, _options, done) => {
       const id = (request: { params: unknown }) => z.object({ id: uuid }).parse(request.params).id;
       api.get('/', request => ({ reading: store.reading(id(request)) }));
+      api.put('/', request => {
+        const patch = z.object({
+          title: z.string().trim().min(1).max(400).optional(),
+          url: url.optional(),
+        }).parse(request.body);
+        return { source: store.updateSource(id(request), patch) };
+      });
       api.get('/pdf', (request, reply) => reply.type('application/pdf').send(store.readPdfBinary(id(request))));
+      api.get('/pdf-drawings', request => ({ drawings: store.pdfDrawings(id(request)) }));
+      api.put('/pdf-drawings', request => ({ drawings: store.editPdfDrawings(id(request), drawingEdit.parse(request.body)) }));
       api.delete('/', request => {
         const sourceId = id(request);
         if (notionExports.has(sourceId)) throw new HttpError(409, '请等待 Notion 同步完成');
+        if (parsing.has(sourceId)) throw new HttpError(409, '请等待 PDF 深度解析完成');
         store.deleteSource(sourceId);
         return { deleted: true };
       });
@@ -230,7 +445,12 @@ export function createHub(options: HubOptions) {
         const { markdown, baseVersion } = z.object({
           markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS), baseVersion: uuid.optional(),
         }).parse(request.body);
-        return { source: store.updateArchive(id(request), markdown, baseVersion) };
+        const source = store.source(id(request));
+        if (source.kind === 'pdf' && (
+          parsing.has(source.id) || baseVersion !== source.versionId ||
+          source.parseStatus === 'parsed' || store.archive(source.id, source.versionId) !== PDF_PENDING_ARCHIVE
+        )) throw new HttpError(409, 'PDF 索引已经更新或正在深度解析');
+        return { source: store.updateArchive(source.id, markdown, baseVersion) };
       });
       api.post('/annotations', request => ({ annotations: store.addAnnotation(id(request), createAnnotation.parse(request.body)) }));
       api.put('/annotations/:annotationId', request => {
@@ -246,71 +466,139 @@ export function createHub(options: HubOptions) {
         const { turnId, text } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(32_000) }).parse(request.body);
         return { reading: store.insight(id(request), turnId, text) };
       });
+      api.post('/knowledge-cards', request => {
+        const { text, provenance } = card.parse(request.body);
+        return { reading: store.saveKnowledgeCard(id(request), text, provenance) };
+      });
       api.delete('/insights/:insightId', request => {
         const { insightId } = z.object({ insightId: uuid }).parse(request.params);
         return { reading: store.deleteInsight(id(request), insightId) };
       });
+      api.delete('/turns/:turnId', request => {
+        const { turnId } = z.object({ turnId: uuid }).parse(request.params);
+        return { reading: store.deleteTurn(id(request), turnId) };
+      });
+      api.delete('/turns', request => ({ reading: store.clearTurns(id(request)) }));
       api.put('/note', (request, reply) => {
         const { body, baseRevision } = note.parse(request.body);
         const result = store.saveNote(id(request), body, baseRevision);
         if (!result.saved) return reply.code(409).send({ ...result, message: '笔记已在另一个窗口更新' });
         return result;
       });
+      api.post('/parse', async request => {
+        const parserUrl = runtime.parserUrl;
+        if (!parserUrl) throw new HttpError(503, '请先在设置中配置外部深度解析服务（如 MinerU / Docling HTTP 接口）');
+        const sourceId = id(request);
+        if (parsing.has(sourceId)) throw new HttpError(409, '此 PDF 正在深度解析');
+        const current = store.source(sourceId);
+        if (current.kind !== 'pdf') throw new HttpError(400, '仅支持深度解析 PDF 文档');
+        const pdf = store.readPdfBinary(sourceId);
+        store.setParseStatus(sourceId, 'parsing');
+        parsing.add(sourceId);
+        try {
+          const fetcher = options.parserFetch ?? fetch;
+          const res = await fetcher(parserUrl, {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(180_000),
+            headers: {
+              'Content-Type': 'application/pdf',
+              'X-Filename': encodeURIComponent(`${current.title}.pdf`),
+            },
+            body: new Uint8Array(pdf),
+          });
+          if (!res.ok) throw new HttpError(502, `外部解析服务返回 HTTP ${res.status}`);
+          const ctype = res.headers.get('content-type') || '';
+          const raw: unknown = ctype.includes('application/json')
+            ? ((await res.json()) as { markdown?: unknown } | null)?.markdown
+            : /^text\/(?:markdown|plain)(?:;|$)/i.test(ctype) ? await res.text() : null;
+          if (typeof raw !== 'string') throw new HttpError(502, '外部解析服务须返回 Markdown 文本');
+          const normalized = normalizeMathDelimiters(raw).trim();
+          if (!normalized) throw new HttpError(502, '外部解析服务未返回有效正文');
+          if (hash(store.readPdfBinary(sourceId)) !== hash(pdf)) throw new HttpError(409, 'PDF 文件已改变，请重新解析');
+          return { source: store.updateArchive(sourceId, normalized, current.versionId, 'parsed') };
+        } catch (error) {
+          store.setParseStatus(sourceId, current.parseStatus === 'parsed' ? 'parsed' : 'failed');
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(502, '外部解析服务连接失败，请检查设置中的解析地址');
+        } finally {
+          parsing.delete(sourceId);
+        }
+      });
       api.post('/export', request => {
         const { revision } = publishNote.parse(request.body);
         const source = store.source(id(request));
-        return exportMarkdown(store, source, store.noteForPublication(source.id, revision), options.dataDir, options.vault);
+        return exportMarkdown(store, source, store.noteForPublication(source.id, revision), options.dataDir, runtime.vault);
+      });
+      api.get('/export/notion/target', async request => {
+        const notion = runtime.notion;
+        if (!notion) throw new HttpError(503, '请先配置 Notion 发布目标');
+        const source = store.source(id(request));
+        return { target: await previewNotionTarget(store, source.id, notion) };
       });
       api.post('/export/notion', async request => {
-        if (!options.notion) throw new HttpError(503, '请先在 .env 配置 PELLUCID_NOTION_TOKEN 与 PELLUCID_NOTION_PARENT_ID');
-        const { revision } = publishNote.parse(request.body);
+        const notion = runtime.notion;
+        if (!notion) throw new HttpError(503, '请先在设置中配置 Notion Token 与目标页面 ID');
+        const { revision, confirmation } = publishNote.extend({ confirmation: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.body);
         const sourceId = id(request);
         if (notionExports.has(sourceId)) throw new HttpError(409, '此笔记正在同步到 Notion');
         notionExports.add(sourceId);
         try {
-          return await exportNotion(store, store.source(sourceId), store.noteForPublication(sourceId, revision), options.notion);
+          return await exportNotion(store, store.source(sourceId), store.noteForPublication(sourceId, revision), notion, confirmation);
         } finally {
           notionExports.delete(sourceId);
         }
       });
       api.post('/context', request => {
-        if (!options.answer) throw new HttpError(503, '请先配置模型并重启 Pellucid');
-        return prepareContext(store, store.reading(id(request)), question.parse(request.body), options.maxContextChars);
+        if (!runtime.answer) throw new HttpError(503, '请先在设置中配置模型');
+        return aiContext(store.reading(id(request)), question.parse(request.body));
       });
       api.post('/ask', (request, reply) => {
-        const answer = options.answer;
-        if (!answer) throw new HttpError(503, '请先配置模型并重启 Pellucid');
+        const answer = runtime.answer;
+        if (!answer) throw new HttpError(503, '请先在设置中配置模型');
         const input = ask.parse(request.body);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
         const existing = reading.turns.find(turn => turn.id === input.id);
         if (existing?.question === input.question) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
         if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
-        const context = prepareContext(store, reading, input, options.maxContextChars);
+        const context = aiContext(reading, input);
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
         const images = context.imageAssets.map(name => {
           const image = store.readAssetDataUrl(name);
           if (!image) throw new HttpError(409, '截图已变更，请重新预览');
           return image;
         });
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images), full => {
+        return streamAI(reply, sourceId, signal => answer(input, context, signal, images), (full, thinking) => {
+          const normalized = normalizeMathDelimiters(full);
           const turn: Turn = {
-            id: input.id, question: input.question, answer: full,
-            citations: context.citations.filter(citation => full.includes(`[${citation.id}]`)),
+            id: input.id, question: input.question, answer: normalized,
+            ...(thinking ? { thinking: normalizeMathDelimiters(thinking) } : {}),
+            citations: context.citations.filter(citation => normalized.includes(`[${citation.id}]`)),
           };
-          store.saveTurn(sourceId, turn);
-          return { type: 'done', turn };
-        });
+          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, reading.source.kind === 'web' ? input.livePage : undefined);
+          return { type: 'done', turn: savedTurn };
+        }, true);
       });
       api.post('/synthesize', (request, reply) => {
-        const answer = options.answer;
-        if (!answer) throw new HttpError(503, '请先配置模型并重启 Pellucid');
-        const input = { ...ask.parse(request.body), mode: 'synthesize' as const };
+        const answer = runtime.answer;
+        if (!answer) throw new HttpError(503, '请先在设置中配置模型');
+        const parsed = ask.parse(request.body);
+        const mode = parsed.mode === 'distill' ? 'distill' as const : 'synthesize' as const;
+        const input = { ...parsed, mode };
         const sourceId = id(request);
         const reading = store.reading(sourceId);
-        const context = prepareContext(store, reading, input, options.maxContextChars);
+        if (mode === 'distill' && !reading.turns.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
+        const context = aiContext(reading, input);
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-        return streamAI(reply, sourceId, signal => answer(input, context, signal), full => ({ type: 'done', note: full }));
+        return streamAI(reply, sourceId, signal => answer(input, context, signal), full => {
+          const text = normalizeMathDelimiters(full);
+          const provenance = context.turnIds ? {
+            turnIds: context.turnIds,
+            citations: context.citations.filter(citation => text.includes('[' + citation.id + ']')),
+          } : undefined;
+          return { type: 'done', note: text, provenance };
+        }, false);
       });
       done();
     }, { prefix: '/sources/:id' });

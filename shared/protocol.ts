@@ -1,11 +1,15 @@
 export const HUB_URL = 'http://127.0.0.1:37741';
 export const MAX_ARCHIVE_CHARS = 400_000;
+export const PDF_PENDING_ARCHIVE = '[PDF 正在建立全文索引]';
+export const WEB_LIVE_ARCHIVE = '[网页在线精读 · 仅收录链接]';
+export const REVIEW_EVERY_SEND_KEY = 'pellucid-confirm-before-send';
 export const MAX_NOTE_CHARS = 60_000;
 export const MAX_QUOTE_CHARS = 3_000;
 export const HIGHLIGHT_COLORS = ['amber', 'sage', 'sky', 'rose'] as const;
 
 export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
 export type SourceKind = 'web' | 'pdf' | 'markdown';
+export type ParseStatus = 'native' | 'parsing' | 'parsed' | 'failed';
 
 export interface AppearanceSettings {
   opacity: number;
@@ -24,6 +28,26 @@ export interface PdfRect {
   h: number;
 }
 
+export interface PageDrawing {
+  id: string;
+  page: number;
+  kind: 'underline' | 'strike' | 'rect' | 'ellipse' | 'arrow' | 'draw' | 'note';
+  color: string;
+  strokeWidth?: number;
+  rect?: PdfRect;
+  line?: { x0: number; y0: number; x1: number; y1: number };
+  points?: Array<{ x: number; y: number }>;
+  pos?: { x: number; y: number };
+  text?: string;
+}
+
+export interface PdfDrawingEdit {
+  id: string;
+  upsert: PageDrawing[];
+  remove: string[];
+  legacy?: PageDrawing[];
+}
+
 export interface Anchor {
   exact: string;
   prefix: string;
@@ -31,6 +55,7 @@ export interface Anchor {
   start: number;
   pageHash: string;
   page?: number;
+  pageUrl?: string;
   rects?: PdfRect[];
   imageAsset?: string;
 }
@@ -49,11 +74,14 @@ export interface Source {
   versionId: string;
   url: string;
   title: string;
+  parseStatus?: ParseStatus;
 }
 
 export interface SourceSummary extends Source {
   annotationCount: number;
   insightCount: number;
+  turnCount?: number;
+  lastQuestion?: string;
   updatedAt: string;
 }
 
@@ -85,6 +113,13 @@ export interface NotionExportResult {
   updated: boolean;
 }
 
+export interface NotionExportTarget {
+  confirmation: string;
+  parentId: string;
+  parentType: 'page' | 'database';
+  pageId: string | null;
+}
+
 export interface CreateAnnotation {
   id: string;
   anchor: Anchor;
@@ -111,13 +146,41 @@ export interface Turn {
   id: string;
   question: string;
   answer: string;
+  thinking?: string;
   citations: Citation[];
 }
 
 export interface Insight {
   id: string;
-  turnId: string;
+  turnId?: string;
   text: string;
+  provenance?: CardProvenance;
+}
+
+export interface CardProvenance {
+  turnIds: string[];
+  citations: Citation[];
+}
+
+export function insightMarkdown(item: Insight, turns: Turn[]) {
+  if (!item.provenance) {
+    const turn = turns.find(value => value.id === item.turnId);
+    return turn ? '**' + turn.question + '**\n\n' + item.text : item.text;
+  }
+  const questions = item.provenance.turnIds.flatMap(id => {
+    const turn = turns.find(value => value.id === id);
+    return turn ? ['- ' + turn.question.replace(/\r?\n/g, ' ')] : [];
+  });
+  const citations = item.provenance.citations.map(citation => {
+    const location = citation.anchor?.page ? ' · 第 ' + citation.anchor.page + ' 页' : '';
+    const excerpt = citation.text.length > 500 ? citation.text.slice(0, 500) + '…' : citation.text;
+    return '> [' + citation.id + ']' + location + ' ' + excerpt.replace(/\r?\n/g, '\n> ');
+  });
+  return [
+    item.text,
+    ...(questions.length ? ['**依据问答**\n\n' + questions.join('\n')] : []),
+    ...(citations.length ? ['**原文证据**\n\n' + citations.join('\n\n')] : []),
+  ].join('\n\n');
 }
 
 export interface Reading {
@@ -139,11 +202,168 @@ export interface NoteSaveResult {
   note: NoteVersion;
 }
 
+export const REASONING_EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ReasoningEffort = typeof REASONING_EFFORTS[number];
+export const REASONING_LABELS: Record<ReasoningEffort, string> = {
+  auto: '模型默认', off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
+};
+
 export interface Question {
   id: string;
   question: string;
   selection?: Anchor;
-  mode?: 'qa' | 'synthesize';
+  livePage?: { url: string; title?: string; text: string };
+  mode?: 'qa' | 'synthesize' | 'distill';
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  ephemeral?: boolean;
+}
+
+export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | 'codex-cli' | 'claude-cli';
+
+export const AI_PROTOCOLS: readonly AiProtocol[] = [
+  'openai', 'openai-responses', 'anthropic', 'gemini', 'codex-cli', 'claude-cli',
+];
+
+const STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
+type ReasoningProfile = {
+  kind: 'openai' | 'deepseek' | 'anthropic-adaptive' | 'anthropic-budget' | 'gemini-level' | 'gemini-budget';
+  levels: readonly ReasoningEffort[];
+};
+
+export function reasoningProfile(protocol: AiProtocol | undefined, model: string): ReasoningProfile | undefined {
+  const id = model.toLowerCase().split('/').at(-1) ?? '';
+  if ((protocol === 'openai' || protocol === 'openai-responses') && /^deepseek-v4(?:\.1)?-(?:flash|pro)(?:-|$)/.test(id)) {
+    return { kind: 'deepseek', levels: ['off', 'low', 'high', 'max'] };
+  }
+  if ((protocol === 'openai' || protocol === 'openai-responses') && /^glm-(?:4\.[567]|5(?:\.\d+)?)(?:-|$)/.test(id)) {
+    return { kind: 'openai', levels: ['low', 'high', 'max'] };
+  }
+  if (protocol === 'anthropic') {
+    if (/^claude-(?:sonnet|opus)-4-6(?:-|$)/.test(id) || /^claude-opus-4-5(?:-|$)/.test(id)) {
+      return { kind: id.startsWith('claude-opus-4-5') ? 'anthropic-budget' : 'anthropic-adaptive', levels: [...STANDARD_EFFORTS, 'max'] };
+    }
+    if (/^claude-(?:opus-4-[78]|(?:opus|sonnet)-5)(?:[.-]|$)/.test(id)) {
+      return { kind: 'anthropic-adaptive', levels: [...STANDARD_EFFORTS, 'xhigh', 'max'] };
+    }
+    if (/^claude-(?:3-7-sonnet|(?:sonnet|haiku)-4(?:-5)?|opus-4(?:-1)?)(?:-20\d{6}|$)/.test(id)) {
+      return { kind: 'anthropic-budget', levels: ['off', ...STANDARD_EFFORTS] };
+    }
+  }
+  if (protocol === 'gemini') {
+    if (/^gemini-3(?:\.0)?-pro(?:-|$)/.test(id)) return { kind: 'gemini-level', levels: ['low', 'high'] };
+    if (/^gemini-3\.\d+-pro(?:-|$)/.test(id)) return { kind: 'gemini-level', levels: STANDARD_EFFORTS };
+    if (/^gemini-3(?:\.\d+)?-flash(?:-|$)/.test(id) && !/(image|tts)/.test(id)) {
+      return { kind: 'gemini-level', levels: ['minimal', ...STANDARD_EFFORTS] };
+    }
+    if (/^gemini-2\.5-pro(?:-|$)/.test(id)) return { kind: 'gemini-budget', levels: STANDARD_EFFORTS };
+    if (/^gemini-2\.5-flash(?:-|$)/.test(id) && !/(image|tts)/.test(id)) {
+      return { kind: 'gemini-budget', levels: ['off', ...STANDARD_EFFORTS] };
+    }
+  }
+  if (protocol === 'openai' || protocol === 'openai-responses' || protocol === 'codex-cli') {
+    let levels: readonly ReasoningEffort[] | undefined;
+    if (/^(?:o1|o3(?:-mini)?|o4-mini)(?:-20\d\d-|$)/.test(id)) levels = STANDARD_EFFORTS;
+    if (/^gpt-5(?:-(?:mini|nano)|-20\d\d-|$)/.test(id)) levels = ['minimal', ...STANDARD_EFFORTS];
+    if (/^gpt-5(?:-codex|\.1-codex(?:-mini)?)(?:-|$)/.test(id)) levels = STANDARD_EFFORTS;
+    if (/^gpt-5\.1-codex-max(?:-|$)/.test(id)) levels = [...STANDARD_EFFORTS, 'xhigh'];
+    if (/^gpt-5\.1(?:-20\d\d-|$)/.test(id)) levels = ['off', ...STANDARD_EFFORTS];
+    if (/^gpt-5\.[234](?:-codex|-mini|-nano|-20\d\d-|$)/.test(id)) {
+      levels = id.includes('codex') ? [...STANDARD_EFFORTS, 'xhigh'] : ['off', ...STANDARD_EFFORTS, 'xhigh'];
+    }
+    if (/^gpt-5\.5(?:-20\d\d-|$)/.test(id)) levels = ['off', ...STANDARD_EFFORTS, 'xhigh'];
+    if (/^gpt-6(?:\.[12])?-(?:astra|sol|terra|luna)(?:-|$)/.test(id) || /^gpt-5\.6-luna(?:-|$)/.test(id)) {
+      levels = [...STANDARD_EFFORTS, 'xhigh', 'max'];
+      if (/^gpt-6(?:\.1-terra|-luna)(?:-|$)/.test(id)) levels = ['off', ...levels];
+    }
+    if (levels) return { kind: 'openai', levels: protocol === 'codex-cli' ? levels.filter(level => level !== 'off' && level !== 'minimal') : levels };
+  }
+}
+
+export interface ModelCapabilities {
+  reasoning?: boolean;
+  reasoningEfforts?: ReasoningEffort[];
+  vision?: boolean;
+  pdf?: boolean;
+  tools?: boolean;
+  text?: boolean;
+  contextWindow?: number;
+}
+
+export interface ModelOption {
+  id: string;
+  label?: string;
+  capabilities?: ModelCapabilities;
+}
+
+export interface LocalAiProvider {
+  id: string;
+  name: string;
+  kind: 'cli' | 'service';
+  protocol: AiProtocol;
+  available: boolean;
+  loggedIn: boolean;
+  detail: string;
+  baseUrl?: string;
+  models: string[];
+  defaultModel?: string;
+}
+
+export interface HubStatus {
+  aiEnabled: boolean;
+  ocrEnabled: boolean;
+  notionEnabled: boolean;
+  parserEnabled: boolean;
+  aiModel?: string;
+  aiProtocol?: AiProtocol;
+  aiModelCapabilities?: ModelCapabilities;
+  aiReasoningEffort?: ReasoningEffort;
+  aiVisionModel?: string;
+  aiFavoriteModels?: ModelOption[];
+}
+
+export interface HubSettingsView {
+  aiProtocol: AiProtocol;
+  aiBaseUrl: string;
+  aiModel: string;
+  aiVisionModel: string;
+  aiFavoriteModels: ModelOption[];
+  aiReasoningEffort: ReasoningEffort;
+  aiContextChars: number;
+  hasAiKey: boolean;
+  vault: string;
+  notionParentId: string;
+  notionParentType: 'page' | 'database';
+  hasNotionToken: boolean;
+  parserUrl: string;
+}
+
+export interface HubSettingsPatch {
+  aiProtocol?: AiProtocol;
+  aiBaseUrl?: string;
+  aiModel?: string;
+  aiVisionModel?: string;
+  aiFavoriteModels?: ModelOption[];
+  aiReasoningEffort?: ReasoningEffort;
+  aiContextChars?: number;
+  aiKey?: string;
+  vault?: string;
+  notionParentId?: string;
+  notionParentType?: 'page' | 'database';
+  notionToken?: string;
+  parserUrl?: string;
+}
+
+// Normalize LaTeX \(...\) and \[...\] into $...$ and $$...$$ while skipping code spans/fences.
+export function normalizeMathDelimiters(input: string): string {
+  if (!input.includes('\\(') && !input.includes('\\[')) return input;
+  const parts = input.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) return part;
+    return part
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `$$\n${expr.trim()}\n$$`)
+      .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
+  }).join('');
 }
 
 export interface ContextPreview {
@@ -152,16 +372,19 @@ export interface ContextPreview {
   citations: Citation[];
   history: Pick<Turn, 'question' | 'answer'>[];
   imageAssets: string[];
+  turnIds?: string[];
+  delivery?: { key: string; label: string; external: boolean; livePageKey?: string };
 }
 
 export type AnswerEvent =
+  | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'done'; turn: Turn }
   | { type: 'error'; message: string };
 
 export type SynthesizeEvent =
   | { type: 'delta'; text: string }
-  | { type: 'done'; note: string }
+  | { type: 'done'; note: string; provenance?: CardProvenance }
   | { type: 'error'; message: string };
 
 export type ReaderRequest =

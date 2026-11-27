@@ -89,3 +89,30 @@ test('blocks writes when an older running Hub omits the note revision', async ()
   assert.equal(editor.getSnapshot().body, 'existing note');
   await assert.rejects(editor.publicationRevision(), /尚未加载/);
 });
+
+test('keeps a reverted edit until an ambiguous save is reconciled', async () => {
+  const storage = memoryStorage();
+  let remote = { body: 'original', revision: 1 };
+  let interrupted = true;
+  const editor = createNoteEditor('paper', storage, async draft => {
+    if (draft.baseRevision !== remote.revision) return { saved: false, note: remote };
+    remote = { body: draft.body, revision: remote.revision + 1 };
+    if (interrupted) {
+      interrupted = false;
+      throw new Error('save acknowledgement lost');
+    }
+    return { saved: true, note: remote };
+  });
+  editor.load(remote);
+  editor.edit('intermediate edit');
+  await assert.rejects(editor.save(), /acknowledgement/);
+  editor.edit('original');
+  assert.equal(editor.getSnapshot().status, 'editing');
+  assert.equal(storage.length, 1);
+  await assert.rejects(editor.save(), /另一个窗口/);
+  assert.equal(editor.getSnapshot().conflict?.body, 'intermediate edit');
+  editor.edit('intermediate edit');
+  await editor.saveMerged();
+  assert.equal(editor.getSnapshot().status, 'saved');
+  assert.equal(storage.length, 0);
+});

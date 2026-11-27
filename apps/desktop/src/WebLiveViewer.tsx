@@ -1,0 +1,396 @@
+import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, BookmarkCheck, Check, Copy, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
+import type { Anchor, Annotation } from '../../../shared/protocol.ts';
+import type { FloatingToolbarState } from './FloatingToolbar.tsx';
+import { L, type Locale } from './i18n.ts';
+
+export interface LivePageSnapshot {
+  url: string;
+  title: string;
+  text: string;
+  markdown: string;
+}
+
+export interface WebLiveViewerHandle {
+  extractPage: () => Promise<LivePageSnapshot | null>;
+  locate: (target: { anchor?: Anchor; text?: string }) => void;
+  clearNativeSelection: () => void;
+  navigate: (url: string) => void;
+  currentUrl: () => string;
+}
+
+interface WebviewElement extends HTMLElement {
+  src: string;
+  getURL: () => string;
+  canGoBack: () => boolean;
+  canGoForward: () => boolean;
+  goBack: () => void;
+  goForward: () => void;
+  reload: () => void;
+  stop: () => void;
+  loadURL: (url: string) => Promise<void>;
+  send: (channel: string, ...args: unknown[]) => void;
+}
+
+interface Props {
+  locale: Locale;
+  initialUrl: string;
+  rootUrl: string;
+  annotations: Annotation[];
+  hasOfflineArchive: boolean;
+  savingSnapshot: boolean;
+  onToolbar: (state: FloatingToolbarState | null) => void;
+  onSaveSnapshot: (snapshot: LivePageSnapshot) => void;
+  onSwitchToArchive: () => void;
+  onOpenExternal?: (url: string) => void;
+  onNotice?: (msg: string) => void;
+}
+
+function normalizeUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (!u.hash.startsWith('#/') && !u.hash.startsWith('#!')) u.hash = '';
+    return u.href;
+  } catch {
+    return raw;
+  }
+}
+
+export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function WebLiveViewer(
+  {
+    locale, initialUrl, rootUrl, annotations, hasOfflineArchive, savingSnapshot,
+    onToolbar, onSaveSnapshot, onSwitchToArchive, onOpenExternal, onNotice,
+  },
+  ref,
+) {
+  const webviewRef = useRef<WebviewElement | null>(null);
+  const [url, setUrl] = useState(initialUrl);
+  const [urlDraft, setUrlDraft] = useState(initialUrl);
+  const [editingUrl, setEditingUrl] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [canBack, setCanBack] = useState(false);
+  const [canForward, setCanForward] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
+  const rootUrlRef = useRef(rootUrl);
+  rootUrlRef.current = rootUrl;
+  const urlRef = useRef(url);
+  urlRef.current = url;
+
+  const pendingExtractRef = useRef<Map<string, (val: LivePageSnapshot | null) => void>>(new Map());
+  const pendingLocateRef = useRef<{ anchor?: Anchor; text?: string } | null>(null);
+
+  const pushHighlights = useCallback(() => {
+    const wv = webviewRef.current;
+    if (!wv) return;
+    try {
+      wv.send('pellucid:render-highlights', {
+        annotations: annotationsRef.current,
+        rootUrl: rootUrlRef.current,
+      });
+    } catch { /* webview not attached yet */ }
+  }, []);
+
+  const extractPage = useCallback((): Promise<LivePageSnapshot | null> => {
+    const wv = webviewRef.current;
+    if (!wv) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const reqId = crypto.randomUUID();
+      const timer = window.setTimeout(() => {
+        pendingExtractRef.current.delete(reqId);
+        resolve(null);
+      }, 4500);
+      pendingExtractRef.current.set(reqId, result => {
+        window.clearTimeout(timer);
+        resolve(result);
+      });
+      try {
+        wv.send('pellucid:extract-page', { reqId });
+      } catch {
+        window.clearTimeout(timer);
+        pendingExtractRef.current.delete(reqId);
+        resolve(null);
+      }
+    });
+  }, []);
+
+  const navigate = useCallback((targetUrl: string) => {
+    const wv = webviewRef.current;
+    if (!wv || !/^https?:\/\//i.test(targetUrl)) return;
+    onToolbar(null);
+    setUrl(targetUrl);
+    try {
+      void wv.loadURL(targetUrl);
+    } catch {
+      wv.src = targetUrl;
+    }
+  }, [onToolbar]);
+
+  const locate = useCallback((target: { anchor?: Anchor; text?: string }) => {
+    const wv = webviewRef.current;
+    if (!wv) return;
+    const targetPage = target.anchor?.pageUrl;
+    if (targetPage && normalizeUrl(targetPage) !== normalizeUrl(urlRef.current)) {
+      pendingLocateRef.current = target;
+      navigate(targetPage);
+      return;
+    }
+    try {
+      wv.send('pellucid:locate', target);
+    } catch { /* ignore */ }
+  }, [navigate]);
+
+  useImperativeHandle(ref, () => ({
+    extractPage,
+    locate,
+    clearNativeSelection: () => {
+      try { webviewRef.current?.send('pellucid:clear-native-selection'); } catch { /* ignore */ }
+    },
+    navigate,
+    currentUrl: () => urlRef.current,
+  }), [extractPage, locate, navigate]);
+
+  useEffect(() => {
+    if (ready) pushHighlights();
+  }, [annotations, pushHighlights, ready]);
+
+  useEffect(() => {
+    const wv = webviewRef.current;
+    if (!wv) return;
+
+    const syncNav = () => {
+      try {
+        setCanBack(wv.canGoBack());
+        setCanForward(wv.canGoForward());
+        const current = wv.getURL();
+        if (current && /^https?:\/\//i.test(current)) setUrl(current);
+      } catch { /* ignore */ }
+    };
+
+    const onStartLoading = () => setLoading(true);
+    const onStopLoading = () => {
+      setLoading(false);
+      syncNav();
+      pushHighlights();
+      if (pendingLocateRef.current) {
+        const queued = pendingLocateRef.current;
+        pendingLocateRef.current = null;
+        window.setTimeout(() => {
+          try { wv.send('pellucid:locate', queued); } catch { /* ignore */ }
+        }, 280);
+      }
+    };
+    const onDomReady = () => {
+      setReady(true);
+      syncNav();
+      pushHighlights();
+    };
+    const onNavigate = (e: Event & { url?: string }) => {
+      if (e.url && /^https?:\/\//i.test(e.url)) setUrl(e.url);
+      onToolbar(null);
+      syncNav();
+      window.setTimeout(pushHighlights, 160);
+    };
+
+    const onIpc = (e: Event & { channel?: string; args?: unknown[] }) => {
+      const channel = e.channel;
+      const payload = (e.args?.[0] ?? {}) as Record<string, unknown>;
+      if (channel === 'pellucid:selection') {
+        const anchor = payload.anchor as Anchor | undefined;
+        const rect = payload.rect as { left: number; right: number; top: number; bottom: number } | undefined;
+        if (!anchor || !rect) return;
+        const box = wv.getBoundingClientRect();
+        onToolbar({
+          mode: 'create',
+          anchor,
+          rect: {
+            left: box.left + rect.left,
+            right: box.left + rect.right,
+            top: box.top + rect.top,
+            bottom: box.top + rect.bottom,
+          },
+        });
+      } else if (channel === 'pellucid:edit-highlight') {
+        const annotationId = String(payload.annotationId || '');
+        const rect = payload.rect as { left: number; right: number; top: number; bottom: number } | undefined;
+        const annotation = annotationsRef.current.find(a => a.id === annotationId);
+        if (!annotation || !rect) return;
+        const box = wv.getBoundingClientRect();
+        onToolbar({
+          mode: 'edit',
+          annotation,
+          rect: {
+            left: box.left + rect.left,
+            right: box.left + rect.right,
+            top: box.top + rect.top,
+            bottom: box.top + rect.bottom,
+          },
+        });
+      } else if (channel === 'pellucid:clear-selection') {
+        onToolbar(null);
+      } else if (channel === 'pellucid:url-changed') {
+        const nextUrl = String(payload.url || '');
+        if (nextUrl && /^https?:\/\//i.test(nextUrl)) setUrl(nextUrl);
+        syncNav();
+      } else if (channel === 'pellucid:locate-result') {
+        if (payload.found === false) {
+          onNotice?.(L(locale, '当前页面未找到该段定位（可能原网页内容已变动）', 'Passage not found on this page (content may have changed)'));
+        }
+      } else if (channel === 'pellucid:page-content') {
+        const reqId = String(payload.reqId || '');
+        const resolver = pendingExtractRef.current.get(reqId);
+        if (resolver) {
+          pendingExtractRef.current.delete(reqId);
+          resolver({
+            url: String(payload.url || urlRef.current),
+            title: String(payload.title || ''),
+            text: String(payload.text || ''),
+            markdown: String(payload.markdown || payload.text || ''),
+          });
+        }
+      }
+    };
+
+    wv.addEventListener('did-start-loading', onStartLoading);
+    wv.addEventListener('did-stop-loading', onStopLoading);
+    wv.addEventListener('dom-ready', onDomReady);
+    wv.addEventListener('did-navigate', onNavigate as EventListener);
+    wv.addEventListener('did-navigate-in-page', onNavigate as EventListener);
+    wv.addEventListener('ipc-message', onIpc as EventListener);
+    return () => {
+      wv.removeEventListener('did-start-loading', onStartLoading);
+      wv.removeEventListener('did-stop-loading', onStopLoading);
+      wv.removeEventListener('dom-ready', onDomReady);
+      wv.removeEventListener('did-navigate', onNavigate as EventListener);
+      wv.removeEventListener('did-navigate-in-page', onNavigate as EventListener);
+      wv.removeEventListener('ipc-message', onIpc as EventListener);
+    };
+  }, [locale, onNotice, onToolbar, pushHighlights]);
+
+  const handleSaveCurrent = async () => {
+    const snap = await extractPage();
+    if (!snap || snap.markdown.length < 10) {
+      onNotice?.(L(locale, '未能从当前网页提取到正文，请等待页面加载完成后重试', 'Could not extract content yet — wait for page load and retry'));
+      return;
+    }
+    onSaveSnapshot(snap);
+  };
+
+  useEffect(() => {
+    if (!editingUrl) setUrlDraft(url);
+  }, [editingUrl, url]);
+
+  const handleUrlSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    let next = urlDraft.trim();
+    if (!next) { setUrlDraft(url); setEditingUrl(false); return; }
+    if (!/^https?:\/\//i.test(next)) next = `https://${next}`;
+    try {
+      const parsed = new URL(next);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        setEditingUrl(false);
+        navigate(parsed.href);
+        return;
+      }
+    } catch { /* ignore invalid URL */ }
+    onNotice?.(L(locale, '请输入有效的 http:// 或 https:// 网址', 'Enter a valid http:// or https:// URL'));
+  };
+
+  const handleCopyUrl = () => {
+    void navigator.clipboard?.writeText(url).then(() => {
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1500);
+    }).catch(() => {});
+  };
+
+  return (
+    <div className="web-live-shell">
+      <div className="reader-subbar web-live-bar">
+        <div className="subbar-group web-nav-group">
+          <button type="button" className="icon-btn sm" disabled={!canBack} title={L(locale, '后退', 'Back')}
+            onClick={() => { try { webviewRef.current?.goBack(); } catch { /* ignore */ } }}>
+            <ArrowLeft size={14} strokeWidth={1.8} />
+          </button>
+          <button type="button" className="icon-btn sm" disabled={!canForward} title={L(locale, '前进', 'Forward')}
+            onClick={() => { try { webviewRef.current?.goForward(); } catch { /* ignore */ } }}>
+            <ArrowRight size={14} strokeWidth={1.8} />
+          </button>
+          <button type="button" className="icon-btn sm" title={loading ? L(locale, '停止加载', 'Stop') : L(locale, '刷新网页', 'Reload')}
+            onClick={() => { try { loading ? webviewRef.current?.stop() : webviewRef.current?.reload(); } catch { /* ignore */ } }}>
+            {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} strokeWidth={1.8} />}
+          </button>
+          <form className={`web-url-bar${editingUrl ? ' editing' : ''}`} onSubmit={handleUrlSubmit}>
+            <Globe size={12} strokeWidth={1.8} className="web-url-icon" />
+            <input
+              type="text"
+              className="web-url-input mono"
+              value={urlDraft}
+              title={url}
+              aria-label={L(locale, '当前网页地址（可编辑后回车跳转）', 'Current URL (edit and press Enter to navigate)')}
+              onFocus={e => { setEditingUrl(true); e.currentTarget.select(); }}
+              onBlur={() => { setEditingUrl(false); setUrlDraft(url); }}
+              onChange={e => setUrlDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  setEditingUrl(false);
+                  setUrlDraft(url);
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn xs"
+              title={copiedUrl ? L(locale, '已复制链接', 'Copied URL') : L(locale, '复制当前链接', 'Copy current URL')}
+              aria-label={L(locale, '复制当前链接', 'Copy current URL')}
+              onMouseDown={e => e.preventDefault()}
+              onClick={handleCopyUrl}
+            >
+              {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
+            </button>
+          </form>
+        </div>
+        <div className="subbar-group">
+          {hasOfflineArchive && (
+            <div className="seg-group">
+              <button type="button" className="seg-btn" aria-pressed="true">
+                <Globe size={13} strokeWidth={1.8} /> {L(locale, '在线', 'Live')}
+              </button>
+              <button type="button" className="seg-btn" aria-pressed="false" onClick={onSwitchToArchive}>
+                <FileText size={13} strokeWidth={1.8} /> {L(locale, '离线', 'Offline')}
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="tool-btn"
+            disabled={savingSnapshot}
+            title={L(locale, '将当前浏览的这一页及图片保存到本地离线归档', 'Save current page and images to local offline archive')}
+            onClick={() => void handleSaveCurrent()}
+          >
+            {savingSnapshot
+              ? <><Loader2 size={13} className="spin" /> {L(locale, '保存中…', 'Saving…')}</>
+              : hasOfflineArchive && normalizeUrl(url) === normalizeUrl(rootUrl)
+                ? <><BookmarkCheck size={13} strokeWidth={1.8} /> {L(locale, '更新离线快照', 'Update Offline')}</>
+                : <><Download size={13} strokeWidth={1.8} /> {L(locale, '存当前页到本地', 'Save Offline')}</>}
+          </button>
+          {onOpenExternal && (
+            <button type="button" className="icon-btn sm" title={L(locale, '在系统浏览器中打开', 'Open in default browser')}
+              onClick={() => onOpenExternal(url)}>
+              <ExternalLink size={14} strokeWidth={1.8} />
+            </button>
+          )}
+        </div>
+      </div>
+      {createElement('webview', {
+        ref: (el: unknown) => { webviewRef.current = el as WebviewElement | null; },
+        className: 'web-live-frame',
+        src: initialUrl,
+        partition: 'persist:pellucid-web',
+      })}
+    </div>
+  );
+});
