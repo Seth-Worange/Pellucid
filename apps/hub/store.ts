@@ -64,6 +64,9 @@ const schema = `
     id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id),
     question TEXT NOT NULL, answer TEXT NOT NULL, citations TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS chat_sessions (
+    id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS insights (
     id TEXT PRIMARY KEY, turnId TEXT NOT NULL REFERENCES turns(id), text TEXT NOT NULL, UNIQUE(turnId, text)
   );
@@ -251,6 +254,7 @@ export function openStore(directory: string) {
   ensureColumn(db, 'turns', 'revisions', 'TEXT');
   ensureColumn(db, 'turns', 'active_revision', 'INTEGER');
   ensureColumn(db, 'turns', 'created_at', 'TEXT');
+  ensureColumn(db, 'turns', 'session_id', 'TEXT REFERENCES chat_sessions(id)');
   db.exec(`
     UPDATE turns
     SET created_at = COALESCE(
@@ -415,7 +419,7 @@ export function openStore(directory: string) {
   }
 
   function turns(id: string): Turn[] {
-    const rows = db.prepare('SELECT id, question, answer, thinking, citations, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ? ORDER BY rowid').all(id);
+    const rows = db.prepare('SELECT id, session_id, question, answer, thinking, citations, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ? ORDER BY rowid').all(id);
     return rows.map(row => {
       const revisions = parseRevisions(row.revisions);
       const hasMulti = revisions && revisions.length > 1;
@@ -424,6 +428,7 @@ export function openStore(directory: string) {
         : hasMulti ? revisions.length - 1 : undefined;
       return {
         id: String(row.id),
+        ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
         question: String(row.question),
         answer: String(row.answer),
         ...(row.thinking ? { thinking: String(row.thinking) } : {}),
@@ -442,10 +447,24 @@ export function openStore(directory: string) {
       .map(row => ({ id: String(row.id), text: String(row.text), provenance: JSON.parse(String(row.provenance)) as CardProvenance }));
     return {
       source: source(id), annotations: annotations(id), turns: turns(id),
+      chatSessionIds: db.prepare('SELECT id FROM chat_sessions WHERE source_id = ? ORDER BY rowid DESC').all(id).map(row => String(row.id)),
       insights: [...insights, ...cards],
       note: draft.revision ? draft.body : null,
       noteRevision: draft.revision,
     };
+  }
+
+  function requireChatSession(sourceId: string, sessionId: string) {
+    if (!db.prepare('SELECT 1 FROM chat_sessions WHERE source_id = ? AND id = ?').get(sourceId, sessionId)) {
+      throw new HttpError(404, '找不到此会话');
+    }
+  }
+
+  function createChatSession(sourceId: string) {
+    source(sourceId);
+    const id = randomUUID();
+    db.prepare('INSERT INTO chat_sessions (id, source_id) VALUES (?, ?)').run(id, sourceId);
+    return id;
   }
 
   function idForUrl(url: string) {
@@ -679,6 +698,7 @@ export function openStore(directory: string) {
     db.prepare('DELETE FROM insights WHERE turnId IN (SELECT id FROM turns WHERE source_id = ?)').run(id);
     db.prepare('DELETE FROM knowledge_cards WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM turns WHERE source_id = ?').run(id);
+    db.prepare('DELETE FROM chat_sessions WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM annotations WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM notes WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM exports WHERE source_id = ?').run(id);
@@ -791,8 +811,9 @@ export function openStore(directory: string) {
         turn = { ...turn, citations: turn.citations.map(citation => liveCitations.includes(citation) ? { ...citation, versionId } : citation) };
       }
       turn = { ...turn, createdAt };
-      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt);
+      if (turn.sessionId) requireChatSession(id, turn.sessionId);
+      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null);
       touch(id);
       db.exec('COMMIT');
       return turn;
@@ -805,7 +826,7 @@ export function openStore(directory: string) {
   function reviseTurn(sourceId: string, turnId: string, next: TurnRevision, livePage?: Question['livePage']): Turn {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare('SELECT question, answer, thinking, citations, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
+      const row = db.prepare('SELECT session_id, question, answer, thinking, citations, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
       if (!row) throw new HttpError(404, '找不到要更新的问答记录');
       const createdAt = next.createdAt ?? new Date().toISOString();
       let effectiveNext: TurnRevision = { ...next, createdAt };
@@ -843,6 +864,7 @@ export function openStore(directory: string) {
       db.exec('COMMIT');
       return {
         id: turnId,
+        ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
         question: effectiveNext.question,
         answer: effectiveNext.answer,
         ...(effectiveNext.thinking ? { thinking: effectiveNext.thinking } : {}),
@@ -934,11 +956,22 @@ export function openStore(directory: string) {
     return reading(sourceId);
   }
 
-  function clearTurns(sourceId: string) {
+  function clearTurns(sourceId: string, sessionId?: string | null, deleteSession = false) {
     source(sourceId);
-    db.prepare('DELETE FROM insights WHERE turnId IN (SELECT id FROM turns WHERE source_id = ?)').run(sourceId);
-    db.prepare('DELETE FROM turns WHERE source_id = ?').run(sourceId);
-    touch(sourceId);
+    if (sessionId) requireChatSession(sourceId, sessionId);
+    const filter = sessionId === undefined ? 'source_id = ?' : 'source_id = ? AND session_id IS ?';
+    const params = sessionId === undefined ? [sourceId] : [sourceId, sessionId];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`DELETE FROM insights WHERE turnId IN (SELECT id FROM turns WHERE ${filter})`).run(...params);
+      db.prepare(`DELETE FROM turns WHERE ${filter}`).run(...params);
+      if (deleteSession && sessionId) db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(sessionId);
+      touch(sourceId);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return reading(sourceId);
   }
 
@@ -1078,7 +1111,7 @@ export function openStore(directory: string) {
     readPdfBinary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings,
-    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, insight, deleteInsight, saveKnowledgeCard, saveNote, noteForPublication,
+    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, insight, deleteInsight, saveKnowledgeCard, saveNote, noteForPublication,
   };
 }
 

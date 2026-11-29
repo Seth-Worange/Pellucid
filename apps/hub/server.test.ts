@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { HUB_URL, MAX_ARCHIVE_CHARS, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
+import { HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { evaluateMathExpression, extractDocumentOutline, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
 import { createHub, type HubOptions } from './server.ts';
 import { exportMarkdown } from './export.ts';
@@ -353,6 +353,14 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   const nextPreview = (await call(`/v1/sources/${imported.id}/context`, { id: randomUUID(), question: '结论是什么？' })).json<ContextPreview>();
   assert.deepEqual(nextPreview.imageAssets, [assetRes.asset]);
   assert.equal(nextPreview.history[0]?.question, '这张图说明了什么？');
+  const imageOnly = { id: randomUUID(), selection: imageAttachmentAnchor(assetRes.asset, '照片', undefined) };
+  const photoContext = (await call(`/v1/sources/${imported.id}/context`, imageOnly)).json<ContextPreview>();
+  assert.deepEqual(photoContext.imageAssets, [assetRes.asset]);
+  seenImages = [];
+  const photoAnswer = await call(`/v1/sources/${imported.id}/ask`, { ...imageOnly, contextHash: photoContext.hash });
+  assert.match(photoAnswer.body, /"type":"done"/);
+  assert.deepEqual(seenImages, [pngDataUrl]);
+  assert.equal((await call(`/v1/sources/${imported.id}/context`, { id: randomUUID(), question: ' ' })).statusCode, 400);
 });
 
 test('cross-source search, Obsidian asset copy on export, and Notion incremental sync', async t => {
@@ -627,6 +635,34 @@ test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill
   assert.match(note, /能量公式是什么/);
   assert.match(note, /如何理解这个等式/);
   assert.match(note, /原文证据/);
+});
+
+test('distilling two replies with W1 retains both web sources on the saved card', async t => {
+  const urls = ['https://example.org/one', 'https://example.org/two'];
+  const { call, capture } = await fixture(t, async function* (input, context) {
+    if (input.mode === 'distill') {
+      assert.deepEqual(context.history.map(turn => turn.answer), ['来源 [W1]', '来源 [W2]']);
+      yield '资料比较 [W1] [W2]';
+    } else {
+      yield { kind: 'citation', citation: { id: 'W1', versionId: context.versionId, kind: 'web',
+        text: input.question, title: input.question, url: urls[Number(input.question)]! } };
+      yield '来源 [W1]';
+    }
+  });
+  const source = await capture('示例材料');
+  const path = `/v1/sources/${source.id}`;
+  for (const question of ['0', '1']) {
+    const input = { id: randomUUID(), question };
+    const preview = (await call(path + '/context', input)).json<ContextPreview>();
+    assert.match((await call(path + '/ask', { ...input, contextHash: preview.hash })).body, /"type":"done"/);
+  }
+  const input = { id: randomUUID(), mode: 'distill', question: '整理来源' };
+  const preview = (await call(path + '/context', input)).json<ContextPreview>();
+  const res = await call(path + '/synthesize', { ...input, contextHash: preview.hash });
+  const result = JSON.parse(res.body.trim().split('\n\n').at(-1)!.slice(6)) as Extract<SynthesizeEvent, { type: 'done' }>;
+  const card = await call(path + '/knowledge-cards', { text: result.note, provenance: result.provenance });
+  assert.equal(card.statusCode, 200, card.body);
+  assert.deepEqual(card.json<{ reading: Reading }>().reading.insights[0]?.provenance?.citations.map(c => c.url), urls);
 });
 
 test('model keys stay bound to their endpoint and unpersisted settings stay inactive', async t => {
@@ -1187,6 +1223,41 @@ test('math evaluator, document outline, runtime clock/meta injection, native mul
   assert.ok(firstTurn2Req.some(m => m.role === 'assistant' && String(m.content).includes('第一轮答复：基线为 76.5。')));
   assert.ok(toolLogs.some(log => log.includes('10.0653')));
   assert.ok(toolLogs.some(log => log.includes('历史成绩')));
+});
+
+test('one document can keep independent conversations and clear only the selected history', async t => {
+  const { capture, call } = await fixture(t, async function* (input) { yield `回答 ${input.question}`; });
+  const source = await capture('共同的正文');
+  const path = `/v1/sources/${source.id}`;
+  const first = (await call(path + '/chat-sessions', {})).json<{ sessionId: string }>().sessionId;
+  const second = (await call(path + '/chat-sessions', {})).json<{ sessionId: string }>().sessionId;
+  const send = async (question: string, sessionId?: string) => {
+    const input = { id: randomUUID(), question, sessionId };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    const response = await call(path + '/ask', { ...input, contextHash: context.hash });
+    assert.match(response.body, /"type":"done"/);
+    return { input, context };
+  };
+
+  await send('原始会话');
+  const a = await send('会话甲', first);
+  const b = await send('会话乙', second);
+  assert.equal(a.context.history.length, 0);
+  assert.equal(b.context.history.length, 0);
+  const followup = await send('会话甲追问', first);
+  assert.deepEqual(followup.context.history.map(turn => turn.question), ['会话甲']);
+  const distill = (await call(path + '/context', { id: randomUUID(), question: '提炼', mode: 'distill', sessionId: second })).json<ContextPreview>();
+  assert.deepEqual(distill.turnIds, [b.input.id]);
+  const wrongSessionEdit = { id: randomUUID(), question: '不属于会话乙', replaceTurnId: a.input.id, sessionId: second };
+  assert.equal((await call(path + '/ask', { ...wrongSessionEdit, contextHash: b.context.hash })).statusCode, 404);
+  const edit = { ...wrongSessionEdit, question: '更新会话甲', sessionId: first };
+  const editContext = (await call(path + '/context', edit)).json<ContextPreview>();
+  assert.match((await call(path + '/ask', { ...edit, contextHash: editContext.hash })).body, new RegExp(`"sessionId":"${first}"`));
+  const removed = await call(path + '/chat-sessions/' + first, undefined, 'DELETE');
+  assert.equal(removed.statusCode, 200, removed.body);
+  assert.deepEqual(removed.json<{ reading: Reading }>().reading.chatSessionIds, [second]);
+  const cleared = await call(path + '/turns?sessionId=original', undefined, 'DELETE');
+  assert.deepEqual(cleared.json<{ reading: Reading }>().reading.turns.map(turn => turn.sessionId), [second]);
 });
 
 test('in-place turn editing, revision preservation, scoped history, and revision switching', async t => {

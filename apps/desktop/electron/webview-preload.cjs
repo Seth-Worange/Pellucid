@@ -517,3 +517,156 @@ window.addEventListener('load', () => {
   reportLocationIfChanged();
   paintHighlights();
 });
+
+// Track drag events inside webview so the Electron host never mistakes in-page drags for external file imports,
+// and forward dragged image metadata so dropping onto the AI chat composer attaches the image cleanly.
+function findDraggedImage(target) {
+  if (!target) return null;
+  if (target.tagName === 'IMG') return target;
+  if (target.closest) {
+    const img = target.closest('img');
+    if (img) return img;
+  }
+  if (target.querySelector) {
+    const img = target.querySelector('img');
+    if (img) return img;
+  }
+  return null;
+}
+
+function tryImageToDataUrl(img) {
+  try {
+    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return undefined;
+    const maxDim = 2048;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return undefined;
+  }
+}
+
+window.addEventListener('dragstart', event => {
+  const img = findDraggedImage(event.target);
+  const src = img?.currentSrc || img?.src || '';
+  const image = src ? { src, alt: img?.alt || '', referer: location.href } : null;
+  ipcRenderer.sendToHost('pellucid:drag-state', { active: true, image });
+}, true);
+
+window.addEventListener('dragend', () => {
+  ipcRenderer.sendToHost('pellucid:drag-state', { active: false, image: null });
+}, true);
+
+// Subtle floating "Ask AI" pill on hover over content images (>= 64x64) inside live web pages.
+let imgHoverBtn = null;
+let imgHoverTarget = null;
+let imgHideTimer = null;
+
+function ensureImgHoverBtn() {
+  if (imgHoverBtn && imgHoverBtn.isConnected) return imgHoverBtn;
+  const btn = document.createElement('button');
+  btn.id = 'pellucid-img-ask-btn';
+  btn.type = 'button';
+  btn.textContent = '问 AI';
+  btn.title = '附带此图片向 AI 提问（也可直接拖入右侧聊天框）';
+  Object.assign(btn.style, {
+    position: 'fixed',
+    zIndex: '2147483646',
+    display: 'none',
+    alignItems: 'center',
+    gap: '4px',
+    height: '26px',
+    padding: '0 10px',
+    borderRadius: '999px',
+    border: '1px solid rgba(255, 255, 255, 0.28)',
+    background: 'rgba(18, 22, 30, 0.78)',
+    backdropFilter: 'blur(12px)',
+    WebkitBackdropFilter: 'blur(12px)',
+    color: '#ffffff',
+    fontSize: '12px',
+    fontWeight: '600',
+    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif',
+    cursor: 'pointer',
+    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.24)',
+    transition: 'opacity 140ms ease, transform 140ms ease',
+    lineHeight: '1',
+  });
+  btn.addEventListener('mouseenter', () => {
+    if (imgHideTimer) { clearTimeout(imgHideTimer); imgHideTimer = null; }
+  });
+  btn.addEventListener('mouseleave', () => {
+    scheduleHideImgBtn();
+  });
+  btn.addEventListener('mousedown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  btn.addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const img = imgHoverTarget;
+    if (!img) return;
+    const src = img.currentSrc || img.src || '';
+    const dataUrl = tryImageToDataUrl(img);
+    if (!src && !dataUrl) return;
+    ipcRenderer.sendToHost('pellucid:ask-image', {
+      src: src || undefined,
+      dataUrl,
+      alt: img.alt || '',
+      referer: location.href,
+    });
+    hideImgBtn();
+  });
+  (document.body || document.documentElement).appendChild(btn);
+  imgHoverBtn = btn;
+  return btn;
+}
+
+function hideImgBtn() {
+  imgHoverTarget = null;
+  if (imgHoverBtn) imgHoverBtn.style.display = 'none';
+}
+
+function scheduleHideImgBtn() {
+  if (imgHideTimer) clearTimeout(imgHideTimer);
+  imgHideTimer = setTimeout(hideImgBtn, 220);
+}
+
+function showImgBtnFor(img) {
+  const rect = img.getBoundingClientRect();
+  if (rect.width < 64 || rect.height < 64) return;
+  if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
+  const btn = ensureImgHoverBtn();
+  imgHoverTarget = img;
+  if (imgHideTimer) { clearTimeout(imgHideTimer); imgHideTimer = null; }
+  btn.style.display = 'inline-flex';
+  const top = Math.max(6, Math.min(window.innerHeight - 34, rect.top + 8));
+  const left = Math.max(6, Math.min(window.innerWidth - 68, rect.right - 64));
+  btn.style.top = `${Math.round(top)}px`;
+  btn.style.left = `${Math.round(left)}px`;
+}
+
+document.addEventListener('mouseover', event => {
+  const target = event.target;
+  if (target === imgHoverBtn) return;
+  if (target && target.tagName === 'IMG') {
+    showImgBtnFor(target);
+  }
+}, true);
+
+document.addEventListener('mouseout', event => {
+  const target = event.target;
+  if (target && target === imgHoverTarget) {
+    const related = event.relatedTarget;
+    if (related !== imgHoverBtn) scheduleHideImgBtn();
+  }
+}, true);
+
+window.addEventListener('scroll', hideImgBtn, { passive: true, capture: true });

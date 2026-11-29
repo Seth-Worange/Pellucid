@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, ExternalLink, Eye,
+  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, Crop, ExternalLink, Eye,
   FileText, Folder, FolderPlus, Globe, Highlighter, Home, Inbox, LayoutPanelLeft, Link2, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
   Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
 import { createNoteEditor, insertCandidateSelection } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardProvenance, Citation, ContextPreview, HighlightColor, HubStatus,
@@ -21,6 +21,17 @@ import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
 import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
 import { TooltipLayer } from './TooltipLayer.tsx';
 import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
+import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
+import {
+  PELLUCID_IMAGE_MIME,
+  blobToUploadableDataUrl,
+  isInternalDragActive,
+  remoteUrlToDataUrl,
+  setInternalDragActive,
+  setWebviewImageDrag,
+  uploadImageAsset,
+  type DraggedImagePayload,
+} from './imageUtils.ts';
 import { L, t, type Locale } from './i18n.ts';
 import './desktop.css';
 
@@ -33,6 +44,7 @@ type ThemeMode = 'system' | 'light' | 'dark';
 interface DesktopBridge {
   copyToken: () => Promise<boolean>;
   copyImage?: (dataUrl: string) => Promise<boolean>;
+  captureRect?: (rect: CaptureViewportRect) => Promise<string | null>;
   openExternal?: (url: string) => Promise<boolean>;
   pickMarkdownFile: () => Promise<string | null>;
   pickPdfFile: () => Promise<string | null>;
@@ -107,13 +119,19 @@ function buildTextIndex(root: HTMLElement) {
 }
 
 function makeAnchor(range: Range, root: HTMLElement): Anchor | null {
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+  if (!range.intersectsNode(root)) return null;
   const { text, segments, pageHash } = buildTextIndex(root);
   let start = -1;
   let end = -1;
-  for (const seg of segments) {
-    if (seg.node === range.startContainer) start = seg.start + range.startOffset;
-    if (seg.node === range.endContainer) end = seg.start + range.endOffset;
+  for (const segment of segments) {
+    const { node } = segment;
+    if (range.comparePoint(node, node.length) < 0) continue;
+    if (range.comparePoint(node, 0) > 0) break;
+    const from = node === range.startContainer ? segment.start + range.startOffset : segment.start;
+    const to = node === range.endContainer ? segment.start + range.endOffset : segment.end;
+    if (from >= to) continue;
+    if (start === -1) start = from;
+    end = to;
   }
   if (start < 0 || end <= start) return null;
   const raw = text.slice(start, end);
@@ -524,6 +542,24 @@ function App() {
   const [settingsTab, setSettingsTab] = useState<'appearance' | 'model' | 'local' | 'export' | 'connection'>('appearance');
   const importBackdropDownRef = useRef(false);
 
+  // Track any drag initiated inside this window so in-page image/text drags never trigger global file import.
+  useEffect(() => {
+    const onDragStart = () => setInternalDragActive(true);
+    const clearDrag = () => {
+      setInternalDragActive(false);
+      setWebviewImageDrag(null);
+      setDragging(false);
+    };
+    window.addEventListener('dragstart', onDragStart, true);
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('drop', clearDrag, true);
+    return () => {
+      window.removeEventListener('dragstart', onDragStart, true);
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('drop', clearDrag, true);
+    };
+  }, []);
+
   // Sync theme + palette + Liquid Glass CSS variables to documentElement
   useEffect(() => {
     const root = document.documentElement;
@@ -920,11 +956,6 @@ function App() {
     setSelectedId(current => current === id ? (openTabs[index + 1] ?? openTabs[index - 1] ?? null) : current);
   }
 
-  async function clearSourceChat(id: string) {
-    await api(`/v1/sources/${id}/turns`, token, undefined, 'DELETE');
-    await loadSources();
-  }
-
   const chatSessions = useMemo(
     () => allSources.filter(s => (s.turnCount ?? 0) > 0),
     [allSources],
@@ -1003,24 +1034,45 @@ function App() {
     </div>;
   }
 
+  const canAcceptExternalImportDrag = (dt: DataTransfer): boolean => {
+    if (isInternalDragActive()) return false;
+    if (dt.types.includes('application/x-pellucid-source') || dt.types.includes(PELLUCID_IMAGE_MIME)) return false;
+    if (dt.types.includes('Files')) {
+      const items = Array.from(dt.items || []).filter(item => item.kind === 'file');
+      // External image files should be dropped onto the AI chat box rather than opening the document import overlay.
+      if (items.length > 0 && items.every(item => item.type.startsWith('image/'))) return false;
+      return true;
+    }
+    // Accept plain external URL drags (e.g. from browser address bar), but ignore rich HTML/image drags.
+    return dt.types.includes('text/uri-list') && !dt.types.includes('text/html');
+  };
+
   return <div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}`}
     data-locale={locale}
     onDragOver={e => {
-      if (e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+      if (!canAcceptExternalImportDrag(e.dataTransfer)) {
+        if (dragging) setDragging(false);
+        return;
+      }
       e.preventDefault();
       setDragging(true);
     }}
     onDragLeave={e => { if (e.currentTarget === e.target) setDragging(false); }}
     onDrop={e => {
-      if (e.dataTransfer.types.includes('application/x-pellucid-source')) return;
-      e.preventDefault();
       setDragging(false);
+      if (!canAcceptExternalImportDrag(e.dataTransfer)) return;
+      e.preventDefault();
       const file = e.dataTransfer.files?.[0];
-      if (file) { void importRawFile(file); return; }
-      const droppedText = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
-      if (/^https?:\/\/\S+/i.test(droppedText.trim())) {
-        void importByUrl(droppedText.trim().split(/\r?\n/)[0]!);
+      if (file) {
+        if (file.type.startsWith('image/')) return;
+        void importRawFile(file);
+        return;
+      }
+      const droppedText = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')).trim();
+      const firstLine = droppedText.split(/\r?\n/).find(line => line.trim() && !line.trim().startsWith('#'))?.trim() || '';
+      if (/^https?:\/\/\S+/i.test(firstLine) && !/\.(?:png|jpe?g|webp|gif|svg|bmp|ico)(?:[?#].*)?$/i.test(firstLine)) {
+        void importByUrl(firstLine);
       }
     }}
   >
@@ -1639,7 +1691,6 @@ function App() {
           }}
           onOpenRight={() => setShowRight(true)}
           onSwitchSourceToChat={openSourceInChat}
-          onClearSourceChat={id => void clearSourceChat(id)}
           onImportWebUrl={url => void importByUrl(url)}
           onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
           onStatusChange={setHubStatus}
@@ -1805,11 +1856,11 @@ function App() {
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onClearSourceChat, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus; chatSessions: SourceSummary[];
   openSectionHint?: { section: Section; seq: number };
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
-  onOpenRight: () => void; onSwitchSourceToChat: (id: string) => void; onClearSourceChat: (id: string) => void;
+  onOpenRight: () => void; onSwitchSourceToChat: (id: string) => void;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
   const ai = hubStatus.aiEnabled;
@@ -1871,6 +1922,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [pdfCiteFlash, setPdfCiteFlash] = useState<PdfCiteFlash | null>(null);
 
   const [question, setQuestion] = useState('');
+  const chatPreferenceKey = `pellucid-chat-session:${sourceId}`;
+  const [chatSessionId, setChatSessionId] = useState(() => localStorage.getItem(chatPreferenceKey) ?? undefined);
+  const chatDrafts = useRef(new Map<string | undefined, { question: string; selection?: Anchor; queue: QueuedQuestion[] }>());
   const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [lastContext, setLastContext] = useState<{ input: Question; context: ContextPreview }>();
   const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
@@ -1906,13 +1960,76 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [busy, setBusy] = useState(false);
 
   const articleRef = useRef<HTMLElement>(null);
+  const archiveSelectionStarted = useRef(false);
+  const archiveMouseUp = useRef<(event: MouseEvent) => void>(null);
+  archiveMouseUp.current = handleArticleMouseUp;
+  useEffect(() => {
+    const finish = (event: MouseEvent) => {
+      if (event.button !== 0 || !archiveSelectionStarted.current) return;
+      archiveSelectionStarted.current = false;
+      archiveMouseUp.current?.(event);
+    };
+    const cancel = () => { archiveSelectionStarted.current = false; };
+    window.addEventListener('mouseup', finish, true);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('mouseup', finish, true);
+      window.removeEventListener('blur', cancel);
+    };
+  }, []);
   const webLiveRef = useRef<WebLiveViewerHandle>(null);
   const [webViewMode, setWebViewMode] = useState<'live' | 'archive'>('archive');
   const [webLiveUrl, setWebLiveUrl] = useState<string>('');
   const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [mdCaptureMode, setMdCaptureMode] = useState(false);
   const pendingStream = useRef<AbortController | null>(null);
   const path = `/v1/sources/${sourceId}`;
   const noteField = useRef<HTMLTextAreaElement>(null);
+
+  const attachImageToChat = useCallback(async (
+    payload: DraggedImagePayload & { file?: File; label?: string; pageUrl?: string },
+  ) => {
+    try {
+      setError('');
+      let asset = payload.asset;
+      if (!asset) {
+        const src = payload.dataUrl || payload.src;
+        let dataUrl: string | undefined;
+        if (payload.file) {
+          dataUrl = await blobToUploadableDataUrl(payload.file);
+        } else if (src) {
+          dataUrl = await remoteUrlToDataUrl(src, token, payload.referer || reading?.source.url);
+        }
+        if (!dataUrl) throw new Error(L(locale, '未能读取图片内容', 'Could not read image'));
+        asset = await uploadImageAsset(dataUrl, token);
+      }
+      const cleanLabel = (payload.label || payload.alt || '').trim();
+      setSelection(imageAttachmentAnchor(asset, cleanLabel || L(locale, '图片', 'Image'), payload.pageUrl));
+      onOpenRight();
+      setSection('questions');
+      setFocusComposerSeq(n => n + 1);
+      setNotice(L(locale, '已附带图片到对话框', 'Image attached to chat'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : L(locale, '图片附带失败', 'Failed to attach image'));
+    }
+  }, [locale, onOpenRight, reading?.source.url, token]);
+
+  const handleCaptureViewportRect = useCallback((rect: CaptureViewportRect, pageUrl?: string) => {
+    if (!desktopBridge?.captureRect) return;
+    void desktopBridge.captureRect(rect).then(dataUrl => {
+      if (!dataUrl) {
+        setError(L(locale, '区域截图失败，请重试', 'Region capture failed, please try again'));
+        return;
+      }
+      void attachImageToChat({
+        dataUrl,
+        label: pageUrl
+          ? L(locale, '网页区域截图', 'Web region snapshot')
+          : L(locale, '文档区域截图', 'Document region snapshot'),
+        pageUrl,
+      });
+    });
+  }, [attachImageToChat, locale]);
   const candidateField = useRef<HTMLTextAreaElement>(null);
   const noteSourceId = sourceId;
   const noteEditor = useMemo(() => createNoteEditor(noteSourceId, localStorage, async draft => {
@@ -1936,6 +2053,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     const { reading: r } = await api<{ reading: Reading }>(path, token);
     const { markdown: md } = await api<{ markdown: string }>(`${path}/archive?version=${r.source.versionId}`, token);
     setReading(r);
+    setChatSessionId(current => current && r.chatSessionIds?.includes(current) ? current : undefined);
     setMarkdown(md);
     setEditBody(md);
     setArchiveVersion(r.source.versionId);
@@ -2038,8 +2156,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     finally { setBusy(false); }
   }
 
-  function handleArticleMouseUp(event: ReactMouseEvent<HTMLElement>) {
-    if (readerMode !== 'read' || !articleRef.current || !reading) { setToolbar(null); return; }
+  function handleArticleMouseUp(event: MouseEvent) {
+    if (!active || readerMode !== 'read' || mdCaptureMode || !articleRef.current || !reading) return;
     const sel = window.getSelection();
     const range = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
 
@@ -2063,7 +2181,12 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     // 2. Text selection
     const anchor = makeAnchor(range, articleRef.current);
     if (!anchor) { setToolbar(null); return; }
-    setToolbar({ mode: 'create', rect: tightRect(range), anchor });
+    const article = document.createRange();
+    article.selectNodeContents(articleRef.current);
+    const clipped = range.cloneRange();
+    if (range.compareBoundaryPoints(Range.START_TO_START, article) < 0) clipped.setStart(article.startContainer, article.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, article) > 0) clipped.setEnd(article.endContainer, article.endOffset);
+    setToolbar({ mode: 'create', rect: tightRect(clipped), anchor });
   }
 
   function handleToolbarHighlight(color: HighlightColor) {
@@ -2374,6 +2497,50 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     }
   }
 
+  function switchChatSession(nextId?: string) {
+    if (nextId === chatSessionId || pendingStream.current || ephemeralMode) return;
+    const draft = preview && !preview.input.replaceTurnId && !question && !selection
+      ? { question: preview.input.question, selection: preview.input.selection }
+      : composerRef.current;
+    chatDrafts.current.set(chatSessionId, { ...draft, queue: queuedRef.current });
+    const next = chatDrafts.current.get(nextId);
+    composerRef.current = { question: next?.question ?? '', selection: next?.selection };
+    setQuestion(composerRef.current.question);
+    setSelection(composerRef.current.selection);
+    updateQueue(() => next?.queue ?? []);
+    setChatSessionId(nextId);
+    if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
+    else localStorage.removeItem(chatPreferenceKey);
+    setPreview(undefined);
+    setLastContext(undefined);
+    setDistillPreview(undefined);
+    setDistillCard(undefined);
+    setEvidence(undefined);
+    setChatError(null);
+    setFocusComposerSeq(n => n + 1);
+  }
+
+  function createChatSession() {
+    if (busy || pendingStream.current || ephemeralMode) return;
+    void perform(async () => {
+      const { sessionId } = await api<{ sessionId: string }>(`${path}/chat-sessions`, token, {});
+      setReading(cur => cur && { ...cur, chatSessionIds: [sessionId, ...(cur.chatSessionIds ?? [])] });
+      switchChatSession(sessionId);
+    });
+  }
+
+  function deleteChatSession(sessionId: string) {
+    if (busy || pendingStream.current || ephemeralMode) return;
+    if (!window.confirm(L(locale, '删除此会话、问答及其已收录的回答？此操作无法撤销。', 'Delete this conversation, its messages, and saved replies? This cannot be undone.'))) return;
+    void perform(async () => {
+      const result = await api<{ reading: Reading }>(`${path}/chat-sessions/${sessionId}`, token, undefined, 'DELETE');
+      if (sessionId === chatSessionId) switchChatSession(result.reading.chatSessionIds?.[0]);
+      chatDrafts.current.delete(sessionId);
+      setReading(result.reading);
+      onChanged();
+    });
+  }
+
   function startQueuedQuestion(item: QueuedQuestion) {
     if (pendingStream.current) return;
     updateQueue(items => items.filter(entry => entry.input.id !== item.input.id));
@@ -2381,10 +2548,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   }
 
   function submitQuestion(text: string, autoSend: boolean) {
-    const clean = text.trim();
+    const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
     if (!clean || preview || (busy && !streaming)) return;
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
+      ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
       ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
       reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
       ...(ephemeralMode ? { ephemeral: true } : {}),
@@ -2402,6 +2570,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       id: crypto.randomUUID(),
       question: questionText,
       mode: 'qa',
+      ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
       ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
       reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
       ...(ephemeralMode ? { ephemeral: true } : {}),
@@ -2464,6 +2633,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       id: crypto.randomUUID(),
       question: '请将当前多轮追问对话压缩提炼为一张结构清晰、可直接归档的 Q&A 知识卡片',
       mode: 'distill',
+      ...(chatSessionId ? { sessionId: chatSessionId } : {}),
     };
     void perform(async () => {
       setDistillPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
@@ -2644,6 +2814,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           onSwitchToArchive={() => { setToolbar(null); setWebViewMode('archive'); }}
           onOpenExternal={desktopBridge?.openExternal ? url => void desktopBridge.openExternal!(url) : undefined}
           onNotice={setNotice}
+          onAskImage={img => void attachImageToChat({ ...img, pageUrl: img.referer })}
+          canCaptureRect={Boolean(desktopBridge?.captureRect)}
+          onCaptureRect={(rect, pageUrl) => handleCaptureViewportRect(rect, pageUrl)}
         />
       ) : (
         <div className="md-shell">
@@ -2701,6 +2874,20 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               )}
             </div>
             <div className="subbar-group">
+              {readerMode === 'read' && desktopBridge?.captureRect && (
+                <button
+                  type="button"
+                  className="tool-btn"
+                  aria-pressed={mdCaptureMode}
+                  title={L(locale, '框选文档区域截图以向 AI 提问 (Esc 取消)', 'Snip a region of this document to ask AI (Esc to cancel)')}
+                  onClick={() => {
+                    setToolbar(null);
+                    setMdCaptureMode(v => !v);
+                  }}
+                >
+                  <Crop size={13} strokeWidth={1.8} /> {L(locale, '区域截图', 'Snip')}
+                </button>
+              )}
               <button className="icon-btn sm" title={L(locale, '缩小字号', 'Decrease font size')} onClick={() => setFontSize(s => Math.max(13, s - 1))}>
                 <Minus size={14} strokeWidth={1.8} />
               </button>
@@ -2763,14 +2950,17 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               )}
 
               {readerMode === 'read' ? (
-                <div className="prose-scroller" onScroll={() => setToolbar(null)}>
-                  <article ref={articleRef} className="prose" style={{ fontSize }} onMouseUp={handleArticleMouseUp}>
+                <div className="prose-scroller" onScroll={() => setToolbar(null)} onMouseDownCapture={event => {
+                  if (event.button === 0) archiveSelectionStarted.current = true;
+                }}>
+                  <article ref={articleRef} className="prose" style={{ fontSize }}>
                     <DocumentMarkdown
                       markdown={markdown}
                       token={token}
                       sourceUrl={reading?.source.url}
                       onOpenLink={handleOpenMarkdownLink}
                       onOpenExternal={openExternalHref}
+                      onAskImage={img => void attachImageToChat(img)}
                       locale={locale}
                     />
                   </article>
@@ -2790,6 +2980,19 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                   </div>
                 </div>
               )}
+              <RegionCaptureOverlay
+                locale={locale}
+                active={mdCaptureMode && readerMode === 'read'}
+                onCancel={() => setMdCaptureMode(false)}
+                onCapture={rect => {
+                  setMdCaptureMode(false);
+                  requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                      handleCaptureViewportRect(rect);
+                    });
+                  });
+                }}
+              />
             </div>
           </div>
         </div>
@@ -2823,12 +3026,10 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           <button aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
             <Highlighter size={14} strokeWidth={1.7} />
             <span>{t(locale, 'tab.annotations')}</span>
-            <span className="tab-count tabular">{(reading?.annotations.length ?? 0) + (reading?.insights.length ?? 0)}</span>
           </button>
           <button aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
             <MessageSquare size={14} strokeWidth={1.7} />
             <span>{t(locale, 'tab.questions')}</span>
-            <span className="tab-count tabular">{(ephemeralMode ? ephemeralTurns.length : reading?.turns.length) ?? 0}</span>
           </button>
           <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
             <PenLine size={14} strokeWidth={1.7} />
@@ -2954,12 +3155,25 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
 
           {reading && section === 'questions' && (
             <ChatPanel
+              key={chatSessionId ?? 'original'}
               locale={locale}
               sourceId={sourceId}
               sourceTitle={reading.source.title}
               sourceKind={reading.source.kind}
               hasAnnotations={reading.annotations.length > 0}
-              turns={ephemeralMode ? ephemeralTurns : reading.turns}
+              turns={ephemeralMode ? ephemeralTurns : reading.turns.filter(turn => turn.sessionId === chatSessionId)}
+              currentSessionId={chatSessionId}
+              documentSessions={[
+                ...(reading.chatSessionIds ?? []).map((id, index, ids) => ({
+                  id,
+                  title: reading.turns.find(turn => turn.sessionId === id)?.question
+                    || L(locale, `新会话 ${ids.length - index}`, `New chat ${ids.length - index}`),
+                })),
+                { title: L(locale, '原始会话', 'Original chat') },
+              ]}
+              onNewSession={createChatSession}
+              onSwitchSession={switchChatSession}
+              onDeleteSession={deleteChatSession}
               insights={reading.insights}
               chatSessions={chatSessions}
               hubStatus={hubStatus}
@@ -3003,21 +3217,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               onClearTurns={() => {
                 if (ephemeralMode) { setEphemeralTurns([]); return; }
                 void perform(async () => {
-                  setReading((await api<{ reading: Reading }>(`${path}/turns`, token, undefined, 'DELETE')).reading);
+                  setReading((await api<{ reading: Reading }>(`${path}/turns?sessionId=${chatSessionId ?? 'original'}`, token, undefined, 'DELETE')).reading);
                   onChanged();
                 });
               }}
               onSwitchSourceToChat={onSwitchSourceToChat}
-              onClearSourceChat={targetId => {
-                if (targetId === sourceId) {
-                  void perform(async () => {
-                    setReading((await api<{ reading: Reading }>(`${path}/turns`, token, undefined, 'DELETE')).reading);
-                    onChanged();
-                  });
-                } else {
-                  onClearSourceChat(targetId);
-                }
-              }}
               activeModel={activeModel}
               onSelectModel={handleSelectModel}
               reasoningEffort={reasoningEffort}
@@ -3056,6 +3260,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               onSelectCitation={handleSelectCitation}
               onOpenWebCitationUrl={openExternalHref}
               onImportWebCitation={onImportWebUrl}
+              onAttachImage={img => void attachImageToChat(img)}
               onCloseEvidence={() => {
                 setEvidence(undefined);
                 setPdfCiteFlash(null);
@@ -3091,7 +3296,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           {reading && section === 'note' && <section className="stack">
             {synthPreview && <PreviewCard locale={locale} preview={synthPreview.context} token={token} busy={busy} label={L(locale, '生成候选稿', 'Generate Draft')}
               onConfirm={runSynthesize} onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />}
-            <div className="card stack">
+            <div className="card stack note-card">
               <div className="section-head">
                 <label htmlFor="note">{L(locale, '手写笔记', 'Reading Draft')}</label>
                 <div className="actions">
@@ -3101,10 +3306,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                   </button>
                 </div>
               </div>
-              <textarea id="note" ref={noteField} rows={13} maxLength={MAX_NOTE_CHARS}
+              <textarea id="note" className="note-paper" ref={noteField} rows={13} maxLength={MAX_NOTE_CHARS}
                 disabled={!canEditNote} placeholder={L(locale, '记录你的思考', 'Write your reading notes…')}
                 value={note} onChange={event => noteEditor.edit(event.target.value)} />
-              <p className="muted" role="status">
+              <p className={`note-status is-${noteView.status}`} role="status">
+                <span className="note-status-dot" aria-hidden="true" />
                 {({
                   loading: L(locale, '正在加载笔记', 'Loading draft…'),
                   unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
@@ -3155,7 +3361,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 <button disabled={busy} onClick={() => setNotionReview(undefined)}>{L(locale, '取消', 'Cancel')}</button>
               </div>
             </div>}
-            {(candidate || buildingCandidate !== undefined) && <div className="card stack">
+            {(candidate || buildingCandidate !== undefined) && <div className="card stack note-candidate-card">
               <label htmlFor="note-candidate">{L(locale, 'AI 候选稿', 'AI Candidate Draft')}</label>
               <textarea id="note-candidate" ref={candidateField} rows={8} readOnly
                 value={buildingCandidate ?? candidate} placeholder={L(locale, '正在生成候选稿…', 'Generating candidate draft…')} />

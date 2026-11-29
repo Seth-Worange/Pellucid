@@ -493,7 +493,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
         批注 <span className="tab-count tabular">{reading.annotations.length}</span>
       </button>
       <button aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
-        问答 <span className="tab-count tabular">{reading.turns.length}</span>
+        问答 <span className="tab-count tabular">{reading.turns.filter(turn => !turn.sessionId).length}</span>
       </button>
       <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
         笔记
@@ -567,7 +567,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       </section>}
 
       {reading && section === 'questions' && <section className="stack fade-in" aria-label="问答">
-        {reading.turns.map(turn => <AnswerCard key={turn.id} turn={turn} busy={busy} cite={setEvidence} save={text => saveInsight(turn, text)} />)}
+        {reading.turns.filter(turn => !turn.sessionId).map(turn => <AnswerCard key={turn.id} turn={turn} busy={busy} cite={setEvidence} save={text => saveInsight(turn, text)} />)}
         {evidence && <section className="card stack fade-in">
           <div className="section-head">
             <h2>引用 {evidence.id} · {LABELS[evidence.kind]}</h2>
@@ -576,7 +576,9 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           <pre>{evidence.text}</pre>
           <div className="actions">
             {evidence.anchor && matchesActiveTab && <button disabled={busy} onClick={() => locate(evidence.anchor!)}><MapPin size={15} strokeWidth={1.8} /> 定位原文</button>}
-            <button disabled={busy} onClick={() => openArchive(evidence.versionId)}><FileText size={15} strokeWidth={1.8} /> 查看归档</button>
+            {evidence.kind === 'web' && evidence.url && /^https?:\/\//i.test(evidence.url)
+              ? <a href={evidence.url} target="_blank" rel="noreferrer">打开网页来源</a>
+              : <button disabled={busy} onClick={() => openArchive(evidence.versionId)}><FileText size={15} strokeWidth={1.8} /> 查看归档</button>}
           </div>
         </section>}
         {partial && <article className="card stack" aria-live="off"><h2>正在回答</h2><MarkdownText text={partial} citations={[]} onCite={() => {}} /></article>}
@@ -801,8 +803,8 @@ function AnswerCard({ turn, busy, cite, save }: { turn: Turn; busy: boolean; cit
 
 // ponytail: zero-dep inline markdown renderer; swap to remark/katex when full math/table rendering is needed.
 function renderInline(line: string, citations: Citation[], onCite: (item: Citation) => void): ReactNode[] {
-  return line.split(/(\[E\d+\]|`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
-    if (part.startsWith('[E') && part.endsWith(']')) {
+  return line.split(/(\[[EW]\d+\]|`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
+    if (/^\[[EW]\d+\]$/.test(part)) {
       const citation = citations.find(item => `[${item.id}]` === part);
       return citation ? <button key={index} className="reference" onClick={() => onCite(citation)} aria-label={`查看引用 ${citation.id}`}>{citation.id}</button> : part;
     }

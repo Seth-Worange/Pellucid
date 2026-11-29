@@ -409,34 +409,37 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const livePageUrl = useLivePage ? input.livePage!.url : undefined;
   const synthesize = input.mode === 'synthesize';
   const distill = input.mode === 'distill';
+  const sessionTurns = input.ephemeral ? [] : turns.filter(turn => turn.sessionId === input.sessionId);
   const seed = synthesize
     ? `${input.question} ${annotations.map(a => `${a.anchor.exact.slice(0, 80)} ${a.comment}`).join(' ')}`
     : distill
-      ? `${input.question} ${turns.slice(-6).map(t => t.question).join(' ')}`
+      ? `${input.question} ${sessionTurns.slice(-6).map(t => t.question).join(' ')}`
       : `${input.question} ${input.selection?.exact.slice(0, 200) ?? ''}`;
   const terms = [...new Set([...segmenter.segment(seed)]
     .filter(part => part.isWordLike && [...part.segment].length >= 2)
     .map(part => part.segment.toLowerCase()))].slice(0, 20);
 
   const citations: ContextPreview['citations'] = [];
+  let documentIndex = 0;
+  let webIndex = 0;
   let remaining = Math.max(4_000, Math.min(120_000, maxChars));
   function add(evidence: Evidence, limit: number) {
     const text = trimToSentenceEnd(evidence.text, Math.min(remaining, limit));
     if (!text) return;
-    const id = `E${citations.length + 1}`;
+    const id = evidence.kind === 'web' ? `W${++webIndex}` : `E${++documentIndex}`;
     citations.push({ ...evidence, text, id });
     remaining -= text.length;
     return id;
   }
 
-  const replaceIdx = input.replaceTurnId ? turns.findIndex(t => t.id === input.replaceTurnId) : -1;
-  const scopedTurns = replaceIdx >= 0 ? turns.slice(0, replaceIdx) : turns;
+  const replaceIdx = input.replaceTurnId ? sessionTurns.findIndex(t => t.id === input.replaceTurnId) : -1;
+  const scopedTurns = replaceIdx >= 0 ? sessionTurns.slice(0, replaceIdx) : sessionTurns;
   const historyTurns = (synthesize || input.includeHistory === false) ? [] : scopedTurns.slice(-6);
   const history = historyTurns.map(({ question, answer, citations: original }) => {
     const answerExcerpt = trimToSentenceEnd(answer, 1_200);
     if (!distill) return { question: question.slice(0, 500), answer: answerExcerpt };
     const references = new Map<string, string | undefined>();
-    const remapped = answerExcerpt.replace(/\[(E\d+)\]/g, (_match, id: string) => {
+    const remapped = answerExcerpt.replace(/\[([EW]\d+)\]/g, (_match, id: string) => {
       if (!references.has(id)) {
         const evidence = original.find(citation => citation.id === id);
         references.set(id, evidence ? add(evidence, 500) : undefined);
@@ -530,12 +533,11 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   }
 
   if (webResults?.length && !synthesize && !distill) {
-    let webIdx = 1;
     for (const r of webResults.slice(0, 5)) {
       const text = trimToSentenceEnd(`${r.title}\n${r.snippet}\nURL: ${r.url}`, 700);
       if (!text) continue;
       citations.push({
-        id: `W${webIdx++}`,
+        id: `W${++webIndex}`,
         versionId: source.versionId,
         kind: 'web',
         title: r.title,
@@ -561,7 +563,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   };
   const visible = { title: source.title, citations: filteredCitations, history, imageAssets, toolScope, ...(distill ? { turnIds: historyTurns.map(turn => turn.id) } : {}) };
   return { ...visible, sourceId: source.id, versionId: source.versionId, hash: hash(JSON.stringify([
-    source.id, source.versionId, input.mode ?? 'qa', input.question, input.replaceTurnId ?? null, Boolean(input.ephemeral), useLivePage ? [livePageUrl, hash(markdown)] : null, visible,
+    source.id, source.versionId, input.sessionId ?? null, input.mode ?? 'qa', input.question, input.replaceTurnId ?? null, Boolean(input.ephemeral), useLivePage ? [livePageUrl, hash(markdown)] : null, visible,
   ])) };
 }
 
@@ -1002,7 +1004,7 @@ const prompts = {
     '3. 引用与表达规范：引用文档内证据用 [E1] 等编号，引用联网/网页用 [W1] 等编号，编号紧跟对应结论句且优先引用最贴近该句的单一证据；明确区分原文、用户批注、联网检索与你的推断；文档无记载且未查到时直说；数学公式统一使用 $...$（行内）与 $$...$$（块级）。',
   ].join('\n'),
   synthesize: '你是阅读笔记整理助手。结合归档正文、用户的划词批注和精选问答，输出一份结构清晰、忠于原文的 Markdown 笔记（含核心观点、结合用户批注的要点梳理与关键结论）。引用证据时用 [E1] 等编号，数学公式统一使用 $...$ 与 $$...$$，不要包含 HTML 注释标记，不要编造原文未提及的内容。',
-  distill: '你是知识提炼助手。把提供的多轮问答对话压缩成一张精炼、可复用的结构化 Q&A 知识卡片（Markdown 格式，含「核心问题」「精炼结论」「关键推导/要点」），去除寒暄与冗余过渡，保留关键证据编号 [E1] 与标准 $...$ / $$...$$ 数学公式。',
+  distill: '你是知识提炼助手。把提供的多轮问答对话提炼为 Markdown 知识卡片，包含核心问题、结论和关键推导。引用文档和网页时分别保留对应的 [E1]、[W1] 等编号。数学公式使用 $...$ 或 $$...$$。',
 };
 
 export function formatLocalRuntimeClock(now = new Date()): string {
@@ -1791,7 +1793,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
       const chatHasVision = Boolean(inferModelCapabilities(chatModel).vision);
       const selectedModel = images?.length && !chatHasVision && config.visionModel ? config.visionModel : chatModel;
       const effort = input.reasoningEffort ?? config.reasoningEffort;
-      const sessionSeed = JSON.stringify([context.sourceId, mode]);
+      const sessionSeed = JSON.stringify([context.sourceId, mode, input.ephemeral ? input.id : input.sessionId ?? null]);
       const canUseTools = mode === 'qa' && Boolean(tools)
         && protocol !== 'codex-cli' && protocol !== 'claude-cli'
         && inferModelCapabilities(selectedModel).tools !== false;

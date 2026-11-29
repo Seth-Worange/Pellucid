@@ -9,9 +9,15 @@ import type {
 } from '../../../shared/protocol.ts';
 import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
 import { L, t, type Locale } from './i18n.ts';
+import {
+  looksLikeImageDrag,
+  parseImageDragData,
+  setInternalDragActive,
+  setWebviewImageDrag,
+  type DraggedImagePayload,
+} from './imageUtils.ts';
 import { RichText } from './MarkdownView.tsx';
 import { AssetImage } from './PdfViewer.tsx';
-import { ThinkingOrb } from './ThinkingOrb.tsx';
 
 function protocolBadge(locale: Locale, protocol: AiProtocol): string {
   const map: Record<AiProtocol, [string, string]> = {
@@ -256,6 +262,11 @@ interface ChatPanelProps {
   turns: Turn[];
   insights: Insight[];
   chatSessions: SourceSummary[];
+  documentSessions: { id?: string; title: string }[];
+  currentSessionId?: string;
+  onNewSession: () => void;
+  onSwitchSession: (id?: string) => void;
+  onDeleteSession: (id: string) => void;
   hubStatus: HubStatus;
   token: string;
   busy: boolean;
@@ -272,7 +283,6 @@ interface ChatPanelProps {
   onDeleteTurn: (turnId: string) => void;
   onClearTurns: () => void;
   onSwitchSourceToChat: (sourceId: string) => void;
-  onClearSourceChat: (sourceId: string) => void;
   activeModel: string;
   onSelectModel: (modelId: string) => void;
   reasoningEffort: ReasoningEffort;
@@ -315,6 +325,7 @@ interface ChatPanelProps {
   onLocateCitation: (citation: Citation) => void;
   onOpenWebCitationUrl?: (url: string) => void;
   onImportWebCitation?: (url: string) => void;
+  onAttachImage?: (payload: DraggedImagePayload & { file?: File }) => void;
   onOpenModelSettings: () => void;
 }
 
@@ -322,8 +333,9 @@ export type PreviewEdits = Pick<Question, 'question' | 'excludeCitationIds' | 'i
 
 export function ChatPanel({
   locale, sourceId, sourceKind, sourceTitle, hasAnnotations, turns, insights, chatSessions, hubStatus, token, busy,
+  documentSessions, currentSessionId, onNewSession, onSwitchSession, onDeleteSession,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
-  onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns, onSwitchSourceToChat, onClearSourceChat,
+  onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns, onSwitchSourceToChat,
   activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   partialThinking, thinkingSeconds, partial, queuedQuestions, onRemoveQueued, onStartQueued,
@@ -331,7 +343,7 @@ export function ChatPanel({
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
   onConfirmAsk, onCancelAsk, onStopStream, onSaveInsight, onInsertInsightToNote, onOpenSavedTab,
   onPreviewDistill, onConfirmDistill, onCancelDistill,
-  onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onOpenModelSettings,
+  onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -349,6 +361,7 @@ export function ChatPanel({
   const [copiedPending, setCopiedPending] = useState(false);
   const [activeTurnId, setActiveTurnId] = useState('');
   const [hoveredRail, setHoveredRail] = useState<{ id: string; index: number; top: number } | null>(null);
+  const [imageDropActive, setImageDropActive] = useState(false);
   const shownContext = preview ?? (showLastContext ? lastContext : undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -508,7 +521,7 @@ export function ChatPanel({
 
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
-    if (!text || !hubStatus.aiEnabled || preview || (busy && !streaming)) return;
+    if ((!text && !selection?.imageAsset) || !hubStatus.aiEnabled || preview || (busy && !streaming)) return;
     setShowLastContext(false);
     pinnedToBottomRef.current = true;
     setShowScrollBottom(false);
@@ -533,28 +546,69 @@ export function ChatPanel({
   const modelLabel = currentOption?.label || currentOption?.id || L(locale, '未配置模型', 'No model');
   const protoLabel = hubStatus.aiProtocol ? protocolBadge(locale, hubStatus.aiProtocol) : '';
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
-  const canSendInput = Boolean(question.trim()) && !preview && (!busy || streaming);
+  const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && !preview && (!busy || streaming);
+  const sessionTitle = currentSessionId && !ephemeralMode
+    ? documentSessions.find(item => item.id === currentSessionId)?.title
+    : undefined;
 
   return (
-    <div className="chat-shell">
+    <div
+      className="chat-shell"
+      onDragOver={e => {
+        if (!onAttachImage) return;
+        if (looksLikeImageDrag(e.dataTransfer) || e.dataTransfer.types.includes('text/html') || e.dataTransfer.types.includes('text/uri-list')) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'copy';
+          setImageDropActive(true);
+        }
+      }}
+      onDragLeave={e => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setImageDropActive(false);
+      }}
+      onDrop={e => {
+        if (!onAttachImage) return;
+        const imgFile = Array.from(e.dataTransfer.files || []).find(f => f.type.startsWith('image/'));
+        const parsed = parseImageDragData(e.dataTransfer);
+        setImageDropActive(false);
+        setInternalDragActive(false);
+        setWebviewImageDrag(null);
+        if (imgFile) {
+          e.preventDefault();
+          e.stopPropagation();
+          onAttachImage({ file: imgFile, alt: imgFile.name });
+          return;
+        }
+        if (parsed) {
+          e.preventDefault();
+          e.stopPropagation();
+          onAttachImage(parsed);
+        }
+      }}
+    >
       <div className="chat-header">
         <div className="chat-header-group">
+          <button type="button" className="tool-btn" disabled={busy || streaming || ephemeralMode} onClick={onNewSession}>
+            <Plus size={14} strokeWidth={1.7} />
+            <span>{L(locale, '新会话', 'New chat')}</span>
+          </button>
           <button
             type="button"
             className="tool-btn"
             aria-pressed={showHistory}
             onClick={() => setShowHistory(v => !v)}
-            title={L(locale, '浏览历史会话与当前对话目录', 'Browse conversation history & outline')}
+            title={sessionTitle || t(locale, 'chat.history')}
+            aria-label={sessionTitle ? L(locale, `会话历史，当前会话 ${sessionTitle}`, `Chat history, current conversation ${sessionTitle}`) : t(locale, 'chat.history')}
           >
             <History size={14} strokeWidth={1.7} />
-            <span>{t(locale, 'chat.history')}</span>
-            {chatSessions.length > 0 && <span className="tab-count tabular">{chatSessions.length}</span>}
+            <span className="chat-header-session-title">{sessionTitle || t(locale, 'chat.history')}</span>
           </button>
           <button
             type="button"
             className={`tool-btn${ephemeralMode ? ' active-saved' : ''}`}
             aria-pressed={ephemeralMode}
-            disabled={busy}
+            disabled={busy || streaming || Boolean(preview || distillPreview) || queuedQuestions.length > 0}
             onClick={onToggleEphemeral}
             title={t(locale, 'chat.tempHint')}
           >
@@ -623,9 +677,34 @@ export function ChatPanel({
               <X size={13} />
             </button>
           </div>
+          <div className="history-group">
+            <div className="history-group-label">{L(locale, '当前资料的会话', 'Conversations in this document')}</div>
+            <div className="history-list">
+              {documentSessions.map(item => (
+                <div key={item.id ?? 'original'} className={`chat-session-item${item.id === currentSessionId ? ' active' : ''}`}>
+                  <button
+                    type="button"
+                    className="chat-session-main"
+                    disabled={busy || streaming || ephemeralMode}
+                    aria-current={item.id === currentSessionId}
+                    onClick={() => { setShowHistory(false); onSwitchSession(item.id); }}
+                  >
+                    <span className="chat-session-title">{item.title}</span>
+                  </button>
+                  {item.id && <button
+                    type="button"
+                    className="icon-btn xs danger"
+                    disabled={busy || streaming || ephemeralMode}
+                    aria-label={L(locale, `删除会话 ${item.title}`, `Delete conversation ${item.title}`)}
+                    onClick={() => onDeleteSession(item.id!)}
+                  ><Trash2 size={12} /></button>}
+                </div>
+              ))}
+            </div>
+          </div>
           {turns.length > 0 && !ephemeralMode && (
             <div className="history-group">
-              <div className="history-group-label">{L(locale, '当前文档对话目录', 'Current Document Turns')} ({turns.length})</div>
+              <div className="history-group-label">{L(locale, '当前会话目录', 'Current conversation outline')}</div>
               <div className="history-list">
                 {turns.map((turn, idx) => (
                   <button
@@ -644,14 +723,12 @@ export function ChatPanel({
               </div>
             </div>
           )}
-          <div className="history-group">
-            <div className="history-group-label">{L(locale, '所有文档的聊天会话', 'All Document Conversations')} ({chatSessions.length})</div>
-            {chatSessions.length === 0 ? (
-              <p className="muted history-empty">{L(locale, '暂无已保存的历史聊天记录', 'No saved chat history yet')}</p>
-            ) : (
+          {chatSessions.some(item => item.id !== sourceId) && (
+            <div className="history-group">
+              <div className="history-group-label">{L(locale, '其他资料', 'Other documents')}</div>
               <div className="history-list">
-                {chatSessions.map(item => (
-                  <div key={item.id} className={`chat-session-item${item.id === sourceId ? ' active' : ''}`}>
+                {chatSessions.filter(item => item.id !== sourceId).map(item => (
+                  <div key={item.id} className="chat-session-item">
                     <button
                       type="button"
                       className="chat-session-main"
@@ -664,21 +741,12 @@ export function ChatPanel({
                         <span className="chat-session-title">{item.title}</span>
                         {item.lastQuestion && <span className="chat-session-last muted">{item.lastQuestion}</span>}
                       </div>
-                      <span className="mono muted tabular">{item.turnCount ?? 0}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn xs danger"
-                      title={L(locale, '删除该文档的聊天记录', 'Delete chat history for this document')}
-                      onClick={() => onClearSourceChat(item.id)}
-                    >
-                      <Trash2 size={12} />
                     </button>
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1164,7 +1232,13 @@ export function ChatPanel({
             </div>
           )}
 
-          <div className={`chat-composer${streaming ? ' is-streaming' : ''}`}>
+          <div className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
+            {imageDropActive && (
+              <div className="composer-drop-hint" aria-hidden="true">
+                <ImageIcon size={15} />
+                <span>{L(locale, '松开以附带图片提问', 'Drop image to attach')}</span>
+              </div>
+            )}
             {selection && (
               <div className="composer-attachment">
                 {selection.imageAsset && (
@@ -1174,7 +1248,11 @@ export function ChatPanel({
                 )}
                 <div className="attachment-copy">
                   <span className="attachment-label">
-                    {selection.page ? L(locale, `第 ${selection.page} 页选区`, `Page ${selection.page} selection`) : L(locale, '已附带选区', 'Attached selection')}
+                    {selection.page
+                      ? L(locale, `第 ${selection.page} 页选区`, `Page ${selection.page} selection`)
+                      : selection.imageAsset
+                        ? L(locale, '已附带图片', 'Attached image')
+                        : L(locale, '已附带选区', 'Attached selection')}
                   </span>
                   <span className="attachment-text">{selection.exact}</span>
                 </div>
@@ -1205,6 +1283,15 @@ export function ChatPanel({
               value={question}
               disabled={busy && !streaming}
               onChange={e => setQuestion(e.target.value)}
+              onPaste={e => {
+                if (!onAttachImage) return;
+                const imgItem = Array.from(e.clipboardData?.items || []).find(item => item.type.startsWith('image/'));
+                const file = imgItem?.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  onAttachImage({ file, alt: file.name || L(locale, '粘贴图片', 'Pasted image') });
+                }
+              }}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -1283,9 +1370,9 @@ export function ChatPanel({
                 <button
                   type="button"
                   className={`composer-toggle${shownContext ? ' active' : ''}`}
-                  disabled={Boolean(preview) || (!lastContext && (!question.trim() || busy))}
+                  disabled={Boolean(preview) || (!lastContext && (!canSendInput || busy))}
                   onClick={() => {
-                    if (question.trim() && !busy && !showLastContext) onSubmitQuestion(question, false);
+                    if (canSendInput && !busy && !showLastContext) onSubmitQuestion(question, false);
                     else setShowLastContext(open => !open);
                   }}
                   title={L(locale, '查看发送给模型的内容', 'Inspect what is sent to the model')}
@@ -1297,7 +1384,7 @@ export function ChatPanel({
               </div>
 
               <div className="composer-right-btns">
-                {streaming && question.trim() && (
+                {streaming && canSendInput && (
                   <button
                     type="button"
                     className="composer-queue-btn"
@@ -1347,15 +1434,15 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
   }, [live]);
 
   return (
-    <div className="thinking-card">
+    <div className={`thinking-card${live ? ' is-live' : ''}`}>
       <button
         type="button"
         className="thinking-toggle"
         aria-expanded={open}
         onClick={() => { userToggledRef.current = true; setOpen(v => !v); }}
       >
-        {live && <ThinkingOrb state="thinking" size={14} />}
-        <span>
+        {live && <span className="ai-live-dot" aria-hidden="true" />}
+        <span className={live ? 'ai-shimmer-text' : undefined}>
           {live
             ? L(locale, `正在推理${seconds ? ` · ${seconds} 秒` : '…'}`, `Thinking${seconds ? ` · ${seconds}s` : '…'}`)
             : L(locale, `推理过程${seconds ? ` · ${seconds} 秒` : ''}`, `Thought process${seconds ? ` · ${seconds}s` : ''}`)}
@@ -1386,22 +1473,22 @@ function StreamingReplyBody({
               const isActive = Boolean(streamStatus) && i === streamSteps.length - 1 && step === streamStatus;
               return (
                 <div key={`${i}-${step}`} className={`stream-step-item${isActive ? ' active' : ''}`}>
-                  {isActive ? <ThinkingOrb state="searching" size={14} /> : <Check size={12} />}
-                  <span>{step}</span>
+                  {isActive ? <span className="ai-live-dot" aria-hidden="true" /> : <Check size={12} />}
+                  <span className={isActive ? 'ai-shimmer-text' : undefined}>{step}</span>
                 </div>
               );
             })}
             {streamStatus && !streamSteps.includes(streamStatus) && (
               <div className="stream-step-item active">
-                <ThinkingOrb state="searching" size={14} />
-                <span>{streamStatus}</span>
+                <span className="ai-live-dot" aria-hidden="true" />
+                <span className="ai-shimmer-text">{streamStatus}</span>
               </div>
             )}
           </div>
         ) : streamStatus ? (
           <div className="stream-status-pill">
-            <ThinkingOrb state="searching" size={14} />
-            <span>{streamStatus}</span>
+            <span className="ai-live-dot" aria-hidden="true" />
+            <span className="ai-shimmer-text">{streamStatus}</span>
           </div>
         ) : null
       ) : null}
@@ -1420,8 +1507,8 @@ function StreamingReplyBody({
         </>
       ) : !partialThinking && !streamStatus ? (
         <span className="thinking-live-row" role="status">
-          <ThinkingOrb state="thinking" size={16} />
-          <span>{L(locale, '正在准备回答…', 'Preparing response…')}</span>
+          <span className="ai-pulse-dots" aria-hidden="true"><i /><i /><i /></span>
+          <span className="ai-shimmer-text">{L(locale, '正在准备回答…', 'Preparing response…')}</span>
         </span>
       ) : null}
     </div>

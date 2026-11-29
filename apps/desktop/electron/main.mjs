@@ -423,6 +423,29 @@ if (!singleLock) {
       return false;
     }
   });
+  handle('capture-rect', async rect => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    if (!rect || typeof rect !== 'object') return null;
+    const x = Number(rect.x);
+    const y = Number(rect.y);
+    const width = Number(rect.width);
+    const height = Number(rect.height);
+    if (![x, y, width, height].every(Number.isFinite) || width < 8 || height < 8) return null;
+    try {
+      const zoom = mainWindow.webContents.getZoomFactor() || 1;
+      const bounds = mainWindow.getContentBounds();
+      const sx = Math.max(0, Math.round(x * zoom));
+      const sy = Math.max(0, Math.round(y * zoom));
+      const sw = Math.max(1, Math.min(bounds.width - sx, Math.round(width * zoom)));
+      const sh = Math.max(1, Math.min(bounds.height - sy, Math.round(height * zoom)));
+      if (sw < 4 || sh < 4) return null;
+      const image = await mainWindow.webContents.capturePage({ x: sx, y: sy, width: sw, height: sh });
+      if (image.isEmpty()) return null;
+      return image.toDataURL();
+    } catch {
+      return null;
+    }
+  });
   handle('open-external', url => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
     void shell.openExternal(url);

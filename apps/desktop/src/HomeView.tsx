@@ -1,11 +1,17 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, BookOpen, CheckCircle2, FileText, FolderPlus, Globe, Link2, Settings2, Star, Upload } from 'lucide-react';
+import {
+  ArrowRight, BookOpen, CheckCircle2, FileText, FolderPlus, Globe,
+  Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload,
+} from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
 type CatalogSort = 'recent' | 'activity' | 'title';
+type CatalogLayout = 'grid' | 'list';
+
+const HOME_LAYOUT_KEY = 'pellucid-home-layout';
 
 interface HomeViewProps {
   locale: Locale;
@@ -88,11 +94,24 @@ export function HomeView({
   const [view, setView] = useState<CatalogView>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<CatalogSort>('recent');
+  const [layout, setLayout] = useState<CatalogLayout>(() => {
+    try {
+      return localStorage.getItem(HOME_LAYOUT_KEY) === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
 
+  const updateLayout = (next: CatalogLayout) => {
+    setLayout(next);
+    try { localStorage.setItem(HOME_LAYOUT_KEY, next); } catch {}
+  };
+
   const modePill = useSlidingPill(webImportMode, locale);
   const viewPill = useSlidingPill(view, `${locale}:${sources.length}`);
+  const layoutPill = useSlidingPill(layout, locale);
 
   const counts = useMemo(() => ({
     all: sources.length,
@@ -300,6 +319,36 @@ export function HomeView({
                   <FolderPlus size={14} /> {L(locale, '新建合集', 'New Collection')}
                 </button>
               )}
+
+              <div ref={layoutPill.containerRef} className="home-layout-switch" role="group" aria-label={L(locale, '切换视图', 'Switch layout')}>
+                <div
+                  className="sliding-pill"
+                  aria-hidden="true"
+                  style={{
+                    transform: `translateX(${layoutPill.pill.left}px)`,
+                    width: layoutPill.pill.width,
+                    opacity: layoutPill.pill.ready ? 1 : 0,
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-pressed={layout === 'grid'}
+                  title={L(locale, '卡片视图', 'Grid view')}
+                  aria-label={L(locale, '卡片视图', 'Grid view')}
+                  onClick={() => updateLayout('grid')}
+                >
+                  <LayoutGrid size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={layout === 'list'}
+                  title={L(locale, '列表视图', 'List view')}
+                  aria-label={L(locale, '列表视图', 'List view')}
+                  onClick={() => updateLayout('list')}
+                >
+                  <List size={14} />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -317,6 +366,89 @@ export function HomeView({
               >
                 {L(locale, '显示全部资料', 'Show all items')}
               </button>
+            </div>
+          ) : layout === 'grid' ? (
+            <div className="home-catalog-grid" role="list" aria-label={L(locale, '阅读卡片网格', 'Catalog grid')}>
+              {rows.map(item => {
+                const sub = sourceSubtitle(item, locale);
+                const kindLabel = item.kind === 'pdf' ? 'PDF' : item.kind === 'web' ? 'Web' : 'Markdown';
+                return (
+                  <article
+                    key={item.id}
+                    role="listitem"
+                    className={`catalog-card${item.pinned ? ' is-pinned' : ''}`}
+                    onPointerMove={e => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
+                      e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
+                    }}
+                    tabIndex={0}
+                    onClick={() => onSelectSource(item.id)}
+                    onKeyDown={e => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectSource(item.id);
+                      }
+                    }}
+                  >
+                    <div className="catalog-card-top">
+                      <span className={`catalog-kind-badge kind-${item.kind}`}>
+                        {item.kind === 'pdf' ? <BookOpen size={13} /> : item.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
+                        <span>{kindLabel}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className={`icon-btn xs pin-btn${item.pinned ? ' active' : ''}`}
+                        title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
+                        aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
+                        onClick={e => {
+                          e.stopPropagation();
+                          void onUpdateSource(item.id, { pinned: !item.pinned });
+                        }}
+                      >
+                        <Star size={13} fill={item.pinned ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+
+                    <div className="catalog-card-body">
+                      <h3 className="catalog-card-title">{item.title}</h3>
+                      <span className="catalog-card-sub">{sub}</span>
+                    </div>
+
+                    <div className="catalog-card-foot" onClick={e => e.stopPropagation()}>
+                      <div className="catalog-card-col">
+                        <CustomSelect
+                          size="sm"
+                          variant="ghost"
+                          assigned={Boolean(item.collection)}
+                          className="catalog-col-select"
+                          ariaLabel={L(locale, `设置 ${item.title} 的合集`, `Set collection for ${item.title}`)}
+                          value={(item.collection || '').trim()}
+                          options={[
+                            { value: '', label: L(locale, '未整理', 'Unfiled') },
+                            ...collections.map(col => ({ value: col, label: col })),
+                          ]}
+                          onChange={val => void onUpdateSource(item.id, { collection: val })}
+                        />
+                      </div>
+                      <div className="catalog-card-meta tabular">
+                        {item.annotationCount > 0 && (
+                          <span className="catalog-mini-stat" title={t(locale, 'sidebar.annotations')}>
+                            <Highlighter size={11} /> {item.annotationCount}
+                          </span>
+                        )}
+                        {(item.turnCount ?? 0) > 0 && (
+                          <span className="catalog-mini-stat" title={t(locale, 'sidebar.turns')}>
+                            <MessageSquare size={11} /> {item.turnCount}
+                          </span>
+                        )}
+                        <span className="catalog-card-date">{formatShortDate(item.updatedAt, locale)}</span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           ) : (
             <div className="home-catalog-table" role="table" aria-label={L(locale, '阅读目录', 'Catalog list')}>
@@ -344,6 +476,7 @@ export function HomeView({
                     tabIndex={0}
                     onClick={() => onSelectSource(item.id)}
                     onKeyDown={e => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         onSelectSource(item.id);

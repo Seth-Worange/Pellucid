@@ -54,8 +54,9 @@ const createAnnotation = z.object({
   id: uuid, anchor, color: color.optional(), comment: z.string().max(8_000).optional(),
 });
 const reasoningEffort = z.enum(REASONING_EFFORTS);
-const question = z.object({
-  id: uuid, question: z.string().trim().min(1).max(4_000),
+const questionFields = z.object({
+  id: uuid, question: z.string().trim().max(4_000).default(''),
+  sessionId: uuid.optional(),
   selection: anchor.optional(),
   livePage: z.object({
     url: url.pipe(z.string().max(2_048)),
@@ -75,7 +76,15 @@ const question = z.object({
   ephemeral: z.boolean().optional(),
   replaceTurnId: uuid.optional(),
 });
-const ask = question.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) });
+function resolveQuestion<T extends Question>(input: T): T {
+  if (input.question) return input;
+  if (input.selection?.imageAsset && input.includeImages !== false && !input.excludeCitationIds?.includes('E1') && (input.mode ?? 'qa') === 'qa') {
+    return { ...input, question: '请解读这张图片的内容。' };
+  }
+  throw new HttpError(400, '请输入问题或附带图片');
+}
+const question = questionFields.transform(resolveQuestion);
+const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) }).transform(resolveQuestion);
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
 const drawingCoord = z.number().min(-100).max(100);
 const drawingPoint = z.object({ x: drawingCoord, y: drawingCoord });
@@ -188,6 +197,7 @@ export function createHub(options: HubOptions) {
   const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
 
   function aiContext(reading: Reading, input: Question) {
+    if (input.sessionId) store.requireChatSession(reading.source.id, input.sessionId);
     const context = prepareContext(store, reading, input, runtime.maxContextChars);
     const { key, ...delivery } = runtime.delivery;
     const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
@@ -527,7 +537,19 @@ export function createHub(options: HubOptions) {
         const { turnId } = z.object({ turnId: uuid }).parse(request.params);
         return { reading: store.deleteTurn(id(request), turnId) };
       });
-      api.delete('/turns', request => ({ reading: store.clearTurns(id(request)) }));
+      api.post('/chat-sessions', request => ({ sessionId: store.createChatSession(id(request)) }));
+      api.delete('/chat-sessions/:sessionId', request => {
+        const sourceId = id(request);
+        const { sessionId } = z.object({ sessionId: uuid }).parse(request.params);
+        if (running.has(sourceId)) throw new HttpError(409, '请等待当前问答完成');
+        return { reading: store.clearTurns(sourceId, sessionId, true) };
+      });
+      api.delete('/turns', request => {
+        const sourceId = id(request);
+        const { sessionId } = z.object({ sessionId: z.union([uuid, z.literal('original')]).optional() }).parse(request.query);
+        if (running.has(sourceId)) throw new HttpError(409, '请等待当前问答完成');
+        return { reading: store.clearTurns(sourceId, sessionId === 'original' ? null : sessionId) };
+      });
       api.put('/note', (request, reply) => {
         const { body, baseRevision } = note.parse(request.body);
         const result = store.saveNote(id(request), body, baseRevision);
@@ -611,10 +633,12 @@ export function createHub(options: HubOptions) {
         const input = ask.parse(request.body);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
-        const existing = reading.turns.find(turn => turn.id === input.id);
+        if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
+        const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
+        const existing = sessionTurns.find(turn => turn.id === input.id);
         if (existing?.question === input.question && !input.replaceTurnId) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
         if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
-        if (input.replaceTurnId && !input.ephemeral && !reading.turns.some(turn => turn.id === input.replaceTurnId)) {
+        if (input.replaceTurnId && !input.ephemeral && !sessionTurns.some(turn => turn.id === input.replaceTurnId)) {
           throw new HttpError(404, '找不到要更新的问答记录');
         }
         const context = aiContext(reading, input);
@@ -709,6 +733,7 @@ export function createHub(options: HubOptions) {
             return { type: 'done', turn: revisedTurn };
           }
           const turn: Turn = {
+            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
             id: input.id, question: input.question, answer: normalized,
             ...(nextThinking ? { thinking: nextThinking } : {}),
             citations: usedCitations,
@@ -726,8 +751,8 @@ export function createHub(options: HubOptions) {
         const input = { ...parsed, mode };
         const sourceId = id(request);
         const reading = store.reading(sourceId);
-        if (mode === 'distill' && !reading.turns.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
         const context = aiContext(reading, input);
+        if (mode === 'distill' && !context.turnIds?.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
         return streamAI(reply, sourceId, signal => answer(input, context, signal), full => {
           const text = normalizeMathDelimiters(full);

@@ -157,6 +157,7 @@ export interface TurnRevision {
 
 export interface Turn {
   id: string;
+  sessionId?: string;
   question: string;
   answer: string;
   thinking?: string;
@@ -190,7 +191,8 @@ export function insightMarkdown(item: Insight, turns: Turn[]) {
   const citations = item.provenance.citations.map(citation => {
     const location = citation.anchor?.page ? ' · 第 ' + citation.anchor.page + ' 页' : '';
     const excerpt = citation.text.length > 500 ? citation.text.slice(0, 500) + '…' : citation.text;
-    return '> [' + citation.id + ']' + location + ' ' + excerpt.replace(/\r?\n/g, '\n> ');
+    const webUrl = citation.kind === 'web' && citation.url && !excerpt.includes(citation.url) ? '\n> ' + citation.url : '';
+    return '> [' + citation.id + ']' + location + ' ' + excerpt.replace(/\r?\n/g, '\n> ') + webUrl;
   });
   return [
     item.text,
@@ -203,6 +205,7 @@ export interface Reading {
   source: Source;
   annotations: Annotation[];
   turns: Turn[];
+  chatSessionIds?: string[];
   insights: Insight[];
   note: string | null;
   noteRevision: number;
@@ -226,6 +229,7 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 
 export interface Question {
   id: string;
+  sessionId?: string;
   question: string;
   selection?: Anchor;
   livePage?: { url: string; title?: string; text: string };
@@ -241,6 +245,14 @@ export interface Question {
   reasoningEffort?: ReasoningEffort;
   ephemeral?: boolean;
   replaceTurnId?: string;
+}
+
+export function imageAttachmentAnchor(asset: string, label: string, pageUrl?: string): Anchor {
+  return {
+    exact: label.slice(0, MAX_QUOTE_CHARS), prefix: '', suffix: '', start: 0,
+    pageHash: asset.slice(0, 16), imageAsset: asset,
+    ...(pageUrl && pageUrl.length <= 2048 ? { pageUrl } : {}),
+  };
 }
 
 export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | 'codex-cli' | 'claude-cli';

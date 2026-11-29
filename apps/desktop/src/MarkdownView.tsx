@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Check, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
+import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
 import { AssetImage } from './PdfViewer.tsx';
 
 const remoteImgCache = new Map<string, string>();
@@ -82,6 +83,45 @@ function RemoteImage({
   return <img className="asset-thumb" src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
 }
 
+function InteractiveImage({
+  payload, locale = 'zh', onAskImage, children,
+}: {
+  payload: DraggedImagePayload;
+  locale?: Locale;
+  onAskImage?: (payload: DraggedImagePayload) => void;
+  children: ReactNode;
+}) {
+  if (!onAskImage) return <>{children}</>;
+  return (
+    <span
+      className="md-img-wrap"
+      draggable
+      onDragStart={e => {
+        setInternalDragActive(true);
+        e.dataTransfer.setData(PELLUCID_IMAGE_MIME, JSON.stringify(payload));
+        e.dataTransfer.effectAllowed = 'copy';
+      }}
+      onDragEnd={() => setInternalDragActive(false)}
+    >
+      {children}
+      <button
+        type="button"
+        className="md-img-ask-btn"
+        draggable={false}
+        title={L(locale, '附带此图片向 AI 提问（也可直接拖入聊天框）', 'Ask AI about this image (or drag into chat)')}
+        onClick={e => {
+          e.preventDefault();
+          e.stopPropagation();
+          onAskImage(payload);
+        }}
+      >
+        <MessageSquare size={12} />
+        <span>{L(locale, '问 AI', 'Ask AI')}</span>
+      </button>
+    </span>
+  );
+}
+
 function MathBlock({ expr, display }: { expr: string; display: boolean }) {
   const html = katex.renderToString(expr.trim(), {
     displayMode: display,
@@ -130,6 +170,7 @@ function renderInline(
     onCite?: (c: Citation) => void;
     onOpenLink?: (url: string) => void;
     onOpenExternal?: (url: string) => void;
+    onAskImage?: (payload: DraggedImagePayload) => void;
   } = {},
 ): ReactNode[] {
   const text = normalizeMathDelimiters(raw);
@@ -188,13 +229,25 @@ function renderInline(
         const src = m[2]!;
         const assetMatch = src.match(ASSET_PATH);
         if (assetMatch && options.token) {
-          return <AssetImage key={idx} asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />;
+          return (
+            <InteractiveImage key={idx} payload={{ asset: assetMatch[1]!, alt }} locale={options.locale} onAskImage={options.onAskImage}>
+              <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />
+            </InteractiveImage>
+          );
         }
         if (/^https?:\/\//.test(src)) {
-          return <RemoteImage key={idx} src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />;
+          return (
+            <InteractiveImage key={idx} payload={{ src, alt, referer: options.sourceUrl }} locale={options.locale} onAskImage={options.onAskImage}>
+              <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />
+            </InteractiveImage>
+          );
         }
         if (/^data:image\//.test(src)) {
-          return <img key={idx} className="asset-thumb" src={src} alt={alt} />;
+          return (
+            <InteractiveImage key={idx} payload={{ dataUrl: src, alt }} locale={options.locale} onAskImage={options.onAskImage}>
+              <img className="asset-thumb" src={src} alt={alt} />
+            </InteractiveImage>
+          );
         }
       }
     }
@@ -249,6 +302,7 @@ function renderBlocks(
     onCite?: (c: Citation) => void;
     onOpenLink?: (url: string) => void;
     onOpenExternal?: (url: string) => void;
+    onAskImage?: (payload: DraggedImagePayload) => void;
     headingIds?: boolean;
     copyableCode?: boolean;
   } = {},
@@ -260,6 +314,7 @@ function renderBlocks(
     token: options.token,
     sourceUrl: options.sourceUrl,
     locale,
+    onAskImage: options.onAskImage,
     citations: options.citations,
     onCite: options.onCite,
     onOpenLink: options.onOpenLink,
@@ -316,15 +371,29 @@ function renderBlocks(
       const src = imgMatch[2]!;
       const assetMatch = src.match(ASSET_PATH);
       if (assetMatch && options.token) {
-        blocks.push(<figure key={`img-${i}`} className="md-figure"><AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} /></figure>);
+        blocks.push(
+          <figure key={`img-${i}`} className="md-figure">
+            <InteractiveImage payload={{ asset: assetMatch[1]!, alt }} locale={locale} onAskImage={options.onAskImage}>
+              <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} />
+            </InteractiveImage>
+          </figure>,
+        );
       } else if (/^https?:\/\//.test(src)) {
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
-            <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenExternal={options.onOpenExternal} />
+            <InteractiveImage payload={{ src, alt, referer: options.sourceUrl }} locale={locale} onAskImage={options.onAskImage}>
+              <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenExternal={options.onOpenExternal} />
+            </InteractiveImage>
           </figure>,
         );
       } else if (/^data:image\//.test(src)) {
-        blocks.push(<figure key={`img-${i}`} className="md-figure"><img className="asset-thumb" src={src} alt={alt} /></figure>);
+        blocks.push(
+          <figure key={`img-${i}`} className="md-figure">
+            <InteractiveImage payload={{ dataUrl: src, alt }} locale={locale} onAskImage={options.onAskImage}>
+              <img className="asset-thumb" src={src} alt={alt} />
+            </InteractiveImage>
+          </figure>,
+        );
       } else {
         blocks.push(<p key={`img-${i}`} className="muted">[{alt}: {src}]</p>);
       }
@@ -425,16 +494,17 @@ function renderBlocks(
 }
 
 export function DocumentMarkdown({
-  markdown, token, sourceUrl, onOpenLink, onOpenExternal, locale = 'zh',
+  markdown, token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, locale = 'zh',
 }: {
   markdown: string;
   token?: string;
   sourceUrl?: string;
   onOpenLink?: (url: string) => void;
   onOpenExternal?: (url: string) => void;
+  onAskImage?: (payload: DraggedImagePayload) => void;
   locale?: Locale;
 }) {
-  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, locale, headingIds: true, copyableCode: true })}</>;
+  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, locale, headingIds: true, copyableCode: true })}</>;
 }
 
 export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {

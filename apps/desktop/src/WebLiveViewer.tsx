@@ -1,8 +1,10 @@
 import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BookmarkCheck, Check, Copy, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookmarkCheck, Check, Copy, Crop, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
 import type { Anchor, Annotation } from '../../../shared/protocol.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, type Locale } from './i18n.ts';
+import { setInternalDragActive, setWebviewImageDrag, type DraggedImagePayload } from './imageUtils.ts';
+import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 
 export interface LivePageSnapshot {
   url: string;
@@ -44,6 +46,9 @@ interface Props {
   onSwitchToArchive: () => void;
   onOpenExternal?: (url: string) => void;
   onNotice?: (msg: string) => void;
+  onAskImage?: (payload: DraggedImagePayload) => void;
+  canCaptureRect?: boolean;
+  onCaptureRect?: (rect: CaptureViewportRect, pageUrl: string) => void;
 }
 
 function normalizeUrl(raw: string): string {
@@ -60,6 +65,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
   {
     locale, initialUrl, rootUrl, annotations, hasOfflineArchive, savingSnapshot,
     onToolbar, onSaveSnapshot, onSwitchToArchive, onOpenExternal, onNotice,
+    onAskImage, canCaptureRect, onCaptureRect,
   },
   ref,
 ) {
@@ -72,6 +78,9 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
   const [canBack, setCanBack] = useState(false);
   const [canForward, setCanForward] = useState(false);
   const [ready, setReady] = useState(false);
+  const [captureMode, setCaptureMode] = useState(false);
+  const onAskImageRef = useRef(onAskImage);
+  onAskImageRef.current = onAskImage;
 
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
@@ -251,6 +260,19 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
             markdown: String(payload.markdown || payload.text || ''),
           });
         }
+      } else if (channel === 'pellucid:drag-state') {
+        const active = Boolean(payload.active);
+        const image = (payload.image && typeof payload.image === 'object') ? payload.image as DraggedImagePayload : null;
+        setInternalDragActive(active);
+        setWebviewImageDrag(active ? image : null);
+      } else if (channel === 'pellucid:ask-image') {
+        const imgPayload: DraggedImagePayload = {
+          src: typeof payload.src === 'string' ? payload.src : undefined,
+          dataUrl: typeof payload.dataUrl === 'string' ? payload.dataUrl : undefined,
+          alt: typeof payload.alt === 'string' ? payload.alt : undefined,
+          referer: typeof payload.referer === 'string' ? payload.referer : urlRef.current,
+        };
+        onAskImageRef.current?.(imgPayload);
       }
     };
 
@@ -261,6 +283,8 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
     wv.addEventListener('did-navigate-in-page', onNavigate as EventListener);
     wv.addEventListener('ipc-message', onIpc as EventListener);
     return () => {
+      setInternalDragActive(false);
+      setWebviewImageDrag(null);
       wv.removeEventListener('did-start-loading', onStartLoading);
       wv.removeEventListener('did-stop-loading', onStopLoading);
       wv.removeEventListener('dom-ready', onDomReady);
@@ -374,6 +398,20 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
               </button>
             </div>
           )}
+          {canCaptureRect && onCaptureRect && (
+            <button
+              type="button"
+              className="tool-btn"
+              aria-pressed={captureMode}
+              title={L(locale, '框选网页区域截图以向 AI 提问 (Esc 取消)', 'Snip a region of this page to ask AI (Esc to cancel)')}
+              onClick={() => {
+                onToolbar(null);
+                setCaptureMode(v => !v);
+              }}
+            >
+              <Crop size={13} strokeWidth={1.8} /> {L(locale, '区域截图', 'Snip')}
+            </button>
+          )}
           <button
             type="button"
             className="tool-btn"
@@ -395,12 +433,28 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
           )}
         </div>
       </div>
-      {createElement('webview', {
-        ref: (el: unknown) => { webviewRef.current = el as WebviewElement | null; },
-        className: 'web-live-frame',
-        src: initialUrl,
-        partition: 'persist:pellucid-web',
-      })}
+      <div className="web-live-stage">
+        {createElement('webview', {
+          ref: (el: unknown) => { webviewRef.current = el as WebviewElement | null; },
+          className: 'web-live-frame',
+          src: initialUrl,
+          partition: 'persist:pellucid-web',
+        })}
+        <RegionCaptureOverlay
+          locale={locale}
+          active={captureMode}
+          onCancel={() => setCaptureMode(false)}
+          onCapture={rect => {
+            setCaptureMode(false);
+            if (!onCaptureRect) return;
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                onCaptureRect(rect, urlRef.current);
+              });
+            });
+          }}
+        />
+      </div>
     </div>
   );
 });
