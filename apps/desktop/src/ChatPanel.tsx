@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Check, ChevronDown, ChevronRight, Copy, Eye,
-  FileText, Globe, History, Image as ImageIcon, Layers, MapPin, MessageSquareDashed, PenLine, RotateCcw, Settings2, Square, Trash2, X,
+  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Eye,
+  FileText, Globe, History, Image as ImageIcon, Layers, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
 } from 'lucide-react';
 import type {
   AiProtocol, Anchor, CardProvenance, Citation, ContextPreview, HubStatus, Insight,
@@ -11,6 +11,7 @@ import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../sh
 import { L, t, type Locale } from './i18n.ts';
 import { RichText } from './MarkdownView.tsx';
 import { AssetImage } from './PdfViewer.tsx';
+import { ThinkingOrb } from './ThinkingOrb.tsx';
 
 function protocolBadge(locale: Locale, protocol: AiProtocol): string {
   const map: Record<AiProtocol, [string, string]> = {
@@ -24,12 +25,75 @@ function protocolBadge(locale: Locale, protocol: AiProtocol): string {
   return locale === 'en' ? map[protocol][1] : map[protocol][0];
 }
 
+function plainTextExcerpt(md: string): string {
+  return md
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\[[EW]\d+\]/g, '')
+    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+    .replace(/(^|\n)\s*(?:>\s?|[-*+]\s+|\d+\.\s+)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+function formatTurnTime(iso: string | undefined, locale: Locale): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  if (locale !== 'en') {
+    const y = date.getFullYear();
+    const m = date.getMonth() + 1;
+    const d = date.getDate();
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    return `${y}年${m}月${d}日 ${hh}:${mm}`;
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+function formatCompactTurnTime(iso: string | undefined, locale: Locale): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const sameDay = sameYear && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mm}`;
+  if (locale !== 'en') {
+    return sameYear
+      ? `${date.getMonth() + 1}月${date.getDate()}日 ${hh}:${mm}`
+      : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+  }
+  const datePart = new Intl.DateTimeFormat('en-US', {
+    ...(sameYear ? {} : { year: 'numeric' }),
+    month: 'short',
+    day: 'numeric',
+  }).format(date);
+  return `${datePart}, ${hh}:${mm}`;
+}
+
 function evidenceLabel(locale: Locale, kind: Citation['kind']): string {
   const map: Record<Citation['kind'], [string, string]> = {
     selection: ['引自选区', 'Selection'],
     document: ['引自', 'Quoted from'],
     annotation: ['引自批注', 'Note'],
     insight: ['引自收录', 'Saved Q&A'],
+    web: ['联网检索', 'Web Search'],
   };
   return locale === 'en' ? map[kind][1] : map[kind][0];
 }
@@ -197,6 +261,14 @@ interface ChatPanelProps {
   busy: boolean;
   ephemeralMode: boolean;
   onToggleEphemeral: () => void;
+  streamStatus?: string;
+  streamSteps?: string[];
+  focusComposerSeq?: number;
+  replacingTurnId?: string;
+  onEditTurn: (turn: Turn, nextQuestion: string) => void;
+  onRegenerateTurn: (turn: Turn) => void;
+  onSwitchTurnRevision: (turnId: string, index: number) => void;
+  onWithdrawPending?: () => void;
   onDeleteTurn: (turnId: string) => void;
   onClearTurns: () => void;
   onSwitchSourceToChat: (sourceId: string) => void;
@@ -230,7 +302,7 @@ interface ChatPanelProps {
   onCloseEvidence: () => void;
   onClearSelection: () => void;
   onSubmitQuestion: (text: string, autoSend: boolean) => void;
-  onConfirmAsk: () => void;
+  onConfirmAsk: (edits: PreviewEdits) => void;
   onCancelAsk: () => void;
   onStopStream: () => void;
   onSaveInsight: (turnId: string, text: string) => void;
@@ -241,12 +313,17 @@ interface ChatPanelProps {
   onCancelDistill: () => void;
   onDismissDistillCard: () => void;
   onLocateCitation: (citation: Citation) => void;
+  onOpenWebCitationUrl?: (url: string) => void;
+  onImportWebCitation?: (url: string) => void;
   onOpenModelSettings: () => void;
 }
 
+export type PreviewEdits = Pick<Question, 'question' | 'excludeCitationIds' | 'includeHistory' | 'includeImages' | 'includeDocument' | 'includeNotes' | 'includeLibrary' | 'webSearch'>;
+
 export function ChatPanel({
   locale, sourceId, sourceKind, sourceTitle, hasAnnotations, turns, insights, chatSessions, hubStatus, token, busy,
-  ephemeralMode, onToggleEphemeral, onDeleteTurn, onClearTurns, onSwitchSourceToChat, onClearSourceChat,
+  ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
+  onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns, onSwitchSourceToChat, onClearSourceChat,
   activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   partialThinking, thinkingSeconds, partial, queuedQuestions, onRemoveQueued, onStartQueued,
@@ -254,17 +331,47 @@ export function ChatPanel({
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
   onConfirmAsk, onCancelAsk, onStopStream, onSaveInsight, onInsertInsightToNote, onOpenSavedTab,
   onPreviewDistill, onConfirmDistill, onCancelDistill,
-  onDismissDistillCard, onLocateCitation, onOpenModelSettings,
+  onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onOpenModelSettings,
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showLastContext, setShowLastContext] = useState(false);
+  const [draftQuestion, setDraftQuestion] = useState('');
+  const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
+  const [includeHistory, setIncludeHistory] = useState(true);
+  const [includeImages, setIncludeImages] = useState(true);
+  const [includeDocument, setIncludeDocument] = useState(true);
+  const [includeNotes, setIncludeNotes] = useState(false);
+  const [includeLibrary, setIncludeLibrary] = useState(false);
+  const [webSearch, setWebSearch] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [copiedPending, setCopiedPending] = useState(false);
+  const [activeTurnId, setActiveTurnId] = useState('');
+  const [hoveredRail, setHoveredRail] = useState<{ id: string; index: number; top: number } | null>(null);
   const shownContext = preview ?? (showLastContext ? lastContext : undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement>(null);
   const turnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const streamingTurnRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
+  const prevStreamingRef = useRef(streaming);
+
+  useEffect(() => {
+    if (!preview) return;
+    setDraftQuestion(preview.input.question);
+    setExcludedIds(new Set(preview.input.excludeCitationIds ?? []));
+    setIncludeHistory(preview.input.includeHistory !== false);
+    setIncludeImages(preview.input.includeImages !== false);
+    setIncludeDocument(preview.input.includeDocument !== false);
+    setIncludeNotes(preview.input.includeNotes === true);
+    setIncludeLibrary(preview.input.includeLibrary === true);
+    setWebSearch(preview.input.webSearch === true);
+  }, [preview]);
 
   useEffect(() => {
     if (!modelMenuOpen) return;
@@ -278,10 +385,119 @@ export function ChatPanel({
   }, [modelMenuOpen]);
 
   useEffect(() => {
+    if (!focusComposerSeq) return;
+    const el = inputRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.focus();
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    });
+  }, [focusComposerSeq]);
+
+  const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [turns.length, partial, partialThinking, streaming, distillPartial, distillCard, preview, distillPreview, chatError]);
+    pinnedToBottomRef.current = true;
+    setShowScrollBottom(false);
+    programmaticScrollRef.current = true;
+    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    else el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    window.setTimeout(() => { programmaticScrollRef.current = false; }, smooth ? 320 : 40);
+  }, []);
+
+  const handleStreamScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (!programmaticScrollRef.current) {
+      if (el.scrollTop < lastScrollTopRef.current - 2) {
+        pinnedToBottomRef.current = false;
+      } else if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
+        pinnedToBottomRef.current = true;
+      }
+    }
+    lastScrollTopRef.current = el.scrollTop;
+    setShowScrollBottom(!pinnedToBottomRef.current && el.scrollHeight - el.clientHeight > 80);
+
+    const anchorY = el.getBoundingClientRect().top + el.clientHeight * 0.25;
+    let bestId = '';
+    let bestDist = Infinity;
+    for (const turn of turns) {
+      const node = turnRefs.current.get(turn.id);
+      if (!node) continue;
+      const dist = Math.abs(node.getBoundingClientRect().top - anchorY);
+      if (dist < bestDist) { bestDist = dist; bestId = turn.id; }
+    }
+    if (!replacingTurnId && streaming && pendingQuestion && streamingTurnRef.current) {
+      const dist = Math.abs(streamingTurnRef.current.getBoundingClientRect().top - anchorY);
+      if (dist < bestDist) bestId = '__streaming__';
+    }
+    if (bestId) setActiveTurnId(bestId);
+  }, [pendingQuestion, replacingTurnId, streaming, turns]);
+
+  useEffect(() => {
+    if (streaming && !prevStreamingRef.current && !replacingTurnId) {
+      pinnedToBottomRef.current = true;
+      setShowScrollBottom(false);
+    }
+    prevStreamingRef.current = streaming;
+  }, [replacingTurnId, streaming]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || (replacingTurnId && streaming)) return;
+    if (pinnedToBottomRef.current) {
+      programmaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      requestAnimationFrame(() => { programmaticScrollRef.current = false; });
+      setShowScrollBottom(false);
+    } else {
+      setShowScrollBottom(el.scrollHeight - el.clientHeight > 80);
+    }
+  }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, preview, distillPreview, chatError]);
+
+  const railItems = useMemo(() => {
+    const items = turns.map((turn, idx) => {
+      const isLive = Boolean(streaming && replacingTurnId === turn.id);
+      return {
+        id: turn.id,
+        index: idx + 1,
+        label: isLive && pendingQuestion ? pendingQuestion : turn.question,
+        answer: plainTextExcerpt(isLive ? (partial || '') : turn.answer),
+        createdAt: turn.createdAt,
+        live: isLive,
+      };
+    });
+    if (streaming && pendingQuestion && !replacingTurnId) {
+      items.push({
+        id: '__streaming__',
+        index: turns.length + 1,
+        label: pendingQuestion,
+        answer: plainTextExcerpt(partial || ''),
+        createdAt: undefined,
+        live: true,
+      });
+    }
+    return items;
+  }, [partial, pendingQuestion, replacingTurnId, streaming, turns]);
+
+  const currentRailId = (activeTurnId && railItems.some(i => i.id === activeTurnId))
+    ? activeTurnId
+    : (railItems.at(-1)?.id ?? '');
+  const hoveredRailIdx = hoveredRail ? railItems.findIndex(i => i.id === hoveredRail.id) : -1;
+  const hoveredRailItem = hoveredRailIdx >= 0 ? railItems[hoveredRailIdx] : undefined;
+
+  const jumpToTurn = useCallback((id: string) => {
+    const node = id === '__streaming__' ? streamingTurnRef.current : turnRefs.current.get(id);
+    if (!node) return;
+    pinnedToBottomRef.current = false;
+    programmaticScrollRef.current = true;
+    node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setActiveTurnId(id);
+    window.setTimeout(() => { programmaticScrollRef.current = false; }, 350);
+  }, []);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -294,6 +510,8 @@ export function ChatPanel({
     const text = (overrideText ?? question).trim();
     if (!text || !hubStatus.aiEnabled || preview || (busy && !streaming)) return;
     setShowLastContext(false);
+    pinnedToBottomRef.current = true;
+    setShowScrollBottom(false);
     onSubmitQuestion(text, true);
   };
 
@@ -320,22 +538,17 @@ export function ChatPanel({
   return (
     <div className="chat-shell">
       <div className="chat-header">
-        <div className="chat-source">
-          <span className="chat-source-kind">
-            {sourceKind === 'pdf' ? 'PDF' : sourceKind === 'markdown' ? 'Markdown' : L(locale, '网页', 'Web')}
-          </span>
-          <strong title={sourceTitle}>{sourceTitle}</strong>
-        </div>
-
-        <div className="chat-header-actions">
+        <div className="chat-header-group">
           <button
             type="button"
             className="tool-btn"
             aria-pressed={showHistory}
             onClick={() => setShowHistory(v => !v)}
-            title={L(locale, '查看跨文档历史聊天记录与当前对话目录', 'Browse chat history across documents')}
+            title={L(locale, '浏览历史会话与当前对话目录', 'Browse conversation history & outline')}
           >
-            <History size={13} /> {t(locale, 'chat.history')}
+            <History size={14} strokeWidth={1.7} />
+            <span>{t(locale, 'chat.history')}</span>
+            {chatSessions.length > 0 && <span className="tab-count tabular">{chatSessions.length}</span>}
           </button>
           <button
             type="button"
@@ -345,27 +558,31 @@ export function ChatPanel({
             onClick={onToggleEphemeral}
             title={t(locale, 'chat.tempHint')}
           >
-            <MessageSquareDashed size={13} /> {t(locale, 'chat.temp')}
+            <MessageSquareDashed size={14} strokeWidth={1.7} /> {t(locale, 'chat.temp')}
           </button>
+        </div>
+
+        <div className="chat-header-actions">
           {insights.length > 0 && (
             <button
               type="button"
               className="tool-btn"
               onClick={onOpenSavedTab}
-              title={L(locale, '查看已收录的问答与知识卡', 'Open saved replies & knowledge cards')}
+              title={L(locale, '查看当前文档已收录的回答与知识卡', 'Open saved replies & knowledge cards')}
             >
-              <Bookmark size={13} /> {insights.length}
+              <Bookmark size={14} strokeWidth={1.7} />
+              <span className="tabular">{insights.length}</span>
             </button>
           )}
           {turns.length > 0 && aiEnabled && !ephemeralMode && (
             <button
               type="button"
-              className="icon-btn sm"
+              className="tool-btn"
               disabled={busy}
               onClick={onPreviewDistill}
               title={L(locale, '将多轮对话提炼为结构化知识卡并自动收录', 'Distill conversation into a saved Knowledge Card')}
             >
-              <Layers size={13} />
+              <Layers size={14} strokeWidth={1.7} /> {t(locale, 'chat.distill')}
             </button>
           )}
           {turns.length > 0 && (
@@ -374,6 +591,7 @@ export function ChatPanel({
               className={`icon-btn sm${confirmClear ? ' danger' : ''}`}
               disabled={busy}
               title={confirmClear ? t(locale, 'chat.clearConfirm') : t(locale, 'chat.clear')}
+              aria-label={confirmClear ? t(locale, 'chat.clearConfirm') : t(locale, 'chat.clear')}
               onClick={() => {
                 if (!confirmClear) {
                   setConfirmClear(true);
@@ -384,7 +602,7 @@ export function ChatPanel({
                 }
               }}
             >
-              <Trash2 size={13} />
+              <Trash2 size={14} strokeWidth={1.7} />
             </button>
           )}
         </div>
@@ -416,7 +634,7 @@ export function ChatPanel({
                     className="history-turn-jump"
                     onClick={() => {
                       setShowHistory(false);
-                      turnRefs.current.get(turn.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      jumpToTurn(turn.id);
                     }}
                   >
                     <span className="mono muted">#{idx + 1}</span>
@@ -468,185 +686,320 @@ export function ChatPanel({
         <div className="chat-evidence-float" role="region" aria-label={L(locale, '引用原文预览', 'Citation excerpt preview')}>
           <div className="section-head">
             <div className="evidence-title">
-              <span className="reference active">{evidence.id}</span>
+              <span className={`reference active${evidence.id.startsWith('W') ? ' web-ref' : ''}`}>{evidence.id}</span>
               <strong>{evidenceLabel(locale, evidence.kind)}</strong>
               {evidence.anchor?.page && <span className="mono muted">p.{evidence.anchor.page}</span>}
+              {evidence.title && <span className="muted" title={evidence.title}>· {evidence.title}</span>}
             </div>
             <div className="actions">
-              <button
-                type="button"
-                className="chat-action-btn"
-                onClick={() => onLocateCitation(evidence)}
-                title={L(locale, '在左侧原文中重新高亮定位', 'Highlight & scroll to source passage')}
-              >
-                <MapPin size={12} /> {L(locale, '定位原文', 'Locate')}
-              </button>
+              {evidence.kind === 'web' && evidence.url ? (
+                <>
+                  {onOpenWebCitationUrl && (
+                    <button
+                      type="button"
+                      className="chat-action-btn"
+                      onClick={() => onOpenWebCitationUrl(evidence.url!)}
+                      title={L(locale, '在系统浏览器中打开参考网页', 'Open source webpage in browser')}
+                    >
+                      <ExternalLink size={12} /> {L(locale, '浏览器打开', 'Open')}
+                    </button>
+                  )}
+                  {onImportWebCitation && (
+                    <button
+                      type="button"
+                      className="chat-action-btn"
+                      onClick={() => onImportWebCitation(evidence.url!)}
+                      title={L(locale, '将此参考网页收录到资料库', 'Add this webpage to Library')}
+                    >
+                      <Plus size={12} /> {L(locale, '收录网页', 'Add to Library')}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="chat-action-btn"
+                  onClick={() => onLocateCitation(evidence)}
+                  title={L(locale, '在左侧原文中重新高亮定位', 'Highlight & scroll to source passage')}
+                >
+                  <MapPin size={12} /> {L(locale, '定位原文', 'Locate')}
+                </button>
+              )}
               <button type="button" className="icon-btn xs" onClick={onCloseEvidence} aria-label={L(locale, '关闭引用预览', 'Close citation preview')}>
                 <X size={13} />
               </button>
             </div>
           </div>
+          {evidence.url && <div className="evidence-url-row mono" title={evidence.url}>{evidence.url}</div>}
           <div className="evidence-body">
             {evidence.text.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')}
           </div>
         </div>
       )}
 
-      <div ref={scrollRef} className="chat-stream">
-        {!aiEnabled && (
-          <div className="chat-empty-state">
-            <h3>{L(locale, '配置问答模型', 'Configure an AI Model')}</h3>
-            <button type="button" className="primary" onClick={onOpenModelSettings}>
-              <Settings2 size={14} /> {L(locale, '打开模型设置', 'Open Model Settings')}
-            </button>
-          </div>
-        )}
-
-        {aiEnabled && turns.length === 0 && !streaming && !preview && (
-          <div className="chat-empty-state">
-            <h3>{L(locale, 'How can I help you today?', 'How can I help you today?')}</h3>
-            <div className="chat-starters">
-              {prompts.map(p => (
-                <button
-                  key={p}
-                  type="button"
-                  className="chat-starter-chip"
-                  disabled={busy}
-                  onClick={() => triggerSend(p)}
-                >
-                  <span>{p}</span>
-                  <ArrowUpRight size={14} className="starter-arrow" />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {turns.map(turn => (
-          <div
-            key={turn.id}
-            ref={el => { if (el) turnRefs.current.set(turn.id, el); else turnRefs.current.delete(turn.id); }}
-          >
-            <ChatTurnItem
-              locale={locale}
-              turn={turn}
-              savedCount={insights.filter(item => item.turnId === turn.id).length}
-              busy={busy}
-              ephemeral={ephemeralMode}
-              onCite={onSelectCitation}
-              onLocate={onLocateCitation}
-              onSave={text => onSaveInsight(turn.id, text)}
-              onDelete={() => onDeleteTurn(turn.id)}
-              onOpenSaved={onOpenSavedTab}
-            />
-          </div>
-        ))}
-
-        {streaming && (
-          <div className="chat-turn">
-            {pendingQuestion && (
-              <div className="chat-user-row">
-                <div className="chat-user-stack">
-                  {pendingSelection && (
-                    <div className="chat-user-quote">
-                      {pendingSelection.page ? `p.${pendingSelection.page} · ` : ''}
-                      {pendingSelection.exact.slice(0, 96)}{pendingSelection.exact.length > 96 ? '…' : ''}
-                    </div>
-                  )}
-                  <div className="chat-user-bubble">{pendingQuestion}</div>
-                </div>
-              </div>
-            )}
-            <div className="chat-ai-row">
-              <div className="chat-ai-body">
-                {partialThinking && (
-                  <ThinkingBlock
-                    locale={locale}
-                    text={partialThinking}
-                    live={!partial}
-                    seconds={thinkingSeconds}
-                  />
-                )}
-                {partial ? (
-                  <>
-                    <RichText locale={locale} text={partial} citations={[]} onCite={() => {}} />
-                    <span className="stream-cursor" aria-hidden="true" />
-                  </>
-                ) : !partialThinking ? (
-                  <span className="thinking-text" role="status">{L(locale, '正在准备回答…', 'Preparing response…')}</span>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {distillPreview && (
-          <div className="chat-inline-card">
-            <div className="section-head">
-              <strong>{L(locale, '确认提炼知识卡上下文', 'Confirm Knowledge Card Context')}</strong>
-              <span className="mono muted">
-                {L(locale, `${distillPreview.context.history.length} 轮问答 · ${distillPreview.context.citations.length} 段证据`, `${distillPreview.context.history.length} turns · ${distillPreview.context.citations.length} sources`)}
-              </span>
-            </div>
-            <div className="actions">
-              <button type="button" className="primary" disabled={busy} onClick={onConfirmDistill}>{L(locale, '开始提炼', 'Distill')}</button>
-              <button type="button" onClick={onCancelDistill}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
-            </div>
-          </div>
-        )}
-
-        {(distillCard || distillPartial !== undefined) && (
-          <div className="chat-inline-card distill-card">
-            <div className="section-head">
-              <strong>
-                <Layers size={14} />{' '}
-                {distillPartial !== undefined
-                  ? L(locale, '正在提炼知识卡…', 'Distilling Knowledge Card…')
-                  : L(locale, '知识卡已自动收录', 'Knowledge Card Saved')}
-              </strong>
-              <button type="button" className="icon-btn xs" disabled={busy} onClick={onDismissDistillCard} aria-label={L(locale, '关闭', 'Close')}>
-                <X size={13} />
+      <div className="chat-stage">
+        <div ref={scrollRef} className={`chat-stream${railItems.length >= 2 ? ' has-rail' : ''}`} onScroll={handleStreamScroll}>
+          {!aiEnabled && (
+            <div className="chat-empty-state">
+              <h3>{L(locale, '配置问答模型', 'Configure an AI Model')}</h3>
+              <button type="button" className="primary" onClick={onOpenModelSettings}>
+                <Settings2 size={14} /> {L(locale, '打开模型设置', 'Open Model Settings')}
               </button>
             </div>
-            <RichText
-              locale={locale}
-              text={distillPartial ?? distillCard?.text ?? ''}
-              citations={distillPartial === undefined ? distillCard?.provenance.citations ?? [] : []}
-              onCite={onSelectCitation}
-            />
-            {distillCard && distillPartial === undefined && (
+          )}
+
+          {aiEnabled && turns.length === 0 && !streaming && !preview && (
+            <div className="chat-empty-state">
+              <h3>{L(locale, 'How can I help you today?', 'How can I help you today?')}</h3>
+              <div className="chat-starters">
+                {prompts.map(p => (
+                  <button
+                    key={p}
+                    type="button"
+                    className="chat-starter-chip"
+                    disabled={busy}
+                    onClick={() => triggerSend(p)}
+                  >
+                    <span>{p}</span>
+                    <ArrowUpRight size={14} className="starter-arrow" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {turns.map(turn => {
+            const isReplacing = Boolean(streaming && replacingTurnId === turn.id);
+            return (
+              <div
+                key={turn.id}
+                ref={el => { if (el) turnRefs.current.set(turn.id, el); else turnRefs.current.delete(turn.id); }}
+              >
+                <ChatTurnItem
+                  locale={locale}
+                  turn={turn}
+                  savedCount={insights.filter(item => item.turnId === turn.id).length}
+                  busy={busy}
+                  ephemeral={ephemeralMode}
+                  isReplacing={isReplacing}
+                  liveQuestion={isReplacing ? pendingQuestion : undefined}
+                  streamStatus={isReplacing ? streamStatus : undefined}
+                  streamSteps={isReplacing ? streamSteps : undefined}
+                  partialThinking={isReplacing ? partialThinking : undefined}
+                  thinkingSeconds={isReplacing ? thinkingSeconds : undefined}
+                  partial={isReplacing ? partial : undefined}
+                  onCite={onSelectCitation}
+                  onLocate={onLocateCitation}
+                  onOpenWebUrl={onOpenWebCitationUrl}
+                  onSave={text => onSaveInsight(turn.id, text)}
+                  onEdit={nextQ => onEditTurn(turn, nextQ)}
+                  onRegenerate={() => onRegenerateTurn(turn)}
+                  onSwitchRevision={idx => onSwitchTurnRevision(turn.id, idx)}
+                  onDelete={() => onDeleteTurn(turn.id)}
+                  onOpenSaved={onOpenSavedTab}
+                />
+              </div>
+            );
+          })}
+
+          {streaming && !replacingTurnId && (
+            <div className="chat-turn" ref={streamingTurnRef}>
+              {pendingQuestion && (
+                <div className="chat-user-row">
+                  <div className="chat-user-stack">
+                    {pendingSelection && (
+                      <div className="chat-user-quote">
+                        {pendingSelection.page ? `p.${pendingSelection.page} · ` : ''}
+                        {pendingSelection.exact.slice(0, 96)}{pendingSelection.exact.length > 96 ? '…' : ''}
+                      </div>
+                    )}
+                    <div className="chat-user-bubble">{pendingQuestion}</div>
+                    <div className="chat-user-toolbar">
+                      <button
+                        type="button"
+                        className="chat-action-btn"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(pendingQuestion).then(() => {
+                            setCopiedPending(true);
+                            setTimeout(() => setCopiedPending(false), 1500);
+                          }).catch(() => {});
+                        }}
+                      >
+                        {copiedPending ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
+                      </button>
+                      {onWithdrawPending && (
+                        <button
+                          type="button"
+                          className="chat-action-btn"
+                          onClick={onWithdrawPending}
+                          title={L(locale, '停止生成并编辑问题', 'Stop and edit question')}
+                        >
+                          <PenLine size={12} /> {L(locale, '编辑', 'Edit')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="chat-ai-row">
+                <StreamingReplyBody
+                  locale={locale}
+                  streamStatus={streamStatus}
+                  streamSteps={streamSteps}
+                  partialThinking={partialThinking}
+                  thinkingSeconds={thinkingSeconds}
+                  partial={partial}
+                />
+              </div>
+            </div>
+          )}
+
+          {distillPreview && (
+            <div className="chat-inline-card">
+              <div className="section-head">
+                <strong>{L(locale, '确认提炼知识卡上下文', 'Confirm Knowledge Card Context')}</strong>
+                <span className="mono muted">
+                  {L(locale, `${distillPreview.context.history.length} 轮问答 · ${distillPreview.context.citations.length} 段证据`, `${distillPreview.context.history.length} turns · ${distillPreview.context.citations.length} sources`)}
+                </span>
+              </div>
               <div className="actions">
-                <button type="button" className="primary" onClick={() => { onDismissDistillCard(); onOpenSavedTab(); }}>
-                  <Bookmark size={13} /> {L(locale, '在收录中查看', 'View in Saved')}
-                </button>
-                <button type="button" onClick={() => onInsertInsightToNote(distillCard.text)}>
-                  <PenLine size={13} /> {L(locale, '插入笔记', 'Insert to Draft')}
+                <button type="button" className="primary" disabled={busy} onClick={onConfirmDistill}>{L(locale, '开始提炼', 'Distill')}</button>
+                <button type="button" onClick={onCancelDistill}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
+              </div>
+            </div>
+          )}
+
+          {(distillCard || distillPartial !== undefined) && (
+            <div className="chat-inline-card distill-card">
+              <div className="section-head">
+                <strong>
+                  <Layers size={14} />{' '}
+                  {distillPartial !== undefined
+                    ? L(locale, '正在提炼知识卡…', 'Distilling Knowledge Card…')
+                    : L(locale, '知识卡已自动收录', 'Knowledge Card Saved')}
+                </strong>
+                <button type="button" className="icon-btn xs" disabled={busy} onClick={onDismissDistillCard} aria-label={L(locale, '关闭', 'Close')}>
+                  <X size={13} />
                 </button>
               </div>
-            )}
-          </div>
-        )}
-
-        {chatError && (
-          <div className="chat-error-msg" role="alert">
-            <div className="chat-error-head">
-              <AlertCircle size={14} />
-              <strong>{t(locale, 'chat.errTitle')}</strong>
-              {onDismissError && (
-                <button type="button" className="icon-btn xs" onClick={onDismissError} aria-label={L(locale, '关闭错误提示', 'Dismiss error')}>
-                  <X size={12} />
-                </button>
+              <RichText
+                locale={locale}
+                text={distillPartial ?? distillCard?.text ?? ''}
+                citations={distillPartial === undefined ? distillCard?.provenance.citations ?? [] : []}
+                onCite={onSelectCitation}
+              />
+              {distillCard && distillPartial === undefined && (
+                <div className="actions">
+                  <button type="button" className="primary" onClick={() => { onDismissDistillCard(); onOpenSavedTab(); }}>
+                    <Bookmark size={13} /> {L(locale, '在收录中查看', 'View in Saved')}
+                  </button>
+                  <button type="button" onClick={() => onInsertInsightToNote(distillCard.text)}>
+                    <PenLine size={13} /> {L(locale, '插入笔记', 'Insert to Draft')}
+                  </button>
+                </div>
               )}
             </div>
-            <p className="chat-error-text">{chatError}</p>
-            {onRetryError && !busy && (
-              <div className="actions">
-                <button type="button" className="chat-action-btn" onClick={onRetryError}>
-                  <RotateCcw size={12} /> {t(locale, 'chat.retry')}
-                </button>
+          )}
+
+          {chatError && (
+            <div className="chat-error-msg" role="alert">
+              <div className="chat-error-head">
+                <AlertCircle size={14} />
+                <strong>{t(locale, 'chat.errTitle')}</strong>
+                {onDismissError && (
+                  <button type="button" className="icon-btn xs" onClick={onDismissError} aria-label={L(locale, '关闭错误提示', 'Dismiss error')}>
+                    <X size={12} />
+                  </button>
+                )}
               </div>
-            )}
-          </div>
+              <p className="chat-error-text">{chatError}</p>
+              {onRetryError && !busy && (
+                <div className="actions">
+                  <button type="button" className="chat-action-btn" onClick={onRetryError}>
+                    <RotateCcw size={12} /> {t(locale, 'chat.retry')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {railItems.length >= 2 && (
+          <nav
+            ref={railRef}
+            className="chat-turn-rail"
+            aria-label={L(locale, '对话节点索引', 'Conversation turn index')}
+            onMouseLeave={() => setHoveredRail(null)}
+            onBlur={e => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoveredRail(null);
+            }}
+          >
+            <div className="chat-turn-ticks">
+              {railItems.map((item, idx) => {
+                const isHovered = hoveredRailIdx === idx;
+                const isNear = hoveredRailIdx >= 0 && Math.abs(hoveredRailIdx - idx) === 1;
+                const updateHover = (target: HTMLButtonElement) => {
+                  const railRect = railRef.current?.getBoundingClientRect();
+                  const tickRect = target.getBoundingClientRect();
+                  if (!railRect) return;
+                  const rawTop = tickRect.top - railRect.top + tickRect.height / 2;
+                  const pad = Math.min(64, railRect.height / 2);
+                  const maxTop = Math.max(pad, railRect.height - pad);
+                  setHoveredRail({
+                    id: item.id,
+                    index: item.index,
+                    top: Math.max(pad, Math.min(maxTop, rawTop)),
+                  });
+                };
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`chat-turn-tick${item.id === currentRailId ? ' active' : ''}${item.live ? ' live' : ''}${isHovered ? ' hovered' : ''}${isNear ? ' near' : ''}`}
+                    aria-label={`${item.index} of ${railItems.length}: ${item.label}`}
+                    onMouseEnter={e => updateHover(e.currentTarget)}
+                    onFocus={e => updateHover(e.currentTarget)}
+                    onClick={() => jumpToTurn(item.id)}
+                  >
+                    <span className="chat-turn-bar" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+            {hoveredRailItem && hoveredRail && (() => {
+              const excerpt = hoveredRailItem.answer
+                || (hoveredRailItem.live ? L(locale, '正在生成回答…', 'Generating response…') : '');
+              const timeLabel = hoveredRailItem.live
+                ? L(locale, '生成中…', 'Live')
+                : formatTurnTime(hoveredRailItem.createdAt, locale);
+              return (
+                <div
+                  className={`chat-turn-tooltip${hoveredRailItem.id === currentRailId ? ' active' : ''}${hoveredRailItem.live ? ' live' : ''}`}
+                  style={{ top: hoveredRail.top }}
+                  role="tooltip"
+                >
+                  <div className="chat-turn-tooltip-title">{hoveredRailItem.label}</div>
+                  {excerpt && <div className="chat-turn-tooltip-excerpt">{excerpt}</div>}
+                  <div className="chat-turn-tooltip-foot">
+                    <span className="tabular">{hoveredRailItem.index} of {railItems.length}</span>
+                    {timeLabel && <span className="chat-turn-tooltip-time tabular">{timeLabel}</span>}
+                  </div>
+                </div>
+              );
+            })()}
+          </nav>
+        )}
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            className="chat-scroll-bottom-btn"
+            onClick={() => scrollToBottom(true)}
+            title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
+          >
+            <ArrowDown size={13} />
+            <span>{L(locale, '回到底部', 'Latest')}</span>
+          </button>
         )}
       </div>
 
@@ -677,17 +1030,28 @@ export function ChatPanel({
           {shownContext && (
             <div className="chat-preview-popover">
               <div className="section-head">
-                <strong>{preview ? L(locale, '确认发送上下文', 'Confirm context') : L(locale, '上次发送的上下文', 'Last sent context')}</strong>
+                <strong>{preview ? L(locale, '审阅与微调发送内容', 'Review & Edit Before Sending') : L(locale, '上次发送的上下文', 'Last sent context')}</strong>
                 <span className="mono muted">
-                  {L(locale, `${shownContext.context.citations.length} 证据 · ${shownContext.context.history.length} 历史`, `${shownContext.context.citations.length} excerpts · ${shownContext.context.history.length} turns`)}
-                  {shownContext.context.imageAssets.length > 0 ? L(locale, ` · ${shownContext.context.imageAssets.length} 截图`, ` · ${shownContext.context.imageAssets.length} img`) : ''}
+                  {preview
+                    ? L(locale, `${shownContext.context.citations.length - excludedIds.size}/${shownContext.context.citations.length} 证据`, `${shownContext.context.citations.length - excludedIds.size}/${shownContext.context.citations.length} excerpts`)
+                    : L(locale, `${shownContext.context.citations.length} 证据 · ${shownContext.context.history.length} 历史`, `${shownContext.context.citations.length} excerpts · ${shownContext.context.history.length} turns`)}
                 </span>
               </div>
               {shownContext.context.delivery?.label && <div className="muted">{L(locale, '接收方', 'Recipient')} · {shownContext.context.delivery.label}</div>}
               {shownContext.input.livePage && <div className="muted preview-question" title={shownContext.input.livePage.url}>
                 {L(locale, '在线页面', 'Live page')} · {shownContext.input.livePage.title || shownContext.input.livePage.url}
               </div>}
-              <p className="preview-question">{shownContext.input.question}</p>
+              {preview ? (
+                <textarea
+                  className="preview-edit-input"
+                  rows={2}
+                  value={draftQuestion}
+                  aria-label={L(locale, '编辑本次发送问题', 'Edit prompt before sending')}
+                  onChange={e => setDraftQuestion(e.target.value)}
+                />
+              ) : (
+                <p className="preview-question">{shownContext.input.question}</p>
+              )}
               {shownContext.input.model && (
                 <div className="muted">
                   {shownContext.input.model}
@@ -695,38 +1059,112 @@ export function ChatPanel({
                     && ` · ${locale === 'en' ? EFFORT_FULL_EN[shownContext.input.reasoningEffort] : REASONING_LABELS[shownContext.input.reasoningEffort]}`}
                 </div>
               )}
+              {preview && (
+                <div className="preview-opt-strip">
+                  {shownContext.context.history.length > 0 && (
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={includeHistory} onChange={e => setIncludeHistory(e.target.checked)} />
+                      <span>{L(locale, `附带最近 ${shownContext.context.history.length} 轮对话`, `Include ${shownContext.context.history.length} recent turns`)}</span>
+                    </label>
+                  )}
+                  {shownContext.context.imageAssets.length > 0 && (
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={includeImages} onChange={e => setIncludeImages(e.target.checked)} />
+                      <span>{L(locale, `附带 ${shownContext.context.imageAssets.length} 张截图`, `Include ${shownContext.context.imageAssets.length} images`)}</span>
+                    </label>
+                  )}
+                  {shownContext.context.toolScope && <>
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={includeDocument && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeDocument(e.target.checked)} />
+                      <span>{L(locale, '允许继续检索当前资料全文', 'Allow searching the full current document')}</span>
+                    </label>
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={includeNotes && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeNotes(e.target.checked)} />
+                      <span>{L(locale, '允许读取手写笔记和更多批注', 'Allow reading handwritten notes and more annotations')}</span>
+                    </label>
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={includeLibrary && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeLibrary(e.target.checked)} />
+                      <span>{L(locale, '允许检索资料库中的其他资料', 'Allow searching other library documents')}</span>
+                    </label>
+                    <label className="preview-check-row">
+                      <input type="checkbox" checked={webSearch} onChange={e => setWebSearch(e.target.checked)} />
+                      <span>{L(locale, '允许向外部服务发送搜索词及读取网页', 'Allow sending queries to a search provider and fetching webpages')}</span>
+                    </label>
+                  </>}
+                </div>
+              )}
               <div className="preview-details-scroll">
-                {shownContext.context.citations.map(c => (
-                  <details key={c.id} className="mini-detail">
-                    <summary><span className="mono">{c.id}</span> · {evidenceLabel(locale, c.kind)}</summary>
-                    <div className="evidence-body compact">{c.text}</div>
-                  </details>
-                ))}
-                {shownContext.context.history.length > 0 && (
+                {shownContext.context.citations.map(c => {
+                  const checked = !excludedIds.has(c.id);
+                  return (
+                    <div key={c.id} className="mini-detail-row">
+                      {preview && (
+                        <label className="mini-detail-check">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            aria-label={c.id}
+                            onChange={e => {
+                              setExcludedIds(prev => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.delete(c.id);
+                                else next.add(c.id);
+                                return next;
+                              });
+                            }}
+                          />
+                        </label>
+                      )}
+                      <details className="mini-detail">
+                        <summary>
+                          <span className={`mono${c.id.startsWith('W') ? ' web-ref' : ''}`}>{c.id}</span> · {evidenceLabel(locale, c.kind)}
+                          {c.title ? ` · ${c.title}` : ''}
+                        </summary>
+                        <div className="evidence-body compact">{c.text}</div>
+                      </details>
+                    </div>
+                  );
+                })}
+                {!preview && shownContext.context.history.length > 0 && (
                   <details className="mini-detail">
                     <summary>{L(locale, `最近 ${shownContext.context.history.length} 轮对话`, `Last ${shownContext.context.history.length} turns`)}</summary>
                     {shownContext.context.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
                   </details>
                 )}
-                {shownContext.context.imageAssets.length > 0 && (
+                {shownContext.context.imageAssets.length > 0 && (!preview || includeImages) && (
                   <div className="preview-img-strip">
-                    {shownContext.context.imageAssets.map(asset => (
+                    {shownContext.context.imageAssets.filter(asset => !preview || shownContext.context.citations.some(c => c.anchor?.imageAsset === asset && !excludedIds.has(c.id))).map(asset => (
                       <AssetImage key={asset} asset={asset} token={token} locale={locale} />
                     ))}
                   </div>
                 )}
               </div>
               <div className="actions">
-                {preview ? <><button type="button" className="primary" disabled={busy} onClick={onConfirmAsk}>
-                  {L(locale, '确认发送', 'Confirm Send')}
-                </button>
-                <button type="button" onClick={onCancelAsk}>{L(locale, '返回编辑', 'Edit')}</button></> :
-                  <button type="button" onClick={() => setShowLastContext(false)}>{L(locale, '关闭', 'Close')}</button>}
+                {preview ? <>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy || !draftQuestion.trim()}
+                    onClick={() => onConfirmAsk({
+                      question: draftQuestion.trim(),
+                      excludeCitationIds: [...excludedIds],
+                      includeHistory,
+                      includeImages,
+                      includeDocument,
+                      includeNotes,
+                      includeLibrary,
+                      webSearch,
+                    })}
+                  >
+                    {draftQuestion.trim() !== preview.input.question ? L(locale, '更新预览', 'Update preview') : L(locale, '确认发送', 'Confirm Send')}
+                  </button>
+                  <button type="button" onClick={onCancelAsk}>{L(locale, '返回聊天框', 'Back')}</button>
+                </> : <button type="button" onClick={() => setShowLastContext(false)}>{L(locale, '关闭', 'Close')}</button>}
               </div>
             </div>
           )}
 
-          <div className="chat-composer">
+          <div className={`chat-composer${streaming ? ' is-streaming' : ''}`}>
             {selection && (
               <div className="composer-attachment">
                 {selection.imageAsset && (
@@ -916,6 +1354,7 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
         aria-expanded={open}
         onClick={() => { userToggledRef.current = true; setOpen(v => !v); }}
       >
+        {live && <ThinkingOrb state="thinking" size={14} />}
         <span>
           {live
             ? L(locale, `正在推理${seconds ? ` · ${seconds} 秒` : '…'}`, `Thinking${seconds ? ` · ${seconds}s` : '…'}`)
@@ -928,121 +1367,360 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
   );
 }
 
+function StreamingReplyBody({
+  locale, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
+}: {
+  locale: Locale;
+  streamStatus?: string;
+  streamSteps?: string[];
+  partialThinking?: string;
+  thinkingSeconds?: number;
+  partial?: string;
+}) {
+  return (
+    <div className="chat-ai-body">
+      {(streamSteps?.length || streamStatus) ? (
+        (streamSteps && streamSteps.length > 1) || (streamSteps && streamSteps.length > 0 && !streamStatus) ? (
+          <div className="stream-steps-card" aria-label={L(locale, 'Agent 执行步骤', 'Agent execution steps')}>
+            {streamSteps.map((step, i) => {
+              const isActive = Boolean(streamStatus) && i === streamSteps.length - 1 && step === streamStatus;
+              return (
+                <div key={`${i}-${step}`} className={`stream-step-item${isActive ? ' active' : ''}`}>
+                  {isActive ? <ThinkingOrb state="searching" size={14} /> : <Check size={12} />}
+                  <span>{step}</span>
+                </div>
+              );
+            })}
+            {streamStatus && !streamSteps.includes(streamStatus) && (
+              <div className="stream-step-item active">
+                <ThinkingOrb state="searching" size={14} />
+                <span>{streamStatus}</span>
+              </div>
+            )}
+          </div>
+        ) : streamStatus ? (
+          <div className="stream-status-pill">
+            <ThinkingOrb state="searching" size={14} />
+            <span>{streamStatus}</span>
+          </div>
+        ) : null
+      ) : null}
+      {partialThinking && (
+        <ThinkingBlock
+          locale={locale}
+          text={partialThinking}
+          live={!partial}
+          seconds={thinkingSeconds}
+        />
+      )}
+      {partial ? (
+        <>
+          <RichText locale={locale} text={partial} citations={[]} onCite={() => {}} />
+          <span className="stream-cursor" aria-hidden="true" />
+        </>
+      ) : !partialThinking && !streamStatus ? (
+        <span className="thinking-live-row" role="status">
+          <ThinkingOrb state="thinking" size={16} />
+          <span>{L(locale, '正在准备回答…', 'Preparing response…')}</span>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function ChatTurnItem({
-  locale, turn, savedCount, busy, ephemeral, onCite, onLocate, onSave, onDelete, onOpenSaved,
+  locale, turn, savedCount, busy, ephemeral,
+  isReplacing, liveQuestion, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
+  onCite, onLocate, onOpenWebUrl, onSave, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   locale: Locale;
   turn: Turn;
   savedCount: number;
   busy: boolean;
   ephemeral?: boolean;
+  isReplacing?: boolean;
+  liveQuestion?: string;
+  streamStatus?: string;
+  streamSteps?: string[];
+  partialThinking?: string;
+  thinkingSeconds?: number;
+  partial?: string;
   onCite: (c: Citation) => void;
   onLocate: (c: Citation) => void;
+  onOpenWebUrl?: (url: string) => void;
   onSave: (text: string) => void;
+  onEdit: (nextQuestion: string) => void;
+  onRegenerate: () => void;
+  onSwitchRevision: (index: number) => void;
   onDelete: () => void;
   onOpenSaved: () => void;
 }) {
   const answerRef = useRef<HTMLDivElement>(null);
+  const [copiedQuestion, setCopiedQuestion] = useState(false);
   const [copied, setCopied] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [showRefs, setShowRefs] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(turn.question);
+
+  useEffect(() => {
+    if (!editing) setEditDraft(turn.question);
+  }, [editing, turn.question]);
+
+  const totalRevisions = turn.revisions?.length ?? 0;
+  const activeRevision = totalRevisions > 1
+    ? Math.max(0, Math.min(totalRevisions - 1, turn.activeRevision ?? totalRevisions - 1))
+    : 0;
+  const displayedQuestion = isReplacing && liveQuestion ? liveQuestion : turn.question;
+  const compactTime = formatCompactTurnTime(turn.createdAt, locale);
+  const fullTime = formatTurnTime(turn.createdAt, locale);
+
+  const submitEdit = () => {
+    const clean = editDraft.trim();
+    if (!clean || busy) return;
+    setEditing(false);
+    onEdit(clean);
+  };
 
   return (
     <div className="chat-turn">
       <div className="chat-user-row">
-        <div className="chat-user-bubble">{turn.question}</div>
+        <div className="chat-user-stack">
+          {editing ? (
+            <div className="chat-user-edit-box">
+              <textarea
+                className="chat-user-edit-input"
+                rows={2}
+                autoFocus
+                value={editDraft}
+                aria-label={L(locale, '编辑问题', 'Edit question')}
+                onChange={e => setEditDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setEditing(false);
+                    setEditDraft(turn.question);
+                  } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    submitEdit();
+                  }
+                }}
+              />
+              <div className="chat-user-edit-actions">
+                <button
+                  type="button"
+                  className="chat-action-btn"
+                  onClick={() => {
+                    setEditing(false);
+                    setEditDraft(turn.question);
+                  }}
+                >
+                  {L(locale, '取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary chat-user-edit-send"
+                  disabled={busy || !editDraft.trim()}
+                  onClick={submitEdit}
+                >
+                  {L(locale, '发送', 'Send')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="chat-user-bubble">{displayedQuestion}</div>
+              <div className="chat-user-toolbar">
+                <button
+                  type="button"
+                  className="chat-action-btn"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(displayedQuestion).then(() => {
+                      setCopiedQuestion(true);
+                      setTimeout(() => setCopiedQuestion(false), 1500);
+                    }).catch(() => {});
+                  }}
+                >
+                  {copiedQuestion ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
+                </button>
+                {!isReplacing && (
+                  <button
+                    type="button"
+                    className="chat-action-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditDraft(turn.question);
+                      setEditing(true);
+                    }}
+                    title={L(locale, '编辑问题并重新生成回答', 'Edit question and regenerate')}
+                  >
+                    <PenLine size={12} /> {L(locale, '编辑', 'Edit')}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="chat-ai-row">
-        <div className="chat-ai-body">
-          {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
-          <div ref={answerRef}>
-            <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />
-          </div>
+        {isReplacing ? (
+          <StreamingReplyBody
+            locale={locale}
+            streamStatus={streamStatus}
+            streamSteps={streamSteps}
+            partialThinking={partialThinking}
+            thinkingSeconds={thinkingSeconds}
+            partial={partial}
+          />
+        ) : (
+          <div className="chat-ai-body">
+            {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
+            <div ref={answerRef}>
+              <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />
+            </div>
 
-          <div className="chat-ai-toolbar">
-            <button
-              type="button"
-              className="chat-action-btn"
-              onClick={() => {
-                void navigator.clipboard?.writeText(turn.answer).then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1500);
-                }).catch(() => {});
-              }}
-            >
-              {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-            </button>
-
-            <button
-              type="button"
-              className={`chat-action-btn${savedCount > 0 || justSaved ? ' is-saved' : ''}`}
-              disabled={busy}
-              onMouseDown={e => e.preventDefault()}
-              title={L(locale, '直接点击收录整条回答，或先划选部分文字再点收录', 'Save entire reply, or select a snippet first to save only that part')}
-              onClick={() => {
-                const sel = window.getSelection();
-                const part = sel?.anchorNode && sel.focusNode
-                  && answerRef.current?.contains(sel.anchorNode)
-                  && answerRef.current.contains(sel.focusNode)
-                  ? sel.toString().trim()
-                  : '';
-                if (!part && savedCount > 0) {
-                  onOpenSaved();
-                  return;
-                }
-                onSave(part || turn.answer);
-                setJustSaved(true);
-                setTimeout(() => setJustSaved(false), 1600);
-              }}
-            >
-              <Bookmark size={12} fill={savedCount > 0 || justSaved ? 'currentColor' : 'none'} />
-              {justSaved
-                ? L(locale, '已收录', 'Saved')
-                : savedCount > 0
-                  ? L(locale, `已收录 (${savedCount})`, `Saved (${savedCount})`)
-                  : L(locale, '收录', 'Save')}
-            </button>
-
-            {turn.citations.length > 0 && (
+            <div className="chat-ai-toolbar">
               <button
                 type="button"
                 className="chat-action-btn"
-                onClick={() => setShowRefs(v => !v)}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(turn.answer).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1500);
+                  }).catch(() => {});
+                }}
               >
-                {showRefs ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                <span>{L(locale, `引自 (${turn.citations.length})`, `Sources (${turn.citations.length})`)}</span>
+                {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
               </button>
-            )}
 
-            <button
-              type="button"
-              className="chat-action-btn"
-              disabled={busy}
-              onClick={onDelete}
-              title={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
-            >
-              <Trash2 size={12} />
-            </button>
-          </div>
+              <button
+                type="button"
+                className="chat-action-btn"
+                disabled={busy}
+                onClick={onRegenerate}
+                title={L(locale, '使用当前模型重新生成此轮回答', 'Regenerate reply with current model')}
+              >
+                <RefreshCw size={12} /> {L(locale, '重新生成', 'Regenerate')}
+              </button>
 
-          {showRefs && turn.citations.length > 0 && (
-            <div className="chat-refs-list">
-              {turn.citations.map(c => (
-                <div key={c.id} className="chat-ref-item">
-                  <div className="section-head">
-                    <button type="button" className="reference" onClick={() => onCite(c)}>{c.id}</button>
-                    <span className="muted">{evidenceLabel(locale, c.kind)}{c.anchor?.page ? ` · p.${c.anchor.page}` : ''}</span>
-                    <button type="button" className="chat-action-btn" onClick={() => onLocate(c)}>
-                      <MapPin size={11} /> {L(locale, '定位原文', 'Locate')}
-                    </button>
-                  </div>
-                  <p className="chat-ref-excerpt">{c.text.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '').slice(0, 180)}{c.text.length > 180 ? '…' : ''}</p>
+              <button
+                type="button"
+                className={`chat-action-btn${savedCount > 0 || justSaved ? ' is-saved' : ''}`}
+                disabled={busy}
+                onMouseDown={e => e.preventDefault()}
+                title={L(locale, '直接点击收录整条回答，或先划选部分文字再点收录', 'Save entire reply, or select a snippet first to save only that part')}
+                onClick={() => {
+                  const sel = window.getSelection();
+                  const part = sel?.anchorNode && sel.focusNode
+                    && answerRef.current?.contains(sel.anchorNode)
+                    && answerRef.current.contains(sel.focusNode)
+                    ? sel.toString().trim()
+                    : '';
+                  if (!part && savedCount > 0) {
+                    onOpenSaved();
+                    return;
+                  }
+                  onSave(part || turn.answer);
+                  setJustSaved(true);
+                  setTimeout(() => setJustSaved(false), 1600);
+                }}
+              >
+                <Bookmark size={12} fill={savedCount > 0 || justSaved ? 'currentColor' : 'none'} />
+                {justSaved
+                  ? L(locale, '已收录', 'Saved')
+                  : savedCount > 0
+                    ? L(locale, `已收录 (${savedCount})`, `Saved (${savedCount})`)
+                    : L(locale, '收录', 'Save')}
+              </button>
+
+              {turn.citations.length > 0 && (
+                <button
+                  type="button"
+                  className="chat-action-btn"
+                  onClick={() => setShowRefs(v => !v)}
+                >
+                  {showRefs ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <span>{L(locale, `引自 (${turn.citations.length})`, `Sources (${turn.citations.length})`)}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="chat-action-btn"
+                disabled={busy}
+                onClick={onDelete}
+                title={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
+              >
+                <Trash2 size={12} />
+              </button>
+
+              {(totalRevisions > 1 || compactTime) && (
+                <div className="chat-ai-meta">
+                  {totalRevisions > 1 && (
+                    <div className="turn-rev-switcher" role="group" aria-label={L(locale, '切换回答版本', 'Switch response version')}>
+                      <button
+                        type="button"
+                        className="turn-rev-btn"
+                        disabled={busy || activeRevision <= 0}
+                        onClick={() => onSwitchRevision(activeRevision - 1)}
+                        title={L(locale, '上一次回答', 'Previous response')}
+                        aria-label={L(locale, '上一次回答', 'Previous response')}
+                      >
+                        <ChevronLeft size={12} />
+                      </button>
+                      <span className="turn-rev-count mono tabular">{activeRevision + 1} / {totalRevisions}</span>
+                      <button
+                        type="button"
+                        className="turn-rev-btn"
+                        disabled={busy || activeRevision >= totalRevisions - 1}
+                        onClick={() => onSwitchRevision(activeRevision + 1)}
+                        title={L(locale, '下一次回答', 'Next response')}
+                        aria-label={L(locale, '下一次回答', 'Next response')}
+                      >
+                        <ChevronRight size={12} />
+                      </button>
+                    </div>
+                  )}
+                  {compactTime && (
+                    <time className="chat-turn-time tabular" dateTime={turn.createdAt} title={fullTime}>
+                      {compactTime}
+                    </time>
+                  )}
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </div>
+
+            {showRefs && turn.citations.length > 0 && (
+              <div className="chat-refs-list">
+                {turn.citations.map(c => (
+                  <div key={c.id} className="chat-ref-item">
+                    <div className="section-head">
+                      <button type="button" className={`reference${c.id.startsWith('W') ? ' web-ref' : ''}`} onClick={() => onCite(c)}>{c.id}</button>
+                      <span className="muted">
+                        {evidenceLabel(locale, c.kind)}
+                        {c.anchor?.page ? ` · p.${c.anchor.page}` : ''}
+                        {c.title ? ` · ${c.title}` : ''}
+                      </span>
+                      {c.kind === 'web' && c.url ? (
+                        onOpenWebUrl && (
+                          <button type="button" className="chat-action-btn" onClick={() => onOpenWebUrl(c.url!)}>
+                            <ExternalLink size={11} /> {L(locale, '打开网页', 'Open')}
+                          </button>
+                        )
+                      ) : (
+                        <button type="button" className="chat-action-btn" onClick={() => onLocate(c)}>
+                          <MapPin size={11} /> {L(locale, '定位原文', 'Locate')}
+                        </button>
+                      )}
+                    </div>
+                    <p className="chat-ref-excerpt">{c.text.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '').slice(0, 180)}{c.text.length > 180 ? '…' : ''}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

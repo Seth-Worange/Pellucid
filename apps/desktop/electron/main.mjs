@@ -7,7 +7,6 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
-import { deflateSync } from 'node:zlib';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -23,6 +22,7 @@ const settingsTokenPath = join(dataDir, 'settings-token');
 const HUB_URL = new URL('http://127.0.0.1:37741');
 const WORKBENCH = 'pellucid://workbench/';
 const dist = resolve(here, '../dist');
+const brandIcon = size => join(dist, 'assets', `pellucid-${size}.png`);
 const hubBundle = resolve(here, '../dist-hub/hub.mjs');
 const desktopCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 const moduleTypes = new Set(['.js', '.mjs']);
@@ -233,63 +233,10 @@ async function serveWorkbench(incoming) {
   return new Response(response.body, { status: response.status, headers });
 }
 
-// 16x16 crisp rounded-square PNG tray icon (Windows Tray requires PNG/ICO, not SVG)
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const tag = Buffer.from(type, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0);
-  return Buffer.concat([len, tag, data, crc]);
-}
-
 function trayIcon() {
-  const size = 16;
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  for (let y = 0; y < size; y++) {
-    const row = y * (size * 4 + 1);
-    raw[row] = 0;
-    for (let x = 0; x < size; x++) {
-      const idx = row + 1 + x * 4;
-      const dx = Math.abs(x - 7.5);
-      const dy = Math.abs(y - 7.5);
-      const corner = Math.max(0, dx - 4.2) ** 2 + Math.max(0, dy - 4.2) ** 2;
-      if (corner > 3.1 ** 2) {
-        raw[idx + 3] = 0;
-        continue;
-      }
-      const distCenter = Math.hypot(x - 7.5, y - 7.5);
-      if (distCenter <= 2.6) {
-        raw[idx] = 255; raw[idx + 1] = 255; raw[idx + 2] = 255; raw[idx + 3] = 242;
-      } else {
-        const t = (x + y) / (2 * (size - 1));
-        const r = t < 0.5 ? Math.round(240 + (40 - 240) * (t * 2)) : Math.round(40 + (43 - 40) * ((t - 0.5) * 2));
-        const g = t < 0.5 ? Math.round(180 + (169 - 180) * (t * 2)) : Math.round(169 + (136 - 169) * ((t - 0.5) * 2));
-        const b = t < 0.5 ? Math.round(41 + (110 - 41) * (t * 2)) : Math.round(110 + (235 - 110) * ((t - 0.5) * 2));
-        raw[idx] = r; raw[idx + 1] = g; raw[idx + 2] = b; raw[idx + 3] = 255;
-      }
-    }
-  }
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; ihdr[9] = 6;
-  const png = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', deflateSync(raw)),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-  return nativeImage.createFromBuffer(png);
+  const icon = nativeImage.createFromPath(brandIcon(16));
+  icon.addRepresentation({ scaleFactor: 2, buffer: readFileSync(brandIcon(32)) });
+  return icon;
 }
 
 let currentZoomFactor = 1;
@@ -345,6 +292,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     title: 'Pellucid',
+    icon: brandIcon(256),
     show: false,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, MAX_ARCHIVE_CHARS, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
+import { evaluateMathExpression, extractDocumentOutline, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
 import { createHub, type HubOptions } from './server.ts';
 import { exportMarkdown } from './export.ts';
 import { createRuntimeConfig } from './settings.ts';
@@ -678,7 +679,11 @@ test('multi-protocol AI (Anthropic, Gemini, OpenAI Responses), model discovery, 
     if (url.endsWith('/messages')) {
       assert.equal(headers['x-api-key'], 'sk-ant-test');
       return sseResponse([
-        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"来自 Anthropic 的回答 [E1]"}}\n\n',
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5","stop_reason":null,"usage":{"input_tokens":10,"output_tokens":1}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"来自 Anthropic 的回答 [E1]"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":12}}\n\n',
         'event: message_stop\ndata: {"type":"message_stop"}\n\n',
       ]);
     }
@@ -698,8 +703,13 @@ test('multi-protocol AI (Anthropic, Gemini, OpenAI Responses), model discovery, 
       assert.equal(headers.authorization, 'Bearer sk-openai-test');
       const delta = responseEnding.includes('response.failed') ? 'x'.repeat(32_000) : '来自 Responses 的回答 [E1]';
       return sseResponse([
-        `data: ${JSON.stringify({ type: 'response.output_text.delta', delta })}\n\n`,
-        responseEnding,
+        'data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}\n\n',
+        'data: {"type":"response.content_part.added","item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}\n\n',
+        `data: ${JSON.stringify({ type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta })}\n\n`,
+        'data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}}\n\n',
+        responseEnding === 'data: {"type":"response.completed"}\n\n'
+          ? 'data: {"type":"response.completed","response":{}}\n\n'
+          : responseEnding,
       ]);
     }
     if (url.includes('11434/api/tags')) {
@@ -768,7 +778,7 @@ test('multi-protocol AI (Anthropic, Gemini, OpenAI Responses), model discovery, 
   const cGem3 = (await call(`/v1/sources/${src.id}/context`, qGem3)).json<ContextPreview>();
   const aGem3 = await call(`/v1/sources/${src.id}/ask`, { ...qGem3, contextHash: cGem3.hash });
   assert.match(aGem3.body, /"type":"done"/);
-  assert.deepEqual(JSON.parse(seenRequests.at(-1)?.body ?? '{}').generationConfig, { thinkingConfig: { thinkingLevel: 'LOW' } });
+  assert.deepEqual(JSON.parse(seenRequests.at(-1)?.body ?? '{}').generationConfig, { thinkingConfig: { thinkingLevel: 'low' } });
 
   // OpenAI Responses streaming Q&A
   assert.equal((await call('/v1/settings', {
@@ -815,4 +825,459 @@ test('multi-protocol AI (Anthropic, Gemini, OpenAI Responses), model discovery, 
   assert.equal(ollama?.available, true);
   assert.deepEqual(ollama?.models, ['qwen2.5:7b']);
   assert.ok(seenRequests.length >= 6);
+});
+
+test('trash soft-deletes sources, restores them, revives on re-import, and purges permanently', async t => {
+  const { call, capture } = await fixture(t);
+  const s1 = await capture('人工智能记忆架构论文摘要。\n\n包含向量检索与长期记忆设计。');
+  const ann = { id: randomUUID(), anchor: { ...selection, exact: '向量检索与长期记忆设计' }, color: 'sky' as const };
+  assert.equal((await call(`/v1/sources/${s1.id}/annotations`, ann)).statusCode, 200);
+
+  // Soft delete moves to trash and hides from /sources and /search
+  assert.deepEqual((await call(`/v1/sources/${s1.id}`, undefined, 'DELETE')).json(), { deleted: true, trashed: true });
+  assert.equal((await call('/v1/sources')).json<{ sources: SourceSummary[] }>().sources.length, 0);
+  assert.equal((await call('/v1/search?q=向量检索')).json<{ hits: unknown[] }>().hits.length, 0);
+  const trashList = (await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources;
+  assert.equal(trashList.length, 1);
+  assert.equal(trashList[0]?.id, s1.id);
+  assert.ok(trashList[0]?.deletedAt);
+
+  // Restore brings it back with annotations intact
+  const restored = await call(`/v1/trash/${s1.id}/restore`, {});
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.equal((await call('/v1/sources')).json<{ sources: SourceSummary[] }>().sources.length, 1);
+  assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 0);
+  assert.ok((await call('/v1/search?q=向量检索')).json<{ hits: Array<{ hitKind: string }> }>().hits.some(h => h.hitKind === 'annotation'));
+
+  // Trash again, then re-import same URL revives cleanly without UNIQUE error
+  assert.equal((await call(`/v1/sources/${s1.id}`, undefined, 'DELETE')).statusCode, 200);
+  const revived = await capture('更新后的记忆架构正文。');
+  assert.equal(revived.id, s1.id);
+  assert.equal((await call('/v1/sources')).json<{ sources: SourceSummary[] }>().sources.length, 1);
+  assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 0);
+
+  // Permanent purge removes item completely
+  const s2 = (await call('/v1/captures', { url: 'https://example.com/trash-2', title: 'Trash Two', markdown: 'Second trashed item' })).json<{ source: Source }>().source;
+  assert.equal((await call(`/v1/sources/${s1.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await call(`/v1/sources/${s2.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await call(`/v1/trash/${s1.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 1);
+  assert.deepEqual((await call('/v1/trash', undefined, 'DELETE')).json(), { purged: 1 });
+  assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 0);
+});
+
+test('agent honors tool scope, saves web citations, and falls back when tools are rejected', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-agent-'));
+  let chatCall = 0;
+  let forceTools400 = false;
+  let scopedRequest = false;
+  const seenToolPayloads: Array<Record<string, unknown>> = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    if (u.includes('html.duckduckgo.com')) {
+      return new Response(`
+        <div class="result">
+          <a class="result__a" href="https://docs.example.org/memory">Agent Memory Reference</a>
+          <a class="result__snippet">Episodic and semantic memory benchmarks for LLM agents.</a>
+        </div>
+      `, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (u.endsWith('/chat/completions')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenToolPayloads.push(body);
+      if (scopedRequest) {
+        return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: '仅使用已批准的内容。' } }] }) + '\n\ndata: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+      if (forceTools400 && Array.isArray(body.tools)) {
+        return new Response(JSON.stringify({ error: { message: 'tools not supported' } }), { status: 400 });
+      }
+      if (forceTools400) {
+        const sseBody = 'data: ' + JSON.stringify({ choices: [{ delta: { content: '无工具降级回答。' } }] }) + '\n\ndata: [DONE]\n\n';
+        return new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      chatCall++;
+      if (chatCall === 1) {
+        const sseTool = [
+          'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_web_1', type: 'function', function: { name: 'web_search', arguments: '{"query":' } }] } }] }) + '\n\n',
+          'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"LLM agent memory"}' } }] } }] }) + '\n\n',
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sseTool, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      const messages = body.messages as Array<{ role?: string; content?: string }>;
+      assert.ok(messages.some(m => m.role === 'tool' && String(m.content).includes('W1')));
+      const sseFinal = 'data: ' + JSON.stringify({ choices: [{ delta: { content: '结合基准测试，详见 [W1]。' } }] }) + '\n\ndata: [DONE]\n\n';
+      return new Response(sseFinal, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const settingsToken = 's'.repeat(48);
+  const token = 't'.repeat(48);
+  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
+    method, url, payload, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, 'x-pellucid-settings-token': settingsToken },
+  });
+
+  assert.equal((await call('/v1/settings', {
+    aiProtocol: 'openai', aiBaseUrl: 'https://api.openai.com/v1', aiModel: 'gpt-4o', aiKey: 'sk-test',
+  }, 'PUT')).statusCode, 200);
+
+  const src = (await call('/v1/local/markdown', { markdown: '# 本地研究\n\n第一段基础内容。' })).json<{ source: Source }>().source;
+  const openQuestion = { id: randomUUID(), question: '对比公开 Agent Memory 基准', webSearch: true };
+  const openContext = (await call(`/v1/sources/${src.id}/context`, openQuestion)).json<ContextPreview>();
+  const q1 = { ...openQuestion, excludeCitationIds: openContext.citations.map(citation => citation.id) };
+  const c1 = (await call(`/v1/sources/${src.id}/context`, q1)).json<ContextPreview>();
+  assert.equal(c1.citations.length, 0);
+  const a1 = await call(`/v1/sources/${src.id}/ask`, { ...q1, contextHash: c1.hash });
+  assert.equal(a1.statusCode, 200, a1.body);
+  assert.match(a1.body, /"type":"status"/);
+  assert.match(a1.body, /结合基准测试，详见 \[W1\]。/);
+  const savedTurn = (await call(`/v1/sources/${src.id}`)).json<{ reading: Reading }>().reading.turns[0]!;
+  assert.equal(savedTurn.citations[0]?.id, 'W1');
+  assert.equal(savedTurn.citations[0]?.url, 'https://docs.example.org/memory');
+  assert.equal(savedTurn.citations[0]?.versionId, src.versionId);
+  assert.ok(Array.isArray(seenToolPayloads[0]?.tools));
+
+  // Verify HTTP 400 tool fallback
+  forceTools400 = true;
+  const q2 = { id: randomUUID(), question: '降级测试' };
+  const c2 = (await call(`/v1/sources/${src.id}/context`, q2)).json<ContextPreview>();
+  const a2 = await call(`/v1/sources/${src.id}/ask`, { ...q2, contextHash: c2.hash });
+  assert.match(a2.body, /无工具降级回答/);
+  assert.equal(seenToolPayloads.at(-1)?.tools, undefined);
+
+  scopedRequest = true;
+  const q3 = { id: randomUUID(), question: '仅使用批准的内容', includeHistory: false, includeNotes: true, includeLibrary: true, webSearch: false };
+  const fullContext = (await call(`/v1/sources/${src.id}/context`, q3)).json<ContextPreview>();
+  const excluded = fullContext.citations.find(c => c.text.includes('第一段基础内容'))!;
+  const restricted = { ...q3, excludeCitationIds: [excluded.id] };
+  const c3 = (await call(`/v1/sources/${src.id}/context`, restricted)).json<ContextPreview>();
+  assert.deepEqual(c3.toolScope, { document: false, notes: false, library: false, web: false });
+  assert.equal((await call(`/v1/sources/${src.id}/ask`, { ...restricted, webSearch: true, contextHash: c3.hash })).statusCode, 409);
+  const a3 = await call(`/v1/sources/${src.id}/ask`, { ...restricted, contextHash: c3.hash });
+  assert.match(a3.body, /仅使用已批准的内容/);
+  const restrictedPayload = seenToolPayloads.at(-1)!;
+  assert.deepEqual((restrictedPayload.tools as Array<{ function: { name: string } }>).map(item => item.function.name), ['calculate']);
+  assert.doesNotMatch(JSON.stringify(restrictedPayload.messages), /第一段基础内容/);
+});
+
+test('precision indexing ranks 2-char Chinese keywords first and refineCitationsForAnswer focuses exact claim sentence', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-precision-'));
+  const store = openStore(dir);
+  t.after(async () => {
+    store.db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const filler = Array.from({ length: 8 }, (_, i) => `## 第 ${i + 1} 页\n\n这是第 ${i + 1} 节的基础介绍与实验背景说明，讨论数据集划分、超参数选择与常规评估流程。`).join('\n\n');
+  const target = '## 第 9 页\n\n记忆蒸馏技术通过双阶段压缩把长期情景缓存提炼为轻量结构化摘要，从而降低推理延迟并维持召回准确率。';
+  const doc = `${filler}\n\n${target}`;
+  const source = store.capture({ url: 'https://example.com/precision', title: 'Precision Test', markdown: doc });
+
+  const retrieved = store.retrieve(source.versionId, ['记忆', '蒸馏'], '记忆蒸馏');
+  assert.ok(retrieved[0]?.includes('记忆蒸馏技术'));
+
+  const hits = searchDocumentPassages(store, source, undefined, undefined, '记忆 蒸馏');
+  assert.ok(hits.length >= 1);
+  assert.equal(hits[0]?.page, 9);
+  assert.ok(hits[0]?.text.includes('记忆蒸馏技术'));
+
+  const multiSentenceExact =
+    '早期基线模型采用全量微调策略以适配下游分类任务，但显存开销随序列长度呈平方增长。'
+    + '核心改进在于引入分层稀疏注意力门控机制，仅保留高权重历史键值对以将推理显存下降百分之六十。'
+    + '补充消融实验表明，在多语言长文本基准上不同随机种子之间的方差保持稳定，后续章节将进一步讨论部署工程细节。';
+  const refined = refineCitationsForAnswer(
+    '根据论文分析，分层稀疏注意力门控机制能够大幅降低推理显存开销 [E1]。',
+    [{
+      id: 'E1',
+      versionId: source.versionId,
+      kind: 'document',
+      text: multiSentenceExact,
+      anchor: { exact: multiSentenceExact, prefix: '', suffix: '', start: 0, pageHash: '0123456789abcdef', page: 3 },
+    }],
+  );
+  assert.equal(refined.length, 1);
+  assert.equal(refined[0]!.text, multiSentenceExact);
+  assert.ok(refined[0]!.anchor!.exact.includes('分层稀疏注意力门控机制'));
+  assert.ok(refined[0]!.anchor!.exact.length < multiSentenceExact.length);
+  assert.ok(!refined[0]!.anchor!.exact.includes('早期基线模型'));
+});
+
+test('reading agent invokes read_document_page and get_annotations_and_notes tools', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-reading-tools-'));
+  let step = 0;
+  const toolResponses: string[] = [];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    if (!u.endsWith('/chat/completions')) return new Response('not found', { status: 404 });
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role?: string; content?: string }> };
+    step++;
+    if (step === 1) {
+      return new Response([
+        'data: ' + JSON.stringify({
+          choices: [{
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'call_page_2', type: 'function', function: { name: 'read_document_page', arguments: '{"startPage":2,"endPage":2}' } },
+                { index: 1, id: 'call_notes', type: 'function', function: { name: 'get_annotations_and_notes', arguments: '{}' } },
+              ],
+            },
+          }],
+        }) + '\n\n',
+        'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    const toolMsgs = (body.messages ?? []).filter(m => m.role === 'tool').map(m => String(m.content));
+    toolResponses.push(...toolMsgs);
+    return new Response([
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '第 2 页确认采用双编码器架构 [E2]，并与你的批注结论一致。' }, finish_reason: 'stop' }] }) + '\n\n',
+      'data: [DONE]\n\n',
+    ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  const settingsToken = 's'.repeat(48);
+  const token = 't'.repeat(48);
+  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch, maxContextChars: 4_000 });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
+    method, url, payload, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, 'x-pellucid-settings-token': settingsToken },
+  });
+
+  assert.equal((await call('/v1/settings', {
+    aiProtocol: 'openai', aiBaseUrl: 'https://api.openai.com/v1', aiModel: 'gpt-4o', aiKey: 'sk-test',
+  }, 'PUT')).statusCode, 200);
+
+  const md = '## 第 1 页\n\n第一页概览。\n\n## 第 2 页\n\n第二页详细说明了双编码器架构与跨模态对齐损失。';
+  const src = (await call('/v1/local/markdown', { markdown: md })).json<{ source: Source }>().source;
+  const ann = { id: randomUUID(), anchor: { ...selection, exact: '第一页概览', page: 1 }, color: 'amber' as const, comment: '需核对第2页架构' };
+  assert.equal((await call(`/v1/sources/${src.id}/annotations`, ann)).statusCode, 200);
+  assert.equal((await call(`/v1/sources/${src.id}/note`, { body: '待对比双编码器结构。', baseRevision: 0 }, 'PUT')).statusCode, 200);
+
+  const q = { id: randomUUID(), question: '第2页采用了什么架构，和我的笔记一致吗？', includeNotes: true };
+  const c = (await call(`/v1/sources/${src.id}/context`, q)).json<ContextPreview>();
+  const a = await call(`/v1/sources/${src.id}/ask`, { ...q, contextHash: c.hash });
+  assert.equal(a.statusCode, 200, a.body);
+  assert.match(a.body, /正在精读第 2 页原文/);
+  assert.match(a.body, /正在读取你的划词批注与笔记/);
+  assert.match(a.body, /第 2 页确认采用双编码器架构/);
+  assert.ok(toolResponses.some(r => r.includes('双编码器架构')));
+  assert.ok(toolResponses.some(r => r.includes('需核对第2页架构') && r.includes('待对比双编码器结构')));
+});
+
+test('math evaluator, document outline, runtime clock/meta injection, native multi-turn history, and 9-tool cross-reading', async t => {
+  assert.equal(evaluateMathExpression('(84.2 - 76.5) / 76.5 * 100').value.toFixed(2), '10.07');
+  assert.equal(evaluateMathExpression('sqrt(16) + 2^3').value, 12);
+  assert.equal(evaluateMathExpression('-2^2').value, -4);
+  assert.throws(() => evaluateMathExpression('1 / 0'));
+  assert.throws(() => evaluateMathExpression('process.exit()'));
+
+  const outline = extractDocumentOutline('## 第 1 页\n\n# 引言\n\n研究背景介绍。\n\n## 第 2 页\n\n## 方法设计\n\n核心模型结构。\n```ts\n# not heading\n```');
+  assert.equal(outline.totalPages, 2);
+  assert.equal(outline.headings.length, 2);
+  assert.equal(outline.headings[1]?.text, '方法设计');
+  assert.equal(outline.headings[1]?.page, 2);
+
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-agent-v2-'));
+  const seenPayloads: Array<{ messages?: Array<{ role?: string; content?: string }> }> = [];
+  let turnNum = 0;
+  let step = 0;
+  const toolLogs: string[] = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const u = String(input);
+    if (!u.endsWith('/chat/completions')) return new Response('not found', { status: 404 });
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role?: string; content?: string }> };
+    seenPayloads.push(body);
+    if (turnNum === 1) {
+      return new Response([
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: '第一轮答复：基线为 76.5。' }, finish_reason: 'stop' }] }) + '\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    step++;
+    if (step === 1) {
+      return new Response([
+        'data: ' + JSON.stringify({
+          choices: [{
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'call_outline', type: 'function', function: { name: 'get_document_outline', arguments: '{}' } },
+                { index: 1, id: 'call_calc', type: 'function', function: { name: 'calculate', arguments: '{"expression":"(84.2 - 76.5) / 76.5 * 100"}' } },
+                { index: 2, id: 'call_search_lib', type: 'function', function: { name: 'search_library', arguments: '{"query":"对比基线"}' } },
+              ],
+            },
+          }],
+        }) + '\n\n',
+        'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    const msgs = body.messages ?? [];
+    for (const m of msgs) if (m.role === 'tool') toolLogs.push(String(m.content));
+    const libSearchResult = msgs.find(m => m.role === 'tool' && String(m.content).includes('sourceId'));
+    if (step === 2 && libSearchResult) {
+      const parsed = JSON.parse(String(libSearchResult.content)) as { items: Array<{ sourceId: string }> };
+      const otherId = parsed.items[0]!.sourceId;
+      return new Response([
+        'data: ' + JSON.stringify({
+          choices: [{
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'call_read_lib', type: 'function', function: { name: 'read_library_source', arguments: JSON.stringify({ sourceId: otherId, query: '对比基线' }) } },
+              ],
+            },
+          }],
+        }) + '\n\n',
+        'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n',
+        'data: [DONE]\n\n',
+      ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return new Response([
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '增幅约为 10.07%，详见对比资料。' }, finish_reason: 'stop' }] }) + '\n\n',
+      'data: [DONE]\n\n',
+    ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  const settingsToken = 's'.repeat(48);
+  const token = 't'.repeat(48);
+  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
+    method, url, payload, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, 'x-pellucid-settings-token': settingsToken },
+  });
+
+  assert.equal((await call('/v1/settings', {
+    aiProtocol: 'openai', aiBaseUrl: 'https://api.openai.com/v1', aiModel: 'gpt-4o', aiKey: 'sk-test',
+  }, 'PUT')).statusCode, 200);
+
+  const otherDoc = (await call('/v1/local/markdown', {
+    markdown: '# 参考资料\n\n对比基线在相同测试集上取得了 76.5 的历史成绩。',
+  })).json<{ source: Source }>().source;
+  const mainDoc = (await call('/v1/local/markdown', {
+    markdown: '## 第 1 页\n\n# 主论文\n\n我们的方法达到 84.2。',
+  })).json<{ source: Source }>().source;
+  assert.ok(otherDoc.id !== mainDoc.id);
+
+  turnNum = 1;
+  const q1 = { id: randomUUID(), question: '基线分数是多少？' };
+  const c1 = (await call(`/v1/sources/${mainDoc.id}/context`, q1)).json<ContextPreview>();
+  const c1Repeat = (await call(`/v1/sources/${mainDoc.id}/context`, q1)).json<ContextPreview>();
+  assert.equal(c1.hash, c1Repeat.hash);
+  assert.equal((await call(`/v1/sources/${mainDoc.id}/ask`, { ...q1, contextHash: c1.hash })).statusCode, 200);
+
+  turnNum = 2;
+  const q2 = { id: randomUUID(), question: '现在几点？并且计算相比资料库里的对比基线提升了多少百分比？', includeLibrary: true };
+  const c2 = (await call(`/v1/sources/${mainDoc.id}/context`, q2)).json<ContextPreview>();
+  const a2 = await call(`/v1/sources/${mainDoc.id}/ask`, { ...q2, contextHash: c2.hash });
+  assert.equal(a2.statusCode, 200, a2.body);
+  assert.match(a2.body, /正在查看文档目录结构/);
+  assert.match(a2.body, /正在精读资料库关联文献/);
+  assert.match(a2.body, /增幅约为 10\.07%/);
+
+  const firstTurn2Req = seenPayloads[1]!.messages!;
+  const systemText = String(firstTurn2Req.find(m => m.role === 'system')?.content ?? '');
+  assert.match(systemText, /当前本机时间：/);
+  assert.match(systemText, /共 1 页/);
+  assert.match(systemText, /本地资料库共 2 份资料/);
+  assert.ok(firstTurn2Req.some(m => m.role === 'user' && String(m.content).includes('基线分数是多少？')));
+  assert.ok(firstTurn2Req.some(m => m.role === 'assistant' && String(m.content).includes('第一轮答复：基线为 76.5。')));
+  assert.ok(toolLogs.some(log => log.includes('10.0653')));
+  assert.ok(toolLogs.some(log => log.includes('历史成绩')));
+});
+
+test('in-place turn editing, revision preservation, scoped history, and revision switching', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-turn-rev-'));
+  let replyCount = 0;
+  const mockFetch: typeof fetch = async (_input, init) => {
+    replyCount++;
+    const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role?: string; content?: string }> };
+    const lastUser = String(body.messages?.filter(m => m.role === 'user').at(-1)?.content ?? '');
+    const text = `第 ${replyCount} 次回答：收到「${lastUser.slice(0, 30)}」`;
+    return new Response([
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }) + '\n\n',
+      'data: [DONE]\n\n',
+    ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  const settingsToken = 's'.repeat(48);
+  const token = 't'.repeat(48);
+  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
+    method, url, payload, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, 'x-pellucid-settings-token': settingsToken },
+  });
+
+  assert.equal((await call('/v1/settings', {
+    aiProtocol: 'openai', aiBaseUrl: 'https://api.openai.com/v1', aiModel: 'gpt-4o', aiKey: 'sk-test',
+  }, 'PUT')).statusCode, 200);
+
+  const src = (await call('/v1/local/markdown', { markdown: '# 测试文档\n\n第一段说明系统架构。' })).json<{ source: Source }>().source;
+
+  const q1 = { id: randomUUID(), question: '原始第一个问题' };
+  const c1 = (await call(`/v1/sources/${src.id}/context`, q1)).json<ContextPreview>();
+  assert.equal((await call(`/v1/sources/${src.id}/ask`, { ...q1, contextHash: c1.hash })).statusCode, 200);
+
+  const q2 = { id: randomUUID(), question: '后续第二个问题' };
+  const c2 = (await call(`/v1/sources/${src.id}/context`, q2)).json<ContextPreview>();
+  assert.equal((await call(`/v1/sources/${src.id}/ask`, { ...q2, contextHash: c2.hash })).statusCode, 200);
+
+  const q1Edit = { id: randomUUID(), question: '修改后的第一个问题', replaceTurnId: q1.id };
+  const cEdit = (await call(`/v1/sources/${src.id}/context`, q1Edit)).json<ContextPreview>();
+  assert.equal(cEdit.history.length, 0);
+
+  const missingEdit = { id: randomUUID(), question: '不存在的轮次', replaceTurnId: randomUUID() };
+  const cMissing = (await call(`/v1/sources/${src.id}/context`, missingEdit)).json<ContextPreview>();
+  assert.equal((await call(`/v1/sources/${src.id}/ask`, { ...missingEdit, contextHash: cMissing.hash })).statusCode, 404);
+
+  const askEdit = await call(`/v1/sources/${src.id}/ask`, { ...q1Edit, contextHash: cEdit.hash });
+  assert.equal(askEdit.statusCode, 200, askEdit.body);
+  const doneLine = askEdit.body.split('\n').find(line => line.includes('"type":"done"'));
+  assert.ok(doneLine);
+  const doneEvent = JSON.parse(doneLine.replace(/^data:\s*/, '')) as { type: 'done'; turn: { id: string; question: string; answer: string; createdAt?: string; revisions?: unknown[]; activeRevision?: number } };
+  assert.equal(doneEvent.turn.id, q1.id);
+  assert.equal(doneEvent.turn.revisions?.length, 2);
+  assert.equal(doneEvent.turn.activeRevision, 1);
+  assert.ok(doneEvent.turn.createdAt && !Number.isNaN(Date.parse(doneEvent.turn.createdAt)));
+
+  const readingAfter = (await call(`/v1/sources/${src.id}`)).json<{ reading: Reading }>().reading;
+  assert.equal(readingAfter.turns.length, 2);
+  assert.equal(readingAfter.turns[0]?.id, q1.id);
+  assert.equal(readingAfter.turns[1]?.id, q2.id);
+  assert.equal(readingAfter.turns[0]?.question, '修改后的第一个问题');
+  assert.match(readingAfter.turns[0]?.answer ?? '', /^第 3 次回答/);
+  assert.ok(readingAfter.turns[0]?.createdAt && !Number.isNaN(Date.parse(readingAfter.turns[0].createdAt)));
+  assert.ok(readingAfter.turns[1]?.createdAt && !Number.isNaN(Date.parse(readingAfter.turns[1].createdAt)));
+
+  const switch0 = await call(`/v1/sources/${src.id}/turns/${q1.id}/revision`, { index: 0 }, 'PUT');
+  assert.equal(switch0.statusCode, 200);
+  const reading0 = switch0.json<{ reading: Reading }>().reading;
+  assert.equal(reading0.turns[0]?.activeRevision, 0);
+  assert.equal(reading0.turns[0]?.question, '原始第一个问题');
+  assert.match(reading0.turns[0]?.answer ?? '', /^第 1 次回答/);
+
+  const switch1 = await call(`/v1/sources/${src.id}/turns/${q1.id}/revision`, { index: 1 }, 'PUT');
+  assert.equal(switch1.statusCode, 200);
+  const reading1 = switch1.json<{ reading: Reading }>().reading;
+  assert.equal(reading1.turns[0]?.activeRevision, 1);
+  assert.equal(reading1.turns[0]?.question, '修改后的第一个问题');
+  assert.match(reading1.turns[0]?.answer ?? '', /^第 3 次回答/);
+
+  assert.equal((await call(`/v1/sources/${src.id}/turns/${q1.id}/revision`, { index: 5 }, 'PUT')).statusCode, 400);
+
+  await hub.close();
+  const rawDb = new DatabaseSync(join(dir, 'pellucid.sqlite'));
+  rawDb.prepare('UPDATE turns SET created_at = NULL WHERE id = ?').run(q2.id);
+  rawDb.close();
+  const reopened = openStore(dir);
+  try {
+    const migratedTurns = reopened.reading(src.id).turns;
+    const backfilled = migratedTurns.find(turn => turn.id === q2.id);
+    assert.ok(backfilled?.createdAt && !Number.isNaN(Date.parse(backfilled.createdAt)));
+  } finally {
+    reopened.db.close();
+  }
 });

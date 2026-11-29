@@ -649,11 +649,15 @@ export function PdfViewer({
     }
     const cleanText = rawText.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '').replace(/\s+/g, ' ').trim();
     if (!targetPage && cleanText && pageTexts.length) {
-      const probes = [cleanText.slice(0, 64), cleanText.slice(0, 32), cleanText.slice(Math.floor(cleanText.length / 3), Math.floor(cleanText.length / 3) + 32)]
-        .map(s => s.trim().toLowerCase())
-        .filter(s => s.length >= 8);
+      const compactClean = cleanText.replace(/\s+/g, '').toLowerCase();
+      const midStart = Math.max(0, Math.floor(compactClean.length * 0.35));
+      const probes = [
+        compactClean.slice(0, 64),
+        compactClean.slice(0, 32),
+        compactClean.slice(midStart, midStart + 32),
+      ].filter(s => s.length >= 8);
       for (const probe of probes) {
-        const found = pageTexts.findIndex(pt => pt.toLowerCase().includes(probe));
+        const found = pageTexts.findIndex(pt => pt.replace(/\s+/g, '').toLowerCase().includes(probe));
         if (found >= 0) { targetPage = found + 1; break; }
       }
     }
@@ -898,58 +902,58 @@ export function PdfViewer({
         <div className="seg-group" role="group" aria-label={L(locale, 'PDF 工具', 'PDF tools')}>
           <button className="seg-btn" aria-pressed={tool === 'pan'} title={L(locale, '拖曳平移 (H) · 双击文字切换为划词光标', 'Pan (H) · Double-click text to switch to Select')}
             onClick={() => switchTool('pan')}>
-            <Hand size={13} strokeWidth={1.8} /> {t(locale, 'pdf.pan')}
+            <Hand size={14.5} strokeWidth={1.85} /> {t(locale, 'pdf.pan')}
           </button>
           <button className="seg-btn" aria-pressed={tool === 'text'} title={L(locale, '划词高亮与批注 (S) · 按住空格可临时拖曳', 'Select & highlight text (S) · Hold Space to pan')}
             onClick={() => switchTool('text')}>
-            <MousePointer2 size={13} strokeWidth={1.8} /> {t(locale, 'pdf.text')}
+            <MousePointer2 size={14.5} strokeWidth={1.85} /> {t(locale, 'pdf.text')}
           </button>
         </div>
 
-        <div className="seg-group" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
+        <div className="seg-group pdf-edit-tools" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
           <button className="seg-btn" aria-pressed={tool === 'underline'} title={L(locale, '下划线 (U)', 'Underline (U)')}
             onClick={() => switchTool('underline')}>
-            <Underline size={13} strokeWidth={1.8} />
+            <Underline size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'strike'} title={L(locale, '删除线', 'Strikethrough')}
             onClick={() => switchTool('strike')}>
-            <Strikethrough size={13} strokeWidth={1.8} />
+            <Strikethrough size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'rect'} title={L(locale, '矩形画框', 'Rectangle')}
             onClick={() => switchTool('rect')}>
-            <SquareIcon size={13} strokeWidth={1.8} />
+            <SquareIcon size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'ellipse'} title={L(locale, '椭圆画圈', 'Ellipse')}
             onClick={() => switchTool('ellipse')}>
-            <Circle size={13} strokeWidth={1.8} />
+            <Circle size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'arrow'} title={L(locale, '指向箭头', 'Arrow')}
             onClick={() => switchTool('arrow')}>
-            <MoveUpRight size={13} strokeWidth={1.8} />
+            <MoveUpRight size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'draw'} title={L(locale, '自由手写画笔', 'Freehand ink')}
             onClick={() => switchTool('draw')}>
-            <PenTool size={13} strokeWidth={1.8} />
+            <PenTool size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'note'} title={L(locale, '点击页面添加自由文字标注', 'Click page to add text note')}
             onClick={() => switchTool('note')}>
-            <TypeIcon size={13} strokeWidth={1.8} />
+            <TypeIcon size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'eraser'} title={L(locale, '橡皮擦 (E) · 点击或划过任意标注即可擦除', 'Eraser (E) · Click or drag over any markup to remove')}
             onClick={() => switchTool('eraser')}>
-            <Eraser size={13} strokeWidth={1.8} />
+            <Eraser size={15.5} strokeWidth={1.85} />
           </button>
           <button className="seg-btn" aria-pressed={tool === 'area'} title={L(locale, '框选区域截图并自动复制到剪贴板（也可按住 Alt 拖选）', 'Snip region to clipboard & ask AI (or Alt + drag)')}
             onClick={() => switchTool('area')}>
-            <Crop size={13} strokeWidth={1.8} />
+            <Crop size={15.5} strokeWidth={1.85} />
           </button>
         </div>
 
         <button className="icon-btn sm" disabled={historyPast.length === 0} title={L(locale, '撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')} onClick={undoDrawing}>
-          <Undo2 size={14} strokeWidth={1.8} />
+          <Undo2 size={15.5} strokeWidth={1.85} />
         </button>
         <button className="icon-btn sm" disabled={historyFuture.length === 0} title={L(locale, '重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')} onClick={redoDrawing}>
-          <Redo2 size={14} strokeWidth={1.8} />
+          <Redo2 size={15.5} strokeWidth={1.85} />
         </button>
         {parserEnabled && onDeepParse && (
           <button className="tool-btn" disabled={parserBusy || parseStatus === 'parsing'} title={L(locale, '调用外部 MinerU / Docling 深度解析双栏与公式', 'Run external MinerU / Docling deep PDF parser')}
@@ -1172,42 +1176,153 @@ export function PdfViewer({
   </div>;
 }
 
-function findTextRangeInLayer(root: HTMLElement, query: string): Range | null {
-  const clean = query.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '').replace(/\s+/g, ' ').trim();
-  if (!clean) return null;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const segs: Array<{ node: Text; start: number; end: number }> = [];
-  let joined = '';
-  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
-    if (!n.data) continue;
-    const s = joined.length;
-    joined += n.data;
-    segs.push({ node: n, start: s, end: joined.length });
-    joined += ' ';
+function normalizePdfMatchChar(ch: string): string {
+  if (!ch || /\s/.test(ch) || ch === '\u00ad' || ch === '\u200b' || ch === '\u200c' || ch === '\u200d' || ch === '\ufeff') return '';
+  switch (ch) {
+    case '\u2018':
+    case '\u2019':
+      return "'";
+    case '\u201c':
+    case '\u201d':
+      return '"';
+    case '\u2013':
+    case '\u2014':
+    case '\u2212':
+      return '-';
+    case '\uff0c':
+      return ',';
+    case '\uff1a':
+      return ':';
+    case '\uff1b':
+      return ';';
+    case '\uff08':
+      return '(';
+    case '\uff09':
+      return ')';
+    case '\u3002':
+      return '.';
+    case '\uff1f':
+      return '?';
+    case '\uff01':
+      return '!';
+    default:
+      return ch.toLowerCase();
   }
-  const norm = joined.toLowerCase();
-  const midStart = Math.max(0, Math.floor(clean.length * 0.35));
-  const candidates = [
-    clean.slice(0, 140),
-    clean.slice(0, 80),
-    clean.slice(0, 40),
-    clean.slice(midStart, midStart + 60),
-    clean.slice(0, 24),
-  ].map(s => s.trim()).filter(s => s.length >= 6);
-  for (const cand of candidates) {
-    const pos = norm.indexOf(cand.toLowerCase());
-    if (pos < 0) continue;
-    const end = pos + cand.length;
-    const first = segs.find(s => s.end > pos);
-    const last = segs.find(s => s.end >= end) ?? segs.at(-1);
-    if (first && last) {
-      try {
-        const range = document.createRange();
-        range.setStart(first.node, Math.max(0, Math.min(first.node.data.length, pos - first.start)));
-        range.setEnd(last.node, Math.max(0, Math.min(last.node.data.length, end - last.start)));
-        return range;
-      } catch { /* fallback */ }
+}
+
+function normalizePdfMatchText(s: string): string {
+  let out = '';
+  for (const ch of s) out += normalizePdfMatchChar(ch);
+  return out;
+}
+
+function stripMarkdownForCite(raw: string): string {
+  return raw
+    .replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+    .replace(/(^|\n)\s*>\s?/g, '$1')
+    .replace(/(^|\n)\s*[-*+]\s+/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findTextRangeInLayer(root: HTMLElement, query: string): Range | null {
+  const cleaned = stripMarkdownForCite(query);
+  const needle = normalizePdfMatchText(cleaned);
+  if (needle.length < 4) return null;
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const map: Array<{ node: Text; offset: number }> = [];
+  let compact = '';
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    const data = n.data;
+    if (!data) continue;
+    for (let i = 0; i < data.length; i++) {
+      const nch = normalizePdfMatchChar(data[i]!);
+      if (nch) {
+        for (let k = 0; k < nch.length; k++) {
+          compact += nch[k];
+          map.push({ node: n, offset: i });
+        }
+      }
     }
+  }
+  if (!compact.length) return null;
+
+  const makeSpan = (startIdx: number, endIdx: number): Range | null => {
+    if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return null;
+    const first = map[startIdx]!;
+    const last = map[endIdx - 1]!;
+    try {
+      const range = document.createRange();
+      range.setStart(first.node, first.offset);
+      range.setEnd(last.node, Math.min(last.node.data.length, last.offset + 1));
+      return range;
+    } catch {
+      return null;
+    }
+  };
+
+  // 1. Full normalized passage match
+  const fullPos = compact.indexOf(needle);
+  if (fullPos >= 0) return makeSpan(fullPos, fullPos + needle.length);
+
+  // 2. Start-anchor + end-anchor full span match (with prefix/suffix tolerance)
+  for (const probeLen of [32, 22, 14]) {
+    if (needle.length < probeLen) continue;
+    let startPos = -1;
+    for (const headSkip of [0, 8, 16]) {
+      if (headSkip + probeLen > needle.length) break;
+      const head = needle.slice(headSkip, headSkip + probeLen);
+      const pos = compact.indexOf(head);
+      if (pos >= 0) { startPos = pos; break; }
+    }
+    if (startPos < 0) continue;
+
+    const minTailStart = startPos + Math.min(probeLen, Math.floor(needle.length * 0.3));
+    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.45), needle.length + 180));
+    let matchedEnd = -1;
+    for (const tailBack of [0, 8, 16, 28]) {
+      const endSlice = needle.length - tailBack;
+      if (endSlice < probeLen) break;
+      const tail = needle.slice(endSlice - probeLen, endSlice);
+      const tailPos = compact.indexOf(tail, minTailStart);
+      if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
+        matchedEnd = tailPos + tail.length;
+        break;
+      }
+    }
+    if (matchedEnd > startPos) return makeSpan(startPos, matchedEnd);
+    return makeSpan(startPos, Math.min(compact.length, startPos + needle.length));
+  }
+
+  // 3. Multi-sentence union fallback
+  const sentences = cleaned.split(/(?<=[.!?。！？])\s*/).map(s => s.trim()).filter(Boolean);
+  const hits: Array<{ start: number; end: number; len: number }> = [];
+  for (const sent of sentences) {
+    const sNeedle = normalizePdfMatchText(sent);
+    if (sNeedle.length < 8) continue;
+    const pos = compact.indexOf(sNeedle);
+    if (pos >= 0) hits.push({ start: pos, end: pos + sNeedle.length, len: sNeedle.length });
+  }
+  if (hits.length > 0) {
+    hits.sort((a, b) => a.start - b.start);
+    const maxSpan = Math.max(Math.round(needle.length * 1.6), needle.length + 220);
+    const firstHit = hits[0]!;
+    let mergedEnd = firstHit.end;
+    for (let i = 1; i < hits.length; i++) {
+      if (hits[i]!.end - firstHit.start <= maxSpan) mergedEnd = Math.max(mergedEnd, hits[i]!.end);
+    }
+    if (mergedEnd > firstHit.end) return makeSpan(firstHit.start, mergedEnd);
+    const longest = hits.reduce((best, cur) => (cur.len > best.len ? cur : best));
+    return makeSpan(longest.start, longest.end);
   }
   return null;
 }

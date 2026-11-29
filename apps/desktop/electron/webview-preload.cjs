@@ -97,16 +97,58 @@ function stripMarkdownText(raw) {
     .trim();
 }
 
+function normalizeMatchChar(ch) {
+  if (!ch || /\s/.test(ch) || ch === '\u00ad' || ch === '\u200b' || ch === '\u200c' || ch === '\u200d' || ch === '\ufeff') return '';
+  switch (ch) {
+    case '\u2018':
+    case '\u2019':
+      return "'";
+    case '\u201c':
+    case '\u201d':
+      return '"';
+    case '\u2013':
+    case '\u2014':
+    case '\u2212':
+      return '-';
+    case '\uff0c':
+      return ',';
+    case '\uff1a':
+      return ':';
+    case '\uff1b':
+      return ';';
+    case '\uff08':
+      return '(';
+    case '\uff09':
+      return ')';
+    case '\u3002':
+      return '.';
+    case '\uff1f':
+      return '?';
+    case '\uff01':
+      return '!';
+    default:
+      return ch.toLowerCase();
+  }
+}
+
+function normalizeMatchText(s) {
+  let out = '';
+  for (const ch of String(s || '')) out += normalizeMatchChar(ch);
+  return out;
+}
+
 function buildCompactIndex(segments) {
   let compact = '';
   const map = [];
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const data = segments[sIdx].node.data;
     for (let i = 0; i < data.length; i++) {
-      const ch = data[i];
-      if (!/\s/.test(ch)) {
-        compact += ch.toLowerCase();
-        map.push({ sIdx, offset: i });
+      const nch = normalizeMatchChar(data[i]);
+      if (nch) {
+        for (let k = 0; k < nch.length; k++) {
+          compact += nch[k];
+          map.push({ sIdx, offset: i });
+        }
       }
     }
   }
@@ -148,34 +190,62 @@ function locateInPage(anchor, fallbackText) {
   // 2. Whitespace- & Markdown-tolerant full-passage matching
   const rawSource = (fallbackText && String(fallbackText).trim()) || (anchor && anchor.exact) || '';
   const cleaned = stripMarkdownText(rawSource);
-  const needle = cleaned.replace(/\s+/g, '').toLowerCase();
+  const needle = normalizeMatchText(cleaned);
   if (needle.length < 4) return null;
 
   const { compact, map } = buildCompactIndex(segments);
   const fullPos = compact.indexOf(needle);
   if (fullPos >= 0) return rangeFromCompactSpan(segments, map, fullPos, fullPos + needle.length);
 
-  // 3. Start-anchor to End-anchor span match (highlights full passage even if middle has minor formatting diff)
-  for (const probeLen of [44, 28, 18]) {
+  // 3. Start-anchor to End-anchor span match (supports minor prefix/suffix diffs without mid-cut)
+  for (const probeLen of [32, 22, 14]) {
     if (needle.length < probeLen) continue;
-    const head = needle.slice(0, probeLen);
-    const startPos = compact.indexOf(head);
-    if (startPos < 0) continue;
-    const tail = needle.slice(-probeLen);
-    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.5), needle.length + 240));
-    const tailPos = compact.indexOf(tail, startPos + Math.min(probeLen, Math.floor(needle.length * 0.4)));
-    if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
-      return rangeFromCompactSpan(segments, map, startPos, tailPos + tail.length);
+    let startPos = -1;
+    for (const headSkip of [0, 8, 16]) {
+      if (headSkip + probeLen > needle.length) break;
+      const head = needle.slice(headSkip, headSkip + probeLen);
+      const pos = compact.indexOf(head);
+      if (pos >= 0) { startPos = pos; break; }
     }
+    if (startPos < 0) continue;
+
+    const minTailStart = startPos + Math.min(probeLen, Math.floor(needle.length * 0.3));
+    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.45), needle.length + 180));
+    let matchedEnd = -1;
+    for (const tailBack of [0, 8, 16, 28]) {
+      const endSlice = needle.length - tailBack;
+      if (endSlice < probeLen) break;
+      const tail = needle.slice(endSlice - probeLen, endSlice);
+      const tailPos = compact.indexOf(tail, minTailStart);
+      if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
+        matchedEnd = tailPos + tail.length;
+        break;
+      }
+    }
+    if (matchedEnd > startPos) return rangeFromCompactSpan(segments, map, startPos, matchedEnd);
     return rangeFromCompactSpan(segments, map, startPos, Math.min(compact.length, startPos + needle.length));
   }
 
-  // 4. Sentence-level match (prefer longest complete sentence over tiny chopped fragment)
-  const sentences = cleaned.split(/(?<=[.!?。！？])\s+/).map(s => s.trim()).filter(s => s.length >= 12);
+  // 4. Multi-sentence union fallback
+  const sentences = cleaned.split(/(?<=[.!?。！？])\s*/).map(s => s.trim()).filter(Boolean);
+  const hits = [];
   for (const sent of sentences) {
-    const sNeedle = sent.replace(/\s+/g, '').toLowerCase();
+    const sNeedle = normalizeMatchText(sent);
+    if (sNeedle.length < 8) continue;
     const pos = compact.indexOf(sNeedle);
-    if (pos >= 0) return rangeFromCompactSpan(segments, map, pos, pos + sNeedle.length);
+    if (pos >= 0) hits.push({ start: pos, end: pos + sNeedle.length, len: sNeedle.length });
+  }
+  if (hits.length > 0) {
+    hits.sort((a, b) => a.start - b.start);
+    const maxSpan = Math.max(Math.round(needle.length * 1.6), needle.length + 220);
+    const firstHit = hits[0];
+    let mergedEnd = firstHit.end;
+    for (let i = 1; i < hits.length; i++) {
+      if (hits[i].end - firstHit.start <= maxSpan) mergedEnd = Math.max(mergedEnd, hits[i].end);
+    }
+    if (mergedEnd > firstHit.end) return rangeFromCompactSpan(segments, map, firstHit.start, mergedEnd);
+    const longest = hits.reduce((best, cur) => (cur.len > best.len ? cur : best));
+    return rangeFromCompactSpan(segments, map, longest.start, longest.end);
   }
   return null;
 }
@@ -248,12 +318,19 @@ function nodeToMarkdown(node) {
     return code ? `\n\n\`\`\`${lang}\n${code}\n\`\`\`\n\n` : '';
   }
   if (tag === 'img') {
-    const raw = el.getAttribute('data-original') || el.getAttribute('data-src') || el.getAttribute('src') || '';
-    if (!raw || raw.startsWith('data:')) return '';
+    const raw = (el.currentSrc && !el.currentSrc.startsWith('data:') ? el.currentSrc : '')
+      || el.getAttribute('data-original')
+      || el.getAttribute('data-src')
+      || el.getAttribute('data-lazy-src')
+      || el.getAttribute('src')
+      || '';
+    if (!raw || (raw.startsWith('data:') && raw.length <= 160)) return '';
     try {
-      const resolved = new URL(raw, location.href).href;
+      const href = raw.startsWith('data:image/')
+        ? raw
+        : new URL(raw, location.href).href.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/ /g, '%20');
       const alt = (el.getAttribute('alt') || 'image').replace(/[\[\]\n]/g, ' ').trim() || 'image';
-      return `\n\n![${alt}](${resolved})\n\n`;
+      return `\n\n![${alt}](${href})\n\n`;
     } catch {
       return '';
     }
@@ -295,8 +372,9 @@ function nodeToMarkdown(node) {
   }
   if (tag === 'a') {
     const clean = children.trim();
-    const href = el.getAttribute('href') || '';
     if (!clean) return '';
+    if (/^!\[[^\]]*\]\([^)]+\)$/.test(clean)) return `\n\n${clean}\n\n`;
+    const href = el.getAttribute('href') || '';
     try {
       const resolved = new URL(href, location.href);
       if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {

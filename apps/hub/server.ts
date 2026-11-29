@@ -6,14 +6,15 @@ import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
-import type { AnswerEvent, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
-import { listAvailableModels, prepareContext, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
+import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
+import { searchWeb } from './web-search.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
@@ -61,10 +62,18 @@ const question = z.object({
     title: z.string().max(400).optional(),
     text: z.string().max(160_000),
   }).optional(),
+  excludeCitationIds: z.array(z.string().regex(/^[EW][1-9]\d*$/)).max(100).optional(),
+  includeHistory: z.boolean().optional(),
+  includeImages: z.boolean().optional(),
+  includeDocument: z.boolean().optional(),
+  includeNotes: z.boolean().optional(),
+  includeLibrary: z.boolean().optional(),
+  webSearch: z.boolean().optional(),
   mode: z.enum(['qa', 'synthesize', 'distill']).optional(),
   model: z.string().trim().max(160).optional(),
   reasoningEffort: reasoningEffort.optional(),
   ephemeral: z.boolean().optional(),
+  replaceTurnId: uuid.optional(),
 });
 const ask = question.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) });
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
@@ -110,6 +119,8 @@ const settingsPatch = z.object({
   notionParentId: z.string().max(160).optional(),
   notionParentType: z.enum(['page', 'database']).optional(),
   parserUrl: z.string().max(512).optional(),
+  searchProvider: z.enum(['auto', 'tavily', 'brave']).optional(),
+  searchApiKey: z.string().max(512).optional(),
 });
 const modelListBody = z.object({
   aiProtocol: aiProtocol.default('openai'),
@@ -125,9 +136,11 @@ const card = z.object({
   provenance: z.object({
     turnIds: z.array(uuid).min(1).max(6),
     citations: z.array(z.object({
-      id: z.string().regex(/^E[1-9]\d*$/), versionId: uuid,
-      kind: z.enum(['selection', 'document', 'annotation', 'insight']),
+      id: z.string().regex(/^[EW][1-9]\d*$/), versionId: uuid,
+      kind: z.enum(['selection', 'document', 'annotation', 'insight', 'web']),
       text: z.string().min(1).max(120_000), anchor: anchor.optional(),
+      url: z.string().max(2_048).optional(),
+      title: z.string().max(400).optional(),
     })).max(100),
   }),
 });
@@ -237,7 +250,7 @@ export function createHub(options: HubOptions) {
   function streamAI(
     reply: FastifyReply, sourceId: string,
     run: (signal: AbortSignal) => AsyncIterable<AnswerChunk>,
-    finish: (full: string, thinking: string) => AnswerEvent | SynthesizeEvent,
+    finish: (full: string, thinking: string, extraCitations: Citation[]) => AnswerEvent | SynthesizeEvent,
     emitThinking = true,
   ) {
     if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
@@ -251,9 +264,22 @@ export function createHub(options: HubOptions) {
     async function* chunks() {
       let full = '';
       let thinking = '';
+      const extraCitations: Citation[] = [];
+      const seenCiteIds = new Set<string>();
       try {
         for await (const rawChunk of run(signal)) {
           signal.throwIfAborted();
+          if (typeof rawChunk !== 'string' && rawChunk.kind === 'status') {
+            if (rawChunk.text) yield sse({ type: 'status', text: rawChunk.text });
+            continue;
+          }
+          if (typeof rawChunk !== 'string' && rawChunk.kind === 'citation') {
+            if (!seenCiteIds.has(rawChunk.citation.id)) {
+              seenCiteIds.add(rawChunk.citation.id);
+              extraCitations.push(rawChunk.citation);
+            }
+            continue;
+          }
           const kind = typeof rawChunk === 'string' ? 'text' : rawChunk.kind;
           const piece = typeof rawChunk === 'string' ? rawChunk : rawChunk.text;
           if (!piece) continue;
@@ -269,7 +295,7 @@ export function createHub(options: HubOptions) {
         }
         signal.throwIfAborted();
         if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
-        yield sse(finish(full, thinking.trim()));
+        yield sse(finish(full, thinking.trim(), extraCitations));
       } catch (error) {
         if (!connection.signal.aborted) {
           const message = timeout.aborted ? '模型响应超时' : error instanceof HttpError ? error.message : '请求中断，请重试';
@@ -332,6 +358,17 @@ export function createHub(options: HubOptions) {
       const { q, kind } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional() }).parse(request.query);
       return { sources: store.listSources(q, kind) };
     });
+    api.get('/trash', () => ({ sources: store.listTrash() }));
+    api.post('/trash/:id/restore', request => {
+      const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
+      return { source: store.restoreSource(sourceId) };
+    });
+    api.delete('/trash/:id', request => {
+      const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
+      store.purgeSource(sourceId);
+      return { deleted: true };
+    });
+    api.delete('/trash', () => ({ purged: store.emptyTrash() }));
     api.get('/search', request => {
       const { q } = z.object({ q: z.string().max(200).default('') }).parse(request.query);
       return { hits: store.searchAll(q) };
@@ -422,6 +459,8 @@ export function createHub(options: HubOptions) {
         const patch = z.object({
           title: z.string().trim().min(1).max(400).optional(),
           url: url.optional(),
+          pinned: z.boolean().optional(),
+          collection: z.string().max(60).optional(),
         }).parse(request.body);
         return { source: store.updateSource(id(request), patch) };
       });
@@ -432,8 +471,13 @@ export function createHub(options: HubOptions) {
         const sourceId = id(request);
         if (notionExports.has(sourceId)) throw new HttpError(409, '请等待 Notion 同步完成');
         if (parsing.has(sourceId)) throw new HttpError(409, '请等待 PDF 深度解析完成');
-        store.deleteSource(sourceId);
-        return { deleted: true };
+        const { permanent } = z.object({ permanent: z.string().optional() }).parse(request.query);
+        if (permanent === '1' || permanent === 'true') {
+          store.purgeSource(sourceId);
+          return { deleted: true, trashed: false };
+        }
+        store.trashSource(sourceId);
+        return { deleted: true, trashed: true };
       });
       api.post('/reload', request => ({ source: store.reloadLocal(id(request)) }));
       api.get('/archive', request => {
@@ -473,6 +517,11 @@ export function createHub(options: HubOptions) {
       api.delete('/insights/:insightId', request => {
         const { insightId } = z.object({ insightId: uuid }).parse(request.params);
         return { reading: store.deleteInsight(id(request), insightId) };
+      });
+      api.put('/turns/:turnId/revision', request => {
+        const { turnId } = z.object({ turnId: uuid }).parse(request.params);
+        const { index } = z.object({ index: z.number().int().nonnegative() }).parse(request.body);
+        return { reading: store.selectTurnRevision(id(request), turnId, index) };
       });
       api.delete('/turns/:turnId', request => {
         const { turnId } = z.object({ turnId: uuid }).parse(request.params);
@@ -551,7 +600,10 @@ export function createHub(options: HubOptions) {
       });
       api.post('/context', request => {
         if (!runtime.answer) throw new HttpError(503, '请先在设置中配置模型');
-        return aiContext(store.reading(id(request)), question.parse(request.body));
+        const sourceId = id(request);
+        const reading = store.reading(sourceId);
+        const parsed = question.parse(request.body);
+        return aiContext(reading, parsed);
       });
       api.post('/ask', (request, reply) => {
         const answer = runtime.answer;
@@ -560,8 +612,11 @@ export function createHub(options: HubOptions) {
         const sourceId = id(request);
         const reading = store.reading(sourceId);
         const existing = reading.turns.find(turn => turn.id === input.id);
-        if (existing?.question === input.question) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
+        if (existing?.question === input.question && !input.replaceTurnId) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
         if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
+        if (input.replaceTurnId && !input.ephemeral && !reading.turns.some(turn => turn.id === input.replaceTurnId)) {
+          throw new HttpError(404, '找不到要更新的问答记录');
+        }
         const context = aiContext(reading, input);
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
         const images = context.imageAssets.map(name => {
@@ -569,12 +624,95 @@ export function createHub(options: HubOptions) {
           if (!image) throw new HttpError(409, '截图已变更，请重新预览');
           return image;
         });
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images), (full, thinking) => {
+        const livePageUrl = reading.source.kind === 'web' && input.livePage?.text.trim() ? input.livePage.url : undefined;
+        const scope = context.toolScope;
+        const activeMarkdown = scope?.document
+          ? (livePageUrl ? input.livePage!.text.trim() : store.archive(sourceId, reading.source.versionId))
+          : '';
+        const pageNumbers = [...activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)].map(m => Number(m[1]));
+        const maxPage = pageNumbers.length ? Math.max(...pageNumbers) : undefined;
+        const agentTools: AgentTools = {
+          runtimeMeta: {
+            kind: reading.source.kind,
+            title: reading.source.title,
+            charCount: activeMarkdown.length,
+            ...(maxPage ? { pageCount: maxPage } : {}),
+            ...(scope?.notes ? { annotationCount: reading.annotations.length, hasNote: Boolean(reading.note?.trim()) } : {}),
+            ...(scope?.library ? { libraryCount: store.listSources().length } : {}),
+          },
+          getOutline: async () => extractDocumentOutline(activeMarkdown),
+          searchDocument: async (q, page) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page),
+          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage),
+          getNotesAndAnnotations: async () => ({
+            annotations: reading.annotations.slice(0, 30).map(a => ({
+              color: a.color,
+              exact: a.anchor.exact.slice(0, 400),
+              comment: a.comment,
+              ...(a.anchor.page ? { page: a.anchor.page } : {}),
+            })),
+            note: (reading.note ?? '').slice(0, 4_000),
+            insightCount: reading.insights.length,
+          }),
+          searchLibrary: async q => store.searchAll(q)
+            .filter(hit => hit.sourceId !== sourceId)
+            .slice(0, 6)
+            .map(hit => ({
+              sourceId: hit.sourceId,
+              title: hit.title,
+              kind: hit.kind,
+              hitKind: hit.hitKind,
+              excerpt: hit.snippet,
+            })),
+          readLibrarySource: async (targetId, query, startPage) => {
+            if (targetId === sourceId) {
+              throw new HttpError(400, '当前正在阅读此文档，请改用 search_document 或 read_document_page');
+            }
+            const target = store.source(targetId);
+            return {
+              sourceId: target.id,
+              title: target.title,
+              kind: target.kind,
+              passages: readLibrarySourcePassages(store, target, query, startPage),
+            };
+          },
+          searchWeb: (q, sig) => searchWeb(q, runtime.webSearchConfig, sig),
+          fetchWebpage: async (rawUrl, signal) => {
+            const fetched = await fetchWebSource(rawUrl, options.aiFetch, signal);
+            if (fetched.kind === 'pdf') return null;
+            return {
+              title: fetched.title,
+              url: fetched.url,
+              excerpt: trimToSentenceEnd(fetched.markdown, 2_400),
+            };
+          },
+        };
+        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), (full, thinking, extraCitations) => {
           const normalized = normalizeMathDelimiters(full);
+          const allCitations = [...context.citations, ...extraCitations];
+          const usedCitations = refineCitationsForAnswer(
+            normalized,
+            allCitations.filter(citation => normalized.includes(`[${citation.id}]`)),
+          );
+          const nextThinking = thinking ? normalizeMathDelimiters(thinking) : undefined;
+          const createdAt = new Date().toISOString();
+          if (input.replaceTurnId) {
+            const nextRevision = {
+              question: input.question,
+              answer: normalized,
+              ...(nextThinking ? { thinking: nextThinking } : {}),
+              citations: usedCitations,
+              createdAt,
+            };
+            const revisedTurn = input.ephemeral
+              ? { id: input.replaceTurnId, ...nextRevision }
+              : store.reviseTurn(sourceId, input.replaceTurnId, nextRevision, reading.source.kind === 'web' ? input.livePage : undefined);
+            return { type: 'done', turn: revisedTurn };
+          }
           const turn: Turn = {
             id: input.id, question: input.question, answer: normalized,
-            ...(thinking ? { thinking: normalizeMathDelimiters(thinking) } : {}),
-            citations: context.citations.filter(citation => normalized.includes(`[${citation.id}]`)),
+            ...(nextThinking ? { thinking: nextThinking } : {}),
+            citations: usedCitations,
+            createdAt,
           };
           const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, reading.source.kind === 'web' ? input.livePage : undefined);
           return { type: 'done', turn: savedTurn };

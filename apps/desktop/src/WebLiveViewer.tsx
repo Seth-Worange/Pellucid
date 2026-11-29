@@ -306,12 +306,22 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
     }).catch(() => {});
   };
 
+  const canBackHome = canBack || normalizeUrl(url) !== normalizeUrl(rootUrl);
+
   return (
     <div className="web-live-shell">
       <div className="reader-subbar web-live-bar">
         <div className="subbar-group web-nav-group">
-          <button type="button" className="icon-btn sm" disabled={!canBack} title={L(locale, '后退', 'Back')}
-            onClick={() => { try { webviewRef.current?.goBack(); } catch { /* ignore */ } }}>
+          <button type="button" className="icon-btn sm" disabled={!canBackHome}
+            title={canBack ? L(locale, '后退', 'Back') : canBackHome ? L(locale, '回到收录页', 'Return to root page') : L(locale, '后退', 'Back')}
+            onClick={() => {
+              try {
+                if (webviewRef.current?.canGoBack()) webviewRef.current.goBack();
+                else navigate(rootUrl);
+              } catch {
+                navigate(rootUrl);
+              }
+            }}>
             <ArrowLeft size={14} strokeWidth={1.8} />
           </button>
           <button type="button" className="icon-btn sm" disabled={!canForward} title={L(locale, '前进', 'Forward')}

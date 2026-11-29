@@ -33,7 +33,12 @@ function pickImageSrc(tag: string): string {
   const attrs = ['data-original', 'data-src', 'data-lazy-src', 'data-actualsrc', 'src'];
   for (const attr of attrs) {
     const val = decodeHtmlEntities(getHtmlAttr(tag, attr));
-    if (val && !/^data:/i.test(val) && !/^javascript:/i.test(val)) return val;
+    if (!val || /^javascript:/i.test(val)) continue;
+    if (/^data:image\//i.test(val)) {
+      if (val.length > 160 && !val.includes('R0lGODlhAQAB')) return val;
+      continue;
+    }
+    if (!/^data:/i.test(val)) return val;
   }
   const srcset = decodeHtmlEntities(getHtmlAttr(tag, 'data-srcset') || getHtmlAttr(tag, 'srcset'));
   if (srcset) {
@@ -55,7 +60,19 @@ function fallbackTitleFromUrl(rawUrl: string): string {
   }
 }
 
-function detectImageMime(bytes: Uint8Array, contentType: string): string {
+const IMAGE_EXT_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+};
+
+function detectImageMime(bytes: Uint8Array, contentType: string, rawUrl = ''): string {
   const ct = contentType.split(';')[0]?.trim().toLowerCase() || '';
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
@@ -63,8 +80,16 @@ function detectImageMime(bytes: Uint8Array, contentType: string): string {
   if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
   if (ct === 'image/svg+xml' || ct.startsWith('image/')) return ct;
-  const head = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 256))).trimStart();
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 512))).replace(/^\uFEFF/, '').trimStart();
   if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml';
+  if ((!ct || ct === 'application/octet-stream' || ct === 'binary/octet-stream') && rawUrl) {
+    try {
+      const pathname = new URL(rawUrl).pathname.toLowerCase();
+      for (const [ext, mime] of Object.entries(IMAGE_EXT_MIME)) {
+        if (pathname.endsWith(ext)) return mime;
+      }
+    } catch { /* ignore */ }
+  }
   return '';
 }
 
@@ -192,7 +217,9 @@ function decodeHtmlEntities(str: string): string {
 function resolveUrl(href: string, base: string): string {
   try {
     const u = new URL(href.trim(), base);
-    if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.href.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/ /g, '%20');
+    }
   } catch { /* ignore */ }
   return '';
 }
@@ -256,7 +283,9 @@ function convertTableToMarkdown(tableHtml: string): string {
 }
 
 export function htmlToMarkdown(rawHtml: string, pageUrl: string): { title: string; markdown: string } {
-  // 1. Extract title candidates before stripping head
+  // 1. Extract title & optional <base href> before stripping head
+  const baseHref = /<base\b[^>]*href=["']([^"']+)["']/i.exec(rawHtml)?.[1];
+  const effectiveBase = (baseHref && resolveUrl(baseHref, pageUrl)) || pageUrl;
   const ogTitle = /<meta[^>]+(?:property|name)=["'](?:og:title|twitter:title)["'][^>]+content=["']([^"']+)["']/i.exec(rawHtml)?.[1]
     || /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:title|twitter:title)["']/i.exec(rawHtml)?.[1];
   const htmlTitle = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml)?.[1];
@@ -308,15 +337,17 @@ export function htmlToMarkdown(rawHtml: string, pageUrl: string): { title: strin
     .replace(/<img\b[^>]*>/gi, tag => {
       const src = pickImageSrc(tag);
       if (!src) return '';
-      const resolved = resolveUrl(src, pageUrl);
+      const resolved = /^data:image\//i.test(src) ? src : resolveUrl(src, effectiveBase);
       if (!resolved) return '';
       const alt = decodeHtmlEntities(getHtmlAttr(tag, 'alt')).replace(/[\[\]\n]/g, ' ').trim();
       return `\n\n![${alt || 'image'}](${resolved})\n\n`;
     })
     .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+      const innerTrim = inner.trim();
+      if (/^!\[[^\]]*\]\([^)]+\)$/.test(innerTrim)) return innerTrim;
       const text = stripTags(inner);
       if (!text) return '';
-      const resolved = resolveUrl(href, pageUrl);
+      const resolved = resolveUrl(href, effectiveBase);
       return resolved && !resolved.startsWith('javascript:') ? `[${text}](${resolved})` : text;
     })
     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => {
@@ -367,12 +398,14 @@ export type WebImportResult =
   | { kind: 'web'; url: string; title: string; markdown: string }
   | { kind: 'pdf'; url: string; title: string; base64: string };
 
-export async function fetchWebSource(rawUrl: string, fetchImpl?: typeof fetch): Promise<WebImportResult> {
+export async function fetchWebSource(rawUrl: string, fetchImpl?: typeof fetch, parentSignal?: AbortSignal): Promise<WebImportResult> {
   let current = validatePublicUrl(rawUrl);
   let res: Response | null = null;
-  const signal = AbortSignal.timeout(20_000);
+  const timeout = AbortSignal.timeout(20_000);
+  const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    signal.throwIfAborted();
     try {
       res = await requestPage(current, {
         method: 'GET',
@@ -385,6 +418,7 @@ export async function fetchWebSource(rawUrl: string, fetchImpl?: typeof fetch): 
         },
       }, fetchImpl);
     } catch (err) {
+      parentSignal?.throwIfAborted();
       if (err instanceof HttpError) throw err;
       const msg = err instanceof Error ? err.message : '网络请求失败';
       throw new HttpError(502, `无法访问该网页：${msg}`);
@@ -408,6 +442,7 @@ export async function fetchWebSource(rawUrl: string, fetchImpl?: typeof fetch): 
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   const buf = await readWebBody(res, 'archive');
+  signal.throwIfAborted();
 
   // Auto-detect PDF URLs (e.g. arXiv PDF links)
   if (isPdf(buf, contentType)) {
@@ -520,12 +555,14 @@ export async function fetchWebImage(rawUrl: string, referer?: string, fetchImpl?
   };
 
   let res: Response | null;
+  let finalUrl = rawUrl;
   try {
     res = await doFetch(true);
-    if (res && (res.status === 401 || res.status === 403)) {
+    if (res && (res.status === 401 || res.status === 403 || res.status === 404)) {
       await res.body?.cancel().catch(() => {});
       res = await doFetch(false);
     }
+    if (res?.url) finalUrl = res.url;
   } catch (err) {
     if (err instanceof HttpError) throw err;
     const msg = err instanceof Error ? err.message : '图片请求失败';
@@ -537,7 +574,7 @@ export async function fetchWebImage(rawUrl: string, referer?: string, fetchImpl?
   }
   const bytes = await readWebBody(res, 'image');
   if (!bytes.length) throw new HttpError(502, '远程图片为空');
-  const mime = detectImageMime(bytes, res.headers.get('content-type') || '');
+  const mime = detectImageMime(bytes, res.headers.get('content-type') || '', finalUrl);
   if (!mime) throw new HttpError(415, '目标链接不是受支持的图片格式');
   return { buffer: Buffer.from(bytes), mime };
 }
@@ -549,7 +586,8 @@ export async function cacheMarkdownImages(
   fetchImpl?: typeof fetch,
   maxImages = 40,
 ): Promise<string> {
-  const matches = [...markdown.matchAll(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g)];
+  const imgPattern = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)/g;
+  const matches = [...markdown.matchAll(imgPattern)];
   if (!matches.length) return markdown;
   const uniqueUrls = [...new Set(matches.map(m => m[2]!))].slice(0, maxImages);
   const replaced = new Map<string, string>();
@@ -567,7 +605,7 @@ export async function cacheMarkdownImages(
     }));
   }
   if (!replaced.size) return markdown;
-  return markdown.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (full, alt: string, imgUrl: string) => {
+  return markdown.replace(imgPattern, (full, alt: string, imgUrl: string) => {
     const local = replaced.get(imgUrl);
     return local ? `![${alt}](${local})` : full;
   });

@@ -2,24 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity, AlertCircle, Brain, Cable, Check, Copy, Cpu, Eye, FileOutput, FileText, FolderOpen,
-  Image as ImageIcon, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
+  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
-  AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, ReasoningEffort,
+  AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
 import { REASONING_LABELS, REVIEW_EVERY_SEND_KEY, reasoningProfile } from '../../../shared/protocol.ts';
+import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood';
 type SettingsTab = 'appearance' | 'model' | 'local' | 'export' | 'connection';
 
-export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; desc: string; descEn: string; light: string; dark: string; accent: string }> = [
-  { id: 'codex', label: '墨石', labelEn: 'Graphite', desc: '中性石墨', descEn: 'Neutral slate', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
-  { id: 'midnight', label: '午夜', labelEn: 'Midnight', desc: '深海蓝灰', descEn: 'Deep navy', light: '#f4f6fa', dark: '#111318', accent: '#2b88eb' },
-  { id: 'paper', label: '暖纸', labelEn: 'Parchment', desc: '护眼羊皮纸', descEn: 'Warm paper', light: '#f7f3ea', dark: '#191613', accent: '#c57b2a' },
-  { id: 'forest', label: '松烟', labelEn: 'Forest', desc: '沉静松青', descEn: 'Calm sage', light: '#f3f7f5', dark: '#101715', accent: '#22996a' },
-  { id: 'rosewood', label: '暮霞', labelEn: 'Rosewood', desc: '克制紫灰', descEn: 'Muted plum', light: '#f7f4f9', dark: '#15121b', accent: '#8b6be8' },
+export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
+  { id: 'codex', label: '墨石', labelEn: 'Graphite', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
+  { id: 'midnight', label: '午夜', labelEn: 'Midnight', light: '#f4f6fa', dark: '#111318', accent: '#2b88eb' },
+  { id: 'paper', label: '暖纸', labelEn: 'Parchment', light: '#f7f3ea', dark: '#191613', accent: '#c57b2a' },
+  { id: 'forest', label: '松烟', labelEn: 'Forest', light: '#f3f7f5', dark: '#101715', accent: '#22996a' },
+  { id: 'rosewood', label: '暮霞', labelEn: 'Rosewood', light: '#f7f4f9', dark: '#15121b', accent: '#8b6be8' },
 ];
 
 interface Props {
@@ -61,12 +62,12 @@ interface Props {
   apiFetch: <T>(path: string, token: string, body?: unknown, method?: string) => Promise<T>;
 }
 
-const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; desc: string; descEn: string; icon: typeof Palette }> = [
-  { id: 'appearance', label: '外观', labelEn: 'Appearance', desc: '主题、字体与玻璃', descEn: 'Theme, typography & glass', icon: Paintbrush },
-  { id: 'model', label: '模型接入', labelEn: 'Models', desc: '协议、接口与模型配置', descEn: 'Providers, endpoints & models', icon: Layers },
-  { id: 'local', label: '本机服务', labelEn: 'Local AI', desc: '发现本机 AI 工具与服务', descEn: 'Scan local CLIs & servers', icon: Monitor },
-  { id: 'export', label: '导出', labelEn: 'Export', desc: 'Obsidian 与 Notion', descEn: 'Obsidian Vault & Notion sync', icon: FileOutput },
-  { id: 'connection', label: '连接', labelEn: 'Connection', desc: '服务状态与配对', descEn: 'Hub status & extension pairing', icon: Cable },
+const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: typeof Palette }> = [
+  { id: 'appearance', label: '外观', labelEn: 'Appearance', icon: Paintbrush },
+  { id: 'model', label: '模型接入', labelEn: 'Models', icon: Layers },
+  { id: 'local', label: '本机服务', labelEn: 'Local AI', icon: Monitor },
+  { id: 'export', label: '导出', labelEn: 'Export', icon: FileOutput },
+  { id: 'connection', label: '连接', labelEn: 'Connection', icon: Cable },
 ];
 
 const EN_FONT_OPTIONS = [
@@ -79,11 +80,14 @@ const EN_FONT_OPTIONS = [
 ];
 
 const ZH_FONT_OPTIONS = [
-  { value: 'yahei', label: '微软雅黑 UI（默认）', labelEn: 'Microsoft YaHei UI (Default)' },
+  { value: 'yahei', label: '微软雅黑 UI（清晰默认）', labelEn: 'Microsoft YaHei UI (Default)' },
+  { value: 'dengxian', label: '等线（现代黑体）', labelEn: 'DengXian (Modern Sans)' },
+  { value: 'heiti', label: '黑体（加粗高清晰）', labelEn: 'SimHei (Bold Clear)' },
   { value: 'pingfang', label: '苹方 / 鸿蒙黑体', labelEn: 'PingFang / HarmonyOS Sans' },
   { value: 'noto', label: '思源黑体（Noto Sans SC）', labelEn: 'Noto Sans SC' },
-  { value: 'serif', label: '思源宋体 / 宋体', labelEn: 'Noto Serif SC' },
-  { value: 'kaiti', label: '霞鹜文楷 / 楷体', labelEn: 'LXGW WenKai / KaiTi' },
+  { value: 'serif', label: '宋体 / 思源宋体', labelEn: 'SimSun / Noto Serif SC' },
+  { value: 'kaiti', label: '楷体 / 霞鹜文楷', labelEn: 'KaiTi / LXGW WenKai' },
+  { value: 'fangsong', label: '仿宋', labelEn: 'FangSong' },
 ];
 
 const PROTOCOL_OPTIONS: Array<{ id: AiProtocol; label: string; labelEn: string; badge: string; badgeEn: string; defaultUrl?: string }> = [
@@ -175,6 +179,10 @@ export function SettingsModal({
   const [clearAiKey, setClearAiKey] = useState(false);
   const [hasAiKey, setHasAiKey] = useState(false);
   const [aiContextChars, setAiContextChars] = useState(24_000);
+  const [searchProvider, setSearchProvider] = useState<WebSearchProvider>('auto');
+  const [searchApiKey, setSearchApiKey] = useState('');
+  const [clearSearchApiKey, setClearSearchApiKey] = useState(false);
+  const [hasSearchApiKey, setHasSearchApiKey] = useState(false);
   const [reviewEachSend, setReviewEachSend] = useState(() => localStorage.getItem(REVIEW_EVERY_SEND_KEY) === '1');
 
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -182,7 +190,6 @@ export function SettingsModal({
   const [modelFilter, setModelFilter] = useState('');
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelTarget, setModelTarget] = useState<'primary' | 'vision'>('primary');
-  const [visionOnly, setVisionOnly] = useState(false);
   const [capHover, setCapHover] = useState<{ model: ModelOption; rect: DOMRect } | null>(null);
 
   const [localProviders, setLocalProviders] = useState<LocalAiProvider[]>([]);
@@ -220,6 +227,8 @@ export function SettingsModal({
     setNotionParentType(settings.notionParentType);
     setHasNotionToken(settings.hasNotionToken);
     setParserUrl(settings.parserUrl);
+    setSearchProvider(settings.searchProvider ?? 'auto');
+    setHasSearchApiKey(Boolean(settings.hasSearchApiKey));
   }, []);
 
   useEffect(() => {
@@ -263,6 +272,8 @@ export function SettingsModal({
       setClearAiKey(false);
       setNotionToken('');
       setClearNotionToken(false);
+      setSearchApiKey('');
+      setClearSearchApiKey(false);
       onStatusChange(res.status);
       setSavedMsg(customNotice || L(locale, '设置已保存并立即生效', 'Settings saved and applied'));
     } catch (err) {
@@ -304,11 +315,11 @@ export function SettingsModal({
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
     return models.filter(m => {
-      if (modelTarget === 'vision' && visionOnly && !m.capabilities?.vision) return false;
+      if (modelTarget === 'vision' && !m.capabilities?.vision) return false;
       if (!q) return true;
       return m.id.toLowerCase().includes(q) || (m.label?.toLowerCase().includes(q) ?? false);
     });
-  }, [modelFilter, modelTarget, models, visionOnly]);
+  }, [modelFilter, modelTarget, models]);
 
   const openCodeProtocolHint = useMemo(() => {
     if (!aiBaseUrl.toLowerCase().includes('opencode.ai')) return null;
@@ -344,6 +355,11 @@ export function SettingsModal({
           </div>
 
           <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+            <div
+              className="settings-nav-indicator"
+              aria-hidden="true"
+              style={{ transform: `translateY(${Math.max(0, navIndex) * 40}px)` }}
+            />
             {NAV_ITEMS.map(item => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -375,10 +391,7 @@ export function SettingsModal({
 
         <div className="settings-content-col">
           <header className="settings-content-head">
-            <div>
-              <h3>{locale === 'en' ? NAV_ITEMS[navIndex]?.labelEn : NAV_ITEMS[navIndex]?.label}</h3>
-              <p className="settings-head-desc">{locale === 'en' ? NAV_ITEMS[navIndex]?.descEn : NAV_ITEMS[navIndex]?.desc}</p>
-            </div>
+            <h3>{locale === 'en' ? NAV_ITEMS[navIndex]?.labelEn : NAV_ITEMS[navIndex]?.label}</h3>
             <button type="button" className="icon-btn sm" onClick={onClose} aria-label={L(locale, '关闭设置', 'Close settings')}>
               <X size={16} />
             </button>
@@ -397,10 +410,7 @@ export function SettingsModal({
                 <div className="settings-stack">
                   <div className="settings-card settings-stack">
                     <div className="setting-row">
-                      <div>
-                        <div className="field-title">{t(locale, 'settings.lang')}</div>
-                        <div className="field-hint">{L(locale, '切换中文或英文界面', 'Switch between Chinese and English UI')}</div>
-                      </div>
+                      <div className="field-title">{t(locale, 'settings.lang')}</div>
                       <div className="seg-fixed">
                         <AnimatedSegment
                           value={locale}
@@ -414,10 +424,7 @@ export function SettingsModal({
                     </div>
 
                     <div className="setting-row">
-                      <div>
-                        <div className="field-title">{t(locale, 'settings.themeMode')}</div>
-                        <div className="field-hint">{L(locale, '跟随系统自动切换浅色或深色界面', 'Follow system or choose light / dark mode')}</div>
-                      </div>
+                      <div className="field-title">{t(locale, 'settings.themeMode')}</div>
                       <div className="seg-fixed">
                         <AnimatedSegment
                           value={theme}
@@ -447,7 +454,6 @@ export function SettingsModal({
                               <span style={{ background: opt.accent }} />
                             </span>
                             <span className="palette-name">{locale === 'en' ? opt.labelEn : opt.label}</span>
-                            <span className="palette-desc">{locale === 'en' ? opt.descEn : opt.desc}</span>
                           </button>
                         ))}
                       </div>
@@ -459,23 +465,26 @@ export function SettingsModal({
                     <div className="field-grid">
                       <label className="field-block">
                         <span>{L(locale, '英文字体', 'Latin Font')}</span>
-                        <select value={fontEn} onChange={e => setFontEn(e.target.value)}>
-                          {EN_FONT_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{locale === 'en' ? opt.labelEn : opt.label}</option>)}
-                        </select>
+                        <CustomSelect
+                          ariaLabel={L(locale, '英文字体', 'Latin Font')}
+                          value={fontEn}
+                          options={EN_FONT_OPTIONS.map(opt => ({ value: opt.value, label: locale === 'en' ? opt.labelEn : opt.label }))}
+                          onChange={setFontEn}
+                        />
                       </label>
                       <label className="field-block">
                         <span>{L(locale, '中文字体', 'CJK Font')}</span>
-                        <select value={fontZh} onChange={e => setFontZh(e.target.value)}>
-                          {ZH_FONT_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{locale === 'en' ? opt.labelEn : opt.label}</option>)}
-                        </select>
+                        <CustomSelect
+                          ariaLabel={L(locale, '中文字体', 'CJK Font')}
+                          value={fontZh}
+                          options={ZH_FONT_OPTIONS.map(opt => ({ value: opt.value, label: locale === 'en' ? opt.labelEn : opt.label }))}
+                          onChange={setFontZh}
+                        />
                       </label>
                     </div>
                     <div className="setting-slider">
                       <div className="section-head">
-                        <div>
-                          <div className="field-title">{L(locale, '界面字号', 'UI Font Size')}</div>
-                          <div className="field-hint">{L(locale, '调整全局界面与侧边栏文字大小', 'Scale typography across panels and controls')}</div>
-                        </div>
+                        <div className="field-title">{L(locale, '界面字号', 'UI Font Size')}</div>
                         <div className="actions">
                           {Math.round(uiFontSize) !== 14 && (
                             <button type="button" className="icon-btn xs" onClick={onResetFontSize} title={t(locale, 'settings.reset')} aria-label={t(locale, 'settings.reset')}>
@@ -489,6 +498,10 @@ export function SettingsModal({
                         type="range" min={12} max={18} step={1} value={Math.round(uiFontSize)}
                         onChange={e => setUiFontSize(Number(e.target.value))}
                       />
+                    </div>
+                    <div className="font-preview-box">
+                      <span className="font-preview-line">{L(locale, '全部资料 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Draft')}</span>
+                      <span className="font-preview-sub">Pellucid Reading Desk · 中文与英文混排 2026</span>
                     </div>
                   </div>
 
@@ -523,6 +536,13 @@ export function SettingsModal({
                         type="range" min={0} max={100} step={1} value={Math.round((glassBlur / 32) * 100)}
                         onChange={e => setGlassBlur(Math.round((Number(e.target.value) / 100) * 32))}
                       />
+                    </div>
+
+                    <div className="glass-preview-stage glass-preview-stage-modal" aria-hidden="true">
+                      <div className="glass-preview-panel">
+                        <strong>{L(locale, '界面玻璃预览', 'Interface Glass Preview')}</strong>
+                        <span>Pellucid · {glassBlur}px</span>
+                      </div>
                     </div>
                   </div>
 
@@ -578,6 +598,14 @@ export function SettingsModal({
                   className="settings-stack"
                   onSubmit={e => {
                     e.preventDefault();
+                    const trimmedVision = aiVisionModel.trim();
+                    if (trimmedVision) {
+                      const known = models.find(m => m.id === trimmedVision) ?? aiFavoriteModels.find(m => m.id === trimmedVision);
+                      if (known && !known.capabilities?.vision) {
+                        setErrMsg(L(locale, `模型「${trimmedVision}」不支持视觉输入，请选择具备视觉能力的模型`, `Model "${trimmedVision}" does not support vision`));
+                        return;
+                      }
+                    }
                     void savePatch({
                       aiProtocol,
                       ...(!isCliMode ? { aiBaseUrl } : {}),
@@ -586,6 +614,8 @@ export function SettingsModal({
                       aiFavoriteModels,
                       aiReasoningEffort,
                       aiContextChars,
+                      searchProvider,
+                      ...(clearSearchApiKey ? { searchApiKey: '' } : searchApiKey.trim() ? { searchApiKey: searchApiKey.trim() } : {}),
                       ...(!isCliMode
                         ? (clearAiKey ? { aiKey: '' } : aiKey.trim() ? { aiKey: aiKey.trim() } : {})
                         : {}),
@@ -594,10 +624,7 @@ export function SettingsModal({
                 >
                   <div className="settings-card settings-stack">
                     <div className="section-head">
-                      <div>
-                        <div className="field-title">{L(locale, '服务商快速预设', 'Provider Presets')}</div>
-                        <div className="field-hint">{L(locale, '选择常用服务商自动匹配协议与标准地址，也可在下方切换协议自定义', 'Pick a provider to auto-fill protocol and endpoint, or customize below')}</div>
-                      </div>
+                      <div className="field-title">{L(locale, '服务商快速预设', 'Provider Presets')}</div>
                       <button type="button" className="tool-btn" onClick={() => setTab('local')}>
                         <Cpu size={13} /> {L(locale, '扫描本机 AI / Codex', 'Scan Local AI')}
                       </button>
@@ -665,10 +692,10 @@ export function SettingsModal({
                           <div className="section-head">
                             <span className="field-title">API Key</span>
                             {hasAiKey && !clearAiKey && !endpointChanged && (
-                              <span className="mono status-tag-ok">{L(locale, '已安全保存 · 留空保持不变', 'Saved securely · leave blank to keep')}</span>
+                              <span className="mono status-tag-ok">{L(locale, '已保存', 'Saved')}</span>
                             )}
                             {endpointChanged && (
-                              <span className="mono status-tag-warn">{L(locale, '已切换地址 · 请为新服务输入密钥', 'Endpoint changed · enter API key for new host')}</span>
+                              <span className="mono status-tag-warn">{L(locale, '需填写密钥', 'Key required')}</span>
                             )}
                           </div>
                           <div className="inline-form">
@@ -678,11 +705,9 @@ export function SettingsModal({
                               value={aiKey}
                               onChange={e => { setAiKey(e.target.value); setClearAiKey(false); }}
                               placeholder={
-                                endpointChanged
-                                  ? L(locale, '输入新服务的 API Key（本机 Ollama/LM Studio 可留空）', 'API key for new endpoint (optional for local Ollama/LM Studio)')
-                                  : hasAiKey
-                                    ? L(locale, '输入新 Key 覆盖，或留空保持不变', 'Enter new key to replace, or leave blank')
-                                    : L(locale, 'sk-...（本机服务可留空）', 'sk-... (optional for local services)')
+                                endpointChanged || !hasAiKey
+                                  ? 'sk-...'
+                                  : L(locale, '留空保持不变', 'Leave blank to keep')
                               }
                             />
                             {hasAiKey && !endpointChanged && (
@@ -703,15 +728,13 @@ export function SettingsModal({
                   {isCliMode && (
                     <div className="settings-card cli-banner">
                       <Terminal size={18} />
-                      <div>
-                        <div className="field-title">
+                      <div className="field-title-row">
+                        <span className="field-title">
                           {aiProtocol === 'codex-cli'
-                            ? L(locale, '正在使用本机 OpenAI Codex 登录态', 'Using Local OpenAI Codex CLI Session')
-                            : L(locale, '正在使用本机 Claude Code CLI 登录态', 'Using Local Claude Code CLI Session')}
-                        </div>
-                        <div className="field-hint">
-                          {L(locale, '无需填写 API Key，Hub 将以只读沙箱模式直接调用本机 CLI 认证会话。留空模型名即使用 CLI 默认模型。', 'No API key required. Hub invokes the local CLI in read-only sandbox mode. Leave model blank for CLI default.')}
-                        </div>
+                            ? L(locale, '本机 OpenAI Codex 登录态', 'Local OpenAI Codex CLI Session')
+                            : L(locale, '本机 Claude Code CLI 登录态', 'Local Claude Code CLI Session')}
+                        </span>
+                        <InfoTip text={L(locale, '无需填写 API Key，Hub 将以只读沙箱模式调用本机 CLI 会话；留空模型名则使用默认模型', 'No API key required; Hub runs the local CLI in read-only sandbox mode. Leave model blank for default.')} />
                       </div>
                     </div>
                   )}
@@ -780,7 +803,7 @@ export function SettingsModal({
                       >
                         <div className="section-head">
                           <span className="target-label">
-                            {L(locale, '图片 / 视觉模型（可选）', 'Vision / Image Model (Optional)')}
+                            {L(locale, '图片 / 视觉模型', 'Vision / Image Model')}
                             {modelTarget === 'vision' && <span className="target-pill">{L(locale, '当前选取', 'Active')}</span>}
                           </span>
                           {aiVisionModel.trim() && (
@@ -804,50 +827,59 @@ export function SettingsModal({
 
                     <div className="field-block">
                       <div className="section-head">
-                        <span className="field-title">{L(locale, '常用模型（可在聊天框一键切换）', 'Favorite Models (Quick Switch in Chat)')}</span>
+                        <span className="field-title-row">
+                          <span className="field-title">{L(locale, '常用模型', 'Favorite Models')}</span>
+                          <InfoTip text={L(locale, '在聊天框左下角快速切换；点模型列表星标或上方「加入常用」添加', 'Quick-switch in Chat; star models below or click Favorite above')} />
+                        </span>
                         <span className="mono muted">{aiFavoriteModels.length}</span>
                       </div>
-                      {aiFavoriteModels.length === 0 ? (
-                        <div className="field-hint">{L(locale, '点击下方模型列表右侧星标，或点击上方「加入常用」，即可在聊天框快速切换模型。', 'Star models from the list below or click Favorite above to switch quickly in Chat.')}</div>
-                      ) : (
+                      {aiFavoriteModels.length > 0 && (
                         <div className="fav-model-chips">
-                          {aiFavoriteModels.map(fav => (
-                            <div key={fav.id} className={`fav-model-chip${aiModel === fav.id ? ' active' : ''}`}>
-                              <button
-                                type="button"
-                                className="fav-chip-select"
-                                onClick={() => (modelTarget === 'vision' ? setAiVisionModel(fav.id) : setAiModel(fav.id))}
-                                title={fav.id}
-                              >
-                                {fav.capabilities?.vision && <ImageIcon size={12} />}
-                                {fav.capabilities?.reasoning && <Brain size={12} />}
-                                <span>{fav.label || fav.id}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="fav-chip-del"
-                                onClick={() => setAiFavoriteModels(prev => prev.filter(item => item.id !== fav.id))}
-                                aria-label={L(locale, `移除常用模型 ${fav.id}`, `Remove favorite ${fav.id}`)}
-                              >
-                                <X size={11} />
-                              </button>
-                            </div>
-                          ))}
+                          {aiFavoriteModels.map(fav => {
+                            const canPick = modelTarget !== 'vision' || Boolean(fav.capabilities?.vision);
+                            return (
+                              <div key={fav.id} className={`fav-model-chip${aiModel === fav.id ? ' active' : ''}`}>
+                                <button
+                                  type="button"
+                                  className="fav-chip-select"
+                                  disabled={!canPick}
+                                  onClick={() => {
+                                    if (!canPick) return;
+                                    if (modelTarget === 'vision') setAiVisionModel(fav.id);
+                                    else setAiModel(fav.id);
+                                  }}
+                                  title={canPick ? fav.id : L(locale, '该模型不支持视觉输入，无法设为图片模型', 'Model does not support vision')}
+                                >
+                                  {fav.capabilities?.vision && <ImageIcon size={12} />}
+                                  {fav.capabilities?.reasoning && <Brain size={12} />}
+                                  <span>{fav.label || fav.id}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="fav-chip-del"
+                                  onClick={() => setAiFavoriteModels(prev => prev.filter(item => item.id !== fav.id))}
+                                  aria-label={L(locale, `移除常用模型 ${fav.id}`, `Remove favorite ${fav.id}`)}
+                                >
+                                  <X size={11} />
+                                </button>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
 
                     {effortLevels && <div className="setting-row">
-                      <div>
-                        <div className="field-title">{L(locale, '默认思考强度', 'Default Reasoning Effort')}</div>
-                        <div className="field-hint">{L(locale, '可在问答中随时切换', 'Can be adjusted anytime in Chat')}</div>
-                      </div>
-                      <select aria-label={L(locale, '默认思考强度', 'Default reasoning effort')} value={effortLevels.includes(aiReasoningEffort) ? aiReasoningEffort : 'auto'}
-                        onChange={event => setAiReasoningEffort(event.target.value as ReasoningEffort)}>
-                        {(['auto', ...effortLevels] as const).map(level => (
-                          <option key={level} value={level}>{locale === 'en' ? REASONING_EN[level] : REASONING_LABELS[level]}</option>
-                        ))}
-                      </select>
+                      <div className="field-title">{L(locale, '默认思考强度', 'Default Reasoning Effort')}</div>
+                      <CustomSelect
+                        ariaLabel={L(locale, '默认思考强度', 'Default reasoning effort')}
+                        value={effortLevels.includes(aiReasoningEffort) ? aiReasoningEffort : 'auto'}
+                        options={(['auto', ...effortLevels] as const).map(level => ({
+                          value: level,
+                          label: locale === 'en' ? REASONING_EN[level] : REASONING_LABELS[level],
+                        }))}
+                        onChange={val => setAiReasoningEffort(val as ReasoningEffort)}
+                      />
                     </div>}
 
                     {modelPickerOpen && models.length > 0 && (
@@ -876,7 +908,11 @@ export function SettingsModal({
                             <input
                               value={modelFilter}
                               onChange={e => setModelFilter(e.target.value)}
-                              placeholder={L(locale, `筛选 ${models.length} 个模型…`, `Filter ${models.length} models…`)}
+                              placeholder={
+                                modelTarget === 'vision'
+                                  ? L(locale, '筛选具备视觉能力的模型…', 'Filter vision-capable models…')
+                                  : L(locale, `筛选 ${models.length} 个模型…`, `Filter ${models.length} models…`)
+                              }
                             />
                             {modelFilter && (
                               <button type="button" className="icon-btn xs" onClick={() => setModelFilter('')} aria-label={L(locale, '清空筛选', 'Clear filter')}>
@@ -884,17 +920,6 @@ export function SettingsModal({
                               </button>
                             )}
                           </div>
-                          {modelTarget === 'vision' && (
-                            <button
-                              type="button"
-                              className="tool-btn"
-                              aria-pressed={visionOnly}
-                              onClick={() => setVisionOnly(v => !v)}
-                              title={L(locale, '仅显示标注了视觉能力的模型', 'Filter to models advertising vision support')}
-                            >
-                              <Eye size={13} /> {L(locale, '仅视觉', 'Vision')}
-                            </button>
-                          )}
                           <button type="button" className="icon-btn sm" onClick={() => { setModelPickerOpen(false); setCapHover(null); }} aria-label={L(locale, '收起模型列表', 'Collapse model list')}>
                             <X size={14} />
                           </button>
@@ -913,14 +938,18 @@ export function SettingsModal({
                             const isPrimary = aiModel === m.id;
                             const isVision = aiVisionModel === m.id;
                             const isRowSelected = modelTarget === 'vision' ? isVision : isPrimary;
+                            const canAssignVision = Boolean(caps.vision);
                             return (
                               <div key={m.id} className={`model-row${isRowSelected ? ' selected' : ''}`}>
                                 <button
                                   type="button"
                                   className="model-pick-main"
                                   onClick={() => {
-                                    if (modelTarget === 'vision') setAiVisionModel(m.id);
-                                    else setAiModel(m.id);
+                                    if (modelTarget === 'vision') {
+                                      if (canAssignVision) setAiVisionModel(m.id);
+                                    } else {
+                                      setAiModel(m.id);
+                                    }
                                   }}
                                   title={modelTarget === 'vision' ? L(locale, '设为图片/视觉模型', 'Set as Vision Model') : L(locale, '设为对话主模型', 'Set as Primary Model')}
                                 >
@@ -947,8 +976,18 @@ export function SettingsModal({
                                   <button
                                     type="button"
                                     className={`model-vision-btn${isVision ? ' active' : ''}`}
-                                    onClick={() => setAiVisionModel(cur => (cur === m.id ? '' : m.id))}
-                                    title={isVision ? L(locale, '取消设为图片/视觉模型', 'Unset Vision Model') : L(locale, '设为图片/视觉模型', 'Set as Vision Model')}
+                                    disabled={!canAssignVision && !isVision}
+                                    onClick={() => {
+                                      if (isVision) setAiVisionModel('');
+                                      else if (canAssignVision) setAiVisionModel(m.id);
+                                    }}
+                                    title={
+                                      !canAssignVision && !isVision
+                                        ? L(locale, '该模型不支持视觉输入', 'This model does not support vision')
+                                        : isVision
+                                          ? L(locale, '取消设为图片/视觉模型', 'Unset Vision Model')
+                                          : L(locale, '设为图片/视觉模型', 'Set as Vision Model')
+                                    }
                                   >
                                     <Eye size={13} />
                                   </button>
@@ -972,7 +1011,11 @@ export function SettingsModal({
                             );
                           })}
                           {filteredModels.length === 0 && (
-                            <div className="empty-pad field-hint">{L(locale, `没有匹配「${modelFilter}」的模型`, `No models matching "${modelFilter}"`)}</div>
+                            <div className="empty-pad field-hint">
+                              {modelTarget === 'vision' && !modelFilter.trim()
+                                ? L(locale, '该接口未发现具备视觉能力的模型', 'No vision-capable models found for this endpoint')
+                                : L(locale, `没有匹配「${modelFilter}」的模型`, `No models matching "${modelFilter}"`)}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -981,7 +1024,7 @@ export function SettingsModal({
 
                     <div className="setting-slider">
                       <div className="section-head">
-                        <span className="field-title">{L(locale, '单次上下文上限', 'Context Window Budget')}</span>
+                        <span className="field-title">{L(locale, '单次文档注入预算', 'Document Context Budget')}</span>
                         <span className="mono tabular pill-readout">{aiContextChars.toLocaleString()} {L(locale, '字符', 'chars')}</span>
                       </div>
                       <input
@@ -989,13 +1032,72 @@ export function SettingsModal({
                         onChange={e => setAiContextChars(Number(e.target.value))}
                       />
                     </div>
-                    <label className="setting-row">
-                      <span className="field-title">{L(locale, '每次发送前审阅', 'Review every send')}</span>
-                      <input type="checkbox" checked={reviewEachSend} onChange={event => {
-                        setReviewEachSend(event.target.checked);
-                        localStorage.setItem(REVIEW_EVERY_SEND_KEY, event.target.checked ? '1' : '0');
-                      }} />
-                    </label>
+                    <div className="setting-row">
+                      <span className="field-title-row">
+                        <span className="field-title">{L(locale, '每次发送前审阅', 'Review before sending')}</span>
+                        <InfoTip text={L(locale, '开启后每次发送前可编辑问题并勾选证据与历史；关闭后直接发送，可点输入框「上下文」按需预览', 'Review & edit prompt and context before every send; when off, send directly and use Context on demand')} />
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={reviewEachSend}
+                        aria-label={L(locale, '每次发送前审阅', 'Review before sending')}
+                        className="toggle-switch"
+                        onClick={() => {
+                          const next = !reviewEachSend;
+                          setReviewEachSend(next);
+                          localStorage.setItem(REVIEW_EVERY_SEND_KEY, next ? '1' : '0');
+                        }}
+                      >
+                        <span className="toggle-knob" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-card settings-stack">
+                    <div className="section-head">
+                      <span className="field-title-row">
+                        <span className="field-title"><Globe size={14} style={{ verticalAlign: '-2px', marginRight: 5 }} />{L(locale, '联网搜索引擎', 'Web Search Engine')}</span>
+                        <InfoTip text={L(locale, 'Agent 会按需自主联网检索并标注 [W1] 引用；内置免 Key 检索开箱即用，也可配置 Tavily / Brave', 'Agent searches the web automatically with [W1] citations; built-in keyless search works out of the box or configure Tavily / Brave')} />
+                      </span>
+                    </div>
+                    <div className="field-grid">
+                      <label className="field-block">
+                        <span>{L(locale, '检索模式', 'Search Provider')}</span>
+                        <CustomSelect
+                          ariaLabel={L(locale, '检索模式', 'Search Provider')}
+                          value={searchProvider}
+                          options={[
+                            { value: 'auto', label: L(locale, '内置免 Key 检索（DuckDuckGo / Bing）', 'Built-in Keyless (DuckDuckGo / Bing)') },
+                            { value: 'tavily', label: 'Tavily Search API' },
+                            { value: 'brave', label: 'Brave Search API' },
+                          ]}
+                          onChange={val => setSearchProvider(val as WebSearchProvider)}
+                        />
+                      </label>
+                      {searchProvider !== 'auto' && (
+                        <label className="field-block">
+                          <div className="section-head">
+                            <span>{searchProvider === 'tavily' ? 'Tavily API Key' : 'Brave API Key'}</span>
+                            {hasSearchApiKey && !clearSearchApiKey && <span className="mono status-tag-ok">{L(locale, '已保存', 'Saved')}</span>}
+                          </div>
+                          <div className="inline-form">
+                            <input
+                              type="password"
+                              autoComplete="off"
+                              value={searchApiKey}
+                              onChange={e => { setSearchApiKey(e.target.value); setClearSearchApiKey(false); }}
+                              placeholder={hasSearchApiKey ? L(locale, '输入新 Key 覆盖或留空', 'New key or leave blank') : (searchProvider === 'tavily' ? 'tvly-...' : 'BSA...')}
+                            />
+                            {hasSearchApiKey && (
+                              <button type="button" className="danger" onClick={() => { setSearchApiKey(''); setClearSearchApiKey(true); }}>
+                                {clearSearchApiKey ? L(locale, '待清除', 'Clearing') : L(locale, '清除', 'Clear')}
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      )}
+                    </div>
                   </div>
 
                   <div className="settings-footer-actions">
@@ -1010,10 +1112,10 @@ export function SettingsModal({
               {tab === 'local' && (
                 <div className="settings-stack">
                   <div className="settings-card section-head">
-                    <div>
-                      <div className="field-title">{L(locale, '本机已登录 AI 与本地推理服务', 'Local AI CLIs & Inference Servers')}</div>
-                      <div className="field-hint">{L(locale, '自动扫描 Codex CLI、Claude Code、Ollama、LM Studio 与 OpenCode，点击即可免 Key 一键接入', 'Auto-detect Codex CLI, Claude Code, Ollama, LM Studio & OpenCode for one-click setup')}</div>
-                    </div>
+                    <span className="field-title-row">
+                      <span className="field-title">{L(locale, '本机 AI 服务', 'Local AI Servers & CLIs')}</span>
+                      <InfoTip text={L(locale, '自动检测 Codex CLI、Claude Code、Ollama、LM Studio 与 OpenCode', 'Auto-detects Codex CLI, Claude Code, Ollama, LM Studio & OpenCode')} />
+                    </span>
                     <button type="button" disabled={scanningLocal || !hasDesktopBridge} onClick={() => void scanLocal()}>
                       <RefreshCw size={13} className={scanningLocal ? 'spin' : ''} />
                       {scanningLocal ? L(locale, '扫描中…', 'Scanning…') : L(locale, '重新扫描', 'Rescan')}
@@ -1087,7 +1189,7 @@ export function SettingsModal({
                       );
                     })}
                     {!scanningLocal && localProviders.length === 0 && (
-                      <div className="settings-card empty-pad field-hint">{L(locale, '点击右上角「重新扫描」检测本机可用的 AI 工具与服务', 'Click Rescan above to detect local AI tools and services')}</div>
+                      <div className="settings-card empty-pad field-hint">{L(locale, '未检测到本机 AI 服务', 'No local AI services detected')}</div>
                     )}
                   </div>
                 </div>
@@ -1109,10 +1211,12 @@ export function SettingsModal({
                 >
                   <div className="settings-card settings-stack">
                     <label className="field-block">
-                      <span className="field-title">{L(locale, 'Obsidian Vault 导出目录', 'Obsidian Vault Export Folder')}</span>
-                      <span className="field-hint">{L(locale, '留空则导出至本地 .pellucid/exports 目录', 'Leave blank to export into local .pellucid/exports')}</span>
+                      <span className="field-title-row">
+                        <span className="field-title">{L(locale, 'Obsidian Vault 导出目录', 'Obsidian Vault Export Folder')}</span>
+                        <InfoTip text={L(locale, '留空则导出至本地 .pellucid/exports 目录', 'Defaults to local .pellucid/exports when blank')} />
+                      </span>
                       <div className="inline-form">
-                        <input value={vault} onChange={e => setVault(e.target.value)} placeholder={L(locale, '例如 D:\\Notes\\MyVault', 'e.g. D:\\Notes\\MyVault')} />
+                        <input value={vault} onChange={e => setVault(e.target.value)} placeholder={L(locale, '默认 .pellucid/exports', 'Default .pellucid/exports')} />
                         {onPickDirectory && (
                           <button type="button" onClick={() => void onPickDirectory().then(dir => { if (dir) setVault(dir); })}>
                             <FolderOpen size={14} /> {L(locale, '选择', 'Browse')}
@@ -1122,8 +1226,10 @@ export function SettingsModal({
                     </label>
 
                     <label className="field-block">
-                      <span className="field-title">{L(locale, '外部 PDF 深度解析服务（可选）', 'External PDF Deep Parser (Optional)')}</span>
-                      <span className="field-hint">{L(locale, '兼容 MinerU / Docling 等 HTTP 解析接口，用于双栏论文与复杂公式重构', 'Compatible with MinerU / Docling HTTP APIs for multi-column & equation parsing')}</span>
+                      <span className="field-title-row">
+                        <span className="field-title">{L(locale, 'PDF 深度解析服务', 'PDF Deep Parser')}</span>
+                        <InfoTip text={L(locale, '可选，兼容 MinerU / Docling HTTP 解析接口，用于双栏论文与公式重构', 'Optional; compatible with MinerU / Docling HTTP APIs for multi-column & equation parsing')} />
+                      </span>
                       <input value={parserUrl} onChange={e => setParserUrl(e.target.value)} placeholder="http://127.0.0.1:8000/parse" />
                     </label>
                   </div>
@@ -1151,7 +1257,7 @@ export function SettingsModal({
                     <label className="field-block">
                       <div className="section-head">
                         <span>Notion Integration Token</span>
-                        {hasNotionToken && !clearNotionToken && <span className="mono status-tag-ok">{L(locale, '已保存 · 留空保持不变', 'Saved · leave blank to keep')}</span>}
+                        {hasNotionToken && !clearNotionToken && <span className="mono status-tag-ok">{L(locale, '已保存', 'Saved')}</span>}
                       </div>
                       <div className="inline-form">
                         <input
@@ -1159,7 +1265,7 @@ export function SettingsModal({
                           autoComplete="off"
                           value={notionToken}
                           onChange={e => { setNotionToken(e.target.value); setClearNotionToken(false); }}
-                          placeholder={hasNotionToken ? L(locale, '输入新 Token 覆盖，或留空保持不变', 'Enter new token to replace, or leave blank') : 'ntn_... / secret_...'}
+                          placeholder={hasNotionToken ? L(locale, '留空保持不变', 'Leave blank to keep') : 'ntn_... / secret_...'}
                         />
                         {hasNotionToken && (
                           <button type="button" className="danger" onClick={() => { setNotionToken(''); setClearNotionToken(true); }}>
@@ -1185,7 +1291,7 @@ export function SettingsModal({
                     <div className="section-head">
                       <div>
                         <div className="field-title">{L(locale, '本地核心服务（Hub）', 'Local Core Service (Hub)')}</div>
-                        <div className="field-hint">{L(locale, '127.0.0.1:37741 · 已通过双向令牌身份验证', '127.0.0.1:37741 · Authenticated via mutual token')}</div>
+                        <div className="field-hint mono">127.0.0.1:37741</div>
                       </div>
                       <span className="status-pill"><span className="dot online" /> {L(locale, '运行正常', 'Online')}</span>
                     </div>
@@ -1211,8 +1317,10 @@ export function SettingsModal({
                   </div>
 
                   <div className="settings-card settings-stack">
-                    <div className="field-title">{L(locale, 'Chrome 扩展配对', 'Chrome Extension Pairing')}</div>
-                    <div className="field-hint">{L(locale, '配对令牌仅授予网页归档、批注与问答权限，无法修改桌面端模型密钥与服务设置。', 'Pairing token only grants webpage capture, highlighting, and Q&A — it cannot edit desktop API keys or settings.')}</div>
+                    <span className="field-title-row">
+                      <span className="field-title">{L(locale, 'Chrome 扩展配对', 'Chrome Extension Pairing')}</span>
+                      <InfoTip text={L(locale, '配对令牌仅授予网页归档、批注与问答权限，无法修改桌面端密钥与设置', 'Pairing token only grants capture, annotations, and Q&A — cannot edit desktop keys or settings')} />
+                    </span>
                     {hasDesktopBridge ? (
                       <div className="actions">
                         {onCopyToken && (
@@ -1240,6 +1348,14 @@ export function SettingsModal({
         </div>
       </section>
     </div>
+  );
+}
+
+function InfoTip({ text }: { text: string }) {
+  return (
+    <span className="info-tip" title={text} tabIndex={0} role="img" aria-label={text}>
+      <Info size={13} />
+    </span>
   );
 }
 

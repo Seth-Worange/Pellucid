@@ -8,6 +8,7 @@ export function L(locale: Locale, zh: string, en: string): string {
 const DICT: Record<string, { zh: string; en: string }> = {
   // Titlebar & Layout
   'app.subtitle': { zh: '本地阅读与知识提炼工作台', en: 'Local Reading & Knowledge Workbench' },
+  'btn.home': { zh: '开始页', en: 'Home' },
   'btn.import': { zh: '导入', en: 'Import' },
   'layout.title': { zh: '界面排布', en: 'Layout' },
   'layout.classic': { zh: '经典三栏', en: 'Classic 3-Pane' },
@@ -22,17 +23,19 @@ const DICT: Record<string, { zh: string; en: string }> = {
   // Sidebar
   'sidebar.library': { zh: '资料库', en: 'Library' },
   'sidebar.chats': { zh: '历史问答', en: 'Chats' },
-  'sidebar.search': { zh: '检索标题、正文或批注…', en: 'Search titles, text, or notes…' },
-  'filter.all': { zh: '全部', en: 'All' },
-  'filter.pdf': { zh: 'PDF', en: 'PDF' },
-  'filter.markdown': { zh: 'Markdown', en: 'Markdown' },
-  'filter.web': { zh: '网页', en: 'Web' },
+  'sidebar.search': { zh: '搜索资料', en: 'Search library' },
+  'filter.all': { zh: '全部资料', en: 'All Items' },
+  'filter.pinned': { zh: '置顶收藏', en: 'Pinned' },
+  'filter.active': { zh: '正在精读', en: 'Active' },
+  'filter.unfiled': { zh: '未整理', en: 'Unfiled' },
+  'filter.trash': { zh: '回收站', en: 'Trash' },
   'sidebar.empty': { zh: '暂无资料', en: 'No sources yet' },
   'sidebar.annotations': { zh: '批注', en: 'notes' },
   'sidebar.turns': { zh: '问答', en: 'chats' },
 
   // Inspector Tabs
-  'tab.annotations': { zh: '批注', en: 'Notes' },
+  'tab.annotations': { zh: '摘记', en: 'Clippings' },
+  'tab.highlights': { zh: '批注', en: 'Highlights' },
   'tab.questions': { zh: '问答', en: 'Chat' },
   'tab.saved': { zh: '收录', en: 'Saved' },
   'tab.note': { zh: '笔记', en: 'Draft' },
@@ -44,9 +47,9 @@ const DICT: Record<string, { zh: string; en: string }> = {
 
   // Chat
   'chat.distill': { zh: '提炼知识卡', en: 'Distill Card' },
-  'chat.temp': { zh: '临时聊天', en: 'Temporary' },
-  'chat.tempHint': { zh: '临时聊天模式：对话不会保存到本地历史', en: 'Temporary chat: messages are not saved to history' },
-  'chat.history': { zh: '历史', en: 'History' },
+  'chat.temp': { zh: '临时', en: 'Temp' },
+  'chat.tempHint': { zh: '临时对话 · 不保存历史', en: 'Temporary chat · not saved' },
+  'chat.history': { zh: '历史会话', en: 'History' },
   'chat.clear': { zh: '清空聊天', en: 'Clear Chat' },
   'chat.clearConfirm': { zh: '确认清空？', en: 'Confirm Clear?' },
   'chat.review': { zh: '审阅', en: 'Review' },

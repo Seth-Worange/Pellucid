@@ -21,7 +21,7 @@ type Section = 'annotations' | 'questions' | 'note';
 const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
 
 const COLOR_NAMES: Record<HighlightColor, string> = { amber: '琥珀黄', sage: '苔藓绿', sky: '晴空蓝', rose: '珊瑚红' };
-const LABELS: Record<Citation['kind'], string> = { selection: '选区原文', document: '归档正文', annotation: '我的批注', insight: '精选问答' };
+const LABELS: Record<Citation['kind'], string> = { selection: '选区原文', document: '归档正文', annotation: '我的批注', insight: '精选问答', web: '联网搜索' };
 
 async function reader<T>(tabId: number, message: ReaderRequest): Promise<T> {
   return unwrap(await browser.tabs.sendMessage(tabId, message) as RequestResult<T>);
@@ -146,8 +146,8 @@ function Panel() {
   return <div className="shell">
     <header className="masthead">
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true" />
-        <span>Pellucid</span>
+        <img className="brand-symbol" src="/assets/pellucid-mark.svg" alt="" />
+        <img className="brand-wordmark" src="/assets/pellucid-wordmark.png" alt="Pellucid" />
       </div>
       <div className="masthead-actions">
         {connected && <button className="icon-btn" title="资料库" aria-label="资料库" aria-pressed={view === 'library'}
@@ -215,7 +215,6 @@ function Panel() {
         <section className="card stack empty-state">
           <Highlighter size={22} strokeWidth={1.6} aria-hidden />
           <h2>在普通网页上开始阅读</h2>
-          <p className="muted">切换到任意文章网页后启用划词高亮，或打开资料库浏览历史归档。</p>
           <div className="actions">
             <button onClick={() => void readTab()}><RefreshCw size={15} strokeWidth={1.8} /> 重新识别</button>
             <button className="primary" onClick={() => setView('library')}><Library size={15} strokeWidth={1.8} /> 打开资料库</button>
@@ -392,9 +391,14 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     });
   }
 
-  function previewQuestion(event: FormEvent) {
+  function previewQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const input: Question = { id: crypto.randomUUID(), question: question.trim(), selection, mode: 'qa' };
+    const form = new FormData(event.currentTarget);
+    const input: Question = {
+      id: crypto.randomUUID(), question: question.trim(), selection, mode: 'qa',
+      includeDocument: form.has('includeDocument'), includeNotes: form.has('includeNotes'),
+      includeLibrary: form.has('includeLibrary'), webSearch: form.has('webSearch'),
+    };
     void perform(async () => {
       setPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
     });
@@ -510,7 +514,6 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       {isLiveTab && page && !reading && enabled && <section className="card stack empty-state fade-in">
         <Highlighter size={22} strokeWidth={1.6} aria-hidden />
         <h2>划选正文开始精读</h2>
-        <p className="muted">在左侧网页选中文字，选择颜色高亮、添加批注或向 AI 提问，首次操作会自动归档全文。</p>
         <div className="actions">
           <button disabled={busy} onClick={() => void perform(async () => {
             const capture = await reader<Capture>(page.id, { type: 'reader:capture' });
@@ -523,7 +526,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       {isLiveTab && page && !enabled && !reading && <section className="card stack empty-state fade-in">
         <Highlighter size={22} strokeWidth={1.6} aria-hidden />
         <h2>在此网站启用划词</h2>
-        <p className="muted">仅为 {hostname} 授权，之后打开此网站时会自动恢复四色高亮。</p>
+        <p className="muted">仅授权 {hostname}</p>
         <div className="actions">
           <button className="primary" disabled={busy} onClick={() => void perform(async () => { await enableReader(page); setEnabled(true); })}>在此网站启用</button>
         </div>
@@ -587,6 +590,15 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           <label htmlFor="question">{selection ? '针对选区提问' : '针对全文提问'}</label>
           <textarea id="question" placeholder="输入你的问题…" rows={3} maxLength={4000} value={question} disabled={busy}
             onChange={event => { setQuestion(event.target.value); setPreview(undefined); }} />
+          <details onChange={() => setPreview(undefined)}>
+            <summary>模型可检索的资料</summary>
+            <div className="stack">
+              <label><input type="checkbox" name="includeDocument" defaultChecked disabled={busy} /> 当前资料全文</label>
+              <label><input type="checkbox" name="includeNotes" disabled={busy} /> 手写笔记和更多批注</label>
+              <label><input type="checkbox" name="includeLibrary" disabled={busy} /> 资料库中的其他资料</label>
+              <label><input type="checkbox" name="webSearch" disabled={busy} /> 向外部服务发送搜索词及读取网页</label>
+            </div>
+          </details>
           <div className="actions"><button className="primary" disabled={busy || !question.trim()}><MessageSquare size={15} strokeWidth={1.8} /> 预览发送内容</button></div>
         </form>}
         {preview && <ContextPreviewCard key={preview.context.hash} preview={preview.context} token={token} busy={busy} confirmLabel="发送给模型"
@@ -693,6 +705,10 @@ function ContextPreviewCard({ preview, token, busy, confirmLabel, onConfirm, onC
   return <section className="card stack preview fade-in" aria-label="发送前预览">
     <h2>发送给模型的内容</h2>
     <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> 段证据</p>
+    {preview.toolScope && <p className="muted">允许追加读取：{[
+      preview.toolScope.document && '当前资料全文', preview.toolScope.notes && '手写笔记和更多批注',
+      preview.toolScope.library && '资料库中的其他资料', preview.toolScope.web && '公开网页（搜索词将发送至外部服务）',
+    ].filter(Boolean).join('、') || '无'}</p>}
     {preview.citations.map(citation => <details key={citation.id}>
       <summary><span className="mono">{citation.id}</span> · {LABELS[citation.kind]}</summary>
       <pre>{citation.text}</pre>

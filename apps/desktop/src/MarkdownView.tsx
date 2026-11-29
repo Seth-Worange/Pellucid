@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { Check, Copy, ExternalLink, RefreshCw } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
@@ -9,21 +9,22 @@ import { AssetImage } from './PdfViewer.tsx';
 const remoteImgCache = new Map<string, string>();
 
 function RemoteImage({
-  src, alt, token, referer, locale = 'zh', onOpenLink,
+  src, alt, token, referer, locale = 'zh', onOpenExternal,
 }: {
   src: string;
   alt: string;
   token?: string;
   referer?: string;
   locale?: Locale;
-  onOpenLink?: (url: string) => void;
+  onOpenExternal?: (url: string) => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string>(() => remoteImgCache.get(src) || '');
   const [failed, setFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     setFailed(false);
-    const cached = remoteImgCache.get(src);
+    const cached = retryCount === 0 ? remoteImgCache.get(src) : undefined;
     if (cached) {
       setBlobUrl(cached);
       return;
@@ -58,15 +59,18 @@ function RemoteImage({
         if (alive) setFailed(true);
       });
     return () => { alive = false; };
-  }, [referer, src, token]);
+  }, [referer, retryCount, src, token]);
 
   if (failed) {
     return (
       <span className="remote-img-fallback muted">
         {L(locale, '图片暂无法加载', 'Image unavailable')}：{alt || src}
-        {onOpenLink && (
-          <button type="button" className="md-link-btn" onClick={() => onOpenLink(src)}>
-            <ExternalLink size={12} /> {L(locale, '打开原图', 'Open')}
+        <button type="button" className="md-link-btn" onClick={() => setRetryCount(c => c + 1)}>
+          <RefreshCw size={11} /> {L(locale, '重试', 'Retry')}
+        </button>
+        {onOpenExternal && (
+          <button type="button" className="md-link-btn" onClick={() => onOpenExternal(src)}>
+            <ExternalLink size={11} /> {L(locale, '浏览器打开', 'Open')}
           </button>
         )}
       </span>
@@ -125,15 +129,57 @@ function renderInline(
     citations?: Citation[];
     onCite?: (c: Citation) => void;
     onOpenLink?: (url: string) => void;
+    onOpenExternal?: (url: string) => void;
   } = {},
 ): ReactNode[] {
   const text = normalizeMathDelimiters(raw);
-  const pattern = /(\[E\d+\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\$\$[^$\n]+?\$\$|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  const pattern = /(\[(?:E|W)\d+\]|\[!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\]\(https?:\/\/[^)\s]+\)|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\$\$[^$\n]+?\$\$|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   return text.split(pattern).map((part, idx) => {
     if (!part) return null;
-    if (options.citations && options.onCite && part.startsWith('[E') && part.endsWith(']')) {
+    if (options.citations && options.onCite && /^\[(?:E|W)\d+\]$/.test(part)) {
       const c = options.citations.find(item => `[${item.id}]` === part);
-      return c ? <button key={idx} type="button" className="reference" onClick={() => options.onCite!(c)}>{c.id}</button> : part;
+      if (c) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            className={`reference${c.id.startsWith('W') ? ' web-ref' : ''}`}
+            onClick={() => options.onCite!(c)}
+          >
+            {c.id}
+          </button>
+        );
+      }
+      return part;
+    }
+    if (part.startsWith('[![')) {
+      const m = part.match(/^\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\((https?:\/\/[^)\s]+)\)$/);
+      if (m) {
+        const alt = m[1] || L(options.locale ?? 'zh', '图片', 'Image');
+        const src = m[2]!;
+        const href = m[3]!;
+        const assetMatch = src.match(ASSET_PATH);
+        const imgNode = assetMatch && options.token
+          ? <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />
+          : /^https?:\/\//.test(src)
+            ? <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />
+            : <span>[{alt}]</span>;
+        return (
+          <a
+            key={idx}
+            href={href}
+            className="md-link"
+            onClick={e => {
+              e.preventDefault();
+              if (options.onOpenExternal) options.onOpenExternal(href);
+              else if (options.onOpenLink) options.onOpenLink(href);
+              else window.open(href, '_blank', 'noopener,noreferrer');
+            }}
+          >
+            {imgNode}
+          </a>
+        );
+      }
     }
     if (part.startsWith('![')) {
       const m = part.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
@@ -145,7 +191,10 @@ function renderInline(
           return <AssetImage key={idx} asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />;
         }
         if (/^https?:\/\//.test(src)) {
-          return <RemoteImage key={idx} src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenLink={options.onOpenLink} />;
+          return <RemoteImage key={idx} src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />;
+        }
+        if (/^data:image\//.test(src)) {
+          return <img key={idx} className="asset-thumb" src={src} alt={alt} />;
         }
       }
     }
@@ -199,6 +248,7 @@ function renderBlocks(
     citations?: Citation[];
     onCite?: (c: Citation) => void;
     onOpenLink?: (url: string) => void;
+    onOpenExternal?: (url: string) => void;
     headingIds?: boolean;
     copyableCode?: boolean;
   } = {},
@@ -213,6 +263,7 @@ function renderBlocks(
     citations: options.citations,
     onCite: options.onCite,
     onOpenLink: options.onOpenLink,
+    onOpenExternal: options.onOpenExternal,
   };
   let i = 0;
 
@@ -257,8 +308,9 @@ function renderBlocks(
       continue;
     }
 
-    // Standalone image ![alt](src)
-    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+    // Standalone image ![alt](src) or [![alt](src)](href)
+    const linkedImgMatch = trimmed.match(/^\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\((https?:\/\/[^)\s]+)\)$/);
+    const imgMatch = linkedImgMatch ?? trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
     if (imgMatch) {
       const alt = imgMatch[1] || L(locale, '图片', 'Image');
       const src = imgMatch[2]!;
@@ -268,9 +320,11 @@ function renderBlocks(
       } else if (/^https?:\/\//.test(src)) {
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
-            <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenLink={options.onOpenLink} />
+            <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenExternal={options.onOpenExternal} />
           </figure>,
         );
+      } else if (/^data:image\//.test(src)) {
+        blocks.push(<figure key={`img-${i}`} className="md-figure"><img className="asset-thumb" src={src} alt={alt} /></figure>);
       } else {
         blocks.push(<p key={`img-${i}`} className="muted">[{alt}: {src}]</p>);
       }
@@ -371,15 +425,16 @@ function renderBlocks(
 }
 
 export function DocumentMarkdown({
-  markdown, token, sourceUrl, onOpenLink, locale = 'zh',
+  markdown, token, sourceUrl, onOpenLink, onOpenExternal, locale = 'zh',
 }: {
   markdown: string;
   token?: string;
   sourceUrl?: string;
   onOpenLink?: (url: string) => void;
+  onOpenExternal?: (url: string) => void;
   locale?: Locale;
 }) {
-  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, locale, headingIds: true, copyableCode: true })}</>;
+  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, locale, headingIds: true, copyableCode: true })}</>;
 }
 
 export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {

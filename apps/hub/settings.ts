@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   AI_PROTOCOLS,
-  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type ReasoningEffort,
+  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type ReasoningEffort, type WebSearchProvider,
 } from '../../shared/protocol.ts';
 import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
 import type { NotionConfig } from './notion.ts';
@@ -23,6 +23,8 @@ interface StoredSettings {
   notionParentId?: string;
   notionParentType?: 'page' | 'database';
   parserUrl?: string;
+  searchProvider?: WebSearchProvider;
+  searchApiKey?: string;
 }
 
 export interface RuntimeDefaults {
@@ -118,9 +120,13 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const notionParentType: 'page' | 'database' =
       settings.notionParentType ?? defaults.notion?.parentType ?? (env.PELLUCID_NOTION_PARENT_TYPE === 'database' ? 'database' : 'page');
     const rawParser = (settings.parserUrl ?? defaults.parserUrl ?? env.PELLUCID_PARSER_URL ?? '').trim();
+    const searchProvider: WebSearchProvider = settings.searchProvider === 'tavily' || settings.searchProvider === 'brave'
+      ? settings.searchProvider
+      : 'auto';
+    const searchApiKey = (settings.searchApiKey ?? '').trim();
     return {
       aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey, aiContextChars,
-      rawVault, notionToken, notionParentId, notionParentType, rawParser,
+      rawVault, notionToken, notionParentId, notionParentType, rawParser, searchProvider, searchApiKey,
     };
   }
 
@@ -214,6 +220,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiReasoningEffort: cfg.aiReasoningEffort,
       aiVisionModel: cfg.aiVisionModel,
       aiFavoriteModels: cfg.aiFavoriteModels,
+      searchProvider: cfg.searchProvider,
+      searchApiKey: cfg.searchApiKey,
     };
   }
 
@@ -235,6 +243,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       notionParentType: cfg.notionParentType,
       hasNotionToken: Boolean(cfg.notionToken),
       parserUrl: cfg.rawParser,
+      searchProvider: cfg.searchProvider,
+      hasSearchApiKey: Boolean(cfg.searchApiKey),
     };
   }
 
@@ -299,6 +309,10 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       if (val) validateEndpointUrl(val, '外部解析服务地址');
       next.parserUrl = val;
     }
+    if (patch.searchProvider !== undefined) {
+      next.searchProvider = patch.searchProvider === 'tavily' || patch.searchProvider === 'brave' ? patch.searchProvider : 'auto';
+    }
+    if (patch.searchApiKey !== undefined) next.searchApiKey = patch.searchApiKey.trim();
 
     const updated = build(next, true);
     replaceFile(filePath, JSON.stringify(next, null, 2));
@@ -316,6 +330,13 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     get parserUrl() { return active.parserUrl; },
     get modelScope() { return active.modelScope; },
     get delivery() { return active.delivery; },
+    get webSearchConfig() {
+      return {
+        provider: active.searchProvider,
+        apiKey: active.searchApiKey,
+        fetchImpl: defaults.aiFetch,
+      };
+    },
     view,
     status,
     resolveKeyForEndpoint,

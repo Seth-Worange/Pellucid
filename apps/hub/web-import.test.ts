@@ -69,6 +69,19 @@ test('fetchWebSource imports HTML and remote PDF via mocked fetch', async () => 
   }
 });
 
+test('cancels an in-flight archive fetch when the caller stops', async () => {
+  const controller = new AbortController();
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    assert.ok(init?.signal);
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+    });
+  };
+  const pending = fetchWebSource('https://example.org/archive', fetchImpl, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
 test('bounds metadata and archive streams before buffering the entire response', async () => {
   let cancelled = 0;
   const endless = async () => new Response(new ReadableStream<Uint8Array>({

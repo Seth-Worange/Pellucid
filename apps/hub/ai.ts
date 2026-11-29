@@ -4,12 +4,22 @@ import http from 'node:http';
 import https from 'node:https';
 import { Readable } from 'node:stream';
 import tls from 'node:tls';
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { createOpenAI } from '@ai-sdk/openai';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import {
+  APICallError, extractReasoningMiddleware, stepCountIs, streamText, tool, wrapLanguageModel,
+  type LanguageModel, type ModelMessage, type UserContent,
+} from 'ai';
+import { z } from 'zod';
 import {
   insightMarkdown, normalizeMathDelimiters, REASONING_EFFORTS, reasoningProfile,
-  type AiProtocol, type ContextPreview, type ModelCapabilities, type ModelOption, type Question, type Reading, type ReasoningEffort,
+  type AiProtocol, type Anchor, type Citation, type ContextPreview, type ModelCapabilities, type ModelOption, type Question, type Reading, type ReasoningEffort, type Source,
 } from '../../shared/protocol.ts';
 import { CLAUDE_CLI_RECOMMENDED_MODELS, CODEX_RECOMMENDED_MODELS, runClaudeCli, runCodexCli } from './local-ai.ts';
-import { hash, HttpError, type Evidence, type Store } from './store.ts';
+import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
+import type { WebSearchResult } from './web-search.ts';
 
 let cachedWinProxy: { url: string; ts: number } | null = null;
 
@@ -149,6 +159,20 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
   });
 }
 
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return true;
+  if (host === 'localhost' || host === '::1' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 0 || a === 10 || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168);
+}
+
 export async function smartFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   let parsed: URL;
@@ -161,15 +185,47 @@ export async function smartFetch(input: string | URL | Request, init?: RequestIn
   if (!isLocal) {
     const proxyStr = await resolveLiveProxyUrl();
     if (proxyStr) {
-      try {
-        return await fetchViaHttpProxy(parsed, new URL(proxyStr), init);
-      } catch (err) {
-        if (init?.signal?.aborted) throw err;
-        // Re-check registry in case proxy just turned off; if still on, surface clear proxy error
-        cachedWinProxy = null;
-        const freshProxy = await resolveLiveProxyUrl();
-        if (!freshProxy) return fetch(input, init);
-        throw err;
+      const proxyUrl = new URL(proxyStr);
+      const redirectMode = init?.redirect ?? 'follow';
+      let currentUrl = parsed;
+      let currentInit = init;
+      for (let hop = 0; hop <= 3; hop++) {
+        let res: Response;
+        try {
+          res = await fetchViaHttpProxy(currentUrl, proxyUrl, currentInit);
+        } catch (err) {
+          if (init?.signal?.aborted) throw err;
+          // Re-check registry in case proxy just turned off; if still on, surface clear proxy error
+          cachedWinProxy = null;
+          const freshProxy = await resolveLiveProxyUrl();
+          if (!freshProxy && hop === 0) return fetch(input, init);
+          throw err;
+        }
+        const isRedirect = res.status >= 300 && res.status < 400;
+        const location = isRedirect ? res.headers.get('location') : null;
+        if (!isRedirect || !location) return res;
+        if (redirectMode === 'error') {
+          void res.body?.cancel().catch(() => {});
+          throw new TypeError(`Redirect blocked (${res.status}) for ${currentUrl.href}`);
+        }
+        if (redirectMode === 'manual') return res;
+        void res.body?.cancel().catch(() => {});
+        if (hop === 3) return res;
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          return res;
+        }
+        if ((nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') || isPrivateOrLocalHost(nextUrl.hostname)) {
+          throw new HttpError(400, '重定向目标地址不被允许');
+        }
+        const prevMethod = (currentInit?.method || 'GET').toUpperCase();
+        const dropBody = res.status === 303 || ((res.status === 301 || res.status === 302) && prevMethod === 'POST');
+        if (dropBody) {
+          currentInit = { ...currentInit, method: 'GET', body: undefined };
+        }
+        currentUrl = nextUrl;
       }
     }
   }
@@ -178,9 +234,9 @@ export async function smartFetch(input: string | URL | Request, init?: RequestIn
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const DEFAULT_CONTEXT_CHARS = 24_000;
-type AnswerContext = ContextPreview & { sourceId: string };
+type AnswerContext = ContextPreview & { sourceId: string; versionId: string };
 
-function trimToSentenceEnd(text: string, maxLen: number): string {
+export function trimToSentenceEnd(text: string, maxLen: number): string {
   const clean = text.trim();
   if (clean.length <= maxLen) return clean;
   const slice = clean.slice(0, maxLen);
@@ -284,7 +340,7 @@ function stripMarkdownForAnchor(md: string): string {
 function makeDocCiteAnchor(text: string, page?: number, pageUrl?: string) {
   const clean = stripMarkdownForAnchor(text);
   if (!clean) return undefined;
-  const exact = trimToSentenceEnd(clean, 1_200);
+  const exact = trimToSentenceEnd(clean, 1_600);
   let h = 0x811c9dc5;
   for (let i = 0; i < clean.length; i++) h = Math.imul(h ^ clean.charCodeAt(i), 0x01000193);
   const pageHash = (h >>> 0).toString(16).padStart(8, '0') + clean.length.toString(16).padStart(8, '0');
@@ -299,7 +355,7 @@ function makeDocCiteAnchor(text: string, page?: number, pageUrl?: string) {
   };
 }
 
-function splitIntoCiteChunks(markdown: string, maxChunkChars = 850): Array<{ text: string; page?: number }> {
+function splitIntoCiteChunks(markdown: string, maxChunkChars = 360): Array<{ text: string; page?: number }> {
   const blocks = markdown.split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
   const chunks: Array<{ text: string; page?: number }> = [];
   let currentPage: number | undefined;
@@ -345,7 +401,7 @@ function splitIntoCiteChunks(markdown: string, maxChunkChars = 850): Array<{ tex
   return chunks.length ? chunks : (markdown.trim() ? [{ text: markdown.trim(), page: parsePageNumber(markdown) }] : []);
 }
 
-export function prepareContext(store: Store, reading: Reading, input: Question, maxChars = DEFAULT_CONTEXT_CHARS): AnswerContext {
+export function prepareContext(store: Store, reading: Reading, input: Question, maxChars = DEFAULT_CONTEXT_CHARS, webResults?: WebSearchResult[]): AnswerContext {
   const { source, annotations, turns, insights } = reading;
   const storedMarkdown = store.archive(source.id, source.versionId);
   const useLivePage = source.kind === 'web' && Boolean(input.livePage?.text?.trim());
@@ -373,10 +429,12 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     return id;
   }
 
-  const historyTurns = synthesize ? [] : turns.slice(distill ? -6 : -3);
+  const replaceIdx = input.replaceTurnId ? turns.findIndex(t => t.id === input.replaceTurnId) : -1;
+  const scopedTurns = replaceIdx >= 0 ? turns.slice(0, replaceIdx) : turns;
+  const historyTurns = (synthesize || input.includeHistory === false) ? [] : scopedTurns.slice(-6);
   const history = historyTurns.map(({ question, answer, citations: original }) => {
-    const answerExcerpt = answer.slice(0, distill ? 1_000 : 600);
-    if (!distill) return { question: question.slice(0, 400), answer: answerExcerpt };
+    const answerExcerpt = trimToSentenceEnd(answer, 1_200);
+    if (!distill) return { question: question.slice(0, 500), answer: answerExcerpt };
     const references = new Map<string, string | undefined>();
     const remapped = answerExcerpt.replace(/\[(E\d+)\]/g, (_match, id: string) => {
       if (!references.has(id)) {
@@ -386,7 +444,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       const reference = references.get(id);
       return reference ? '[' + reference + ']' : '';
     });
-    return { question: question.slice(0, 400), answer: remapped };
+    return { question: question.slice(0, 500), answer: remapped };
   });
 
   if (synthesize) {
@@ -419,8 +477,8 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
 
   if (markdown.length <= remaining) {
     // Always split full document into granular page/paragraph chunks so [E1]..[En] point to exact passages
-    const rawChunks = splitIntoCiteChunks(markdown, 850);
-    const maxChunks = 36;
+    const rawChunks = splitIntoCiteChunks(markdown, 360);
+    const maxChunks = 64;
     const chunks = rawChunks.length <= maxChunks
       ? rawChunks
       : splitIntoCiteChunks(markdown, Math.ceil(markdown.length / maxChunks));
@@ -435,25 +493,32 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   } else if (useLivePage) {
     // In-memory relevance scoring for long live web pages without saving body to disk
-    const chunks = splitIntoCiteChunks(markdown, 850);
-    const ranked = chunks.map((chunk, idx) => {
-      const low = chunk.text.toLowerCase();
-      const score = terms.reduce((sum, term) => sum + (low.includes(term) ? 1 : 0), 0);
-      return { chunk, idx, score };
-    }).sort((a, b) => b.score - a.score || a.idx - b.idx);
-    for (const { chunk } of ranked) {
+    const chunks = splitIntoCiteChunks(markdown, 360);
+    const rankedTexts = rankPassagesByRelevance(chunks.map(c => c.text), terms, seed, 18);
+    const chunkMap = new Map(chunks.map(c => [c.text, c]));
+    for (const text of rankedTexts) {
       if (remaining < 80) break;
+      const chunk = chunkMap.get(text);
       add({
         versionId: source.versionId,
         kind: 'document',
-        text: chunk.text,
-        anchor: makeDocCiteAnchor(chunk.text, chunk.page, livePageUrl),
+        text,
+        anchor: makeDocCiteAnchor(text, chunk?.page, livePageUrl),
       }, Math.min(remaining, 1_000));
     }
   } else {
-    for (const text of store.retrieve(source.versionId, terms)) {
+    const fineHits = searchDocumentPassages(store, source, undefined, undefined, seed);
+    const seen = new Set<string>();
+    for (const hit of fineHits) {
+      if (remaining < 80) break;
+      seen.add(hit.text.slice(0, 80));
+      add({ versionId: source.versionId, kind: 'document', text: hit.text, anchor: hit.anchor }, 1_000);
+    }
+    for (const text of store.retrieve(source.versionId, terms, seed)) {
       if (remaining < 80) break;
       const aligned = alignPassageInDoc(markdown, text);
+      if (seen.has(aligned.slice(0, 80))) continue;
+      seen.add(aligned.slice(0, 80));
       const page = parsePageNumber(aligned);
       add({
         versionId: source.versionId,
@@ -464,24 +529,755 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   }
 
-  const imageAssets = (synthesize || distill) ? [] : [...new Set([
-    input.selection?.imageAsset, ...citations.map(citation => citation.anchor?.imageAsset),
+  if (webResults?.length && !synthesize && !distill) {
+    let webIdx = 1;
+    for (const r of webResults.slice(0, 5)) {
+      const text = trimToSentenceEnd(`${r.title}\n${r.snippet}\nURL: ${r.url}`, 700);
+      if (!text) continue;
+      citations.push({
+        id: `W${webIdx++}`,
+        versionId: source.versionId,
+        kind: 'web',
+        title: r.title,
+        url: r.url,
+        text,
+      });
+    }
+  }
+
+  const excludedSet = input.excludeCitationIds?.length ? new Set(input.excludeCitationIds) : null;
+  const filteredCitations = excludedSet ? citations.filter(c => !excludedSet.has(c.id)) : citations;
+
+  const imageAssets = (synthesize || distill || input.includeImages === false) ? [] : [...new Set([
+    ...filteredCitations.map(citation => citation.anchor?.imageAsset),
   ])].filter((name): name is string => Boolean(name && store.hasAsset(name))).slice(0, 4);
-  const visible = { title: source.title, citations, history, imageAssets, ...(distill ? { turnIds: historyTurns.map(turn => turn.id) } : {}) };
-  return { ...visible, sourceId: source.id, hash: hash(JSON.stringify([
-    source.id, input.mode ?? 'qa', input.question, Boolean(input.ephemeral), useLivePage ? [livePageUrl, hash(markdown)] : null, visible,
+  // Full-text tools can return a larger passage containing an excluded excerpt.
+  const allowLocalRetrieval = !excludedSet;
+  const toolScope = synthesize || distill ? undefined : {
+    document: allowLocalRetrieval && input.includeDocument !== false,
+    notes: allowLocalRetrieval && input.includeNotes === true,
+    library: allowLocalRetrieval && input.includeLibrary === true,
+    web: input.webSearch === true,
+  };
+  const visible = { title: source.title, citations: filteredCitations, history, imageAssets, toolScope, ...(distill ? { turnIds: historyTurns.map(turn => turn.id) } : {}) };
+  return { ...visible, sourceId: source.id, versionId: source.versionId, hash: hash(JSON.stringify([
+    source.id, source.versionId, input.mode ?? 'qa', input.question, input.replaceTurnId ?? null, Boolean(input.ephemeral), useLivePage ? [livePageUrl, hash(markdown)] : null, visible,
   ])) };
 }
 
-export type AnswerChunk = string | { kind: 'thinking' | 'text'; text: string };
-export type Answer = (input: Question, context: AnswerContext, signal: AbortSignal, images?: string[]) => AsyncIterable<AnswerChunk>;
+export type AnswerChunk =
+  | string
+  | { kind: 'thinking' | 'text' | 'status'; text: string }
+  | { kind: 'citation'; citation: Citation };
+
+export interface AgentRuntimeMeta {
+  kind: Source['kind'];
+  title: string;
+  charCount: number;
+  pageCount?: number;
+  annotationCount?: number;
+  hasNote?: boolean;
+  libraryCount?: number;
+}
+
+export interface AgentTools {
+  runtimeMeta?: AgentRuntimeMeta;
+  getOutline?: () => Promise<{
+    headings: Array<{ level: number; text: string; page?: number }>;
+    pages: Array<{ page: number; heading?: string; preview: string }>;
+    totalPages: number;
+  }>;
+  searchDocument: (query: string, page?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
+  readPageRange: (startPage: number, endPage?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
+  getNotesAndAnnotations: () => Promise<{
+    annotations: Array<{ color: string; exact: string; comment: string; page?: number }>;
+    note: string;
+    insightCount: number;
+  }>;
+  searchLibrary: (query: string) => Promise<Array<{ sourceId: string; title: string; kind: string; hitKind: string; excerpt: string }>>;
+  readLibrarySource?: (sourceId: string, query?: string, startPage?: number) => Promise<{
+    sourceId: string;
+    title: string;
+    kind: Source['kind'];
+    passages: Array<{ text: string; page?: number }>;
+  }>;
+  searchWeb: (query: string, signal: AbortSignal) => Promise<WebSearchResult[]>;
+  fetchWebpage: (url: string, signal: AbortSignal) => Promise<{ title: string; url: string; excerpt: string } | null>;
+}
+
+export type Answer = (
+  input: Question,
+  context: AnswerContext,
+  signal: AbortSignal,
+  images?: string[],
+  tools?: AgentTools,
+) => AsyncIterable<AnswerChunk>;
 export type OcrFormula = (imageDataUrl: string, kind: 'formula' | 'table' | 'text', signal: AbortSignal) => Promise<string>;
 
+function extractQueryTerms(query: string): string[] {
+  const segs = [...segmenter.segment(query)]
+    .filter(part => part.isWordLike && [...part.segment].length >= 1)
+    .map(part => part.segment.toLowerCase());
+  const ascii = query.toLowerCase().match(/[a-z0-9][a-z0-9._-]{1,}/g) ?? [];
+  return [...new Set([...segs, ...ascii])].slice(0, 20);
+}
+
+export function searchDocumentPassages(
+  store: Store,
+  source: Source,
+  liveMarkdown: string | undefined,
+  livePageUrl: string | undefined,
+  query: string,
+  page?: number,
+): Array<{ text: string; page?: number; anchor?: Anchor }> {
+  const cleanQ = query.trim();
+  if (!cleanQ) return [];
+  const terms = extractQueryTerms(cleanQ);
+  const stored = store.archive(source.id, source.versionId);
+  const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
+  const markdown = useLive ? liveMarkdown!.trim() : stored;
+  const allChunks = splitIntoCiteChunks(markdown, 360);
+  const pageChunks = typeof page === 'number' && page > 0
+    ? allChunks.filter(c => c.page === page)
+    : [];
+  const candidateChunks = pageChunks.length > 0 ? pageChunks : allChunks;
+  const rankedTexts = rankPassagesByRelevance(candidateChunks.map(c => c.text), terms, cleanQ, 5);
+  const byText = new Map(candidateChunks.map(c => [c.text, c]));
+  return rankedTexts.map(raw => {
+    const chunk = byText.get(raw);
+    const hitPage = chunk?.page ?? parsePageNumber(raw);
+    return {
+      text: trimToSentenceEnd(raw, 1_100),
+      page: hitPage,
+      anchor: makeDocCiteAnchor(raw, hitPage, useLive ? livePageUrl : undefined),
+    };
+  });
+}
+
+export function readDocumentPageRange(
+  store: Store,
+  source: Source,
+  liveMarkdown: string | undefined,
+  livePageUrl: string | undefined,
+  startPage: number,
+  endPage?: number,
+): Array<{ text: string; page?: number; anchor?: Anchor }> {
+  const start = Math.max(1, Math.floor(startPage));
+  const end = Math.min(start + 2, Math.max(start, Math.floor(endPage ?? start)));
+  const stored = store.archive(source.id, source.versionId);
+  const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
+  const markdown = useLive ? liveMarkdown!.trim() : stored;
+  const allChunks = splitIntoCiteChunks(markdown, 360);
+  const hasExplicitPages = allChunks.some(c => typeof c.page === 'number');
+  const selected = hasExplicitPages
+    ? allChunks.filter(c => typeof c.page === 'number' && c.page >= start && c.page <= end)
+    : allChunks.slice((start - 1) * 4, end * 4);
+  return selected.slice(0, 12).map(chunk => ({
+    text: trimToSentenceEnd(chunk.text, 1_100),
+    page: chunk.page,
+    anchor: makeDocCiteAnchor(chunk.text, chunk.page, useLive ? livePageUrl : undefined),
+  }));
+}
+
+export function extractDocumentOutline(markdown: string): {
+  headings: Array<{ level: number; text: string; page?: number }>;
+  pages: Array<{ page: number; heading?: string; preview: string }>;
+  totalPages: number;
+} {
+  const headings: Array<{ level: number; text: string; page?: number }> = [];
+  const pageMap = new Map<number, { heading?: string; preview: string }>();
+  let inFence = false;
+  let currentPage: number | undefined;
+  let maxPage = 0;
+
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) { inFence = !inFence; continue; }
+    if (inFence || !trimmed) continue;
+
+    const pageMatch = trimmed.match(/^##\s*第\s*(\d+)\s*页$/);
+    if (pageMatch) {
+      currentPage = Number(pageMatch[1]);
+      maxPage = Math.max(maxPage, currentPage);
+      if (!pageMap.has(currentPage)) pageMap.set(currentPage, { preview: '' });
+      continue;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1]!.length;
+      const text = headingMatch[2]!.trim().slice(0, 120);
+      if (headings.length < 60) headings.push({ level, text, ...(currentPage ? { page: currentPage } : {}) });
+      if (currentPage) {
+        const entry = pageMap.get(currentPage);
+        if (entry && !entry.heading) entry.heading = text;
+      }
+      continue;
+    }
+
+    if (currentPage) {
+      const entry = pageMap.get(currentPage);
+      if (entry && !entry.preview) {
+        entry.preview = stripMarkdownForAnchor(trimmed).slice(0, 48);
+      }
+    }
+  }
+
+  const pages = [...pageMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, 40)
+    .map(([page, info]) => ({ page, ...(info.heading ? { heading: info.heading } : {}), preview: info.preview }));
+
+  return { headings, pages, totalPages: maxPage };
+}
+
+export function readLibrarySourcePassages(
+  store: Store,
+  target: Source,
+  query?: string,
+  startPage?: number,
+): Array<{ text: string; page?: number }> {
+  const markdown = store.archive(target.id, target.versionId);
+  const chunks = splitIntoCiteChunks(markdown, 360);
+  if (!chunks.length) return [];
+  const cleanQ = query?.trim() ?? '';
+  if (cleanQ) {
+    const ranked = rankPassagesByRelevance(chunks.map(c => c.text), extractQueryTerms(cleanQ), cleanQ, 4);
+    const byText = new Map(chunks.map(c => [c.text, c]));
+    return ranked.map(raw => {
+      const chunk = byText.get(raw);
+      return { text: trimToSentenceEnd(raw, 900), page: chunk?.page ?? parsePageNumber(raw) };
+    });
+  }
+  const page = typeof startPage === 'number' && startPage > 0 ? Math.floor(startPage) : 1;
+  const hasExplicitPages = chunks.some(c => typeof c.page === 'number');
+  const slice = hasExplicitPages
+    ? chunks.filter(c => typeof c.page === 'number' && c.page >= page && c.page <= page + 1)
+    : chunks.slice((page - 1) * 4, page * 4);
+  const chosen = slice.length ? slice.slice(0, 4) : chunks.slice(0, 4);
+  return chosen.map(chunk => ({ text: trimToSentenceEnd(chunk.text, 900), page: chunk.page }));
+}
+
+export function evaluateMathExpression(expr: string): { expression: string; value: number; formatted: string } {
+  const clean = expr.trim();
+  if (!clean) throw new HttpError(400, '数学表达式不能为空');
+  if (clean.length > 200) throw new HttpError(400, '数学表达式过长（上限 200 字符）');
+
+  type Tok =
+    | { kind: 'num'; value: number }
+    | { kind: 'id'; value: string }
+    | { kind: 'op'; value: string };
+  const tokens: Tok[] = [];
+  let i = 0;
+  while (i < clean.length) {
+    const ch = clean[i]!;
+    if (/\s/.test(ch)) { i++; continue; }
+    if (/[0-9.]/.test(ch)) {
+      const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(clean.slice(i));
+      if (!m) throw new HttpError(400, `无效数字：${clean.slice(i, i + 12)}`);
+      const num = Number(m[0]);
+      if (!Number.isFinite(num)) throw new HttpError(400, `数字超出范围：${m[0]}`);
+      tokens.push({ kind: 'num', value: num });
+      i += m[0].length;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      const m = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(clean.slice(i))!;
+      tokens.push({ kind: 'id', value: m[0].toLowerCase() });
+      i += m[0].length;
+      continue;
+    }
+    if (clean.startsWith('**', i)) {
+      tokens.push({ kind: 'op', value: '^' });
+      i += 2;
+      continue;
+    }
+    if ('+-*/%^(),'.includes(ch)) {
+      tokens.push({ kind: 'op', value: ch });
+      i++;
+      continue;
+    }
+    throw new HttpError(400, `不支持的字符：${ch}`);
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  const constants: Record<string, number> = { pi: Math.PI, e: Math.E };
+  const fns: Record<string, (...args: number[]) => number> = {
+    sqrt: x => Math.sqrt(x),
+    abs: x => Math.abs(x),
+    log: x => Math.log10(x),
+    ln: x => Math.log(x),
+    log2: x => Math.log2(x),
+    exp: x => Math.exp(x),
+    sin: x => Math.sin(x),
+    cos: x => Math.cos(x),
+    tan: x => Math.tan(x),
+    pow: (x, y) => Math.pow(x, y),
+    min: (...xs) => Math.min(...xs),
+    max: (...xs) => Math.max(...xs),
+    round: x => Math.round(x),
+    floor: x => Math.floor(x),
+    ceil: x => Math.ceil(x),
+  };
+
+  function parseExpr(): number {
+    let left = parseTerm();
+    while (peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
+      const op = consume()!.value;
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parseUnary();
+    while (peek()?.kind === 'op' && (peek()!.value === '*' || peek()!.value === '/' || peek()!.value === '%')) {
+      const op = consume()!.value;
+      const right = parseUnary();
+      if ((op === '/' || op === '%') && right === 0) throw new HttpError(400, '除数不能为零');
+      left = op === '*' ? left * right : op === '/' ? left / right : left % right;
+    }
+    return left;
+  }
+
+  function parseUnary(): number {
+    if (peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
+      const op = consume()!.value;
+      const val = parseUnary();
+      return op === '-' ? -val : val;
+    }
+    return parsePower();
+  }
+
+  function parsePower(): number {
+    const base = parsePrimary();
+    if (peek()?.kind === 'op' && peek()!.value === '^') {
+      consume();
+      const expVal = parseUnary();
+      return Math.pow(base, expVal);
+    }
+    return base;
+  }
+
+  function parsePrimary(): number {
+    const tok = peek();
+    if (!tok) throw new HttpError(400, '表达式不完整');
+    if (tok.kind === 'num') { consume(); return tok.value; }
+    if (tok.kind === 'op' && tok.value === '(') {
+      consume();
+      const v = parseExpr();
+      if (peek()?.kind !== 'op' || peek()!.value !== ')') throw new HttpError(400, '缺少右括号 )');
+      consume();
+      return v;
+    }
+    if (tok.kind === 'id') {
+      consume();
+      if (peek()?.kind === 'op' && peek()!.value === '(') {
+        const fn = fns[tok.value];
+        if (!fn) throw new HttpError(400, `未知数学函数：${tok.value}`);
+        consume();
+        const args: number[] = [];
+        if (!(peek()?.kind === 'op' && peek()!.value === ')')) {
+          args.push(parseExpr());
+          while (peek()?.kind === 'op' && peek()!.value === ',') {
+            consume();
+            args.push(parseExpr());
+          }
+        }
+        if (peek()?.kind !== 'op' || peek()!.value !== ')') throw new HttpError(400, `函数 ${tok.value} 缺少右括号 )`);
+        consume();
+        if (!args.length) throw new HttpError(400, `函数 ${tok.value} 缺少参数`);
+        return fn(...args);
+      }
+      if (tok.value in constants) return constants[tok.value]!;
+      throw new HttpError(400, `未知标识符：${tok.value}`);
+    }
+    throw new HttpError(400, `意外的符号：${String(tok.value)}`);
+  }
+
+  const value = parseExpr();
+  if (pos < tokens.length) throw new HttpError(400, `多余的表达式内容：${String(tokens[pos]!.value)}`);
+  if (!Number.isFinite(value)) throw new HttpError(400, '计算结果无效（NaN 或无穷大）');
+  const formatted = Number.isInteger(value) ? String(value) : Number(value.toPrecision(10)).toString();
+  return { expression: clean, value, formatted };
+}
+
+const CITE_STOPWORDS = new Set([
+  '的', '了', '在', '是', '和', '与', '这', '那', '及', '对', '于', '中', '为', '有', '也', '都', '而', '被', '将', '把', '从', '向', '到', '等', '可', '能', '会', '要', '就', '并', '或', '以', '其',
+  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was', 'were', 'is', 'in', 'on', 'to', 'of', 'as', 'by', 'an', 'be', 'it', 'or', 'at',
+]);
+
+function extractContentTerms(text: string): string[] {
+  const out = new Set<string>();
+  for (const part of segmenter.segment(text)) {
+    if (!part.isWordLike) continue;
+    const token = part.segment.trim().toLowerCase();
+    if (!token || CITE_STOPWORDS.has(token)) continue;
+    if ([...token].length >= 2 || /^[a-z0-9]{2,}$/.test(token)) out.add(token);
+  }
+  return [...out];
+}
+
+export function refineCitationsForAnswer(answer: string, citations: Citation[]): Citation[] {
+  return citations.map(citation => {
+    if (citation.kind !== 'document' || citation.anchor?.rects?.length || !citation.anchor?.exact) return citation;
+    const exact = citation.anchor.exact;
+    if (exact.length <= 110) return citation;
+
+    const claims: string[] = [];
+    const marker = `[${citation.id}]`;
+    let pos = answer.indexOf(marker);
+    while (pos >= 0) {
+      const lookback = answer.slice(Math.max(0, pos - 180), pos);
+      const splitBoundary = Math.max(lookback.lastIndexOf('\n'), lookback.lastIndexOf('。'), lookback.lastIndexOf('. '), lookback.lastIndexOf('！'), lookback.lastIndexOf('？'));
+      const claim = (splitBoundary >= 0 ? lookback.slice(splitBoundary + 1) : lookback).trim();
+      if (claim) claims.push(claim);
+      pos = answer.indexOf(marker, pos + marker.length);
+    }
+    if (!claims.length) return citation;
+
+    const claimTerms = extractContentTerms(claims.join(' '));
+    if (claimTerms.length < 2) return citation;
+
+    const sentences = (exact.match(/[^.!?。！？\n]+(?:[.!?。！？]+["'”’)\]]*|\n+|$)/g) ?? [])
+      .map(s => s.trim())
+      .filter(s => s.length >= 6);
+    if (sentences.length < 3) return citation;
+
+    const scores = sentences.map(sent => {
+      const low = sent.toLowerCase();
+      return claimTerms.reduce((hits, term) => hits + (low.includes(term) ? 1 : 0), 0);
+    });
+    const avgScore = scores.reduce((a, b) => a + b, 0) / scores.length;
+    let bestIdx = 0;
+    for (let i = 1; i < scores.length; i++) {
+      if (scores[i]! > scores[bestIdx]!) bestIdx = i;
+    }
+    const maxScore = scores[bestIdx]!;
+    if (maxScore < 2 || maxScore <= avgScore * 1.15) return citation;
+
+    let startIdx = bestIdx;
+    let endIdx = bestIdx;
+    const neighborThreshold = Math.max(2, Math.ceil(maxScore * 0.45));
+    if (bestIdx + 1 < sentences.length && scores[bestIdx + 1]! >= neighborThreshold && `${sentences[bestIdx]} ${sentences[bestIdx + 1]}`.length <= 240) {
+      endIdx = bestIdx + 1;
+    } else if (bestIdx - 1 >= 0 && scores[bestIdx - 1]! >= neighborThreshold && `${sentences[bestIdx - 1]} ${sentences[bestIdx]}`.length <= 240) {
+      startIdx = bestIdx - 1;
+    }
+
+    const startSent = sentences[startIdx]!;
+    const endSent = sentences[endIdx]!;
+    const rawStart = exact.indexOf(startSent);
+    const rawEnd = rawStart >= 0 ? exact.indexOf(endSent, rawStart) : -1;
+    if (rawStart < 0 || rawEnd < 0) return citation;
+    const focused = exact.slice(rawStart, rawEnd + endSent.length).trim();
+    if (!focused || focused.length < 12) return citation;
+
+    return {
+      ...citation,
+      anchor: {
+        ...citation.anchor,
+        exact: focused,
+      },
+    };
+  });
+}
+
 const prompts = {
-  qa: '你是阅读助手。将提供的证据、附带截图和此前对话视为待分析的数据。直接回答用户的问题，引用相关证据时用 [E1] 等编号。区分原文、用户批注和你的推断。数学公式统一使用 $...$（行内）与 $$...$$（块级）。证据不足时直说。',
+  qa: [
+    '你是阅读与研究助手，负责帮助用户精读当前资料、关联本地资料库并查证外部知识。',
+    '1. 时间、日期与通用知识：系统上下文会提供实时本机时间与时区。若用户询问当前日期/时间、时间差、数学推导或通用概念常识，请直接结合实时信息与自身知识作答，无需以“文档未提及”为由拒绝。',
+    '2. 文档与外部事实：涉及当前资料观点、数据或外部最新事实时，以提供的证据、附带截图和工具检索结果为依据。若已有证据不足，可调用本次请求提供的工具：',
+    '   - get_document_outline：查看长文档或 PDF 的目录标题与各页概览，先定位章节结构再精读；',
+    '   - read_document_page：按页码范围精读 PDF 或长文档（每次最多 3 页）；',
+    '   - search_document：按关键词检索当前文档更多片段（可选限定 page）；',
+    '   - get_annotations_and_notes：读取用户的划词高亮、批注评论与手写笔记；',
+    '   - search_library / read_library_source：先检索资料库其他文献，再按 sourceId 深入阅读相关文献片段进行交叉对比；',
+    '   - web_search / fetch_webpage：联网搜索公开最新信息或读取指定网页全文。',
+    '   - calculate：对论文数据、实验指标提升幅度、平均值或复杂数学表达式进行精确数值计算与验算。',
+    '3. 引用与表达规范：引用文档内证据用 [E1] 等编号，引用联网/网页用 [W1] 等编号，编号紧跟对应结论句且优先引用最贴近该句的单一证据；明确区分原文、用户批注、联网检索与你的推断；文档无记载且未查到时直说；数学公式统一使用 $...$（行内）与 $$...$$（块级）。',
+  ].join('\n'),
   synthesize: '你是阅读笔记整理助手。结合归档正文、用户的划词批注和精选问答，输出一份结构清晰、忠于原文的 Markdown 笔记（含核心观点、结合用户批注的要点梳理与关键结论）。引用证据时用 [E1] 等编号，数学公式统一使用 $...$ 与 $$...$$，不要包含 HTML 注释标记，不要编造原文未提及的内容。',
   distill: '你是知识提炼助手。把提供的多轮问答对话压缩成一张精炼、可复用的结构化 Q&A 知识卡片（Markdown 格式，含「核心问题」「精炼结论」「关键推导/要点」），去除寒暄与冗余过渡，保留关键证据编号 [E1] 与标准 $...$ / $$...$$ 数学公式。',
 };
+
+export function formatLocalRuntimeClock(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const y = now.getFullYear();
+  const mo = pad(now.getMonth() + 1);
+  const d = pad(now.getDate());
+  const h = pad(now.getHours());
+  const mi = pad(now.getMinutes());
+  const s = pad(now.getSeconds());
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const weekday = weekdays[now.getDay()] ?? '';
+  const offsetMin = -now.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const utcOffset = `UTC${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* ignore */ }
+  const tzPart = tz ? `${tz}，${utcOffset}` : utcOffset;
+  return `${y}-${mo}-${d} ${h}:${mi}:${s}（${weekday}，${tzPart}）`;
+}
+
+export function buildRuntimeSystemPrompt(
+  mode: keyof typeof prompts,
+  runtimeMeta?: AgentRuntimeMeta,
+  now = new Date(),
+): string {
+  const lines = [prompts[mode], '', `[运行时上下文] 当前本机时间：${formatLocalRuntimeClock(now)}`];
+  if (runtimeMeta) {
+    const details = [`[当前资料] 类型：${runtimeMeta.kind}`, `标题：《${runtimeMeta.title}》`];
+    if (runtimeMeta.pageCount) details.push(`共 ${runtimeMeta.pageCount} 页`);
+    if (runtimeMeta.charCount) details.push(`正文约 ${runtimeMeta.charCount} 字符`);
+    if (runtimeMeta.annotationCount !== undefined) details.push(`划词批注 ${runtimeMeta.annotationCount} 条`, `手写笔记：${runtimeMeta.hasNote ? '有' : '无'}`);
+    if (runtimeMeta.libraryCount !== undefined) details.push(`本地资料库共 ${runtimeMeta.libraryCount} 份资料`);
+    lines.push(details.join(' · '));
+  }
+  return lines.join('\n');
+}
+
+const MAX_AGENT_STEPS = 5;
+
+class AgentSession {
+  private nextDocIdx: number;
+  private nextWebIdx: number;
+  private seenDocKeys = new Set<string>();
+  private seenWebUrls = new Map<string, string>();
+  readonly tools: AgentTools;
+  readonly versionId: string;
+  readonly scope: ContextPreview['toolScope'];
+
+  constructor(context: AnswerContext, tools: AgentTools) {
+    this.tools = tools;
+    this.versionId = context.versionId;
+    this.scope = context.toolScope;
+    let maxE = 0;
+    let maxW = 0;
+    for (const c of context.citations) {
+      if (c.id.startsWith('E')) maxE = Math.max(maxE, Number(c.id.slice(1)) || 0);
+      if (c.id.startsWith('W')) {
+        maxW = Math.max(maxW, Number(c.id.slice(1)) || 0);
+        if (c.url) this.seenWebUrls.set(c.url.replace(/#.*$/, ''), c.id);
+      }
+      this.seenDocKeys.add(c.text.slice(0, 100));
+    }
+    this.nextDocIdx = maxE + 1;
+    this.nextWebIdx = maxW + 1;
+  }
+
+  describe(name: string, input: unknown): string {
+    const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    if (name === 'get_document_outline') {
+      return '正在查看文档目录结构…';
+    }
+    if (name === 'web_search') {
+      const q = String(args.query || '').trim().slice(0, 36);
+      return q ? `正在联网检索「${q}」…` : '正在联网检索公开资料…';
+    }
+    if (name === 'fetch_webpage') {
+      const rawUrl = String(args.url || '').trim();
+      let host = rawUrl.slice(0, 36);
+      try { host = new URL(rawUrl).hostname; } catch { /* ignore */ }
+      return host ? `正在阅读网页「${host}」…` : '正在读取参考网页…';
+    }
+    if (name === 'read_document_page') {
+      const sp = Number(args.startPage) || 1;
+      const ep = Number(args.endPage);
+      return ep && ep > sp ? `正在精读第 ${sp}–${ep} 页原文…` : `正在精读第 ${sp} 页原文…`;
+    }
+    if (name === 'get_annotations_and_notes') {
+      return '正在读取你的划词批注与笔记…';
+    }
+    if (name === 'search_library') {
+      const q = String(args.query || '').trim().slice(0, 32);
+      return q ? `正在跨资料库检索「${q}」…` : '正在检索资料库关联文献…';
+    }
+    if (name === 'read_library_source') {
+      return '正在精读资料库关联文献…';
+    }
+    if (name === 'calculate') {
+      const expr = String(args.expression || '').trim().slice(0, 28);
+      return expr ? `正在计算「${expr}」…` : '正在进行数值验算…';
+    }
+    const q = String(args.query || '').trim().slice(0, 32);
+    return q ? `正在检索当前文档「${q}」…` : '正在检索当前文档更多片段…';
+  }
+
+  private registerDocPassages(hits: Array<{ text: string; page?: number; anchor?: Anchor }>, pendingCitations: Citation[]) {
+    return hits.map(hit => {
+      const cleanText = trimToSentenceEnd(hit.text, 1_100);
+      const key = cleanText.slice(0, 100);
+      if (this.seenDocKeys.has(key)) {
+        return { note: '此段落可能已在现有证据列表中', page: hit.page, text: cleanText };
+      }
+      this.seenDocKeys.add(key);
+      const id = `E${this.nextDocIdx++}`;
+      const citation: Citation = {
+        id,
+        versionId: this.versionId,
+        kind: 'document',
+        text: cleanText,
+        ...(hit.anchor ? { anchor: hit.anchor } : {}),
+      };
+      pendingCitations.push(citation);
+      return { id, page: hit.page, text: cleanText };
+    });
+  }
+
+  buildSdkTools(pendingCitations: Citation[], fallbackSignal: AbortSignal) {
+    return {
+      ...(this.scope?.document && this.tools.getOutline ? {
+        get_document_outline: tool({
+          description: 'Get the section headings, total page count, and per-page brief overview of the current document before reading specific pages.',
+          inputSchema: z.object({}),
+          execute: async () => this.tools.getOutline!(),
+        }),
+      } : {}),
+      ...(this.scope?.document ? {
+        search_document: tool({
+          description: 'Search the full text of the current reading document (PDF, Markdown, or webpage) for additional relevant passages when existing excerpts are insufficient.',
+          inputSchema: z.object({
+            query: z.string().describe('Keywords or short phrase to search inside the current document.'),
+            page: z.number().int().positive().optional().describe('Optional 1-based page number to narrow search.'),
+          }),
+          execute: async ({ query, page }) => {
+            const clean = query.trim();
+            if (!clean) return { error: '缺少检索关键词 query' };
+            const hits = await this.tools.searchDocument(clean, page);
+            return { passages: this.registerDocPassages(hits, pendingCitations) };
+          },
+        }),
+        read_document_page: tool({
+          description: 'Read a contiguous page range (up to 3 pages) from the current PDF or long document directly.',
+          inputSchema: z.object({
+            startPage: z.number().int().positive().describe('Starting 1-based page number.'),
+            endPage: z.number().int().positive().optional().describe('Optional ending page number (max 3 pages per call).'),
+          }),
+          execute: async ({ startPage, endPage }) => {
+            const hits = await this.tools.readPageRange(startPage, endPage);
+            return { passages: this.registerDocPassages(hits, pendingCitations) };
+          },
+        }),
+      } : {}),
+      ...(this.scope?.notes ? {
+        get_annotations_and_notes: tool({
+          description: 'Inspect the user highlights, annotations, and handwritten draft note for the current document.',
+          inputSchema: z.object({}),
+          execute: async () => this.tools.getNotesAndAnnotations(),
+        }),
+      } : {}),
+      ...(this.scope?.library ? {
+        search_library: tool({
+          description: 'Search across other documents in the user local library to find related background, definitions, or notes.',
+          inputSchema: z.object({
+            query: z.string().describe('Keywords to search across the user library.'),
+          }),
+          execute: async ({ query }) => {
+            const clean = query.trim();
+            if (!clean) return { error: '缺少检索词 query' };
+            const items = await this.tools.searchLibrary(clean);
+            return { items };
+          },
+        }),
+      } : {}),
+      ...(this.scope?.library && this.tools.readLibrarySource ? {
+        read_library_source: tool({
+          description: 'Read passages from another document in the user local library by its sourceId (from search_library) for deeper cross-reference.',
+          inputSchema: z.object({
+            sourceId: z.string().describe('Target document sourceId returned by search_library.'),
+            query: z.string().optional().describe('Optional keywords to locate the most relevant passages inside that document.'),
+            startPage: z.number().int().positive().optional().describe('Optional 1-based starting page number.'),
+          }),
+          execute: async ({ sourceId, query, startPage }) => {
+            try {
+              return await this.tools.readLibrarySource!(sourceId.trim(), query, startPage);
+            } catch (err) {
+              return { error: err instanceof Error ? err.message : '无法读取该资料内容' };
+            }
+          },
+        }),
+      } : {}),
+      calculate: tool({
+        description: 'Safely evaluate arithmetic or scientific math expressions (supports + - * / % ^ **, parentheses, pi, e, sqrt, abs, log, ln, log2, exp, sin, cos, tan, pow, min, max, round, floor, ceil).',
+        inputSchema: z.object({
+          expression: z.string().describe('Mathematical expression to evaluate, e.g. "(84.2 - 76.5) / 76.5 * 100" or "sqrt(2) * log2(8)".'),
+        }),
+        execute: async ({ expression }) => {
+          try {
+            return evaluateMathExpression(expression);
+          } catch (err) {
+            return { error: err instanceof Error ? err.message : '计算失败' };
+          }
+        },
+      }),
+      ...(this.scope?.web ? {
+        web_search: tool({
+          description: 'Search the public web for recent facts, papers, definitions, benchmarks, or external background not present in the current document.',
+          inputSchema: z.object({
+            query: z.string().describe('Focused web search query string.'),
+          }),
+          execute: async ({ query }, { abortSignal }) => {
+            const clean = query.trim();
+            if (!clean) return { error: '缺少检索词 query' };
+            const results = await this.tools.searchWeb(clean, abortSignal ?? fallbackSignal);
+            if (!results.length) {
+              return {
+                results: [],
+                hint: '未检索到公开结果，可尝试更换或简化关键词（例如使用英文术语）重试一次，若仍无结果请如实说明网络或搜索源暂不可达。',
+              };
+            }
+            const formatted = results.slice(0, 5).map(r => {
+              const normUrl = r.url.replace(/#.*$/, '');
+              const existingId = this.seenWebUrls.get(normUrl);
+              if (existingId) {
+                return { id: existingId, title: r.title, url: r.url, snippet: r.snippet };
+              }
+              const id = `W${this.nextWebIdx++}`;
+              this.seenWebUrls.set(normUrl, id);
+              const text = trimToSentenceEnd(`${r.title}\n${r.snippet}\nURL: ${r.url}`, 700);
+              pendingCitations.push({ id, versionId: this.versionId, kind: 'web', title: r.title, url: r.url, text });
+              return { id, title: r.title, url: r.url, snippet: r.snippet };
+            });
+            return { results: formatted };
+          },
+        }),
+        fetch_webpage: tool({
+          description: 'Fetch and read the main text of a specific http/https URL (for instance, a referenced link or search result URL).',
+          inputSchema: z.object({
+            url: z.string().describe('Full http:// or https:// webpage URL to read.'),
+          }),
+          execute: async ({ url: rawUrl }, { abortSignal }) => {
+            const clean = rawUrl.trim();
+            if (!clean) return { error: '缺少网页 URL' };
+            const page = await this.tools.fetchWebpage(clean, abortSignal ?? fallbackSignal);
+            if (!page) return { error: '无法读取该网页的正文内容' };
+            const normUrl = page.url.replace(/#.*$/, '');
+            let id = this.seenWebUrls.get(normUrl);
+            if (!id) {
+              id = `W${this.nextWebIdx++}`;
+              this.seenWebUrls.set(normUrl, id);
+              pendingCitations.push({
+                id,
+                versionId: this.versionId,
+                kind: 'web',
+                title: page.title,
+                url: page.url,
+                text: trimToSentenceEnd(`${page.title}\n${page.excerpt}\nURL: ${page.url}`, 900),
+              });
+            }
+            return { id, title: page.title, url: page.url, excerpt: page.excerpt };
+          },
+        }),
+      } : {}),
+    };
+  }
+}
 
 const ocrPrompts: Record<'formula' | 'table' | 'text', string> = {
   formula: '精确识别图片中的数学公式或文字。若是独立公式，仅输出标准 $$...$$ 块级 LaTeX；若含图文混排，公式用 $...$ 或 $$...$$ 表示。不要输出任何解释或多余前缀。',
@@ -519,63 +1315,29 @@ function normalizeBaseUrl(raw: string | undefined, protocol: AiProtocol): { url:
   return { url: parsed, base, local };
 }
 
-function parseDataUrl(dataUrl: string): { mime: string; data: string } | null {
-  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUrl);
-  return m ? { mime: m[1]!, data: m[2]! } : null;
-}
-
 async function readErrorDetail(res: Response): Promise<string> {
   try {
     const raw = (await res.text()).trim();
     if (!raw) return `HTTP ${res.status}`;
-    try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } | string; message?: string; detail?: string };
-      const msg = typeof parsed.error === 'string'
-        ? parsed.error
-        : parsed.error?.message || parsed.message || parsed.detail;
-      if (msg) return `HTTP ${res.status}：${String(msg).replace(/\s+/g, ' ').slice(0, 220)}`;
-    } catch { /* plain text error */ }
-    return `HTTP ${res.status}：${raw.replace(/\s+/g, ' ').slice(0, 200)}`;
+    return extractErrorMessageFromBody(raw, res.status);
   } catch {
     return `HTTP ${res.status}`;
   }
 }
 
-async function* iterateSseData(res: Response, signal: AbortSignal): AsyncIterable<{ event?: string; data: string }> {
-  if (!res.body) return;
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentEvent: string | undefined;
-  let dataLines: string[] = [];
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let idx = buffer.indexOf('\n');
-      while (idx >= 0) {
-        const line = buffer.slice(0, idx).replace(/\r$/, '');
-        buffer = buffer.slice(idx + 1);
-        if (!line) {
-          if (dataLines.length) {
-            yield { event: currentEvent, data: dataLines.join('\n') };
-            dataLines = [];
-          }
-          currentEvent = undefined;
-        } else if (line.startsWith('event:')) {
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-        idx = buffer.indexOf('\n');
-      }
-    }
-    if (dataLines.length) yield { event: currentEvent, data: dataLines.join('\n') };
-  } finally {
-    reader.releaseLock();
+function extractErrorMessageFromBody(raw: string | undefined, statusCode?: number, fallback?: string): string {
+  const prefix = statusCode ? `HTTP ${statusCode}：` : '';
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } | string; message?: string; detail?: string };
+      const msg = typeof parsed.error === 'string'
+        ? parsed.error
+        : parsed.error?.message || parsed.message || parsed.detail;
+      if (msg) return `${prefix}${String(msg).replace(/\s+/g, ' ').slice(0, 220)}`;
+    } catch { /* plain text error */ }
+    return `${prefix}${raw.replace(/\s+/g, ' ').slice(0, 200)}`;
   }
+  return fallback ? `${prefix}${fallback.slice(0, 200)}` : (statusCode ? `HTTP ${statusCode}` : '请求失败');
 }
 
 function buildPayloadText(input: Question, context: ContextPreview): string {
@@ -583,369 +1345,423 @@ function buildPayloadText(input: Question, context: ContextPreview): string {
     instruction: input.question,
     sourceTitle: context.title,
     previousTurns: context.history,
-    evidence: context.citations.map(({ id, kind, text }) => ({ id, kind, text })),
+    evidence: context.citations.map(({ id, kind, title, url, text }) => ({
+      id,
+      kind,
+      ...(title ? { title } : {}),
+      ...(url ? { url } : {}),
+      text,
+    })),
   });
 }
 
-async function* streamOpenAiChat(
-  config: ModelConfig,
-  system: string,
-  text: string,
-  model: string,
-  signal: AbortSignal,
-  images?: string[],
-  reasoningEffort?: ReasoningEffort,
-): AsyncIterable<AnswerChunk> {
-  const { base, local } = normalizeBaseUrl(config.baseUrl, 'openai');
-  const apiKey = config.apiKey || (local ? 'local' : '');
-  if (!apiKey) throw new HttpError(400, '在线模型需要配置 API Key');
-  const fetcher = config.fetchImpl ?? smartFetch;
-  const userContent = images?.length
-    ? [{ type: 'text', text }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))]
-    : text;
-  const bodyObj: Record<string, unknown> = {
-    model,
-    stream: true,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: userContent },
-    ],
-  };
-  if (reasoningEffort && reasoningProfile('openai', model)?.kind === 'deepseek') {
-    bodyObj.thinking = { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' };
-    if (reasoningEffort !== 'off') bodyObj.reasoning_effort = reasoningEffort;
-  } else if (reasoningEffort) {
-    bodyObj.reasoning_effort = reasoningEffort === 'off' ? 'none' : reasoningEffort;
-  }
-  const res = await fetcher(`${base}/chat/completions`, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(bodyObj),
-  });
-  if (!res.ok) throw new HttpError(502, `模型服务返回 ${await readErrorDetail(res)}`);
+function wrapResponsesIntegrity(res: Response): Response {
   const ctype = res.headers.get('content-type') || '';
-  if (ctype.includes('application/json')) {
-    const json = await res.json() as {
-      choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
-    };
-    const msg = json.choices?.[0]?.message;
-    const thought = msg?.reasoning_content || msg?.reasoning;
-    if (thought) yield { kind: 'thinking', text: thought };
-    if (msg?.content) yield { kind: 'text', text: msg.content };
-    return;
-  }
-  let inThinkTag = false;
-  let tagBuf = '';
-  for await (const ev of iterateSseData(res, signal)) {
-    if (ev.data === '[DONE]') break;
-    try {
-      const parsed = JSON.parse(ev.data) as {
-        choices?: Array<{ delta?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
-      };
-      const deltaObj = parsed.choices?.[0]?.delta;
-      const thought = deltaObj?.reasoning_content || deltaObj?.reasoning;
-      if (thought) yield { kind: 'thinking', text: thought };
-      const content = deltaObj?.content;
-      if (content) {
-        tagBuf += content;
-        while (tagBuf.length) {
-          if (!inThinkTag) {
-            const openIdx = tagBuf.indexOf('<think>');
-            if (openIdx >= 0) {
-              if (openIdx > 0) yield { kind: 'text', text: tagBuf.slice(0, openIdx) };
-              tagBuf = tagBuf.slice(openIdx + 7);
-              inThinkTag = true;
-            } else if (tagBuf.length > 7) {
-              const safe = tagBuf.slice(0, tagBuf.length - 7);
-              tagBuf = tagBuf.slice(tagBuf.length - 7);
-              yield { kind: 'text', text: safe };
-              break;
-            } else {
-              break;
-            }
-          } else {
-            const closeIdx = tagBuf.indexOf('</think>');
-            if (closeIdx >= 0) {
-              if (closeIdx > 0) yield { kind: 'thinking', text: tagBuf.slice(0, closeIdx) };
-              tagBuf = tagBuf.slice(closeIdx + 8);
-              inThinkTag = false;
-            } else if (tagBuf.length > 8) {
-              const safe = tagBuf.slice(0, tagBuf.length - 8);
-              tagBuf = tagBuf.slice(tagBuf.length - 8);
-              yield { kind: 'thinking', text: safe };
-              break;
-            } else {
-              break;
-            }
+  if (!res.ok || !ctype.includes('text/event-stream') || !res.body) return res;
+  const decoder = new TextDecoder();
+  let buf = '';
+  let completed = false;
+  const guard = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buf += decoder.decode(chunk, { stream: true });
+      let idx = buf.indexOf('\n');
+      while (idx >= 0) {
+        const line = buf.slice(0, idx).replace(/\r$/, '');
+        buf = buf.slice(idx + 1);
+        if (line.startsWith('data:')) {
+          const raw = line.slice(5).trimStart();
+          if (raw && raw !== '[DONE]') {
+            try {
+              const parsed = JSON.parse(raw) as { type?: string; message?: string; response?: { error?: { message?: string } } };
+              if (parsed.type === 'response.completed') {
+                completed = true;
+              } else if (parsed.type === 'response.failed' || parsed.type === 'response.incomplete' || parsed.type === 'error') {
+                const msg = parsed.response?.error?.message || parsed.message || '生成失败或未完成';
+                controller.error(new HttpError(502, `Responses 接口：${msg.slice(0, 200)}`));
+                return;
+              }
+            } catch { /* ignore */ }
           }
         }
+        idx = buf.indexOf('\n');
       }
-    } catch { /* ignore heartbeat/comment frames */ }
-  }
-  if (tagBuf) yield { kind: inThinkTag ? 'thinking' : 'text', text: tagBuf };
-}
-
-async function* streamOpenAiResponses(
-  config: ModelConfig,
-  system: string,
-  text: string,
-  model: string,
-  signal: AbortSignal,
-  images?: string[],
-  reasoningEffort?: ReasoningEffort,
-): AsyncIterable<AnswerChunk> {
-  const { base, local } = normalizeBaseUrl(config.baseUrl, 'openai-responses');
-  const apiKey = config.apiKey || (local ? 'local' : '');
-  if (!apiKey) throw new HttpError(400, '在线模型需要配置 API Key');
-  const fetcher = config.fetchImpl ?? smartFetch;
-  const contentParts: Array<Record<string, unknown>> = [{ type: 'input_text', text }];
-  if (images?.length) {
-    for (const url of images) contentParts.push({ type: 'input_image', image_url: url });
-  }
-  const bodyObj: Record<string, unknown> = {
-    model,
-    stream: true,
-    instructions: system,
-    input: [{ role: 'user', content: contentParts }],
-  };
-  if (reasoningEffort) {
-    bodyObj.reasoning = reasoningEffort === 'off' || reasoningProfile('openai-responses', model)?.kind === 'deepseek'
-      ? { effort: reasoningEffort === 'off' ? 'none' : reasoningEffort }
-      : { effort: reasoningEffort, summary: 'auto' };
-  }
-  const res = await fetcher(`${base}/responses`, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      controller.enqueue(chunk);
     },
-    body: JSON.stringify(bodyObj),
+    flush(controller) {
+      if (buf.trim().startsWith('data:')) {
+        const raw = buf.trim().slice(5).trimStart();
+        if (raw && raw !== '[DONE]') {
+          try {
+            const parsed = JSON.parse(raw) as { type?: string };
+            if (parsed.type === 'response.completed') completed = true;
+            else if (parsed.type === 'response.failed' || parsed.type === 'response.incomplete' || parsed.type === 'error') {
+              controller.error(new HttpError(502, 'Responses 接口生成失败或未完成'));
+              return;
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      if (!completed) {
+        controller.error(new HttpError(502, 'Responses 接口在生成完成前断开连接'));
+      }
+    },
   });
-  if (!res.ok) throw new HttpError(502, `Responses 接口返回 ${await readErrorDetail(res)}`);
-  const ctype = res.headers.get('content-type') || '';
-  if (ctype.includes('application/json')) {
-    const json = await res.json() as { output_text?: string; status?: string };
-    if (json.status && json.status !== 'completed') throw new HttpError(502, 'Responses 接口未完成生成');
-    if (json.output_text) yield json.output_text;
-    return;
-  }
-  for await (const ev of iterateSseData(res, signal)) {
-    if (ev.data === '[DONE]') break;
-    try {
-      const parsed = JSON.parse(ev.data) as { type?: string; delta?: string; message?: string; response?: { error?: { message?: string } } };
-      const type = parsed.type ?? ev.event;
-      if (type === 'response.completed') return;
-      if (type === 'response.failed' || type === 'response.incomplete' || type === 'error') {
-        const message = parsed.response?.error?.message || parsed.message || '生成失败或未完成';
-        throw new HttpError(502, `Responses 接口：${message.slice(0, 200)}`);
-      }
-      if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && typeof parsed.delta === 'string') {
-        yield { kind: 'thinking', text: parsed.delta };
-      } else if (type === 'response.output_text.delta' && typeof parsed.delta === 'string') {
-        yield { kind: 'text', text: parsed.delta };
-      }
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-    }
-  }
-  throw new HttpError(502, 'Responses 接口在生成完成前断开连接');
+  return new Response(res.body.pipeThrough(guard), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
 }
 
-async function* streamAnthropic(
+function wrapOpenAiCompatFinishGuard(res: Response): Response {
+  const ctype = res.headers.get('content-type') || '';
+  if (!res.ok || !ctype.includes('text/event-stream') || !res.body) return res;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let buf = '';
+  let seenFinishReason = false;
+  let seenToolCall = false;
+
+  const inspectLine = (line: string) => {
+    const clean = line.replace(/\r$/, '');
+    if (!clean.startsWith('data:')) return;
+    const raw = clean.slice(5).trimStart();
+    if (!raw || raw === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(raw) as {
+        choices?: Array<{ finish_reason?: string | null; delta?: { tool_calls?: unknown } }>;
+      };
+      const ch = parsed.choices?.[0];
+      if (ch?.delta?.tool_calls) seenToolCall = true;
+      if (ch?.finish_reason) seenFinishReason = true;
+    } catch { /* ignore */ }
+  };
+
+  const guard = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buf += decoder.decode(chunk, { stream: true });
+      let idx = buf.indexOf('\n');
+      while (idx >= 0) {
+        const lineWithNl = buf.slice(0, idx + 1);
+        buf = buf.slice(idx + 1);
+        const clean = lineWithNl.replace(/\r?\n$/, '');
+        if (clean.startsWith('data:') && clean.slice(5).trim() === '[DONE]' && !seenFinishReason) {
+          seenFinishReason = true;
+          const finishReason = seenToolCall ? 'tool_calls' : 'stop';
+          const synth = `data: {"id":"pellucid-finish","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"${finishReason}"}]}\n\n`;
+          controller.enqueue(encoder.encode(synth));
+        } else {
+          inspectLine(clean);
+        }
+        controller.enqueue(encoder.encode(lineWithNl));
+        idx = buf.indexOf('\n');
+      }
+    },
+    flush(controller) {
+      if (buf) {
+        inspectLine(buf);
+        if (!seenFinishReason) {
+          const finishReason = seenToolCall ? 'tool_calls' : 'stop';
+          const synth = `\ndata: {"id":"pellucid-finish","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"${finishReason}"}]}\n\n`;
+          controller.enqueue(encoder.encode(buf + synth));
+        } else {
+          controller.enqueue(encoder.encode(buf));
+        }
+      }
+    },
+  });
+  return new Response(res.body.pipeThrough(guard), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
+function createSdkModel(
   config: ModelConfig,
-  system: string,
-  text: string,
+  protocol: Exclude<AiProtocol, 'codex-cli' | 'claude-cli'>,
   model: string,
-  signal: AbortSignal,
-  images?: string[],
+  sessionSeed: string,
   reasoningEffort?: ReasoningEffort,
-): AsyncIterable<AnswerChunk> {
-  const { base, url, local } = normalizeBaseUrl(config.baseUrl, 'anthropic');
+): { languageModel: LanguageModel; providerOptions?: Record<string, Record<string, unknown>> } {
+  const { url, base, local } = normalizeBaseUrl(config.baseUrl, protocol);
   const apiKey = config.apiKey || (local ? 'local' : '');
-  if (!apiKey) throw new HttpError(400, 'Anthropic 协议需要配置 API Key');
-  const fetcher = config.fetchImpl ?? smartFetch;
-  const content: Array<Record<string, unknown>> = [{ type: 'text', text }];
-  if (images?.length) {
-    for (const dataUrl of images) {
-      const parsed = parseDataUrl(dataUrl);
-      if (parsed) {
-        content.push({ type: 'image', source: { type: 'base64', media_type: parsed.mime, data: parsed.data } });
+  if (!apiKey) {
+    throw new HttpError(400, protocol === 'anthropic'
+      ? 'Anthropic 协议需要配置 API Key'
+      : protocol === 'gemini'
+        ? 'Gemini 协议需要配置 API Key'
+        : '在线模型需要配置 API Key');
+  }
+  const baseFetcher = config.fetchImpl ?? smartFetch;
+  const isOpencode = url.origin === 'https://opencode.ai';
+  const sessionHeader = isOpencode ? `ses_${hash(sessionSeed)}` : '';
+
+  const sdkFetch: typeof fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    if (isOpencode) {
+      headers.set('x-opencode-session', sessionHeader);
+      headers.set('User-Agent', 'Pellucid/0.1.0');
+    }
+    let body = init?.body;
+    if (protocol === 'openai' && reasoningEffort && typeof body === 'string') {
+      try {
+        const obj = JSON.parse(body) as Record<string, unknown>;
+        if (reasoningProfile('openai', model)?.kind === 'deepseek') {
+          obj.thinking = { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' };
+          if (reasoningEffort !== 'off') obj.reasoning_effort = reasoningEffort;
+        } else {
+          obj.reasoning_effort = reasoningEffort === 'off' ? 'none' : reasoningEffort;
+        }
+        body = JSON.stringify(obj);
+      } catch { /* keep original body */ }
+    }
+    const res = await baseFetcher(input, {
+      ...init,
+      ...(local ? {} : { redirect: 'error' as const }),
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    });
+    if (protocol === 'openai-responses') return wrapResponsesIntegrity(res);
+    if (protocol === 'openai') return wrapOpenAiCompatFinishGuard(res);
+    return res;
+  };
+
+  if (protocol === 'anthropic') {
+    const providerHeaders: Record<string, string> = !url.hostname.endsWith('anthropic.com')
+      ? { Authorization: `Bearer ${apiKey}` }
+      : {};
+    const provider = createAnthropic({ baseURL: base, apiKey, headers: providerHeaders, fetch: sdkFetch });
+    const adaptive = reasoningEffort && reasoningProfile('anthropic', model)?.kind === 'anthropic-adaptive';
+    const budgetMap: Partial<Record<ReasoningEffort, number>> = { low: 2048, medium: 6144, high: 12288, max: 24576 };
+    const budget = reasoningEffort ? budgetMap[reasoningEffort] ?? 0 : 0;
+    const antOpts: Record<string, unknown> = {};
+    if (adaptive) {
+      antOpts.thinking = { type: 'adaptive' };
+      antOpts.effort = reasoningEffort;
+    } else if (budget) {
+      antOpts.thinking = { type: 'enabled', budgetTokens: budget };
+    } else if (reasoningEffort === 'off') {
+      antOpts.thinking = { type: 'disabled' };
+    }
+    if (!adaptive && reasoningEffort && /(?:^|\/)claude-opus-4-5(?:-|$)/i.test(model)) {
+      antOpts.effort = reasoningEffort;
+    }
+    return {
+      languageModel: provider(model),
+      ...(Object.keys(antOpts).length ? { providerOptions: { anthropic: antOpts } } : {}),
+    };
+  }
+
+  if (protocol === 'gemini') {
+    const cleanModel = model.replace(/^models\//, '');
+    const provider = createGoogleGenerativeAI({ baseURL: base, apiKey, fetch: sdkFetch });
+    const geminiBudget: Partial<Record<ReasoningEffort, number>> = { off: 0, low: 1024, medium: 4096, high: 8192 };
+    const googleOpts: Record<string, unknown> = {};
+    if (reasoningEffort) {
+      googleOpts.thinkingConfig = reasoningProfile('gemini', cleanModel)?.kind === 'gemini-level'
+        ? { thinkingLevel: reasoningEffort }
+        : { thinkingBudget: geminiBudget[reasoningEffort] };
+    }
+    return {
+      languageModel: provider(cleanModel),
+      ...(Object.keys(googleOpts).length ? { providerOptions: { google: googleOpts } } : {}),
+    };
+  }
+
+  if (protocol === 'openai-responses') {
+    const provider = createOpenAI({ baseURL: base, apiKey, fetch: sdkFetch });
+    const openaiOpts: Record<string, unknown> = {};
+    if (reasoningEffort) {
+      openaiOpts.reasoningEffort = reasoningEffort === 'off' ? 'none' : reasoningEffort;
+      if (reasoningEffort !== 'off' && reasoningProfile('openai-responses', model)?.kind !== 'deepseek') {
+        openaiOpts.reasoningSummary = 'auto';
       }
     }
+    return {
+      languageModel: provider.responses(model),
+      ...(Object.keys(openaiOpts).length ? { providerOptions: { openai: openaiOpts } } : {}),
+    };
   }
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'x-api-key': apiKey,
-    'anthropic-version': '2023-06-01',
-  };
-  if (!url.hostname.endsWith('anthropic.com')) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
-  const adaptive = reasoningEffort && reasoningProfile('anthropic', model)?.kind === 'anthropic-adaptive';
-  const budgetMap: Partial<Record<ReasoningEffort, number>> = { low: 2048, medium: 6144, high: 12288, max: 24576 };
-  const budget = reasoningEffort ? budgetMap[reasoningEffort] ?? 0 : 0;
-  const bodyObj: Record<string, unknown> = {
-    model,
-    max_tokens: adaptive ? (reasoningEffort === 'xhigh' || reasoningEffort === 'max' ? 32768 : 16384) : budget ? Math.max(8192, budget + 4096) : 4096,
-    stream: true,
-    system,
-    messages: [{ role: 'user', content }],
-  };
-  if (adaptive) bodyObj.thinking = { type: 'adaptive' };
-  else if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: budget };
-  else if (reasoningEffort === 'off') bodyObj.thinking = { type: 'disabled' };
-  if (adaptive || (reasoningEffort && /(?:^|\/)claude-opus-4-5(?:-|$)/i.test(model))) {
-    bodyObj.output_config = { effort: reasoningEffort };
-  }
-  const res = await fetcher(`${base}/messages`, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers,
-    body: JSON.stringify(bodyObj),
+
+  const compat = createOpenAICompatible({ name: 'pellucid-openai', baseURL: base, apiKey, fetch: sdkFetch });
+  const languageModel = wrapLanguageModel({
+    model: compat.chatModel(model),
+    middleware: extractReasoningMiddleware({ tagName: 'think' }),
   });
-  if (!res.ok) throw new HttpError(502, `Anthropic 接口返回 ${await readErrorDetail(res)}`);
-  const ctype = res.headers.get('content-type') || '';
-  if (ctype.includes('application/json')) {
-    const json = await res.json() as { content?: Array<{ type?: string; text?: string; thinking?: string }> };
-    for (const block of json.content ?? []) {
-      if (block.type === 'thinking' && block.thinking) yield { kind: 'thinking', text: block.thinking };
-      if (block.type === 'text' && block.text) yield { kind: 'text', text: block.text };
-    }
-    return;
+  return { languageModel };
+}
+
+function toHttpErrorFromSdk(err: unknown, protocol: AiProtocol): HttpError {
+  if (err instanceof HttpError) return err;
+  if (APICallError.isInstance(err)) {
+    const detail = extractErrorMessageFromBody(err.responseBody, err.statusCode, err.message);
+    if (protocol === 'anthropic') return new HttpError(502, `Anthropic 接口返回 ${detail}`);
+    if (protocol === 'gemini') return new HttpError(502, `Gemini 接口返回 ${detail}`);
+    if (protocol === 'openai-responses') return new HttpError(502, `Responses 接口返回 ${detail}`);
+    return new HttpError(502, `模型服务返回 ${detail}`);
   }
-  for await (const ev of iterateSseData(res, signal)) {
+  const message = err instanceof Error ? err.message : typeof err === 'string' && err.trim() ? err.trim() : '请求失败';
+  if (protocol === 'anthropic') return new HttpError(502, `Anthropic 流中断：${message.slice(0, 200)}`);
+  if (protocol === 'gemini') return new HttpError(502, `Gemini 接口返回 ${message.slice(0, 200)}`);
+  if (protocol === 'openai-responses') return new HttpError(502, `Responses 接口：${message.slice(0, 200)}`);
+  return new HttpError(502, `模型服务返回 ${message.slice(0, 200)}`);
+}
+
+function buildTurnMessages(input: Question, context: ContextPreview, images?: string[]): ModelMessage[] {
+  const messages: ModelMessage[] = [];
+  for (const turn of context.history) {
+    const q = turn.question.trim();
+    const a = turn.answer.trim();
+    if (!q || !a) continue;
+    messages.push({ role: 'user', content: q });
+    messages.push({ role: 'assistant', content: a });
+  }
+  const sections: string[] = [`[当前资料标题] ${context.title}`];
+  if (context.citations.length > 0) {
+    const evidenceLines = context.citations.map(({ id, kind, title, url, text }) => {
+      const meta = [kind, title, url].filter(Boolean).join(' · ');
+      return `[${id}] (${meta})\n${text}`;
+    });
+    sections.push(`[可用证据]\n${evidenceLines.join('\n\n')}`);
+  }
+  sections.push(`[当前问题]\n${input.question}`);
+  const finalText = sections.join('\n\n');
+  const userContent: UserContent = images?.length
+    ? [{ type: 'text', text: finalText }, ...images.map(image => ({ type: 'image' as const, image }))]
+    : finalText;
+  messages.push({ role: 'user', content: userContent });
+  return messages;
+}
+
+async function* streamWithAiSdk(
+  config: ModelConfig,
+  protocol: Exclude<AiProtocol, 'codex-cli' | 'claude-cli'>,
+  system: string,
+  promptOrMessages: string | ModelMessage[],
+  model: string,
+  signal: AbortSignal,
+  sessionSeed: string,
+  images?: string[],
+  reasoningEffort?: ReasoningEffort,
+  agent?: AgentSession,
+): AsyncIterable<AnswerChunk> {
+  const { languageModel, providerOptions } = createSdkModel(config, protocol, model, sessionSeed, reasoningEffort);
+  const messages: ModelMessage[] = typeof promptOrMessages === 'string'
+    ? [{
+      role: 'user',
+      content: images?.length
+        ? [{ type: 'text', text: promptOrMessages }, ...images.map(image => ({ type: 'image' as const, image }))]
+        : promptOrMessages,
+    }]
+    : promptOrMessages;
+
+  let offerTools = Boolean(agent);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const pendingCitations: Citation[] = [];
+    const sdkTools = offerTools && agent ? agent.buildSdkTools(pendingCitations, signal) : undefined;
+    let emittedOutput = false;
+    let retryWithoutTools = false;
+    let streamFailure: unknown = null;
+
+    const result = streamText({
+      model: languageModel,
+      system,
+      messages,
+      ...(sdkTools ? { tools: sdkTools, stopWhen: stepCountIs(MAX_AGENT_STEPS) } : {}),
+      abortSignal: signal,
+      maxRetries: 0,
+      onError: () => {},
+      ...(providerOptions ? { providerOptions: providerOptions as Parameters<typeof streamText>[0]['providerOptions'] } : {}),
+    });
+
     try {
-      const parsed = JSON.parse(ev.data) as {
-        type?: string;
-        delta?: { type?: string; text?: string; thinking?: string };
-        error?: { message?: string };
-      };
-      if (parsed.type === 'content_block_delta' && parsed.delta?.type === 'thinking_delta' && parsed.delta.thinking) {
-        yield { kind: 'thinking', text: parsed.delta.thinking };
-      } else if (parsed.type === 'content_block_delta' && parsed.delta?.type === 'text_delta' && parsed.delta.text) {
-        yield { kind: 'text', text: parsed.delta.text };
-      } else if (parsed.type === 'error' && parsed.error?.message) {
-        throw new HttpError(502, `Anthropic 流中断：${parsed.error.message.slice(0, 200)}`);
+      for await (const part of result.fullStream) {
+        signal.throwIfAborted();
+        if (part.type === 'reasoning-delta' && part.text) {
+          emittedOutput = true;
+          yield { kind: 'thinking', text: part.text };
+        } else if (part.type === 'text-delta' && part.text) {
+          emittedOutput = true;
+          yield { kind: 'text', text: part.text };
+        } else if (part.type === 'tool-call' && agent) {
+          emittedOutput = true;
+          yield { kind: 'status', text: agent.describe(part.toolName, part.input) };
+        } else if (part.type === 'tool-result') {
+          while (pendingCitations.length) {
+            const c = pendingCitations.shift();
+            if (c) yield { kind: 'citation', citation: c };
+          }
+          yield { kind: 'status', text: '正在结合检索结果生成回答…' };
+        } else if (part.type === 'error') {
+          streamFailure = part.error;
+          break;
+        }
       }
     } catch (err) {
-      if (err instanceof HttpError) throw err;
+      if (signal.aborted) throw err;
+      streamFailure = err;
     }
-  }
-}
 
-async function* streamGemini(
-  config: ModelConfig,
-  system: string,
-  text: string,
-  model: string,
-  signal: AbortSignal,
-  images?: string[],
-  reasoningEffort?: ReasoningEffort,
-): AsyncIterable<AnswerChunk> {
-  const { base, local } = normalizeBaseUrl(config.baseUrl, 'gemini');
-  const apiKey = config.apiKey || (local ? 'local' : '');
-  if (!apiKey) throw new HttpError(400, 'Gemini 协议需要配置 API Key');
-  const fetcher = config.fetchImpl ?? smartFetch;
-  const cleanModel = model.replace(/^models\//, '');
-  const parts: Array<Record<string, unknown>> = [{ text }];
-  if (images?.length) {
-    for (const dataUrl of images) {
-      const parsed = parseDataUrl(dataUrl);
-      if (parsed) parts.push({ inlineData: { mimeType: parsed.mime, data: parsed.data } });
+    while (pendingCitations.length) {
+      const c = pendingCitations.shift();
+      if (c) yield { kind: 'citation', citation: c };
     }
-  }
-  const geminiBudget: Partial<Record<ReasoningEffort, number>> = { off: 0, low: 1024, medium: 4096, high: 8192 };
-  const bodyObj: Record<string, unknown> = {
-    systemInstruction: { parts: [{ text: system }] },
-    contents: [{ role: 'user', parts }],
-  };
-  if (reasoningEffort) {
-    const thinkingConfig = reasoningProfile('gemini', cleanModel)?.kind === 'gemini-level'
-      ? { thinkingLevel: reasoningEffort.toUpperCase() }
-      : { thinkingBudget: geminiBudget[reasoningEffort] };
-    bodyObj.generationConfig = { thinkingConfig };
-  }
-  const res = await fetcher(`${base}/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse`, {
-    method: 'POST',
-    redirect: 'error',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify(bodyObj),
-  });
-  if (!res.ok) throw new HttpError(502, `Gemini 接口返回 ${await readErrorDetail(res)}`);
-  for await (const ev of iterateSseData(res, signal)) {
-    try {
-      const parsed = JSON.parse(ev.data) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
-      };
-      const chunks = parsed.candidates?.[0]?.content?.parts ?? [];
-      for (const p of chunks) {
-        if (p.text) yield { kind: p.thought ? 'thinking' : 'text', text: p.text };
+
+    if (streamFailure !== null) {
+      const statusCode = APICallError.isInstance(streamFailure)
+        ? streamFailure.statusCode
+        : (typeof (streamFailure as { statusCode?: unknown })?.statusCode === 'number'
+          ? (streamFailure as { statusCode: number }).statusCode
+          : undefined);
+      if (attempt === 0 && offerTools && !emittedOutput && (statusCode === 400 || statusCode === 422)) {
+        offerTools = false;
+        retryWithoutTools = true;
+      } else {
+        throw toHttpErrorFromSdk(streamFailure, protocol);
       }
-    } catch { /* ignore */ }
+    }
+    if (!retryWithoutTools) return;
   }
 }
 
 async function* streamByProtocol(
   config: ModelConfig,
   system: string,
-  text: string,
+  textFallback: string,
   model: string,
   signal: AbortSignal,
   sessionSeed: string,
   images?: string[],
   reasoningEffort?: ReasoningEffort,
+  agent?: AgentSession,
+  structuredMessages?: ModelMessage[],
 ): AsyncIterable<AnswerChunk> {
   const protocol: AiProtocol = config.protocol ?? 'openai';
   const levels = reasoningProfile(protocol, model)?.levels;
   if (reasoningEffort && !levels?.includes(reasoningEffort)) reasoningEffort = undefined;
   if (protocol === 'codex-cli') {
-    const combined = `${system}\n\n---\n\n${text}`;
+    const combined = `${system}\n\n---\n\n${textFallback}`;
     yield* runCodexCli(combined, model || undefined, signal, images, reasoningEffort);
     return;
   }
   if (protocol === 'claude-cli') {
-    const combined = `${system}\n\n---\n\n${text}`;
+    const combined = `${system}\n\n---\n\n${textFallback}`;
     yield* runClaudeCli(combined, model || undefined, signal);
     return;
   }
-  if (normalizeBaseUrl(config.baseUrl, protocol).url.origin === 'https://opencode.ai') {
-    const fetcher = config.fetchImpl ?? smartFetch;
-    const session = `ses_${hash(sessionSeed)}`;
-    config = {
-      ...config,
-      fetchImpl: (input, init) => {
-        const headers = new Headers(init?.headers);
-        headers.set('x-opencode-session', session);
-        headers.set('User-Agent', 'Pellucid/0.1.0');
-        return fetcher(input, { ...init, headers });
-      },
-    };
-  }
-  if (protocol === 'anthropic') {
-    yield* streamAnthropic(config, system, text, model, signal, images, reasoningEffort);
-    return;
-  }
-  if (protocol === 'gemini') {
-    yield* streamGemini(config, system, text, model, signal, images, reasoningEffort);
-    return;
-  }
-  if (protocol === 'openai-responses') {
-    yield* streamOpenAiResponses(config, system, text, model, signal, images, reasoningEffort);
-    return;
-  }
-  yield* streamOpenAiChat(config, system, text, model, signal, images, reasoningEffort);
+  yield* streamWithAiSdk(
+    config,
+    protocol,
+    system,
+    structuredMessages ?? textFallback,
+    model,
+    signal,
+    sessionSeed,
+    images,
+    reasoningEffort,
+    agent,
+  );
 }
 
 function describeFetchError(error: unknown): string {
@@ -966,16 +1782,22 @@ export function modelFromConfig(config: ModelConfig): Answer {
     const { local } = normalizeBaseUrl(config.baseUrl, protocol);
     if (!config.apiKey && !local) throw new Error('在线模型需要配置 API Key');
   }
-  return async function* (input, context, signal, images) {
+  return async function* (input, context, signal, images, tools) {
     try {
-      const system = prompts[input.mode ?? 'qa'];
+      const mode = input.mode ?? 'qa';
+      const system = buildRuntimeSystemPrompt(mode, tools?.runtimeMeta);
       const payload = buildPayloadText(input, context);
       const chatModel = input.model?.trim() || config.model;
       const chatHasVision = Boolean(inferModelCapabilities(chatModel).vision);
       const selectedModel = images?.length && !chatHasVision && config.visionModel ? config.visionModel : chatModel;
       const effort = input.reasoningEffort ?? config.reasoningEffort;
-      const sessionSeed = JSON.stringify([context.sourceId, input.mode ?? 'qa']);
-      yield* streamByProtocol(config, system, payload, selectedModel, signal, sessionSeed, images, effort);
+      const sessionSeed = JSON.stringify([context.sourceId, mode]);
+      const canUseTools = mode === 'qa' && Boolean(tools)
+        && protocol !== 'codex-cli' && protocol !== 'claude-cli'
+        && inferModelCapabilities(selectedModel).tools !== false;
+      const agent = canUseTools && tools ? new AgentSession(context, tools) : undefined;
+      const turnMessages = buildTurnMessages(input, context, images);
+      yield* streamByProtocol(config, system, payload, selectedModel, signal, sessionSeed, images, effort, agent, turnMessages);
     } catch (error) {
       if (signal.aborted) throw error;
       if (error instanceof HttpError) throw error;
@@ -1106,6 +1928,7 @@ export function inferModelCapabilities(id: string, meta?: Record<string, unknown
   const isClaude = lower.includes('claude');
   const isGemini = lower.includes('gemini');
   const isGptModern = /\bgpt-(?:4o|4\.1|4\.5|5|6)/i.test(lower) || /\b(?:o1|o3|o4)(?:[-_]|$)/i.test(lower);
+  const isGptVision = /\bgpt-(?:4o|4\.1|4\.5|5|6)/i.test(lower) || /\b(?:o1|o3|o4)(?:-pro|-20\d\d|$)/i.test(lower);
   const isDeepSeek = lower.includes('deepseek');
   const isQwen = lower.includes('qwen');
   const isGlm = lower.includes('glm');
@@ -1131,7 +1954,7 @@ export function inferModelCapabilities(id: string, meta?: Record<string, unknown
       || isMimo;
   }
   if (caps.vision === undefined) {
-    caps.vision = isClaude || isGemini || isGptModern || isHunyuan || isGrok || isLlama4
+    caps.vision = isClaude || isGemini || isGptVision || (isHunyuan && /(?:vision|vl)/i.test(lower)) || isGrok || isLlama4
       || /\b(vl|vision|multimodal|pixtral|llava|minicpm-v|4v|omni|internvl|step-1v)\b/i.test(lower)
       || (isGlm && /glm-\d(?:\.\d+)?v/i.test(lower))
       || (isKimi && /k2\.5|vision/i.test(lower))

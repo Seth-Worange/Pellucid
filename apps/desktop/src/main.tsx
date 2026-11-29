@@ -2,30 +2,32 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ChangeEvent, FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronUp, Code2, Columns2, Columns3, Copy, ExternalLink, Eye,
-  FileText, Globe, Highlighter, History, LayoutPanelLeft, Link2, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
-  Pencil, PenLine, Plus, RefreshCw, Save, Search, Settings2, Sigma, Trash2, Upload, X,
+  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, ExternalLink, Eye,
+  FileText, Folder, FolderPlus, Globe, Highlighter, Home, Inbox, LayoutPanelLeft, Link2, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
+  Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
 import { createNoteEditor, insertCandidateSelection } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardProvenance, Citation, ContextPreview, HighlightColor, HubStatus,
-  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent,
+  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
-import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
+import { ChatPanel, SavedInsightCard, type PreviewEdits, type QueuedQuestion } from './ChatPanel.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
+import { HomeView } from './HomeView.tsx';
 import { DocumentMarkdown, RichText } from './MarkdownView.tsx';
 import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
 import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
+import { TooltipLayer } from './TooltipLayer.tsx';
 import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { L, t, type Locale } from './i18n.ts';
 import './desktop.css';
 
-type Section = 'annotations' | 'questions' | 'saved' | 'note';
-type SidebarTab = 'library' | 'chats';
+type Section = 'annotations' | 'questions' | 'note';
 type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
-type FilterKind = 'all' | 'web' | 'pdf' | 'markdown';
+type FilterKind = 'all' | 'pinned' | 'active' | 'unfiled' | 'trash';
+type SourceSort = 'recent' | 'activity' | 'title';
 type ThemeMode = 'system' | 'light' | 'dark';
 
 interface DesktopBridge {
@@ -39,7 +41,7 @@ interface DesktopBridge {
 }
 
 const desktopBridge = (window as unknown as { pellucidDesktop?: DesktopBridge }).pellucidDesktop;
-const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, saved: 2, note: 3 };
+const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
 const COLOR_NAMES: Record<HighlightColor, [string, string]> = {
   amber: ['琥珀黄', 'Amber'],
   sage: ['苔藓绿', 'Sage'],
@@ -51,15 +53,8 @@ const CITE_LABELS: Record<Citation['kind'], [string, string]> = {
   document: ['引自', 'Quoted from'],
   annotation: ['引自批注', 'Note'],
   insight: ['引自收录', 'Saved Q&A'],
+  web: ['联网检索', 'Web Search'],
 };
-
-type DeliveryApproval = { destination?: string; page?: string; images?: string[] };
-function readDeliveryApproval(key: string): DeliveryApproval {
-  try {
-    const value = JSON.parse(localStorage.getItem(key) || '{}');
-    return value && typeof value === 'object' ? value : {};
-  } catch { return {}; }
-}
 
 async function hubRequest(path: string, token: string, init: RequestInit = {}, acceptConflict = false) {
   const headers = new Headers(init.headers);
@@ -151,10 +146,50 @@ function stripMarkdownForMatch(raw: string): string {
     .trim();
 }
 
+function normalizeMatchChar(ch: string): string {
+  if (!ch || /\s/.test(ch) || ch === '\u00ad' || ch === '\u200b' || ch === '\u200c' || ch === '\u200d' || ch === '\ufeff') return '';
+  switch (ch) {
+    case '\u2018':
+    case '\u2019':
+      return "'";
+    case '\u201c':
+    case '\u201d':
+      return '"';
+    case '\u2013':
+    case '\u2014':
+    case '\u2212':
+      return '-';
+    case '\uff0c':
+      return ',';
+    case '\uff1a':
+      return ':';
+    case '\uff1b':
+      return ';';
+    case '\uff08':
+      return '(';
+    case '\uff09':
+      return ')';
+    case '\u3002':
+      return '.';
+    case '\uff1f':
+      return '?';
+    case '\uff01':
+      return '!';
+    default:
+      return ch.toLowerCase();
+  }
+}
+
+function normalizeMatchText(s: string): string {
+  let out = '';
+  for (const ch of s) out += normalizeMatchChar(ch);
+  return out;
+}
+
 function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null {
   const { segments } = buildTextIndex(root);
   const cleaned = stripMarkdownForMatch(rawText);
-  const needle = cleaned.replace(/\s+/g, '').toLowerCase();
+  const needle = normalizeMatchText(cleaned);
   if (needle.length < 4) return null;
 
   let compact = '';
@@ -162,10 +197,12 @@ function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null 
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const data = segments[sIdx]!.node.data;
     for (let i = 0; i < data.length; i++) {
-      const ch = data[i]!;
-      if (!/\s/.test(ch)) {
-        compact += ch.toLowerCase();
-        map.push({ sIdx, offset: i });
+      const nch = normalizeMatchChar(data[i]!);
+      if (nch) {
+        for (let k = 0; k < nch.length; k++) {
+          compact += nch[k];
+          map.push({ sIdx, offset: i });
+        }
       }
     }
   }
@@ -183,25 +220,53 @@ function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null 
   const fullPos = compact.indexOf(needle);
   if (fullPos >= 0) return makeSpan(fullPos, fullPos + needle.length);
 
-  for (const probeLen of [44, 28, 18]) {
+  for (const probeLen of [32, 22, 14]) {
     if (needle.length < probeLen) continue;
-    const head = needle.slice(0, probeLen);
-    const startPos = compact.indexOf(head);
-    if (startPos < 0) continue;
-    const tail = needle.slice(-probeLen);
-    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.5), needle.length + 240));
-    const tailPos = compact.indexOf(tail, startPos + Math.min(probeLen, Math.floor(needle.length * 0.4)));
-    if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
-      return makeSpan(startPos, tailPos + tail.length);
+    let startPos = -1;
+    for (const headSkip of [0, 8, 16]) {
+      if (headSkip + probeLen > needle.length) break;
+      const head = needle.slice(headSkip, headSkip + probeLen);
+      const pos = compact.indexOf(head);
+      if (pos >= 0) { startPos = pos; break; }
     }
+    if (startPos < 0) continue;
+
+    const minTailStart = startPos + Math.min(probeLen, Math.floor(needle.length * 0.3));
+    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.45), needle.length + 180));
+    let matchedEnd = -1;
+    for (const tailBack of [0, 8, 16, 28]) {
+      const endSlice = needle.length - tailBack;
+      if (endSlice < probeLen) break;
+      const tail = needle.slice(endSlice - probeLen, endSlice);
+      const tailPos = compact.indexOf(tail, minTailStart);
+      if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
+        matchedEnd = tailPos + tail.length;
+        break;
+      }
+    }
+    if (matchedEnd > startPos) return makeSpan(startPos, matchedEnd);
     return makeSpan(startPos, Math.min(compact.length, startPos + needle.length));
   }
 
-  const sentences = cleaned.split(/(?<=[.!?。！？])\s+/).map(s => s.trim()).filter(s => s.length >= 12);
+  const sentences = cleaned.split(/(?<=[.!?。！？])\s*/).map(s => s.trim()).filter(Boolean);
+  const hits: Array<{ start: number; end: number; len: number }> = [];
   for (const sent of sentences) {
-    const sNeedle = sent.replace(/\s+/g, '').toLowerCase();
+    const sNeedle = normalizeMatchText(sent);
+    if (sNeedle.length < 8) continue;
     const pos = compact.indexOf(sNeedle);
-    if (pos >= 0) return makeSpan(pos, pos + sNeedle.length);
+    if (pos >= 0) hits.push({ start: pos, end: pos + sNeedle.length, len: sNeedle.length });
+  }
+  if (hits.length > 0) {
+    hits.sort((a, b) => a.start - b.start);
+    const maxSpan = Math.max(Math.round(needle.length * 1.6), needle.length + 220);
+    const firstHit = hits[0]!;
+    let mergedEnd = firstHit.end;
+    for (let i = 1; i < hits.length; i++) {
+      if (hits[i]!.end - firstHit.start <= maxSpan) mergedEnd = Math.max(mergedEnd, hits[i]!.end);
+    }
+    if (mergedEnd > firstHit.end) return makeSpan(firstHit.start, mergedEnd);
+    const longest = hits.reduce((best, cur) => (cur.len > best.len ? cur : best));
+    return makeSpan(longest.start, longest.end);
   }
   return null;
 }
@@ -252,6 +317,13 @@ function kindIcon(kind: Source['kind']) {
   if (kind === 'pdf') return <BookOpen size={14} strokeWidth={1.8} />;
   if (kind === 'web') return <Globe size={14} strokeWidth={1.8} />;
   return <FileText size={14} strokeWidth={1.8} />;
+}
+
+function Brand() {
+  return <div className="brand">
+    <img className="brand-symbol" src="/assets/pellucid-mark.svg" alt="" />
+    <img className="brand-wordmark" src="/assets/pellucid-wordmark.png" alt="Pellucid" />
+  </div>;
 }
 
 function App() {
@@ -407,9 +479,22 @@ function App() {
   const [sources, setSources] = useState<SourceSummary[]>([]);
   const [allSources, setAllSources] = useState<SourceSummary[]>([]);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('library');
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<FilterKind>('all');
+  const [collectionFilter, setCollectionFilter] = useState<string>('all');
+  const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
+  const [customCollections, setCustomCollections] = useState<string[]>(() => {
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem('pellucid-custom-collections') || '[]');
+      return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && Boolean(c.trim())) : [];
+    } catch { return []; }
+  });
+  const [collectionsOpen, setCollectionsOpen] = useState(true);
+  const [creatingCollection, setCreatingCollection] = useState(false);
+  const [newCollectionInput, setNewCollectionInput] = useState('');
+  const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
+  const [renameCollectionDraft, setRenameCollectionDraft] = useState('');
+  const [dragTargetKey, setDragTargetKey] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
   const [openTabs, setOpenTabs] = useState<string[]>(() => {
     try {
@@ -423,6 +508,7 @@ function App() {
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
   const [editSourceTitle, setEditSourceTitle] = useState('');
   const [editSourceUrl, setEditSourceUrl] = useState('');
+  const [editSourceCollection, setEditSourceCollection] = useState('');
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
   const [sourceMetaErr, setSourceMetaErr] = useState('');
   const [copiedSourceId, setCopiedSourceId] = useState<string | null>(null);
@@ -466,19 +552,22 @@ function App() {
 
   useEffect(() => {
     const enMap: Record<string, string> = {
-      system: "'Segoe UI Variable Text', 'Segoe UI', system-ui",
-      inter: "'Inter', 'Segoe UI Variable Text', system-ui",
-      google: "'Google Sans', 'Roboto', 'Segoe UI', system-ui",
-      sf: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Arial",
-      georgia: "Georgia, 'Times New Roman', serif",
-      mono: "'JetBrains Mono', 'Cascadia Mono', Consolas, monospace",
+      system: "'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
+      inter: "'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
+      google: "'Google Sans', 'Roboto', 'Segoe UI'",
+      sf: "'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial",
+      georgia: "Georgia, 'Times New Roman'",
+      mono: "'JetBrains Mono', 'Cascadia Mono', Consolas",
     };
     const zhMap: Record<string, string> = {
-      yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif",
-      pingfang: "'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', sans-serif",
-      noto: "'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei UI', sans-serif",
-      serif: "'Noto Serif SC', 'Source Han Serif SC', 'SimSun', serif",
-      kaiti: "'LXGW WenKai', 'KaiTi', 'STKaiti', serif",
+      yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif",
+      dengxian: "'DengXian', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif",
+      heiti: "'SimHei', 'Heiti SC', 'STHeiti', 'Microsoft YaHei', sans-serif",
+      pingfang: "'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'DengXian', 'Microsoft YaHei UI', sans-serif",
+      noto: "'Noto Sans SC', 'Source Han Sans SC', 'DengXian', 'Microsoft YaHei UI', sans-serif",
+      serif: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', 'SimSun', 'NSimSun', serif",
+      kaiti: "'LXGW WenKai', 'KaiTi', 'STKaiti', 'Kaiti SC', serif",
+      fangsong: "'FangSong', 'STFangsong', 'Noto Serif SC', serif",
     };
     document.documentElement.style.setProperty('--ui-font-en', enMap[fontEn] || enMap.system!);
     document.documentElement.style.setProperty('--ui-font-zh', zhMap[fontZh] || zhMap.yahei!);
@@ -541,27 +630,33 @@ function App() {
     if (token) void connect(token);
   }, [connect, token]);
 
+  const [trashedSources, setTrashedSources] = useState<SourceSummary[]>([]);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
   const loadSources = useCallback(async () => {
     if (!connected || !token) return;
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
-    if (kindFilter !== 'all') params.set('kind', kindFilter);
     const qs = params.toString() ? `?${params.toString()}` : '';
-    const [data, allData, hitData] = await Promise.all([
+    const [data, allData, trashData, hitData] = await Promise.all([
       api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token),
       (qs ? api<{ sources: SourceSummary[] }>('/v1/sources', token) : Promise.resolve(null)),
+      api<{ sources: SourceSummary[] }>('/v1/trash', token).catch(() => ({ sources: [] })),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
     setSources(data.sources);
     setAllSources(allData ? allData.sources : data.sources);
+    setTrashedSources(trashData.sources);
     setSearchHits(hitData.hits);
     if (!initializedTabs.current) {
       initializedTabs.current = true;
       const available = allData?.sources ?? data.sources;
       setOpenTabs(items => items.filter(id => available.some(source => source.id === id)));
-      setSelectedId(current => current && available.some(source => source.id === current) ? current : (data.sources[0]?.id ?? null));
+      setSelectedId(current => (current && available.some(source => source.id === current) ? current : null));
     }
-  }, [connected, kindFilter, query, token]);
+  }, [connected, query, token]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadSources(); }, 100);
@@ -610,21 +705,82 @@ function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [connected]);
 
+  const updateSourceMeta = useCallback(async (id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }) => {
+    const cleanPatch = {
+      ...patch,
+      ...(patch.collection !== undefined ? { collection: patch.collection.trim() } : {}),
+    };
+    await api<{ source: Source }>(`/v1/sources/${id}`, token, cleanPatch, 'PUT');
+    if (cleanPatch.collection) {
+      setCustomCollections(prev => {
+        if (prev.includes(cleanPatch.collection!)) return prev;
+        const next = [...prev, cleanPatch.collection!].sort((a, b) => a.localeCompare(b));
+        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+        return next;
+      });
+    }
+    await loadSources();
+  }, [loadSources, token]);
+
+  const createCollection = useCallback((name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setCustomCollections(prev => {
+      if (prev.includes(clean)) return prev;
+      const next = [...prev, clean].sort((a, b) => a.localeCompare(b));
+      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const renameCollection = useCallback(async (oldName: string, nextName: string) => {
+    const clean = nextName.trim();
+    if (!clean || clean === oldName) { setRenamingCollection(null); return; }
+    const affected = allSources.filter(s => (s.collection || '').trim() === oldName);
+    await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: clean }, 'PUT')));
+    setCustomCollections(prev => {
+      const next = [...new Set(prev.filter(c => c !== oldName).concat(clean))].sort((a, b) => a.localeCompare(b));
+      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+      return next;
+    });
+    if (collectionFilter === oldName) setCollectionFilter(clean);
+    setRenamingCollection(null);
+    await loadSources();
+  }, [allSources, collectionFilter, loadSources, token]);
+
+  const deleteCollection = useCallback(async (name: string) => {
+    const affected = allSources.filter(s => (s.collection || '').trim() === name);
+    await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: '' }, 'PUT')));
+    setCustomCollections(prev => {
+      const next = prev.filter(c => c !== name);
+      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+      return next;
+    });
+    if (collectionFilter === name) setCollectionFilter('all');
+    await loadSources();
+  }, [allSources, collectionFilter, loadSources, token]);
+
   async function saveSourceMeta(id: string) {
     setSavingSourceMeta(true);
     setSourceMetaErr('');
     try {
-      await api<{ source: Source }>(`/v1/sources/${id}`, token, {
+      await updateSourceMeta(id, {
         title: editSourceTitle.trim(),
+        collection: editSourceCollection.trim(),
         ...(editSourceUrl.trim() ? { url: editSourceUrl.trim() } : {}),
-      }, 'PUT');
+      });
       setExpandedSourceId(null);
-      await loadSources();
     } catch (err) {
       setSourceMetaErr(err instanceof Error ? err.message : L(locale, '保存失败', 'Failed to save'));
     } finally {
       setSavingSourceMeta(false);
     }
+  }
+
+  async function togglePinSource(item: SourceSummary) {
+    try {
+      await updateSourceMeta(item.id, { pinned: !item.pinned });
+    } catch { /* ignore */ }
   }
 
   function copySourceUrl(id: string, targetUrl: string) {
@@ -641,6 +797,7 @@ function App() {
     } else {
       setExpandedSourceId(item.id);
       setEditSourceTitle(item.title);
+      setEditSourceCollection(item.collection ?? '');
       setEditSourceUrl(item.kind === 'web' ? item.url : '');
     }
   }
@@ -730,8 +887,29 @@ function App() {
   }
 
   async function removeSource(id: string) {
+    const target = allSources.find(s => s.id === id);
     await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
     closeTab(id);
+    await loadSources();
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    setUndoTrash({ id, title: target?.title || L(locale, '该资料', 'Item') });
+    undoTimerRef.current = window.setTimeout(() => { setUndoTrash(null); undoTimerRef.current = null; }, 7000);
+  }
+
+  async function restoreTrashedSource(id: string) {
+    await api(`/v1/trash/${id}/restore`, token, {});
+    setUndoTrash(cur => (cur?.id === id ? null : cur));
+    await loadSources();
+  }
+
+  async function purgeTrashedSource(id: string) {
+    await api(`/v1/trash/${id}`, token, undefined, 'DELETE');
+    await loadSources();
+  }
+
+  async function emptyTrash() {
+    await api('/v1/trash', token, undefined, 'DELETE');
+    setConfirmEmptyTrash(false);
     await loadSources();
   }
 
@@ -752,6 +930,50 @@ function App() {
     [allSources],
   );
 
+  const collections = useMemo(
+    () => [...new Set([...customCollections, ...allSources.map(s => (s.collection || '').trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b)),
+    [allSources, customCollections],
+  );
+
+  const libraryCounts = useMemo(() => {
+    const byCol = new Map<string, number>();
+    let pinned = 0;
+    let active = 0;
+    let unfiled = 0;
+    for (const s of allSources) {
+      if (s.pinned) pinned++;
+      if (s.annotationCount > 0 || (s.turnCount ?? 0) > 0) active++;
+      const col = (s.collection || '').trim();
+      if (!col) unfiled++;
+      else byCol.set(col, (byCol.get(col) ?? 0) + 1);
+    }
+    return { all: allSources.length, pinned, active, unfiled, byCol };
+  }, [allSources]);
+
+  const displayedSources = useMemo(() => {
+    const filtered = sources.filter(item => {
+      const col = (item.collection || '').trim();
+      if (collectionFilter !== 'all') return col === collectionFilter;
+      if (kindFilter === 'pinned' && !item.pinned) return false;
+      if (kindFilter === 'active' && item.annotationCount === 0 && (item.turnCount ?? 0) === 0) return false;
+      if (kindFilter === 'unfiled' && col !== '') return false;
+      return true;
+    });
+    const list = [...filtered];
+    list.sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      if (sourceSort === 'activity') {
+        const sa = a.annotationCount * 2 + (a.turnCount ?? 0) * 2 + a.insightCount;
+        const sb = b.annotationCount * 2 + (b.turnCount ?? 0) * 2 + b.insightCount;
+        if (sa !== sb) return sb - sa;
+      } else if (sourceSort === 'title') {
+        return a.title.localeCompare(b.title, locale === 'en' ? 'en' : 'zh-Hans-CN');
+      }
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+    return list;
+  }, [collectionFilter, kindFilter, locale, sourceSort, sources]);
+
   const openSourceInChat = useCallback((id: string) => {
     setSelectedId(id);
     setShowRight(true);
@@ -763,7 +985,7 @@ function App() {
   if (!connected) {
     return <div className="auth-page">
       <section className="modal-card stack auth-card">
-        <div className="brand"><span className="brand-mark" /> Pellucid</div>
+        <Brand />
         {desktopBridge ? (
           <button className="primary" onClick={() => void connect(token)}>{L(locale, '重连本地核心', 'Reconnect Local Hub')}</button>
         ) : <>
@@ -784,9 +1006,14 @@ function App() {
   return <div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}`}
     data-locale={locale}
-    onDragOver={e => { e.preventDefault(); setDragging(true); }}
+    onDragOver={e => {
+      if (e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+      e.preventDefault();
+      setDragging(true);
+    }}
     onDragLeave={e => { if (e.currentTarget === e.target) setDragging(false); }}
     onDrop={e => {
+      if (e.dataTransfer.types.includes('application/x-pellucid-source')) return;
       e.preventDefault();
       setDragging(false);
       const file = e.dataTransfer.files?.[0];
@@ -799,8 +1026,13 @@ function App() {
   >
     <header className="titlebar">
       <div className="titlebar-left no-drag">
-        <div className="brand"><span className="brand-mark" /> Pellucid</div>
+        <button type="button" className="brand-home-btn" title={L(locale, '回到开始页', 'Go to Start Page')} onClick={() => setSelectedId(null)}>
+          <Brand />
+        </button>
         <span className="titlebar-sep" />
+        <button className="icon-btn sm" aria-pressed={!selectedId} title={t(locale, 'btn.home')} onClick={() => setSelectedId(null)}>
+          <Home size={15} strokeWidth={1.8} />
+        </button>
         <button className="icon-btn sm" aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
           <PanelLeft size={16} strokeWidth={1.8} />
         </button>
@@ -809,9 +1041,7 @@ function App() {
         </button>
       </div>
 
-      <div className="titlebar-center">
-        {tabIds.length === 0 && <span className="muted">{t(locale, 'app.subtitle')}</span>}
-      </div>
+      <div className="titlebar-center" />
 
       <div className="titlebar-right no-drag">
         <div className="layout-menu-wrap" ref={layoutMenuRef}>
@@ -877,45 +1107,40 @@ function App() {
 
     <div className="app-body">
       {showLeft && <>
-        <aside className="sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库与历史问答', 'Library and chat history')}>
-          <div className="sidebar-mode-bar" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === 'library'}
-              className={`sidebar-mode-btn${sidebarTab === 'library' ? ' active' : ''}`}
-              onClick={() => setSidebarTab('library')}
-            >
-              <BookOpen size={13} /> {t(locale, 'sidebar.library')}
-              <span className="tab-count tabular">{allSources.length}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarTab === 'chats'}
-              className={`sidebar-mode-btn${sidebarTab === 'chats' ? ' active' : ''}`}
-              onClick={() => setSidebarTab('chats')}
-            >
-              <History size={13} /> {t(locale, 'sidebar.chats')}
-              <span className="tab-count tabular">{chatSessions.length}</span>
-            </button>
-          </div>
-
-          {sidebarTab === 'library' ? <>
+        <aside className="sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库', 'Library')}>
             <div className="sidebar-controls">
               <div className="sidebar-search-row">
                 <div className="search-field">
-                  <Search size={14} strokeWidth={1.8} />
+                  <Search size={14} strokeWidth={1.7} />
                   <input type="search" placeholder={t(locale, 'sidebar.search')} value={query} onChange={e => setQuery(e.target.value)} />
                 </div>
                 <button
                   type="button"
                   className="icon-btn sm"
+                  title={
+                    sourceSort === 'recent'
+                      ? L(locale, '排序：最近更新（点击切换）', 'Sort: Recently updated (click to cycle)')
+                      : sourceSort === 'activity'
+                        ? L(locale, '排序：批注与问答最多（点击切换）', 'Sort: Most annotated (click to cycle)')
+                        : L(locale, '排序：按标题字母（点击切换）', 'Sort: Title A–Z (click to cycle)')
+                  }
+                  onClick={() => {
+                    const order: SourceSort[] = ['recent', 'activity', 'title'];
+                    const next = order[(order.indexOf(sourceSort) + 1) % order.length]!;
+                    setSourceSort(next);
+                    localStorage.setItem('pellucid-source-sort', next);
+                  }}
+                >
+                  <ArrowUpDown size={14} strokeWidth={1.7} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
                   aria-pressed={showQuickUrl}
-                  title={L(locale, '粘贴网页链接直接读取', 'Paste a webpage URL to read')}
+                  title={L(locale, '粘贴网页链接', 'Paste URL')}
                   onClick={() => { setShowQuickUrl(v => !v); setImportError(''); }}
                 >
-                  <Link2 size={14} strokeWidth={1.8} />
+                  <Link2 size={14} strokeWidth={1.7} />
                 </button>
               </div>
               {showQuickUrl && (
@@ -924,7 +1149,7 @@ function App() {
                     <input
                       type="url"
                       autoFocus
-                      placeholder={L(locale, '粘贴 https:// 网页或 PDF 链接…', 'Paste https:// article or PDF URL…')}
+                      placeholder={L(locale, '粘贴 https:// 链接', 'Paste https:// URL')}
                       value={importUrl}
                       disabled={importingUrl}
                       onChange={e => setImportUrl(e.target.value)}
@@ -936,49 +1161,338 @@ function App() {
                   {desktopBridge && (
                     <div className="web-mode-mini">
                       <button type="button" aria-pressed={webImportMode === 'link'} onClick={() => setWebImportMode('link')}>
-                        <Globe size={11} /> {L(locale, '仅收录链接（在线精读）', 'Link only (Live)')}
+                        <Globe size={12} /> {L(locale, '仅收录链接', 'Link only')}
                       </button>
                       <button type="button" aria-pressed={webImportMode === 'archive'} onClick={() => setWebImportMode('archive')}>
-                        <FileText size={11} /> {L(locale, '保存到本地', 'Save offline')}
+                        <FileText size={12} /> {L(locale, '保存到本地', 'Save offline')}
                       </button>
                     </div>
                   )}
                 </form>
               )}
               {showQuickUrl && importError && <p className="error sidebar-inline-err">{importError}</p>}
-              <div className="filter-pills">
-                {([
-                  ['all', t(locale, 'filter.all')],
-                  ['pdf', t(locale, 'filter.pdf')],
-                  ['markdown', t(locale, 'filter.markdown')],
-                  ['web', t(locale, 'filter.web')],
-                ] as const).map(([key, label]) => (
-                  <button key={key} aria-pressed={kindFilter === key} onClick={() => setKindFilter(key)}>{label}</button>
-                ))}
-              </div>
             </div>
 
-            <div className="source-list">
-              {sources.length === 0 && !searchHits.length && (
-                <div className="empty-pad stack">
-                  <p className="muted">{t(locale, 'sidebar.empty')}</p>
-                  <button className="tool-btn" onClick={() => setShowImport(true)}>
-                    <Upload size={14} /> {L(locale, '导入文件 / 网页链接', 'Import File or URL')}
+            <nav className="lib-nav" aria-label={L(locale, '资料视图与合集树', 'Library views and collections')}>
+              <button
+                type="button"
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'all' ? ' active' : ''}`}
+                onClick={() => { setCollectionFilter('all'); setKindFilter('all'); }}
+              >
+                <BookOpen size={14} strokeWidth={1.7} />
+                <span className="lib-nav-label">{t(locale, 'filter.all')}</span>
+                <span className="lib-nav-count mono tabular">{libraryCounts.all}</span>
+              </button>
+              <button
+                type="button"
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}${dragTargetKey === '__pin__' ? ' drop-target' : ''}`}
+                onClick={() => { setCollectionFilter('all'); setKindFilter('pinned'); }}
+                onDragOver={e => {
+                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+                  e.preventDefault();
+                  setDragTargetKey('__pin__');
+                }}
+                onDragLeave={() => setDragTargetKey(cur => (cur === '__pin__' ? null : cur))}
+                onDrop={e => {
+                  const id = e.dataTransfer.getData('application/x-pellucid-source');
+                  setDragTargetKey(null);
+                  if (id) { e.preventDefault(); void updateSourceMeta(id, { pinned: true }); }
+                }}
+              >
+                <Star size={14} strokeWidth={1.7} />
+                <span className="lib-nav-label">{t(locale, 'filter.pinned')}</span>
+                <span className="lib-nav-count mono tabular">{libraryCounts.pinned}</span>
+              </button>
+              <button
+                type="button"
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'active' ? ' active' : ''}`}
+                onClick={() => { setCollectionFilter('all'); setKindFilter('active'); }}
+              >
+                <Highlighter size={14} strokeWidth={1.7} />
+                <span className="lib-nav-label">{t(locale, 'filter.active')}</span>
+                <span className="lib-nav-count mono tabular">{libraryCounts.active}</span>
+              </button>
+              <button
+                type="button"
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}${dragTargetKey === '__unfiled__' ? ' drop-target' : ''}`}
+                onClick={() => { setCollectionFilter('all'); setKindFilter('unfiled'); }}
+                onDragOver={e => {
+                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+                  e.preventDefault();
+                  setDragTargetKey('__unfiled__');
+                }}
+                onDragLeave={() => setDragTargetKey(cur => (cur === '__unfiled__' ? null : cur))}
+                onDrop={e => {
+                  const id = e.dataTransfer.getData('application/x-pellucid-source');
+                  setDragTargetKey(null);
+                  if (id) { e.preventDefault(); void updateSourceMeta(id, { collection: '' }); }
+                }}
+              >
+                <Inbox size={14} strokeWidth={1.7} />
+                <span className="lib-nav-label">{t(locale, 'filter.unfiled')}</span>
+                <span className="lib-nav-count mono tabular">{libraryCounts.unfiled}</span>
+              </button>
+
+              <div className="lib-section-head">
+                <button type="button" className="lib-section-toggle" onClick={() => setCollectionsOpen(v => !v)}>
+                  {collectionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>{L(locale, '合集分类', 'Collections')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn xs"
+                  title={L(locale, '新建合集', 'New collection')}
+                  aria-label={L(locale, '新建合集', 'New collection')}
+                  onClick={() => { setCollectionsOpen(true); setCreatingCollection(v => !v); setNewCollectionInput(''); }}
+                >
+                  <FolderPlus size={13} strokeWidth={1.7} />
+                </button>
+              </div>
+
+              {collectionsOpen && creatingCollection && (
+                <form
+                  className="lib-col-inline-form"
+                  onSubmit={e => {
+                    e.preventDefault();
+                    if (!newCollectionInput.trim()) return;
+                    const created = newCollectionInput.trim();
+                    createCollection(created);
+                    setCollectionFilter(created);
+                    setKindFilter('all');
+                    setNewCollectionInput('');
+                    setCreatingCollection(false);
+                  }}
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder={L(locale, '输入合集名称', 'Collection name')}
+                    value={newCollectionInput}
+                    onChange={e => setNewCollectionInput(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Escape') { setCreatingCollection(false); setNewCollectionInput(''); } }}
+                  />
+                  <button type="submit" className="icon-btn xs" disabled={!newCollectionInput.trim()} title={L(locale, '创建', 'Add')}>
+                    <Check size={13} />
                   </button>
+                </form>
+              )}
+
+              {collectionsOpen && collections.map(col => (
+                renamingCollection === col ? (
+                  <form
+                    key={col}
+                    className="lib-col-inline-form"
+                    onSubmit={e => { e.preventDefault(); void renameCollection(col, renameCollectionDraft); }}
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      value={renameCollectionDraft}
+                      onChange={e => setRenameCollectionDraft(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Escape') setRenamingCollection(null); }}
+                    />
+                    <button type="submit" className="icon-btn xs" title={L(locale, '保存', 'Save')}><Check size={13} /></button>
+                  </form>
+                ) : (
+                  <div key={col} className="lib-col-item">
+                    <button
+                      type="button"
+                      className={`lib-nav-row${collectionFilter === col ? ' active' : ''}${dragTargetKey === col ? ' drop-target' : ''}`}
+                      onClick={() => { setKindFilter('all'); setCollectionFilter(cur => (cur === col ? 'all' : col)); }}
+                      onDragOver={e => {
+                        if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+                        e.preventDefault();
+                        setDragTargetKey(col);
+                      }}
+                      onDragLeave={() => setDragTargetKey(cur => (cur === col ? null : cur))}
+                      onDrop={e => {
+                        const id = e.dataTransfer.getData('application/x-pellucid-source');
+                        setDragTargetKey(null);
+                        if (id) { e.preventDefault(); void updateSourceMeta(id, { collection: col }); }
+                      }}
+                    >
+                      <Folder size={14} strokeWidth={1.7} />
+                      <span className="lib-nav-label">{col}</span>
+                      <span className="lib-nav-count mono tabular">{libraryCounts.byCol.get(col) ?? 0}</span>
+                    </button>
+                    <div className="lib-col-actions">
+                      <button
+                        type="button"
+                        className="icon-btn xs"
+                        title={L(locale, '重命名合集', 'Rename collection')}
+                        aria-label={L(locale, '重命名合集', 'Rename collection')}
+                        onClick={() => { setRenamingCollection(col); setRenameCollectionDraft(col); }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn xs danger"
+                        title={L(locale, '解散合集（保留资料）', 'Remove collection (keep items)')}
+                        aria-label={L(locale, '解散合集', 'Remove collection')}
+                        onClick={() => void deleteCollection(col)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              ))}
+
+              <div className="lib-trash-sep" />
+              <button
+                type="button"
+                className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}${dragTargetKey === '__trash__' ? ' drop-target' : ''}`}
+                onClick={() => { setCollectionFilter('all'); setKindFilter('trash'); setConfirmEmptyTrash(false); }}
+                onDragOver={e => {
+                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
+                  e.preventDefault();
+                  setDragTargetKey('__trash__');
+                }}
+                onDragLeave={() => setDragTargetKey(cur => (cur === '__trash__' ? null : cur))}
+                onDrop={e => {
+                  const id = e.dataTransfer.getData('application/x-pellucid-source');
+                  setDragTargetKey(null);
+                  if (id) { e.preventDefault(); void removeSource(id); }
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.7} />
+                <span className="lib-nav-label">{t(locale, 'filter.trash')}</span>
+                <span className="lib-nav-count mono tabular">{trashedSources.length}</span>
+              </button>
+            </nav>
+
+            <div className="source-list">
+              <datalist id="pellucid-collections">
+                {collections.map(col => <option key={col} value={col} />)}
+              </datalist>
+              {undoTrash && kindFilter !== 'trash' && (
+                <div className="trash-undo-banner" role="status">
+                  <span className="trash-undo-text" title={undoTrash.title}>
+                    {L(locale, `已移至回收站：${undoTrash.title}`, `Moved to Trash: ${undoTrash.title}`)}
+                  </span>
+                  <div className="trash-undo-actions">
+                    <button type="button" className="chat-action-btn" onClick={() => void restoreTrashedSource(undoTrash.id)}>
+                      <RotateCcw size={11} /> {L(locale, '撤销', 'Undo')}
+                    </button>
+                    <button type="button" className="icon-btn xs" onClick={() => setUndoTrash(null)} aria-label={L(locale, '关闭提示', 'Dismiss')}>
+                      <X size={11} />
+                    </button>
+                  </div>
                 </div>
               )}
-              {sources.map(item => {
+              {kindFilter === 'trash' ? (
+                <>
+                  <div className="trash-bar">
+                    <span>{L(locale, `回收站共 ${trashedSources.length} 项`, `${trashedSources.length} items in Trash`)}</span>
+                    {trashedSources.length > 0 && (
+                      <button
+                        type="button"
+                        className="chat-action-btn danger"
+                        onClick={() => {
+                          if (!confirmEmptyTrash) {
+                            setConfirmEmptyTrash(true);
+                            window.setTimeout(() => setConfirmEmptyTrash(false), 3000);
+                          } else {
+                            void emptyTrash();
+                          }
+                        }}
+                      >
+                        <Trash2 size={12} /> {confirmEmptyTrash ? L(locale, '确认清空？', 'Empty Now?') : L(locale, '清空回收站', 'Empty Trash')}
+                      </button>
+                    )}
+                  </div>
+                  {trashedSources.length === 0 ? (
+                    <div className="empty-pad stack">
+                      <p className="muted">{L(locale, '回收站是空的', 'Trash is empty')}</p>
+                    </div>
+                  ) : (
+                    trashedSources
+                      .filter(item => {
+                        const q = query.trim().toLowerCase();
+                        return !q || item.title.toLowerCase().includes(q) || item.url.toLowerCase().includes(q);
+                      })
+                      .map(item => (
+                        <div key={item.id} className="source-item is-trashed">
+                          <div className="source-item-head">
+                            <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
+                            <span className="source-item-title">{item.title}</span>
+                            <div className="source-item-actions">
+                              <button
+                                type="button"
+                                className="icon-btn xs"
+                                title={L(locale, '还原到资料库', 'Restore to Library')}
+                                aria-label={L(locale, '还原到资料库', 'Restore to Library')}
+                                onClick={() => void restoreTrashedSource(item.id)}
+                              >
+                                <RotateCcw size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn xs danger"
+                                title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
+                                aria-label={L(locale, '彻底删除', 'Delete permanently')}
+                                onClick={() => void purgeTrashedSource(item.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="source-item-meta">
+                            <span className="meta-sub">{item.collection || (item.kind === 'web' ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })() : item.kind.toUpperCase())}</span>
+                            <span className="tabular meta-counts">{item.annotationCount} {t(locale, 'sidebar.annotations')} · {item.turnCount ?? 0} {t(locale, 'sidebar.turns')}</span>
+                          </div>
+                        </div>
+                      ))
+                  )}
+                </>
+              ) : <>
+              {displayedSources.length === 0 && !searchHits.length && (
+                <div className="empty-pad stack">
+                  <p className="muted">
+                    {allSources.length === 0 ? t(locale, 'sidebar.empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
+                  </p>
+                  {allSources.length === 0 ? (
+                    <button className="tool-btn" onClick={() => setShowImport(true)}>
+                      <Upload size={14} /> {L(locale, '导入文件 / 网页链接', 'Import File or URL')}
+                    </button>
+                  ) : (
+                    <button className="tool-btn" onClick={() => { setKindFilter('all'); setCollectionFilter('all'); }}>
+                      {L(locale, '查看全部资料', 'Show All')}
+                    </button>
+                  )}
+                </div>
+              )}
+              {displayedSources.map(item => {
                 const isExpanded = expandedSourceId === item.id;
                 const subtitle = item.kind === 'web'
                   ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })()
                   : item.url.startsWith('file://')
                     ? decodeURIComponent(item.url.split('/').pop() || item.kind)
                     : (item.kind === 'pdf' ? L(locale, '本地 PDF', 'Local PDF') : L(locale, '本地 Markdown', 'Local Markdown'));
-                return <div key={item.id} className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`} onClick={() => setSelectedId(item.id)}>
+                return <div
+                  key={item.id}
+                  draggable={!isExpanded}
+                  onDragStart={e => {
+                    e.dataTransfer.setData('application/x-pellucid-source', item.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
+                  onClick={() => setSelectedId(item.id)}
+                >
                   <div className="source-item-head">
                     <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
                     <span className="source-item-title">{item.title}</span>
                     <div className="source-item-actions" onClick={e => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className={`icon-btn xs pin-btn${item.pinned ? ' active' : ''}`}
+                        title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
+                        aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
+                        onClick={() => void togglePinSource(item)}
+                      >
+                        <Star size={12} fill={item.pinned ? 'currentColor' : 'none'} />
+                      </button>
                       {item.kind === 'web' && (
                         <button
                           type="button"
@@ -994,27 +1508,30 @@ function App() {
                         type="button"
                         className="icon-btn xs"
                         aria-pressed={isExpanded}
-                        title={item.kind === 'web' ? L(locale, '展开查看或编辑链接与标题', 'Expand to view or edit URL & title') : L(locale, '重命名', 'Rename')}
+                        title={item.kind === 'web' ? L(locale, '展开编辑标题、合集与链接', 'Edit title, group & URL') : L(locale, '编辑标题与合集', 'Edit title & collection')}
                         aria-label={L(locale, '编辑资料信息', 'Edit source details')}
                         onClick={() => toggleExpandSource(item)}
                       >
                         <Pencil size={12} />
                       </button>
-                      <button className="icon-btn xs danger small-del" title={L(locale, '删除资料', 'Delete source')} aria-label={L(locale, '删除资料', 'Delete source')}
+                      <button className="icon-btn xs danger small-del" title={L(locale, '移至回收站', 'Move to Trash')} aria-label={L(locale, '移至回收站', 'Move to Trash')}
                         onClick={() => void removeSource(item.id)}>
                         <Trash2 size={13} strokeWidth={1.8} />
                       </button>
                     </div>
                   </div>
                   <div className="source-item-meta">
-                    <span
-                      className={`mono meta-sub${item.kind === 'web' ? ' clickable' : ''}`}
-                      title={item.kind === 'web' ? `${item.url}\n${L(locale, '点击展开完整链接', 'Click to expand full URL')}` : item.url}
-                      onClick={item.kind === 'web' ? e => { e.stopPropagation(); toggleExpandSource(item); } : undefined}
-                    >
-                      {subtitle}
+                    <span className="meta-left">
+                      {item.collection && <span className="collection-chip">{item.collection}</span>}
+                      <span
+                        className={`meta-sub${item.kind === 'web' ? ' clickable' : ''}`}
+                        title={item.kind === 'web' ? `${item.url}\n${L(locale, '点击展开完整链接', 'Click to expand full URL')}` : item.url}
+                        onClick={item.kind === 'web' ? e => { e.stopPropagation(); toggleExpandSource(item); } : undefined}
+                      >
+                        {subtitle}
+                      </span>
                     </span>
-                    <span className="mono tabular meta-counts">
+                    <span className="tabular meta-counts">
                       {item.annotationCount > 0 ? `${item.annotationCount} ${t(locale, 'sidebar.annotations')}` : ''}
                       {item.annotationCount > 0 && (item.turnCount ?? 0) > 0 ? ' · ' : ''}
                       {(item.turnCount ?? 0) > 0 ? `${item.turnCount} ${t(locale, 'sidebar.turns')}` : (item.annotationCount === 0 ? `0 ${t(locale, 'sidebar.annotations')}` : '')}
@@ -1032,6 +1549,14 @@ function App() {
                         placeholder={L(locale, '资料标题', 'Title')}
                         disabled={savingSourceMeta}
                         onChange={e => setEditSourceTitle(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        list="pellucid-collections"
+                        value={editSourceCollection}
+                        placeholder={L(locale, '合集（例如：大模型基础）', 'Collection (optional)')}
+                        disabled={savingSourceMeta}
+                        onChange={e => setEditSourceCollection(e.target.value)}
                       />
                       {item.kind === 'web' && (
                         <input
@@ -1061,12 +1586,12 @@ function App() {
                 </div>;
               })}
               {searchHits.length > 0 && <div className="search-hits">
-                <div className="search-hits-title mono muted">{L(locale, `全文与批注命中 · ${searchHits.length}`, `Matches · ${searchHits.length}`)}</div>
+                <div className="search-hits-title muted">{L(locale, `全文与批注命中 · ${searchHits.length}`, `Matches · ${searchHits.length}`)}</div>
                 {searchHits.map((hit, idx) => (
                   <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => setSelectedId(hit.sourceId)}>
                     <div className="search-hit-head">
                       <span className="search-hit-title">{hit.title}</span>
-                      <span className="mono muted">
+                      <span className="muted">
                         {hit.hitKind === 'annotation' ? L(locale, '批注', 'Note') : hit.hitKind === 'note' ? L(locale, '笔记', 'Draft') : L(locale, '正文', 'Text')}
                       </span>
                     </div>
@@ -1074,37 +1599,8 @@ function App() {
                   </button>
                 ))}
               </div>}
+              </>}
             </div>
-          </> : (
-            <div className="source-list">
-              {chatSessions.length === 0 ? (
-                <div className="empty-pad stack">
-                  <p className="muted">{L(locale, '暂无历史问答记录', 'No chat history yet')}</p>
-                  <p className="field-hint">{L(locale, '打开任意文档并在右侧「问答」中提问后，历史会话会自动汇总于此。', 'Open any source and ask a question in Chat — all conversations will appear here.')}</p>
-                </div>
-              ) : chatSessions.map(item => (
-                <div key={item.id} className={selectedId === item.id ? 'source-item active' : 'source-item'} onClick={() => openSourceInChat(item.id)}>
-                  <div className="source-item-head">
-                    <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                    <span className="source-item-title">{item.title}</span>
-                    <button
-                      className="icon-btn xs danger small-del"
-                      title={L(locale, '清空此文档的聊天记录', 'Clear chat history')}
-                      aria-label={L(locale, '清空此文档的聊天记录', 'Clear chat history')}
-                      onClick={e => { e.stopPropagation(); void clearSourceChat(item.id); }}
-                    >
-                      <Trash2 size={13} strokeWidth={1.8} />
-                    </button>
-                  </div>
-                  {item.lastQuestion && <p className="sidebar-chat-preview">{item.lastQuestion}</p>}
-                  <div className="source-item-meta">
-                    <span className="mono tabular">{item.turnCount ?? 0} {t(locale, 'sidebar.turns')}</span>
-                    {item.insightCount > 0 && <span className="mono tabular">{item.insightCount} {t(locale, 'tab.saved')}</span>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </aside>
         <PaneResizer
           locale={locale}
@@ -1144,6 +1640,7 @@ function App() {
           onOpenRight={() => setShowRight(true)}
           onSwitchSourceToChat={openSourceInChat}
           onClearSourceChat={id => void clearSourceChat(id)}
+          onImportWebUrl={url => void importByUrl(url)}
           onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
           onStatusChange={setHubStatus}
           onChanged={() => void loadSources()}
@@ -1151,24 +1648,27 @@ function App() {
         </div>
       ))}
       {!selectedId && (
-        <main className="empty-workspace">
-          <div className="empty-hero">
-            <Highlighter size={28} strokeWidth={1.6} />
-            <h2>{L(locale, '打开一篇文档开始精读', 'Open a Document to Begin')}</h2>
-            <p className="muted">
-              {L(locale, '支持本地 PDF 论文与书籍、双向同步 Markdown，以及直接粘贴网页链接读取归档。把文件或链接拖进窗口即可导入。', 'Read local PDFs, two-way synced Markdown, or paste any webpage URL to capture and read. Drag files or links anywhere to import.')}
-            </p>
-            <div className="actions">
-              {desktopBridge ? <>
-                <button className="primary" onClick={() => void pickNativePdf()}><BookOpen size={15} /> {L(locale, '打开本地 PDF', 'Open PDF')}</button>
-                <button onClick={() => void pickNativeMarkdown()}><FileText size={15} /> {L(locale, '打开 Markdown', 'Open Markdown')}</button>
-                <button onClick={() => { setShowImport(true); setImportError(''); }}><Link2 size={15} /> {L(locale, '粘贴网页链接', 'Paste Web URL')}</button>
-              </> : (
-                <button className="primary" onClick={() => setShowImport(true)}><Upload size={15} /> {L(locale, '导入文档或网页', 'Import File or URL')}</button>
-              )}
-            </div>
-          </div>
-        </main>
+        <HomeView
+          locale={locale}
+          sources={allSources}
+          collections={collections}
+          hubStatus={hubStatus}
+          hasDesktopBridge={Boolean(desktopBridge)}
+          importUrl={importUrl}
+          setImportUrl={setImportUrl}
+          webImportMode={webImportMode}
+          setWebImportMode={setWebImportMode}
+          importingUrl={importingUrl}
+          importError={importError}
+          onImportUrl={url => void importByUrl(url)}
+          onPickPdf={() => void pickNativePdf()}
+          onPickMarkdown={() => void pickNativeMarkdown()}
+          onOpenImportModal={() => { setShowImport(true); setImportError(''); }}
+          onOpenSettings={(tab = 'model') => { setSettingsTab(tab); setShowSettings(true); }}
+          onSelectSource={id => setSelectedId(id)}
+          onUpdateSource={(id, patch) => updateSourceMeta(id, patch)}
+          onCreateCollection={createCollection}
+        />
       )}
     </div>
 
@@ -1187,7 +1687,7 @@ function App() {
             <button className="icon-btn sm" onClick={() => setShowImport(false)} aria-label={L(locale, '关闭', 'Close')}><X size={16} /></button>
           </div>
           <form className="stack" onSubmit={e => { e.preventDefault(); void importByUrl(importUrl); }}>
-            <label htmlFor="imp-url" className="field-title"><Link2 size={13} /> {L(locale, '粘贴网页链接（支持多章节文档、文章与在线 PDF）', 'Paste Webpage, Docs Site, or PDF URL')}</label>
+            <label htmlFor="imp-url" className="field-title"><Link2 size={13} /> {L(locale, '网页链接', 'Web URL')}</label>
             <div className="inline-form">
               <input
                 id="imp-url"
@@ -1210,25 +1710,25 @@ function App() {
                 <button
                   type="button"
                   className={`import-mode-card${webImportMode === 'link' ? ' active' : ''}`}
+                  title={L(locale, '不占本地空间，支持多章节跳转与实时划词问答', 'Zero local storage, chapters & live highlights')}
                   onClick={() => setWebImportMode('link')}
                 >
-                  <strong><Globe size={13} /> {L(locale, '仅收录链接（在线精读）', 'Link Only (Live View)')}</strong>
-                  <span className="muted">{L(locale, '不占空间，原生支持多章节跳转与图片，随时划词问 AI', 'Zero local storage, full chapters & images, live highlights & AI')}</span>
+                  <strong><Globe size={13} /> {L(locale, '在线直读', 'Live View')}</strong>
                 </button>
               )}
               <button
                 type="button"
                 className={`import-mode-card${webImportMode === 'archive' ? ' active' : ''}`}
+                title={L(locale, '抓取正文为本地 Markdown，支持离线阅读与全文搜索', 'Save Markdown locally for offline reading & search')}
                 onClick={() => setWebImportMode('archive')}
               >
-                <strong><FileText size={13} /> {L(locale, '保存到本地（离线归档）', 'Save Offline (Markdown)')}</strong>
-                <span className="muted">{L(locale, '抓取正文为本地 Markdown，支持全文搜索与离线阅读', 'Saves Markdown locally for offline reading & full-text search')}</span>
+                <strong><FileText size={13} /> {L(locale, '离线归档', 'Save Offline')}</strong>
               </button>
             </div>
             {webImportMode === 'archive' && (
               <label className="web-cache-check muted">
                 <input type="checkbox" checked={cacheWebImages} onChange={e => setCacheWebImages(e.target.checked)} />
-                <span>{L(locale, '同时将网页图片缓存到本地（彻底离线可读）', 'Also cache webpage images locally for full offline reading')}</span>
+                <span>{L(locale, '缓存网页图片到本地', 'Cache webpage images locally')}</span>
               </label>
             )}
           </form>
@@ -1237,12 +1737,10 @@ function App() {
               <button className="import-tile" type="button" onClick={() => void pickNativePdf()}>
                 <BookOpen size={20} strokeWidth={1.7} />
                 <strong>{L(locale, '本地 PDF', 'Local PDF')}</strong>
-                <span className="muted">{L(locale, '支持目录、划词与框选截图', 'Outline, highlights & region snip')}</span>
               </button>
               <button className="import-tile" type="button" onClick={() => void pickNativeMarkdown()}>
                 <FileText size={20} strokeWidth={1.7} />
                 <strong>{L(locale, '本地 Markdown', 'Local Markdown')}</strong>
-                <span className="muted">{L(locale, '编辑与原文件双向同步', 'Two-way sync with local file')}</span>
               </button>
             </div>
           ) : (
@@ -1252,7 +1750,7 @@ function App() {
             </label>
           )}
           <form className="stack" onSubmit={e => void importByPath(e)}>
-            <label htmlFor="imp-path" className="muted">{L(locale, '或按本地绝对路径导入', 'Or import by local file path')}</label>
+            <label htmlFor="imp-path" className="muted">{L(locale, '本地文件路径', 'Local file path')}</label>
             <div className="inline-form">
               <input id="imp-path" placeholder={L(locale, '例如 C:\\Papers\\paper.pdf 或 D:\\Notes\\note.md', 'e.g. C:\\Papers\\paper.pdf or D:\\Notes\\note.md')} value={importPath} onChange={e => setImportPath(e.target.value)} />
               <button disabled={!importPath.trim()}>{t(locale, 'btn.import')}</button>
@@ -1303,15 +1801,16 @@ function App() {
         apiFetch={api}
       />
     )}
+    <TooltipLayer />
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onClearSourceChat, onOpenSettings, onStatusChange, onChanged }: {
+function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onClearSourceChat, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus; chatSessions: SourceSummary[];
   openSectionHint?: { section: Section; seq: number };
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
   onOpenRight: () => void; onSwitchSourceToChat: (id: string) => void; onClearSourceChat: (id: string) => void;
-  onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void;
+  onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
   const ai = hubStatus.aiEnabled;
   const notion = hubStatus.notionEnabled;
@@ -1332,9 +1831,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   useEffect(() => {
     if (openSectionHint) setSection(openSectionHint.section);
   }, [openSectionHint]);
+  const [studySubTab, setStudySubTab] = useState<'highlights' | 'saved'>('highlights');
   const [savedFilter, setSavedFilter] = useState<'all' | 'cards' | 'answers'>('all');
   const [ephemeralMode, setEphemeralMode] = useState(false);
   const [ephemeralTurns, setEphemeralTurns] = useState<Reading['turns']>([]);
+  const [focusComposerSeq, setFocusComposerSeq] = useState(0);
   const [activeModel, setActiveModel] = useState(() => hubStatus.aiModel || '');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => hubStatus.aiReasoningEffort ?? 'auto');
 
@@ -1372,7 +1873,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [question, setQuestion] = useState('');
   const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [lastContext, setLastContext] = useState<{ input: Question; context: ContextPreview }>();
-  const temporaryApproval = useRef<DeliveryApproval>({});
   const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [distillPreview, setDistillPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
@@ -1380,6 +1880,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [notionReview, setNotionReview] = useState<{ target: NotionExportTarget; revision: number }>();
   const [deepParsing, setDeepParsing] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  const [replacingTurnId, setReplacingTurnId] = useState<string>();
+  const [streamStatus, setStreamStatus] = useState('');
+  const [streamSteps, setStreamSteps] = useState<string[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string>();
   const [pendingSelection, setPendingSelection] = useState<Anchor>();
   const [partialThinking, setPartialThinking] = useState('');
@@ -1665,6 +2168,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   }
 
   function locateCitation(citation: Citation) {
+    if (citation.kind === 'web') return;
     if (reading?.source.kind === 'pdf') {
       setPdfCiteFlash({
         page: citation.anchor?.page,
@@ -1706,6 +2210,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     setPartial('');
     setPartialThinking('');
     setThinkingSeconds(0);
+    setStreamStatus('');
+    setStreamSteps([]);
     let thinkStart: number | null = null;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
@@ -1713,12 +2219,20 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     });
     await consumeSSE<AnswerEvent>(res, event => {
       if (event.type === 'error') throw new Error(event.message);
+      if (event.type === 'status') {
+        setStreamStatus(event.text);
+        if (event.text && event.text !== '正在结合检索结果生成回答…') {
+          setStreamSteps(prev => (prev.at(-1) === event.text ? prev : [...prev, event.text].slice(-8)));
+        }
+      }
       if (event.type === 'thinking') {
+        setStreamStatus('');
         if (thinkStart === null) thinkStart = Date.now();
         setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
         setPartialThinking(t => t + event.text);
       }
       if (event.type === 'delta') {
+        setStreamStatus('');
         if (thinkStart !== null) {
           setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
           thinkStart = null;
@@ -1726,10 +2240,44 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
         setPartial(t => t + event.text);
       }
       if (event.type === 'done') {
-        if (target.input.ephemeral) {
-          setEphemeralTurns(cur => [...cur.filter(t => t.id !== event.turn.id), event.turn]);
+        setStreamStatus('');
+        setStreamSteps([]);
+        const doneTurn = event.turn.createdAt
+          ? event.turn
+          : { ...event.turn, createdAt: new Date().toISOString() };
+        if (target.input.replaceTurnId) {
+          const targetId = target.input.replaceTurnId;
+          if (target.input.ephemeral) {
+            setEphemeralTurns(cur => cur.map(t => {
+              if (t.id !== targetId) return t;
+              const prevRevs = t.revisions?.length
+                ? t.revisions
+                : [{ question: t.question, answer: t.answer, ...(t.thinking ? { thinking: t.thinking } : {}), citations: t.citations, ...(t.createdAt ? { createdAt: t.createdAt } : {}) }];
+              const nextRev = {
+                question: doneTurn.question,
+                answer: doneTurn.answer,
+                ...(doneTurn.thinking ? { thinking: doneTurn.thinking } : {}),
+                citations: doneTurn.citations,
+                createdAt: doneTurn.createdAt,
+              };
+              const nextRevisions = [...prevRevs, nextRev].slice(-20);
+              return {
+                ...doneTurn,
+                id: targetId,
+                revisions: nextRevisions,
+                activeRevision: nextRevisions.length - 1,
+              };
+            }));
+          } else {
+            setReading(cur => cur && {
+              ...cur,
+              turns: cur.turns.map(t => (t.id === doneTurn.id ? doneTurn : t)),
+            });
+          }
+        } else if (target.input.ephemeral) {
+          setEphemeralTurns(cur => [...cur.filter(t => t.id !== doneTurn.id), doneTurn]);
         } else {
-          setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== event.turn.id), event.turn] });
+          setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== doneTurn.id), doneTurn] });
         }
         finished = true;
       }
@@ -1748,19 +2296,22 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     return false;
   }
 
-  async function sendQuestionNow(item: QueuedQuestion, approved?: ContextPreview) {
+  async function sendQuestionNow(item: QueuedQuestion, reviewed?: ContextPreview) {
     if (pendingStream.current) return;
     let effectiveInput = item.input;
     const controller = new AbortController();
     pendingStream.current = controller;
     setChatError(null);
     setStreaming(true);
+    setReplacingTurnId(effectiveInput.replaceTurnId);
+    setStreamStatus('');
+    setStreamSteps([]);
     setPendingQuestion(effectiveInput.question);
     setPendingSelection(effectiveInput.selection);
     let ok = false;
     await perform(async () => {
       try {
-        if (!approved && inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
+        if (!reviewed && inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
           const snap = await webLiveRef.current.extractPage();
           if (snap && snap.text.trim().length > 0) {
             effectiveInput = {
@@ -1770,39 +2321,37 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           }
         }
         controller.signal.throwIfAborted();
-        const context: ContextPreview = approved ?? await (await hubRequest(`${path}/context`, token, {
+        const context: ContextPreview = await (await hubRequest(`${path}/context`, token, {
           method: 'POST', body: JSON.stringify(effectiveInput), signal: controller.signal,
         })).json();
+        setStreamStatus('');
         controller.signal.throwIfAborted();
         const delivery = context.delivery;
-        const approvalKey = `pellucid-delivery:${sourceId}`;
-        const savedApproval = effectiveInput.ephemeral ? temporaryApproval.current : readDeliveryApproval(approvalKey);
-        const sameDestination = delivery?.key === savedApproval.destination;
-        const previous = sameDestination ? savedApproval : {};
-        const knownImages = Array.isArray(previous.images) ? previous.images : [];
         const reviewEnabled = localStorage.getItem(REVIEW_EVERY_SEND_KEY) === '1';
-        const newPage = Boolean(delivery?.livePageKey && delivery.livePageKey !== previous.page);
-        const newImages = context.imageAssets.some(asset => !knownImages.includes(asset));
-        const changedDestination = !sameDestination && (delivery?.external || Boolean(savedApproval.destination));
-        if (!approved && (!item.autoSend || reviewEnabled || !delivery || changedDestination || newPage || newImages)) {
+        if (reviewed) {
+          const priorEvidence = new Set(reviewed.citations.map(citation => JSON.stringify(citation)));
+          const covered = delivery?.key === reviewed.delivery?.key && delivery?.livePageKey === reviewed.delivery?.livePageKey
+            && context.citations.every(citation => priorEvidence.has(JSON.stringify(citation)))
+            && context.imageAssets.every(asset => reviewed.imageAssets.includes(asset))
+            && (!context.history.length || JSON.stringify(context.history) === JSON.stringify(reviewed.history));
+          if (!covered) {
+            const input = { ...effectiveInput, excludeCitationIds: undefined };
+            const next = effectiveInput.excludeCitationIds?.length ? await (await hubRequest(`${path}/context`, token, {
+              method: 'POST', body: JSON.stringify(input), signal: controller.signal,
+            })).json() as ContextPreview : context;
+            controller.signal.throwIfAborted();
+            setPreview({ input, context: next });
+            return;
+          }
+        } else if (!item.autoSend || reviewEnabled) {
           setPreview({ input: effectiveInput, context });
           return;
         }
         await runAskStream({ input: effectiveInput, context }, controller.signal);
         setLastContext({ input: effectiveInput, context });
-        if (delivery) {
-          const nextApproval = {
-            destination: delivery.key, page: delivery.livePageKey ?? previous.page,
-            images: [...new Set([...knownImages, ...context.imageAssets])].slice(-64),
-          };
-          try {
-            if (effectiveInput.ephemeral) temporaryApproval.current = nextApproval;
-            else localStorage.setItem(approvalKey, JSON.stringify(nextApproval));
-          } catch { /* A later send will ask again if approval could not be saved. */ }
-        }
         ok = true;
       } catch (err) {
-        const returnedToComposer = restoreQuestion(item);
+        const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
         if (!controller.signal.aborted) setChatError({
           message: err instanceof Error ? err.message : L(locale, '请求失败，请重试', 'Request failed, please retry'),
           retryItem: returnedToComposer ? item : undefined,
@@ -1810,6 +2359,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       } finally {
         pendingStream.current = null;
         setStreaming(false);
+        setReplacingTurnId(undefined);
+        setStreamStatus('');
+        setStreamSteps([]);
         setPendingQuestion(undefined);
         setPendingSelection(undefined);
         setPartial('');
@@ -1845,16 +2397,65 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     else void sendQuestionNow(item);
   }
 
-  function ask() {
+  function buildAskInput(questionText: string, replaceTurnId?: string): Question {
+    return {
+      id: crypto.randomUUID(),
+      question: questionText,
+      mode: 'qa',
+      ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
+      reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
+      ...(ephemeralMode ? { ephemeral: true } : {}),
+      ...(replaceTurnId ? { replaceTurnId } : {}),
+    };
+  }
+
+  async function editTurn(turn: Turn, nextQuestion: string) {
+    const clean = nextQuestion.trim();
+    if (!clean || busy || preview || pendingStream.current) return;
+    void sendQuestionNow({ input: buildAskInput(clean, turn.id), autoSend: true });
+  }
+
+  async function regenerateTurn(turn: Turn) {
+    if (busy || preview || pendingStream.current) return;
+    void sendQuestionNow({ input: buildAskInput(turn.question, turn.id), autoSend: true });
+  }
+
+  async function switchTurnRevision(turnId: string, index: number) {
+    if (busy || pendingStream.current) return;
+    if (ephemeralMode) {
+      setEphemeralTurns(cur => cur.map(t => {
+        if (t.id !== turnId || !t.revisions || index < 0 || index >= t.revisions.length) return t;
+        const rev = t.revisions[index]!;
+        return {
+          ...t,
+          question: rev.question,
+          answer: rev.answer,
+          thinking: rev.thinking,
+          citations: rev.citations,
+          createdAt: rev.createdAt ?? t.createdAt,
+          activeRevision: index,
+        };
+      }));
+      return;
+    }
+    await perform(async () => {
+      setReading((await api<{ reading: Reading }>(`${path}/turns/${turnId}/revision`, token, { index }, 'PUT')).reading);
+      onChanged();
+    });
+  }
+
+  function ask(edits: PreviewEdits) {
     if (!preview || pendingStream.current) return;
     const current = preview;
     setPreview(undefined);
-    void sendQuestionNow({ input: current.input, autoSend: false }, current.context);
+    const questionChanged = edits.question !== current.input.question;
+    const input = { ...current.input, ...edits, excludeCitationIds: questionChanged ? undefined : edits.excludeCitationIds };
+    void sendQuestionNow({ input, autoSend: false }, questionChanged ? undefined : current.context);
   }
 
   function cancelAsk() {
     if (!preview) return;
-    restoreQuestion({ input: preview.input, autoSend: false });
+    if (!preview.input.replaceTurnId) restoreQuestion({ input: preview.input, autoSend: false });
     setPreview(undefined);
   }
 
@@ -1970,15 +2571,19 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     }
   }
 
+  const openExternalHref = (href: string) => {
+    if (desktopBridge?.openExternal) void desktopBridge.openExternal(href);
+    else window.open(href, '_blank', 'noopener,noreferrer');
+  };
+
   function handleOpenMarkdownLink(href: string) {
-    if (isWeb && desktopBridge) {
+    if (isWeb && desktopBridge && !/\.(png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(href)) {
       setWebLiveUrl(href);
       setWebViewMode('live');
       if (inLiveWeb) webLiveRef.current?.navigate(href);
       return;
     }
-    if (desktopBridge?.openExternal) void desktopBridge.openExternal(href);
-    else window.open(href, '_blank', 'noopener,noreferrer');
+    openExternalHref(href);
   }
 
   const isLocalFile = Boolean(reading?.source.kind === 'markdown' && reading.source.url.startsWith('file://'));
@@ -2078,13 +2683,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                   <ExternalLink size={13} strokeWidth={1.8} /> {L(locale, '打开原网页', 'Open Original')}
                 </button>
               )}
-              {reading?.source.kind === 'markdown' && (
+              {(reading?.source.kind === 'markdown' || (isWeb && !isLinkOnlyWeb)) && (
                 <div className="seg-group">
                   <button className="seg-btn" aria-pressed={readerMode === 'read'} onClick={() => setReaderMode('read')}>
                     <Eye size={13} strokeWidth={1.8} /> {L(locale, '阅读', 'Read')}
                   </button>
                   <button className="seg-btn" aria-pressed={readerMode === 'source'} onClick={() => { setToolbar(null); setReaderMode('source'); }}>
-                    <Code2 size={13} strokeWidth={1.8} /> {L(locale, '源码', 'Source')}
+                    <Code2 size={13} strokeWidth={1.8} /> {isWeb ? L(locale, '编辑', 'Edit') : L(locale, '源码', 'Source')}
                   </button>
                 </div>
               )}
@@ -2165,6 +2770,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                       token={token}
                       sourceUrl={reading?.source.url}
                       onOpenLink={handleOpenMarkdownLink}
+                      onOpenExternal={openExternalHref}
                       locale={locale}
                     />
                   </article>
@@ -2212,18 +2818,22 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
         onChange={onRightWidthChange}
       />
       <aside className="inspector" style={{ width: rightWidth }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
-        <nav className="tabs tabs-4" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
+        <nav className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
           <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
           <button aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
-            {t(locale, 'tab.annotations')} <span className="tab-count tabular">{reading?.annotations.length ?? 0}</span>
+            <Highlighter size={14} strokeWidth={1.7} />
+            <span>{t(locale, 'tab.annotations')}</span>
+            <span className="tab-count tabular">{(reading?.annotations.length ?? 0) + (reading?.insights.length ?? 0)}</span>
           </button>
           <button aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
-            {t(locale, 'tab.questions')} <span className="tab-count tabular">{(ephemeralMode ? ephemeralTurns.length : reading?.turns.length) ?? 0}</span>
+            <MessageSquare size={14} strokeWidth={1.7} />
+            <span>{t(locale, 'tab.questions')}</span>
+            <span className="tab-count tabular">{(ephemeralMode ? ephemeralTurns.length : reading?.turns.length) ?? 0}</span>
           </button>
-          <button aria-pressed={section === 'saved'} onClick={() => setSection('saved')}>
-            {t(locale, 'tab.saved')} <span className="tab-count tabular">{reading?.insights.length ?? 0}</span>
+          <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
+            <PenLine size={14} strokeWidth={1.7} />
+            <span>{t(locale, 'tab.note')}</span>
           </button>
-          <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>{t(locale, 'tab.note')}</button>
         </nav>
 
         <div className={`inspector-body${section === 'questions' ? ' chat-mode' : ''}`}>
@@ -2231,30 +2841,115 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           {notice && <p className="notice inspector-banner" role="status">{notice}</p>}
 
           {reading && section === 'annotations' && <section className="stack">
-            {reading.annotations.length === 0 && (
-              <p className="muted empty-pad">
-                {L(locale, '在正文中划选文字（或框选 PDF 区域）即可高亮批注；点击已有高亮可随时换色或删除。', 'Select text (or snip a PDF region) to highlight and annotate; click any highlight to recolor or delete.')}
-              </p>
+            <div className="study-subtabs" role="group" aria-label={L(locale, '摘记分类', 'Clippings view')}>
+              <button
+                type="button"
+                className="study-subtab-btn"
+                aria-pressed={studySubTab === 'highlights'}
+                onClick={() => setStudySubTab('highlights')}
+              >
+                <span>{t(locale, 'tab.highlights')}</span>
+                <span className="tab-count tabular">{reading.annotations.length}</span>
+              </button>
+              <button
+                type="button"
+                className="study-subtab-btn"
+                aria-pressed={studySubTab === 'saved'}
+                onClick={() => setStudySubTab('saved')}
+              >
+                <span>{t(locale, 'tab.saved')}</span>
+                <span className="tab-count tabular">{reading.insights.length}</span>
+              </button>
+            </div>
+
+            {studySubTab === 'highlights' ? <>
+              {reading.annotations.length === 0 && (
+                <p className="muted empty-pad">
+                  {L(locale, '划选正文以添加高亮', 'Select text to highlight')}
+                </p>
+              )}
+              {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
+                ocrEnabled={hubStatus.ocrEnabled}
+                autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
+                askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
+                ocrAsset={async asset => {
+                  const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
+                  return res.text;
+                }}
+                update={patch => void perform(async () => {
+                  const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
+                  setReading(cur => cur && { ...cur, annotations });
+                  onChanged();
+                  if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
+                })}
+                remove={() => void perform(async () => {
+                  const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
+                  setReading(cur => cur && { ...cur, annotations });
+                  onChanged();
+                })} />)}
+            </> : (
+              <div className="stack saved-tab-body">
+                <div className="saved-filter-bar">
+                  {([
+                    ['all', `${t(locale, 'saved.all')} (${reading.insights.length})`],
+                    ['cards', `${t(locale, 'saved.cards')} (${reading.insights.filter(i => Boolean(i.provenance)).length})`],
+                    ['answers', `${t(locale, 'saved.answers')} (${reading.insights.filter(i => !i.provenance).length})`],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`saved-filter-pill${savedFilter === key ? ' active' : ''}`}
+                      onClick={() => setSavedFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {(() => {
+                  const list = reading.insights.slice().reverse().filter(item => (
+                    savedFilter === 'cards' ? Boolean(item.provenance)
+                      : savedFilter === 'answers' ? !item.provenance
+                        : true
+                  ));
+                  if (list.length === 0) {
+                    return (
+                      <div className="chat-empty-state">
+                        <div className="chat-empty-icon"><Bookmark size={20} /></div>
+                        <h3>
+                          {savedFilter === 'cards'
+                            ? L(locale, '还没有知识卡', 'No Knowledge Cards Yet')
+                            : savedFilter === 'answers'
+                              ? L(locale, '还没有收录回答', 'No Saved Replies Yet')
+                              : L(locale, '暂无收录内容', 'Nothing Saved Yet')}
+                        </h3>
+                      </div>
+                    );
+                  }
+                  return list.map(item => (
+                    <SavedInsightCard
+                      key={item.id}
+                      locale={locale}
+                      item={item}
+                      turns={reading.turns}
+                      busy={busy}
+                      onCite={handleSelectCitation}
+                      onInsert={() => {
+                        if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
+                        const md = insightMarkdown(item, reading.turns);
+                        const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
+                        noteEditor.edit(next);
+                        setSection('note');
+                        setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
+                      }}
+                      onDelete={() => void perform(async () => {
+                        setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
+                        onChanged();
+                      })}
+                    />
+                  ));
+                })()}
+              </div>
             )}
-            {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
-              ocrEnabled={hubStatus.ocrEnabled}
-              autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
-              askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
-              ocrAsset={async asset => {
-                const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
-                return res.text;
-              }}
-              update={patch => void perform(async () => {
-                const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
-                setReading(cur => cur && { ...cur, annotations });
-                onChanged();
-                if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
-              })}
-              remove={() => void perform(async () => {
-                const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
-                setReading(cur => cur && { ...cur, annotations });
-                onChanged();
-              })} />)}
           </section>}
 
           {reading && section === 'questions' && (
@@ -2277,6 +2972,23 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                   if (!next) setEphemeralTurns([]);
                   return next;
                 });
+              }}
+              focusComposerSeq={focusComposerSeq}
+              replacingTurnId={replacingTurnId}
+              onEditTurn={(turn, nextQuestion) => { void editTurn(turn, nextQuestion); }}
+              onRegenerateTurn={turn => { void regenerateTurn(turn); }}
+              onSwitchTurnRevision={(turnId, index) => { void switchTurnRevision(turnId, index); }}
+              onWithdrawPending={() => {
+                const q = pendingQuestion;
+                const sel = pendingSelection;
+                pendingStream.current?.abort();
+                if (q) {
+                  composerRef.current = { question: q, selection: sel };
+                  setQuestion(q);
+                  setSelection(sel);
+                  setFocusComposerSeq(n => n + 1);
+                  setNotice(L(locale, '已停止，问题已填回输入框', 'Stopped and moved to input'));
+                }
               }}
               onDeleteTurn={turnId => {
                 if (ephemeralMode) {
@@ -2310,6 +3022,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               onSelectModel={handleSelectModel}
               reasoningEffort={reasoningEffort}
               onChangeReasoningEffort={handleChangeEffort}
+              streamStatus={streamStatus}
+              streamSteps={streamSteps}
               selection={selection}
               question={question}
               setQuestion={setQuestion}
@@ -2340,6 +3054,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               } : undefined}
               onDismissError={() => { setChatError(null); setError(''); }}
               onSelectCitation={handleSelectCitation}
+              onOpenWebCitationUrl={openExternalHref}
+              onImportWebCitation={onImportWebUrl}
               onCloseEvidence={() => {
                 setEvidence(undefined);
                 setPdfCiteFlash(null);
@@ -2353,7 +3069,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               onSaveInsight={(turnId, text) => void perform(async () => {
                 setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId, text })).reading);
                 onChanged();
-                setNotice(L(locale, '已收录至「收录」标签页', 'Saved to Saved tab'));
+                setNotice(L(locale, '已收录至「摘记 · 收录」', 'Saved to Clippings · Saved'));
               })}
               onInsertInsightToNote={md => {
                 if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
@@ -2362,7 +3078,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 setSection('note');
                 setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
               }}
-              onOpenSavedTab={() => setSection('saved')}
+              onOpenSavedTab={() => { setSection('annotations'); setStudySubTab('saved'); }}
               onPreviewDistill={previewDistill}
               onConfirmDistill={runDistill}
               onCancelDistill={() => { if (busy) pendingStream.current?.abort(); else setDistillPreview(undefined); }}
@@ -2370,73 +3086,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               onLocateCitation={locateCitation}
               onOpenModelSettings={onOpenSettings}
             />
-          )}
-
-          {reading && section === 'saved' && (
-            <section className="stack saved-tab-body">
-              <div className="saved-filter-bar">
-                {([
-                  ['all', `${t(locale, 'saved.all')} (${reading.insights.length})`],
-                  ['cards', `${t(locale, 'saved.cards')} (${reading.insights.filter(i => Boolean(i.provenance)).length})`],
-                  ['answers', `${t(locale, 'saved.answers')} (${reading.insights.filter(i => !i.provenance).length})`],
-                ] as const).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`saved-filter-pill${savedFilter === key ? ' active' : ''}`}
-                    onClick={() => setSavedFilter(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {(() => {
-                const list = reading.insights.slice().reverse().filter(item => (
-                  savedFilter === 'cards' ? Boolean(item.provenance)
-                    : savedFilter === 'answers' ? !item.provenance
-                      : true
-                ));
-                if (list.length === 0) {
-                  return (
-                    <div className="chat-empty-state">
-                      <div className="chat-empty-icon"><Bookmark size={20} /></div>
-                      <h3>
-                        {savedFilter === 'cards'
-                          ? L(locale, '还没有提炼的知识卡', 'No Knowledge Cards Yet')
-                          : savedFilter === 'answers'
-                            ? L(locale, '还没有收录的问答', 'No Saved Replies Yet')
-                            : L(locale, '还没有收录内容', 'Nothing Saved Yet')}
-                      </h3>
-                      <p className="muted">
-                        {L(locale, '在「问答」中点击回答下方的「收录」可保存单条回答；点击右上角知识卡图标可将多轮对话提炼为结构化知识卡并自动收录。', 'Click Save below any AI reply to keep it here, or distill multi-turn chats into a structured Knowledge Card.')}
-                      </p>
-                    </div>
-                  );
-                }
-                return list.map(item => (
-                  <SavedInsightCard
-                    key={item.id}
-                    locale={locale}
-                    item={item}
-                    turns={reading.turns}
-                    busy={busy}
-                    onCite={handleSelectCitation}
-                    onInsert={() => {
-                      if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
-                      const md = insightMarkdown(item, reading.turns);
-                      const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
-                      noteEditor.edit(next);
-                      setSection('note');
-                      setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
-                    }}
-                    onDelete={() => void perform(async () => {
-                      setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
-                      onChanged();
-                    })}
-                  />
-                ));
-              })()}
-            </section>
           )}
 
           {reading && section === 'note' && <section className="stack">
@@ -2510,7 +3159,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
               <label htmlFor="note-candidate">{L(locale, 'AI 候选稿', 'AI Candidate Draft')}</label>
               <textarea id="note-candidate" ref={candidateField} rows={8} readOnly
                 value={buildingCandidate ?? candidate} placeholder={L(locale, '正在生成候选稿…', 'Generating candidate draft…')} />
-              <p className="muted">{L(locale, '选中要采纳的文字，插入手写笔记的光标处。', 'Highlight text above to insert it at your draft cursor.')}</p>
               <div className="actions">
                 <button type="button" disabled={busy || !canEditNote || !candidate} onClick={() => void perform(async () => {
                   if (noteField.current && candidateField.current) insertCandidateSelection(noteField.current, candidateField.current, noteEditor.edit);

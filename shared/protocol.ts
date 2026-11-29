@@ -75,6 +75,8 @@ export interface Source {
   url: string;
   title: string;
   parseStatus?: ParseStatus;
+  pinned?: boolean;
+  collection?: string;
 }
 
 export interface SourceSummary extends Source {
@@ -83,6 +85,7 @@ export interface SourceSummary extends Source {
   turnCount?: number;
   lastQuestion?: string;
   updatedAt: string;
+  deletedAt?: string;
 }
 
 export interface LocalMarkdownImport {
@@ -137,9 +140,19 @@ export interface Capture {
 export interface Citation {
   id: string;
   versionId: string;
-  kind: 'selection' | 'document' | 'annotation' | 'insight';
+  kind: 'selection' | 'document' | 'annotation' | 'insight' | 'web';
   text: string;
   anchor?: Anchor;
+  url?: string;
+  title?: string;
+}
+
+export interface TurnRevision {
+  question: string;
+  answer: string;
+  thinking?: string;
+  citations: Citation[];
+  createdAt?: string;
 }
 
 export interface Turn {
@@ -148,6 +161,9 @@ export interface Turn {
   answer: string;
   thinking?: string;
   citations: Citation[];
+  createdAt?: string;
+  revisions?: TurnRevision[];
+  activeRevision?: number;
 }
 
 export interface Insight {
@@ -213,10 +229,18 @@ export interface Question {
   question: string;
   selection?: Anchor;
   livePage?: { url: string; title?: string; text: string };
+  excludeCitationIds?: string[];
+  includeHistory?: boolean;
+  includeImages?: boolean;
+  includeDocument?: boolean;
+  includeNotes?: boolean;
+  includeLibrary?: boolean;
+  webSearch?: boolean;
   mode?: 'qa' | 'synthesize' | 'distill';
   model?: string;
   reasoningEffort?: ReasoningEffort;
   ephemeral?: boolean;
+  replaceTurnId?: string;
 }
 
 export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | 'codex-cli' | 'claude-cli';
@@ -322,6 +346,8 @@ export interface HubStatus {
   aiFavoriteModels?: ModelOption[];
 }
 
+export type WebSearchProvider = 'auto' | 'tavily' | 'brave';
+
 export interface HubSettingsView {
   aiProtocol: AiProtocol;
   aiBaseUrl: string;
@@ -336,6 +362,8 @@ export interface HubSettingsView {
   notionParentType: 'page' | 'database';
   hasNotionToken: boolean;
   parserUrl: string;
+  searchProvider?: WebSearchProvider;
+  hasSearchApiKey?: boolean;
 }
 
 export interface HubSettingsPatch {
@@ -352,6 +380,8 @@ export interface HubSettingsPatch {
   notionParentType?: 'page' | 'database';
   notionToken?: string;
   parserUrl?: string;
+  searchProvider?: WebSearchProvider;
+  searchApiKey?: string;
 }
 
 // Normalize LaTeX \(...\) and \[...\] into $...$ and $$...$$ while skipping code spans/fences.
@@ -373,10 +403,12 @@ export interface ContextPreview {
   history: Pick<Turn, 'question' | 'answer'>[];
   imageAssets: string[];
   turnIds?: string[];
+  toolScope?: { document: boolean; notes: boolean; library: boolean; web: boolean };
   delivery?: { key: string; label: string; external: boolean; livePageKey?: string };
 }
 
 export type AnswerEvent =
+  | { type: 'status'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'done'; turn: Turn }

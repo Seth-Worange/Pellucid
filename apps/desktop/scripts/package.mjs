@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -39,17 +39,33 @@ cpSync(join(desktopDir, 'electron'), join(stageDir, 'electron'), { recursive: tr
 cpSync(join(desktopDir, 'dist'), join(stageDir, 'dist'), { recursive: true });
 cpSync(join(desktopDir, 'dist-hub'), join(stageDir, 'dist-hub'), { recursive: true });
 
-// 3. Package standalone Windows app (reuses cached Electron 45 binary)
+// 3. Package standalone Windows app (reuses cached Electron 45 binary offline when present)
+const electronVersion = '45.4.1';
+const zipName = `electron-v${electronVersion}-win32-x64.zip`;
+let electronZipDir;
+if (process.env.LOCALAPPDATA) {
+  const cacheRoot = join(process.env.LOCALAPPDATA, 'electron', 'Cache');
+  if (existsSync(cacheRoot)) {
+    for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+      if (entry.isDirectory() && existsSync(join(cacheRoot, entry.name, zipName))) {
+        electronZipDir = join(cacheRoot, entry.name);
+        break;
+      }
+    }
+  }
+}
 process.env.ELECTRON_MIRROR ||= 'https://npmmirror.com/mirrors/electron/';
 const appPaths = await packager({
   dir: stageDir,
   out: releaseDir,
   name: 'Pellucid',
+  icon: join(repoRoot, 'shared/brand/pellucid.ico'),
   platform: 'win32',
   arch: 'x64',
   overwrite: true,
   asar: false, // keep dist-hub/hub.mjs spawnable directly by ELECTRON_RUN_AS_NODE
-  electronVersion: '45.4.1',
+  electronVersion,
+  ...(electronZipDir ? { electronZipDir } : {}),
 });
 
 console.log('已打包独立桌面应用：', appPaths[0]);
