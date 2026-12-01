@@ -1,3 +1,4 @@
+import { cleanNoteReferences, mergeNoteChanges, noteChanges, noteDiff } from '../../shared/note-sections.ts';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -8,11 +9,54 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
-import { evaluateMathExpression, extractDocumentOutline, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
+import { evaluateMathExpression, extractDocumentOutline, modelFromConfig, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
 import { createHub, type HubOptions } from './server.ts';
 import { exportMarkdown } from './export.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { hash, openStore } from './store.ts';
+
+test('upgrades legacy PDF shapes once, including documents restored from trash', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-legacy-shape-'));
+  let store = openStore(dir);
+  t.after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+  const source = store.importPdf({ base64: Buffer.from('%PDF-1.4\n%%EOF').toString('base64') });
+  const shape = { id: randomUUID(), kind: 'ellipse', color: '#8b5cf6', page: 1, rect: { x: .1, y: .2, w: .3, h: .4 } };
+  store.db.prepare('INSERT INTO pdf_drawings (source_id, drawings) VALUES (?, ?)').run(source.id, JSON.stringify([shape]));
+  store.trashSource(source.id);
+  store.db.close();
+  store = openStore(dir);
+  store.restoreSource(source.id);
+  assert.equal(store.reading(source.id).annotations[0]?.anchor.shape?.stroke, shape.color);
+  store.updateAnnotation(source.id, shape.id, { comment: '个人观察' });
+  store.db.close();
+  store = openStore(dir);
+  assert.equal(store.pdfDrawings(source.id).length, 1);
+  assert.equal(store.annotations(source.id)[0]?.comment, '个人观察');
+});
+
+test('chat excerpt refinement receives only the selected passage and does not edit the existing note', async t => {
+  const text = '逐段验证使问题更容易定位。';
+  const { call, capture } = await fixture(t, async function* (_input, context) {
+    assert.deepEqual(context.citations.map(c => c.text), [text]);
+    assert.deepEqual(context.history, []);
+    yield '逐段验证有助于定位问题。';
+  });
+  const source = await capture('其他正文');
+  const path = '/v1/sources/' + source.id;
+  await call(path + '/note', { body: '我的原话', baseRevision: 0 }, 'PUT');
+  const response = await call(path + '/note/excerpt', { text, locale: 'zh' });
+  assert.match(response.body, /"type":"done","note":"逐段验证有助于定位问题。"/);
+  assert.equal((await call(path)).json().reading.note, '我的原话');
+  const chat = { turnId: randomUUID(), part: 'answer', version: 'a1-15' };
+  const saved = await call(path + '/annotations', { id: randomUUID(), anchor: { ...selection, chat } });
+  assert.deepEqual(saved.json().annotations[0].anchor.chat, chat);
+});
+
+test('hides evidence markers in notes while preserving authored links, code and unknown legacy labels', () => {
+  const before = '观点 [E1]。\n\n`[E1]` [E1](https://example.com) [W2]';
+  assert.equal(cleanNoteReferences(before), '观点。\n\n`[E1]` [E1](https://example.com)');
+  assert.equal(cleanNoteReferences(before, new Set(['E1'])), '观点。\n\n`[E1]` [E1](https://example.com) [W2]');
+});
 
 const article = 'https://example.com/research';
 const selection = { exact: '中国茶叶与气候', prefix: '', suffix: '', start: 0, pageHash: '0123456789abcdef' };
@@ -40,6 +84,112 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   }
   return { hub, auth, call, capture, reading };
 }
+
+test('paper explanations stay active during long reasoning and output, but time out when idle', async t => {
+  const reasoning = '思'.repeat(25_000);
+  const paragraph = '文'.repeat(33_000);
+  const { call, capture, reading } = await fixture(t, async function* (input, _context, signal) {
+    t.mock.timers.tick(240_000);
+    yield { kind: 'thinking', text: reasoning };
+    t.mock.timers.tick(240_000);
+    yield paragraph;
+    t.mock.timers.tick(input.question === '停顿' ? 300_001 : 240_000);
+    signal.throwIfAborted();
+    yield '最后一段。';
+  });
+  const path = '/v1/sources/' + (await capture('论文正文')).id;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const question of ['停顿', '讲解论文']) {
+    const input = { id: randomUUID(), question };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    const res = await call(path + '/ask', { ...input, contextHash: context.hash });
+    const events = res.body.trim().split('\n\n').map(line => JSON.parse(line.slice(6)) as AnswerEvent);
+    assert.deepEqual(events[0], { type: 'thinking', text: reasoning });
+    assert.deepEqual(events[1], { type: 'delta', text: paragraph });
+    if (question === '停顿') {
+      assert.equal(events.at(-1)?.type, 'error');
+      assert.match(res.body, /连续 5 分钟/);
+      assert.equal((await reading()).turns.length, 0);
+    } else {
+      assert.equal(events.at(-1)?.type, 'done');
+      assert.equal((await reading()).turns[0]?.answer, paragraph + '最后一段。');
+    }
+  }
+});
+
+test('OpenAI-compatible replies distinguish a completed stream, upstream length limit and unexpected EOF', async t => {
+  let ending = '';
+  const part = 'data: {"choices":[{"delta":{"content":"已收到的段落。"}}]}\n\n';
+  const { call, capture, reading } = await fixture(t, modelFromConfig({
+    baseUrl: 'http://localhost:9000/v1', model: 'glm-5.3',
+    fetchImpl: async () => new Response(part + ending, { headers: { 'content-type': 'text/event-stream' } }),
+  }));
+  const path = '/v1/sources/' + (await capture('论文正文')).id;
+  for (const [tail, expected] of [
+    ['', '断开'],
+    ['data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n', '输出上限'],
+    ['data: [DONE]', 'done'],
+  ] as const) {
+    ending = tail;
+    const input = { id: randomUUID(), question: '讲解论文' };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    const res = await call(path + '/ask', { ...input, contextHash: context.hash });
+    assert.ok(res.body.includes(expected), res.body);
+    assert.equal((await reading()).turns.length, expected === 'done' ? 1 : 0);
+  }
+});
+
+test('chat can append a cited screenshot note without overwriting handwriting or repeating a retried action', async t => {
+  let fail = false;
+  let calls = 0;
+  const answer = modelFromConfig({ baseUrl: 'http://localhost:9000/v1', model: 'glm-5.3',
+    fetchImpl: async (_url, init) => {
+      calls++;
+      const request = JSON.parse(String(init?.body));
+      const names = request.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      assert.ok(names.includes('append_reading_note') && names.includes('web_search') && names.includes('fetch_webpage'));
+      const toolDone = request.messages.some((message: { role: string }) => message.role === 'tool');
+      const delta = toolDone ? { content: '已整理。' } : { tool_calls: [{ index: 0, id: 'call_note', type: 'function',
+        function: { name: 'append_reading_note', arguments: JSON.stringify({ markdown: '方法概括 [E1]\n\n{{image:E1}}' }) } }] };
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: toolDone ? (fail ? 'length' : 'stop') : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const { call, capture, reading } = await fixture(t, answer);
+  const source = await capture('论文方法与图例。');
+  const path = '/v1/sources/' + source.id;
+  const { asset } = (await call('/v1/assets', { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' })).json();
+  const anchor = { ...selection, imageAsset: asset };
+  await call(path + '/annotations', { id: randomUUID(), anchor });
+  const hand = '我的看法。  \n';
+  await call(path + '/note', { body: hand, baseRevision: 0 }, 'PUT');
+  const input = { id: randomUUID(), question: '请把这部分精炼到笔记中', selection: anchor };
+  fail = true;
+  assert.match((await call(path + '/ask', input)).body, /"type":"error"/);
+  assert.equal((await reading()).note, hand);
+  fail = false;
+  const saved = await call(path + '/ask', input);
+  assert.match(saved.body, /正在整理到阅读笔记/);
+  assert.match(saved.body, /"type":"done"/);
+  const draft = await reading();
+  assert.equal(draft.note, hand + '\n\n方法概括\n\n![阅读配图](assets/' + asset + ')');
+  assert.equal(calls, 4);
+  await call(path + '/ask', input);
+  assert.equal(calls, 4);
+  assert.equal((await reading()).noteRevision, draft.noteRevision);
+  const reverted = await call(path + '/organizer/undo', { revision: draft.noteRevision });
+  assert.equal(reverted.json().note.body, hand);
+});
+
+test('note diff retains both versions and separates changes around an unchanged paragraph', () => {
+  const old = '# 标题\n旧观点\n保留这段\n旧结论', next = '# 标题\n新观点\n保留这段\n新结论';
+  for (const [before, after] of [[old, next], ['', next], [old, ''], [old, old], ['a\n'.repeat(1000), 'b\n'.repeat(1000)]] as const) {
+    const runs = noteDiff(before, after);
+    assert.equal(runs.filter(r => r.kind !== 'added').map(r => r.text).join(''), before);
+    assert.equal(runs.filter(r => r.kind !== 'removed').map(r => r.text).join(''), after);
+  }
+  assert.ok(noteDiff(old, next).some(run => run.kind === 'same' && run.text === '保留这段\n'));
+});
 
 test('captures, versions, colors, updates, lists, and deletes annotations without duplicating retries', async t => {
   const { hub, auth, call, capture, reading } = await fixture(t);
@@ -310,6 +460,26 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   assert.deepEqual((await call(drawingsPath, update, 'PUT')).json().drawings, [nextDrawing]);
   assert.deepEqual((await call(drawingsPath, migration, 'PUT')).json().drawings, [nextDrawing]);
   assert.deepEqual((await call(drawingsPath)).json().drawings, [nextDrawing]);
+
+  const annotationsPath = `/v1/sources/${imported.id}/annotations`;
+  for (const kind of ['rect', 'ellipse']) {
+    const shape = { id: randomUUID(), page: 1, kind, color: '#e45c70', strokeWidth: 2.5, rect: { x: .1, y: .2, w: .2, h: .1 } };
+    const edit = { id: randomUUID(), upsert: [shape], remove: [] };
+    const created = (await call(drawingsPath, edit, 'PUT')).json();
+    assert.equal(created.annotations.length, 1);
+    assert.equal(created.annotations[0].anchor.shape.kind, kind);
+    assert.equal((await call(drawingsPath, edit, 'PUT')).json().annotations.length, 1);
+    await call(annotationsPath + '/' + shape.id, { color: 'sage', comment: '保留我的观察' }, 'PUT');
+    const saved = (await call(drawingsPath)).json().drawings.find((d: { id: string }) => d.id === shape.id);
+    assert.equal(saved.color, '#28a96e');
+    assert.equal(saved.comment, '保留我的观察');
+    await call(drawingsPath, { id: randomUUID(), upsert: [], remove: [shape.id] }, 'PUT');
+    assert.equal((await call(`/v1/sources/${imported.id}`)).json().reading.annotations.length, 0);
+    await call(drawingsPath, { id: randomUUID(), upsert: [saved], remove: [] }, 'PUT');
+    assert.equal((await call(`/v1/sources/${imported.id}`)).json().reading.annotations[0].comment, saved.comment);
+    await call(annotationsPath + '/' + shape.id, undefined, 'DELETE');
+    assert.deepEqual((await call(drawingsPath)).json().drawings, [nextDrawing]);
+  }
 
   const bin = await call(`/v1/sources/${imported.id}/pdf`);
   assert.equal(bin.statusCode, 200);
@@ -605,6 +775,21 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
   assert.equal(restored.statusCode, 200, restored.body);
   assert.equal(restored.json().pageId, 'page-after-missing');
   assert.equal((await publish(src.id, fourth)).json().updated, false);
+
+  const articleBody = '## 机制\n\n第一版说明。\n\n## 我的判断\n\n先观察。';
+  const fifth = await save(src.id, articleBody, fourth.revision);
+  assert.equal((await publish(src.id, fifth)).statusCode, 200);
+  notionMarkdown = notionMarkdown.replace('先观察。', '我在 Notion 确认了这个判断。');
+  const sixth = await save(src.id, articleBody.replace('第一版说明。', '第二版说明。'), fifth.revision);
+  const merged = await publish(src.id, sixth);
+  assert.equal(merged.statusCode, 200, merged.body);
+  assert.match(notionMarkdown, /第二版说明。/);
+  assert.match(notionMarkdown, /我在 Notion 确认了这个判断。/);
+  const seventh = await save(src.id, articleBody.replace('先观察。', '本地也改了判断。'), sixth.revision);
+  const conflict = await publish(src.id, seventh);
+  assert.equal(conflict.statusCode, 409);
+  assert.match(conflict.body, /我的判断/);
+
 });
 
 test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill mode', async t => {
@@ -735,7 +920,7 @@ test('distilling two replies with W1 retains both web sources on the saved card'
   const source = await capture('示例材料');
   const path = `/v1/sources/${source.id}`;
   for (const question of ['0', '1']) {
-    const input = { id: randomUUID(), question };
+    const input = { id: randomUUID(), question, includeHistory: false };
     const preview = (await call(path + '/context', input)).json<ContextPreview>();
     assert.match((await call(path + '/ask', { ...input, contextHash: preview.hash })).body, /"type":"done"/);
   }
@@ -752,19 +937,18 @@ test('organizes selected PDF materials into a protected draft and publishes a na
   const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-organizer-'));
   const token = randomUUID();
   const parentId = randomUUID();
-  const pages: { children: Array<{ type: string; image?: { file_upload?: { id: string } } }> }[] = [];
+  const pages = new Map<string, string>();
   const trashedPages = new Set<string>();
   let sentImage: Uint8Array | undefined;
-  let lostVerification = true;
+  let imageAppends = 0;
+  let loseAppendResponse = true;
+  let loseSlotRemovalResponse = false;
   const fetchImpl: typeof fetch = async (url, init) => {
     const path = new URL(String(url)).pathname;
+    const method = init?.method;
     if (path === '/v1/pages/' + parentId) return Response.json({ id: parentId, properties: {
       title: { type: 'title', title: [{ plain_text: 'Pellucid Notes' }] },
     } });
-    if (path.startsWith('/v1/pages/page-')) {
-      const id = path.split('/').at(-1)!;
-      return Response.json({ id, archived: trashedPages.has(id), parent: { page_id: parentId } });
-    }
     if (path.endsWith('/file_uploads')) return Response.json({ id: 'upload-1' });
     if (path.endsWith('/upload-1/send')) {
       assert.ok(init?.body instanceof FormData);
@@ -773,16 +957,47 @@ test('organizes selected PDF materials into a protected draft and publishes a na
       sentImage = new Uint8Array(await file.arrayBuffer());
       return Response.json({ status: 'uploaded' });
     }
-    if (path.endsWith('/pages') && init?.method === 'POST') {
-      const payload = JSON.parse(String(init.body));
-      pages.push(payload);
-      return Response.json({ id: 'page-' + pages.length });
+    if (path.endsWith('/pages') && method === 'POST') {
+      const payload = JSON.parse(String(init?.body));
+      const id = 'page-' + (pages.size + 1);
+      pages.set(id, payload.children.map((c: { paragraph: { rich_text: { text: { content: string } }[] } }) =>
+        c.paragraph.rich_text[0]!.text.content).join('\n\n'));
+      return Response.json({ id });
     }
-    if (path.endsWith('/children')) {
-      if (lostVerification) { lostVerification = false; throw new Error('timeout'); }
-      return Response.json({ results: pages[Number(path.match(/page-(\d+)/)?.[1]) - 1]?.children });
+    const id = path.match(/page-\d+/)?.[0] ?? '';
+    const md = pages.get(id) ?? '';
+    if (path.endsWith('/markdown')) {
+      if (method === 'GET') return Response.json({ markdown: md });
+      const { old_str, new_str } = JSON.parse(String(init?.body)).update_content.content_updates[0];
+      assert.ok(md.includes(old_str));
+      pages.set(id, md.replace(old_str, () => new_str));
+      return Response.json({ markdown: pages.get(id) });
     }
-    assert.fail(`Unexpected Notion request ${path}`);
+    const parts = md.split('\n\n');
+    if (path.endsWith('/children') && method === 'GET') return Response.json({ results: parts.map((part, i) => {
+      const image = /^<image [^>]+>\n(.+)\n<\/image>$/.exec(part);
+      return image ? { id: id + '-' + i, type: 'image', image: { type: 'file', caption: [{ plain_text: image[1]!.replaceAll('\\_', '_') }] } }
+        : { id: id + '-' + i, type: 'paragraph', paragraph: { rich_text: [{ plain_text: part }] } };
+    }) });
+    if (path.endsWith('/children') && method === 'PATCH') {
+      const { after, children } = JSON.parse(String(init?.body));
+      assert.equal(children[0].image.file_upload.id, 'upload-1');
+      const caption = children[0].image.caption[0].text.content.replaceAll('_', '\\_');
+      parts.splice(Number(after.split('-').at(-1)) + 1, 0, '<image source="https://example.test/photo.png">\n' + caption + '\n</image>');
+      pages.set(id, parts.join('\n\n'));
+      imageAppends++;
+      if (loseAppendResponse) { loseAppendResponse = false; throw new Error('dropped response'); }
+      return Response.json({});
+    }
+    if (method === 'DELETE' && path.startsWith('/v1/blocks/')) {
+      const index = Number(path.split('-').at(-1));
+      assert.match(parts[index]!, /^PellucidFigure/);
+      parts.splice(index, 1); pages.set(id, parts.join('\n\n'));
+      if (loseSlotRemovalResponse) { loseSlotRemovalResponse = false; throw new Error('dropped response'); }
+      return Response.json({});
+    }
+    if (path.startsWith('/v1/pages/page-')) return Response.json({ id, archived: trashedPages.has(id), parent: { page_id: parentId } });
+    assert.fail('Unexpected Notion request ' + path);
   };
   let receivedImages: string[] | undefined;
   const hub = createHub({ token, dataDir, notion: { token: 'test', parentId, fetchImpl },
@@ -844,28 +1059,120 @@ test('organizes selected PDF materials into a protected draft and publishes a na
   assert.ok(note.body.includes(`![阅读截图](assets/${asset})`));
   assert.equal((await call(path + '/organizer/apply', { proposalId })).statusCode, 409);
   const target = (await call(path + '/export/notion/target?revision=' + note.revision)).json<{ target: NotionExportTarget }>().target;
-  assert.equal(target.imageSnapshot, true);
   assert.equal(target.destinationTitle, 'Pellucid Notes');
-  assert.equal(target.noteTitle, `精读示例 · v${note.revision}`);
-  const publish = () => call(path + '/export/notion', { revision: note.revision, confirmation: target.confirmation });
-  assert.equal((await publish()).statusCode, 502);
-  assert.equal((await publish()).json().pageId, 'page-1');
-  assert.equal((await publish()).json().updated, false);
-  assert.equal(pages.length, 1);
+  assert.equal(target.noteTitle, '精读示例');
+  const publish = async (revision: number) => {
+    const { target } = (await call(path + '/export/notion/target?revision=' + revision)).json<{ target: NotionExportTarget }>();
+    return call(path + '/export/notion', { revision, confirmation: target.confirmation });
+  };
+  assert.equal((await publish(note.revision)).statusCode, 502);
+  const recovered = await publish(note.revision);
+  assert.equal(recovered.json().pageId, 'page-1', recovered.body);
+  assert.equal((await publish(note.revision)).json().updated, false);
+  assert.equal(imageAppends, 1);
   assert.deepEqual(sentImage, new Uint8Array(Buffer.from(png, 'base64')));
-  assert.equal(pages[0]!.children.find(block => block.type === 'image')?.image?.file_upload?.id, 'upload-1');
-  assert.match(JSON.stringify(pages[0]), /我不确定它能否用于静态场景。/);
-  const firstPage = JSON.stringify(pages[0]);
+  assert.match(pages.get('page-1')!, /我不确定它能否用于静态场景。/);
+  pages.set('page-1', pages.get('page-1') + '\n\n我在 Notion 里写的结论');
   const updatedRevision = await save(note.body + '\n\n后续讨论', note.revision);
-  const updatedTarget = (await call(path + '/export/notion/target?revision=' + updatedRevision)).json<{ target: NotionExportTarget }>().target;
-  const publishedUpdate = await call(path + '/export/notion', { revision: updatedRevision, confirmation: updatedTarget.confirmation });
-  assert.equal(publishedUpdate.json().pageId, 'page-2', publishedUpdate.body);
-  assert.equal(JSON.stringify(pages[0]), firstPage);
-  trashedPages.add('page-2');
-  const recreated = await call(path + '/export/notion', { revision: updatedRevision, confirmation: updatedTarget.confirmation });
-  assert.equal(recreated.statusCode, 200, recreated.body);
-  assert.equal(recreated.json().pageId, 'page-3');
-  assert.ok(pages[2]!.children.some(block => block.type === 'image'));
+  const updated = await publish(updatedRevision);
+  assert.equal(updated.json().pageId, 'page-1', updated.body);
+  assert.equal(pages.size, 1);
+  assert.match(pages.get('page-1')!, /后续讨论/);
+  assert.match(pages.get('page-1')!, /我在 Notion 里写的结论/);
+  assert.doesNotMatch(pages.get('page-1')!, /PellucidFigure/);
+  trashedPages.add('page-1');
+  const captionedBody = (note.body + '\n\n后续讨论').replace('![阅读截图]', '![阅读_截图]');
+  const captioned = await save(captionedBody, updatedRevision);
+  loseSlotRemovalResponse = true;
+  assert.equal((await publish(captioned)).statusCode, 502);
+  // Reproduce an interrupted first sync from a pre-migration installation.
+  const legacy = openStore(dataDir);
+  try { legacy.db.prepare('UPDATE notion_exports SET pending_note = NULL WHERE source_id = ?').run(source.id); }
+  finally { legacy.db.close(); }
+  const finishedPage = pages.get('page-2')! + '\n\n这段是我写在笔记外的';
+  const latest = await save(captionedBody + '\n\n新的补充', captioned);
+  pages.set('page-2', finishedPage.replace('后续讨论', 'Notion 中的修改'));
+  assert.equal((await publish(latest)).statusCode, 409);
+  assert.match(pages.get('page-2')!, /Notion 中的修改/);
+  pages.set('page-2', finishedPage);
+  const resumed = await publish(latest);
+  assert.equal(resumed.json().pageId, 'page-2', resumed.body);
+  assert.equal(pages.size, 2);
+  assert.match(pages.get('page-2')!, /新的补充/);
+  assert.match(pages.get('page-2')!, /这段是我写在笔记外的/);
+  assert.equal((pages.get('page-2')!.match(/<image /g) ?? []).length, 1);
+  assert.equal((await publish(latest)).json().updated, false);
+
+});
+
+test('reading notes use the article and live marks, merge revised sections and protect personal edits', async t => {
+  let output = '先记住这一点。\n\n## 机制\n第一版说明 [E1]。\n\n## 应用\n第一版应用。';
+  const { call, capture } = await fixture(t, async function* (_input, context) {
+    assert.ok(context.citations.some(c => c.kind === 'document' && c.text.includes('保留文章主线')));
+    yield output;
+  });
+  const source = await capture('保留文章主线。\n\n' + selection.exact, { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  async function generate(revision: number) {
+    const input = { id: randomUUID(), question: '复习', mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: revision } };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    assert.ok(context.citations.some(c => c.kind === 'annotation'));
+    const response = await call(path + '/synthesize', { ...input, contextHash: context.hash });
+    assert.match(response.body, /"type":"done"/);
+    return (await call(path + '/organizer')).json<import('../../shared/protocol.ts').ReadingOrganizer>().proposal!;
+  }
+  const one = await generate(0);
+  const accepted = (await call(path + '/organizer/apply', { proposalId: one.id })).json<NoteSaveResult>().note;
+  assert.equal(accepted.body, output.replace(' [E1]', ''));
+  assert.doesNotMatch(accepted.body, /AI 整理|素材与原话/);
+  output = output.replace('第一版说明', '新证据').replace('第一版应用', '更新应用');
+  const two = await generate(accepted.revision);
+  const manual = accepted.body.replace('第一版应用。', '我认为仍需验证。  ');
+  await call(path + '/note', { body: manual, baseRevision: accepted.revision }, 'PUT');
+  const updated = (await call(path + '/organizer/apply', { proposalId: two.id })).json<NoteSaveResult>().note;
+  assert.match(updated.body, /新证据/);
+  assert.ok(updated.body.endsWith('我认为仍需验证。  '));
+  assert.equal(updated.body.match(/## 机制/g)?.length, 1);
+  const three = await generate(updated.revision);
+  assert.equal(three.changes?.find(c => c.heading === '应用')?.protected, true);
+  assert.equal((await call(path + '/organizer/apply', { proposalId: three.id })).statusCode, 409);
+  assert.equal((await call(path + '/organizer/apply', { proposalId: three.id, selected: ['应用'] })).json<NoteSaveResult>().note.body, output.replace(' [E1]', ''));
+});
+
+test('places new sections in context and removes old sections only when selected', () => {
+  const old = '## 方法\n一\n\n## 应用\n二\n\n## 附言\n三';
+  const owned = old.split('\n\n');
+  const next = '## 方法\n一\n\n## 验证\n新增\n\n## 应用\n二';
+  const changes = noteChanges(old, next, owned, true);
+  assert.equal(changes.find(c => c.heading === '验证')?.insertBefore, '应用');
+  assert.match(mergeNoteChanges(old, changes, owned).body, /## 附言/);
+  assert.equal(mergeNoteChanges(old, changes, owned, ['附言']).body.trimEnd(), next);
+});
+
+test('automatic note selection includes previously excluded materials and undo preserves edits made after applying', async t => {
+  const { call, capture } = await fixture(t, async function* () { yield '## 总结\n\n只有一段。'; });
+  const source = await capture('文章主线。', { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  const basis = (await call(path + '/organizer/basis')).json<import('../../shared/protocol.ts').ReadingOrganizer>();
+  const updated = await call(path + '/organizer/preferences', { autoPrepare: true, excluded: [basis.materials[0]!.id] }, 'PUT');
+  assert.equal(updated.json().autoPrepare, true);
+  const other = (await call('/v1/local/markdown', { markdown: '第二篇文章' })).json<{ source: Source }>().source;
+  assert.equal((await call('/v1/sources/' + other.id + '/organizer/basis')).json().autoPrepare, true);
+  for (let i = 0; i < 2; i++) {
+    const base = (await call(path)).json<{ reading: Reading }>().reading;
+    const input = { id: randomUUID(), question: '整理', mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: base.noteRevision } };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    assert.ok(context.citations.some(c => c.kind === 'annotation') && context.citations.some(c => c.kind === 'document'));
+    assert.match((await call(path + '/synthesize', { ...input, contextHash: context.hash })).body, /"type":"done"/);
+    const note = (await call(path + '/organizer/apply', { proposalId: input.id })).json<NoteSaveResult>().note;
+    const after = (await call(path + '/organizer/basis')).json();
+    assert.equal(after.preparedKey, after.basisKey);
+    assert.equal(after.undoRevision, note.revision);
+    if (i) await call(path + '/note', { body: '我的文字', baseRevision: note.revision }, 'PUT');
+    const undo = await call(path + '/organizer/undo', { revision: note.revision });
+    if (i) assert.equal(undo.statusCode, 409);
+    else assert.equal(undo.json().note.body, '');
+  }
 });
 
 test('model keys stay bound to their endpoint and unpersisted settings stay inactive', async t => {

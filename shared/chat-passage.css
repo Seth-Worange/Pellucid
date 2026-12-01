@@ -1,0 +1,4 @@
+::highlight(chat-mark-amber) { background: #eebf4680; }
+::highlight(chat-mark-sage) { background: #45bb8580; }
+::highlight(chat-mark-rose) { background: #ea789380; }
+::highlight(chat-mark-sky), ::highlight(chat-locate) { background: #59aafa85; }

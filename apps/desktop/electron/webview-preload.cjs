@@ -270,6 +270,7 @@ function tightRect(range) {
 }
 
 function matchesCurrentPage(ann, rootUrl) {
+  if (ann.anchor.chat) return false;
   const here = normalizePageUrl(location.href);
   if (ann.anchor && ann.anchor.pageUrl) return normalizePageUrl(ann.anchor.pageUrl) === here;
   if (rootUrl) return normalizePageUrl(rootUrl) === here;
@@ -422,7 +423,7 @@ window.addEventListener('mouseup', event => {
   mouseUpTimer = setTimeout(() => {
     const sel = window.getSelection();
     const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
-    if (range) {
+    if (range && event.detail < 2) {
       const anchor = makeAnchor(range);
       if (anchor) {
         ipcRenderer.sendToHost('pellucid:selection', { anchor, rect: tightRect(range) });
@@ -438,9 +439,13 @@ window.addEventListener('mouseup', event => {
         r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
       );
       if (hit) {
-        ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: ann.id, rect: tightRect(located) });
+        ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: ann.id, rect: tightRect(located), open: event.detail >= 2 });
         return;
       }
+    }
+    if (range && event.detail >= 2) {
+      const anchor = makeAnchor(range);
+      if (anchor) { ipcRenderer.sendToHost('pellucid:selection', { anchor, rect: tightRect(range) }); return; }
     }
     ipcRenderer.sendToHost('pellucid:clear-selection');
   }, 15);

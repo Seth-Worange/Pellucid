@@ -11,7 +11,7 @@ import { extractDocumentOutline, listAvailableModels, prepareContext, readDocume
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
-import { addReadingMaterial, organizerContext, readOrganizer, saveOrganizerProposal } from './organizer.ts';
+import { addReadingMaterial, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cleanChatTitle, hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
@@ -21,6 +21,7 @@ const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
 const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
 const uuid = z.uuid();
+const MAX_REPLY_CHARS = 256_000;
 const color = z.enum(HIGHLIGHT_COLORS);
 const url = z.string().max(8_192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
@@ -30,10 +31,12 @@ const pdfRect = z.object({
   w: z.number().min(0).max(1), h: z.number().min(0).max(1),
 });
 const anchor = z.object({
+  chat: z.object({ turnId: uuid, part: z.enum(['question', 'answer']), version: z.string().regex(/^[a-f0-9]{1,8}-\d+$/) }).optional(),
   exact: z.string().min(1).max(MAX_QUOTE_CHARS), prefix: z.string().max(64), suffix: z.string().max(64),
   start: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{16}$/),
   page: z.number().int().positive().max(20_000).optional(),
   pageUrl: z.string().max(2_048).optional(),
+  shape: z.object({ kind: z.enum(['rect', 'ellipse']), stroke: z.string().regex(/^#[0-9a-f]{6}$/i), width: z.number().positive().max(30).optional() }).optional(),
   rects: z.array(pdfRect).max(200).optional(),
   imageAsset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/).optional(),
 });
@@ -58,8 +61,8 @@ const reasoningEffort = z.enum(REASONING_EFFORTS);
 const questionFields = z.object({
   id: uuid, question: z.string().trim().max(4_000).default(''),
   sessionId: uuid.optional(),
-  organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(30)
-    .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), locale: z.enum(['zh', 'en']).optional() }).optional(),
+  organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100)
+    .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), readingNote: z.boolean().optional(), excludeMaterials: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(), locale: z.enum(['zh', 'en']).optional() }).optional(),
   selection: anchor.optional(),
   livePage: z.object({
     url: url.pipe(z.string().max(2_048)),
@@ -97,6 +100,7 @@ const drawing = z.object({
   color: z.string().regex(/^#[0-9a-f]{6}$/i), strokeWidth: z.number().positive().max(30).optional(),
   rect: drawingPoint.extend({ w: z.number().min(0).max(100), h: z.number().min(0).max(100) }).optional(),
   line: z.object({ x0: drawingCoord, y0: drawingCoord, x1: drawingCoord, y1: drawingCoord }).optional(),
+  imageAsset: anchor.shape.imageAsset, comment: z.string().max(8000).optional(),
   points: z.array(drawingPoint).max(50_000).optional(), pos: drawingPoint.optional(), text: z.string().max(32_000).optional(),
 });
 const drawingEdit = z.object({
@@ -146,7 +150,7 @@ const ocrBody = z.object({
   kind: z.enum(['formula', 'table', 'text']).default('formula'),
 });
 const card = z.object({
-  text: z.string().trim().min(1).max(32_000),
+  text: z.string().trim().min(1).max(MAX_REPLY_CHARS),
   provenance: z.object({
     turnIds: z.array(uuid).min(1).max(6),
     citations: z.array(z.object({
@@ -161,7 +165,7 @@ const card = z.object({
 const readingMaterial = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('selection'), anchor }),
   z.object({ kind: z.literal('annotation'), annotationId: uuid }),
-  z.object({ kind: z.literal('answer'), turnId: uuid, createdAt: z.string().max(64).optional(), excerpt: z.string().min(1).max(32_000).optional() }),
+  z.object({ kind: z.literal('answer'), turnId: uuid, createdAt: z.string().max(64).optional(), excerpt: z.string().min(1).max(MAX_REPLY_CHARS).optional() }),
   z.object({ kind: z.literal('thought'), text: z.string().max(8_000).refine(text => Boolean(text.trim())) }),
 ]);
 
@@ -196,6 +200,7 @@ export interface HubOptions {
 
 const sse = (value: AnswerEvent | SynthesizeEvent) => `data: ${JSON.stringify(value)}\n\n`;
 const eventType = 'text/event-stream; charset=utf-8';
+const STREAM_IDLE_MS = 5 * 60_000;
 
 export function createHub(options: HubOptions) {
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
@@ -210,9 +215,13 @@ export function createHub(options: HubOptions) {
 
   function aiContext(reading: Reading, input: Question) {
     if (input.sessionId) store.requireChatSession(reading.source.id, input.sessionId);
+    const protocol = runtime.status().aiProtocol;
+    const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
+      && !input.excludeCitationIds?.length && protocol !== 'codex-cli' && protocol !== 'claude-cli';
+    const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, 12_000) : runtime.maxContextChars;
     const context = input.mode === 'synthesize' && input.organizer
-      ? organizerContext(store, reading, input, runtime.maxContextChars).context
-      : prepareContext(store, reading, input, runtime.maxContextChars);
+      ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
+      : prepareContext(store, reading, input, initialBudget);
     const { key, ...delivery } = runtime.delivery;
     const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
@@ -280,12 +289,14 @@ export function createHub(options: HubOptions) {
     if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
     running.add(sourceId);
     const connection = new AbortController();
-    const timeout = AbortSignal.timeout(120_000);
-    const signal = AbortSignal.any([connection.signal, timeout]);
+    const idle = new AbortController();
+    const signal = AbortSignal.any([connection.signal, idle.signal]);
     const disconnect = () => connection.abort();
     reply.raw.once('close', disconnect);
 
     async function* chunks() {
+      const expire = () => idle.abort();
+      let timer = setTimeout(expire, STREAM_IDLE_MS);
       let full = '';
       let thinking = '';
       const extraCitations: Citation[] = [];
@@ -293,6 +304,8 @@ export function createHub(options: HubOptions) {
       try {
         for await (const rawChunk of run(signal)) {
           signal.throwIfAborted();
+          clearTimeout(timer);
+          timer = setTimeout(expire, STREAM_IDLE_MS);
           if (typeof rawChunk !== 'string' && rawChunk.kind === 'status') {
             if (rawChunk.text) yield sse({ type: 'status', text: rawChunk.text });
             continue;
@@ -308,24 +321,27 @@ export function createHub(options: HubOptions) {
           const piece = typeof rawChunk === 'string' ? rawChunk : rawChunk.text;
           if (!piece) continue;
           if (kind === 'thinking') {
-            const slice = piece.slice(0, 24_000 - thinking.length);
-            thinking += slice;
-            if (slice && emitThinking) yield sse({ type: 'thinking', text: slice });
+            if (!emitThinking) continue;
+            if (thinking.length + piece.length > MAX_REPLY_CHARS) throw new HttpError(502, '本次推理已达到长度上限，可以降低思考强度后重试');
+            thinking += piece;
+            yield sse({ type: 'thinking', text: piece });
             continue;
           }
-          const text = piece.slice(0, 32_000 - full.length);
-          full += text;
-          if (text) yield sse({ type: 'delta', text });
+          if (full.length + piece.length > MAX_REPLY_CHARS) throw new HttpError(502, '本次回复已达到长度上限，可以分章节提问');
+          full += piece;
+          yield sse({ type: 'delta', text: piece });
         }
         signal.throwIfAborted();
         if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
         yield sse(finish(full, thinking.trim(), extraCitations));
       } catch (error) {
         if (!connection.signal.aborted) {
-          const message = timeout.aborted ? '模型响应超时' : error instanceof HttpError ? error.message : '请求中断，请重试';
+          const message = idle.signal.aborted ? '模型连续 5 分钟没有返回进展，请重试' : error instanceof HttpError ? error.message : '请求中断，请重试';
           yield sse({ type: 'error', message });
         }
       } finally {
+        clearTimeout(timer);
+        connection.abort();
         reply.raw.off('close', disconnect);
         running.delete(sourceId);
       }
@@ -480,7 +496,19 @@ export function createHub(options: HubOptions) {
     api.register((api, _options, done) => {
       const id = (request: { params: unknown }) => z.object({ id: uuid }).parse(request.params).id;
       api.get('/', request => ({ reading: store.reading(id(request)) }));
+      api.get('/organizer/basis', request => readingNoteBasis(store, store.reading(id(request))));
       api.get('/organizer', request => readOrganizer(store, id(request)));
+      api.put('/organizer/preferences', request => {
+        const sourceId = id(request);
+        const reading = store.reading(sourceId);
+        const { autoPrepare, excluded } = z.object({
+          autoPrepare: z.boolean().optional(), excluded: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(),
+        }).parse(request.body);
+        if (autoPrepare !== undefined) store.db.prepare('INSERT OR REPLACE INTO note_preferences (id, auto_prepare) VALUES (1, ?)').run(autoPrepare ? 1 : 0);
+        if (excluded) store.db.prepare(`INSERT INTO reading_organizers (source_id, excluded) VALUES (?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET excluded = excluded.excluded`).run(sourceId, JSON.stringify(excluded));
+        return readingNoteBasis(store, reading);
+      });
       api.put('/organizer/purpose', request => {
         const sourceId = id(request);
         store.source(sourceId);
@@ -497,9 +525,10 @@ export function createHub(options: HubOptions) {
         store.db.prepare('DELETE FROM reading_materials WHERE source_id = ? AND id = ?').run(sourceId, materialId);
         return readOrganizer(store, sourceId);
       });
+      api.post('/organizer/undo', request => ({ note: store.undoReadingUpdate(id(request), publishNote.parse(request.body).revision) }));
       api.post('/organizer/apply', request => {
-        const { proposalId } = z.object({ proposalId: uuid }).parse(request.body);
-        return { note: store.applyReadingProposal(id(request), proposalId) };
+        const { proposalId, selected, diagrams } = z.object({ proposalId: uuid, selected: z.array(z.string().max(2000)).max(200).optional(), diagrams: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}\.png$/)).optional() }).parse(request.body);
+        return { note: store.applyReadingProposal(id(request), proposalId, selected, diagrams) };
       });
       api.delete('/organizer/proposal/:proposalId', request => {
         const sourceId = id(request);
@@ -519,7 +548,10 @@ export function createHub(options: HubOptions) {
       });
       api.get('/pdf', (request, reply) => reply.type('application/pdf').send(store.readPdfBinary(id(request))));
       api.get('/pdf-drawings', request => ({ drawings: store.pdfDrawings(id(request)) }));
-      api.put('/pdf-drawings', request => ({ drawings: store.editPdfDrawings(id(request), drawingEdit.parse(request.body)) }));
+      api.put('/pdf-drawings', request => {
+        const sourceId = id(request);
+        return { drawings: store.editPdfDrawings(sourceId, drawingEdit.parse(request.body)), annotations: store.annotations(sourceId) };
+      });
       api.delete('/', request => {
         const sourceId = id(request);
         if (notionExports.has(sourceId)) throw new HttpError(409, '请等待 Notion 同步完成');
@@ -560,7 +592,7 @@ export function createHub(options: HubOptions) {
         return { annotations: store.deleteAnnotation(id(request), annotationId) };
       });
       api.post('/insights', request => {
-        const { turnId, text } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(32_000) }).parse(request.body);
+        const { turnId, text } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(MAX_REPLY_CHARS) }).parse(request.body);
         return { reading: store.insight(id(request), turnId, text) };
       });
       api.post('/knowledge-cards', request => {
@@ -757,7 +789,7 @@ export function createHub(options: HubOptions) {
       api.post('/ask', (request, reply) => {
         const answer = runtime.answer;
         if (!answer) throw new HttpError(503, '请先在设置中配置模型');
-        const input = ask.parse(request.body);
+        const input = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).transform(resolveQuestion).parse(request.body);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
         if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
@@ -769,7 +801,7 @@ export function createHub(options: HubOptions) {
           throw new HttpError(404, '找不到要更新的问答记录');
         }
         const context = aiContext(reading, input);
-        if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
+        if (input.contextHash && context.hash !== input.contextHash) throw new HttpError(409, '资料已更新，请重新发送');
         const images = context.imageAssets.map(name => {
           const image = store.readAssetDataUrl(name);
           if (!image) throw new HttpError(409, '截图已变更，请重新预览');
@@ -782,7 +814,23 @@ export function createHub(options: HubOptions) {
           : '';
         const pageNumbers = [...activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)].map(m => Number(m[1]));
         const maxPage = pageNumbers.length ? Math.max(...pageNumbers) : undefined;
+        let noteAddition: string | undefined;
+        const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
+          ...(!input.ephemeral && !input.replaceTurnId && scope?.notes && /笔记|筆記|摘记|记下来|记入|记到|notes?\b/iu.test(input.question) ? {
+            stageNote(markdown: string) { noteAddition = markdown; },
+          } : {}),
+          ...(!input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length ? {
+            readConversation(turnsBack: number, offset: number) {
+              const turn = priorTurns.at(-turnsBack);
+              if (!turn) return;
+              const text = turn.answer.slice(offset, offset + 5000).replace(/\[([EW]\d+)\]/g, (_ref, key: string) => {
+                const c = turn.citations.find(item => item.id === key);
+                return c?.url ? ' (' + c.url + ')' : c?.anchor?.page ? '（第 ' + c.anchor.page + ' 页）' : '';
+              });
+              return { question: turn.question, text, more: offset + 5000 < turn.answer.length };
+            },
+          } : {}),
           runtimeMeta: {
             kind: reading.source.kind,
             title: reading.source.title,
@@ -866,9 +914,26 @@ export function createHub(options: HubOptions) {
             citations: usedCitations,
             createdAt,
           };
-          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, reading.source.kind === 'web' ? input.livePage : undefined);
-          return { type: 'done', turn: savedTurn };
+          const addition = noteAddition?.replace(/\{\{image:(E\d+)\}\}/g, (_match, key: string) => {
+            const asset = allCitations.find(c => c.id === key)?.anchor?.imageAsset;
+            return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
+          }).trim();
+          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, reading.source.kind === 'web' ? input.livePage : undefined,
+            addition ? { markdown: addition, citations: allCitations } : undefined);
+          return { type: 'done', turn: savedTurn, deliveryKey: context.delivery.key, ...(addition ? { note: store.noteVersion(sourceId) } : {}) };
         }, true);
+      });
+      api.post('/note/excerpt', (request, reply) => {
+        const { text, locale } = z.object({ text: z.string().trim().min(1).max(MAX_QUOTE_CHARS), locale: z.enum(['zh', 'en']) }).parse(request.body);
+        const source = store.source(id(request)), answer = runtime.answer;
+        if (!answer) throw new HttpError(503, '请先配置模型');
+        const input: Question = { id: randomUUID(), mode: 'synthesize', question: locale === 'en'
+          ? 'Condense only the supplied chat excerpt into a short standalone note in English. Preserve useful details. Omit a title, preamble and citation markers.'
+          : '把这段聊天选文整理成可直接插入笔记的一小段。保留关键判断、数字和条件，不扩写整篇文章，省去标题、开场白和引用位置。' };
+        return streamAI(reply, source.id + ':note-excerpt', signal => answer(input, {
+          sourceId: source.id, versionId: source.versionId, title: source.title, hash: '', history: [], imageAssets: [],
+          citations: [{ id: 'E1', kind: 'selection', versionId: source.versionId, text }],
+        }, signal), full => ({ type: 'done', note: normalizeMathDelimiters(full) }), false);
       });
       api.post('/synthesize', (request, reply) => {
         const answer = runtime.answer;
@@ -881,15 +946,19 @@ export function createHub(options: HubOptions) {
         const context = aiContext(reading, input);
         if (mode === 'distill' && !context.turnIds?.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-        const selected = mode === 'synthesize' && input.organizer
+        const selected = mode === 'synthesize' && input.organizer && !input.organizer.readingNote
           ? organizerContext(store, reading, input, runtime.maxContextChars).materials : undefined;
-        const images = selected ? context.imageAssets.map(asset => {
+        const images = selected || input.organizer?.readingNote ? context.imageAssets.map(asset => {
           const data = store.readAssetDataUrl(asset);
           if (!data) throw new HttpError(409, '找不到所选图片，请重新选择素材');
           return data;
         }) : undefined;
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images), full => {
+        return streamAI(reply, input.organizer?.readingNote ? sourceId + ':reading-note' : sourceId, signal => answer(input, context, signal, images), full => {
           const text = normalizeMathDelimiters(full);
+          if (input.organizer?.readingNote) {
+            const proposal = saveNoteUpdate(store, reading, input, context, text);
+            return { type: 'done', note: proposal.body, proposal };
+          }
           if (selected) {
             const proposal = saveOrganizerProposal(store, reading, input, selected, text);
             return { type: 'done', note: proposal.body, proposal };

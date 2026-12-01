@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { HttpError } from './store.ts';
+import { smartFetch } from './ai.ts';
 
 const MAX_HTML_BYTES = 6 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -120,7 +121,18 @@ function validatePublicUrl(raw: string): URL {
 async function fetchPublicPage(url: URL, init: RequestInit): Promise<Response> {
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   const literal = isIP(hostname);
-  const addresses = literal ? [{ address: hostname, family: literal }] : await lookup(hostname, { all: true });
+  let addresses = literal ? [{ address: hostname, family: literal }] : await lookup(hostname, { all: true });
+  // Some desktop proxies answer every hostname with a synthetic benchmarking IP.
+  // Resolve public names independently and still pin the validated address below.
+  if (!literal && hostname.includes('.') && addresses.length && addresses.every(({ address }) => /^198\.(18|19)\./.test(address))) {
+    const answer = await smartFetch('https://dns.google/resolve?type=A&name=' + encodeURIComponent(hostname), {
+      signal: init.signal, redirect: 'error',
+    });
+    if (!answer.ok) throw new HttpError(502, '无法核对网页的公网地址');
+    const dns = await answer.json() as { Answer?: Array<{ type: number; data: string }> };
+    addresses = (dns.Answer ?? []).filter(record => record.type === 1 && isIP(record.data) === 4)
+      .map(record => ({ address: record.data, family: 4 }));
+  }
   init.signal?.throwIfAborted();
   if (addresses.some(({ address }) => isPrivateHost(address))) {
     throw new HttpError(400, '出于安全限制，不支持直接抓取局域网或本机地址');

@@ -2,7 +2,6 @@ export const HUB_URL = 'http://127.0.0.1:37741';
 export const MAX_ARCHIVE_CHARS = 400_000;
 export const PDF_PENDING_ARCHIVE = '[PDF 正在建立全文索引]';
 export const WEB_LIVE_ARCHIVE = '[网页在线精读 · 仅收录链接]';
-export const REVIEW_EVERY_SEND_KEY = 'pellucid-confirm-before-send';
 export const MAX_NOTE_CHARS = 60_000;
 export const MAX_QUOTE_CHARS = 3_000;
 export const HIGHLIGHT_COLORS = ['amber', 'sage', 'sky', 'rose'] as const;
@@ -39,6 +38,8 @@ export interface PageDrawing {
   points?: Array<{ x: number; y: number }>;
   pos?: { x: number; y: number };
   text?: string;
+  imageAsset?: string;
+  comment?: string;
 }
 
 export interface PdfDrawingEdit {
@@ -48,7 +49,20 @@ export interface PdfDrawingEdit {
   legacy?: PageDrawing[];
 }
 
+export interface ChatLocation {
+  turnId: string;
+  part: 'question' | 'answer';
+  version: string;
+}
+
+export function chatVersion(content: string) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < content.length; i++) h = Math.imul(h ^ content.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16) + '-' + content.length;
+}
+
 export interface Anchor {
+  chat?: ChatLocation;
   exact: string;
   prefix: string;
   suffix: string;
@@ -56,6 +70,7 @@ export interface Anchor {
   pageHash: string;
   page?: number;
   pageUrl?: string;
+  shape?: { kind: 'rect' | 'ellipse'; stroke: string; width?: number };
   rects?: PdfRect[];
   imageAsset?: string;
 }
@@ -66,6 +81,27 @@ export interface Annotation {
   anchor: Anchor;
   color: HighlightColor;
   comment: string;
+}
+
+export const SHAPE_COLORS: Record<HighlightColor, string> = {
+  amber: '#f0b429', sage: '#28a96e', sky: '#2b88eb', rose: '#e45c70',
+};
+
+export function shapeAnnotation(d: PageDrawing, versionId: string): Annotation | undefined {
+  if (!d.rect || (d.kind !== 'rect' && d.kind !== 'ellipse')) return;
+  const color = HIGHLIGHT_COLORS.find(key => SHAPE_COLORS[key] === d.color) ?? 'rose';
+  return { id: d.id, versionId, color, comment: d.comment ?? '', anchor: {
+    exact: d.text || (d.kind === 'rect' ? '矩形标注' : '椭圆标注'), prefix: '', suffix: '', start: d.page,
+    pageHash: d.id.replaceAll('-', '').slice(0, 16), page: d.page, rects: [d.rect],
+    shape: { kind: d.kind, stroke: d.color, width: d.strokeWidth }, imageAsset: d.imageAsset,
+  } };
+}
+
+export function annotationDrawing(a: Annotation): PageDrawing | undefined {
+  const { shape, page, rects, imageAsset, exact } = a.anchor;
+  if (!shape || !page || !rects?.[0]) return;
+  return { id: a.id, page, kind: shape.kind, color: shape.stroke, strokeWidth: shape.width,
+    rect: rects[0], text: exact, imageAsset, comment: a.comment };
 }
 
 export interface Source {
@@ -246,13 +282,28 @@ export interface ReadingMaterial {
   comment?: string;
   citation?: Citation;
   references?: Citation[];
+  automatic?: boolean;
   answerVersion?: { turnId: string; createdAt?: string };
 }
 
 export interface ReadingOrganizer {
+  undoRevision?: number;
+  autoPrepare?: boolean;
+  excluded?: string[];
+  basisKey?: string;
+  preparedKey?: string;
   purpose: string;
   materials: ReadingMaterial[];
-  proposal?: { id: string; body: string; baseRevision: number };
+  proposal?: { id: string; body: string; baseRevision: number; changes?: NoteChange[]; citations?: Citation[] };
+  citations?: Citation[];
+}
+
+export interface NoteChange {
+  insertBefore?: string;
+  protected?: boolean;
+  heading: string;
+  before: string;
+  after: string;
 }
 
 export const REASONING_EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -264,7 +315,7 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 export interface Question {
   id: string;
   sessionId?: string;
-  organizer?: { materialIds: string[]; baseRevision: number; locale?: 'zh' | 'en' };
+  organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
   question: string;
   selection?: Anchor;
   livePage?: { url: string; title?: string; text: string };
@@ -452,6 +503,8 @@ export function normalizeMathDelimiters(input: string): string {
 }
 
 export interface ContextPreview {
+  previousNote?: string;
+  basisKey?: string;
   hash: string;
   title: string;
   citations: Citation[];
@@ -466,7 +519,7 @@ export type AnswerEvent =
   | { type: 'status'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; turn: Turn }
+  | { type: 'done'; turn: Turn; note?: NoteVersion; deliveryKey?: string }
   | { type: 'error'; message: string };
 
 export type SynthesizeEvent =

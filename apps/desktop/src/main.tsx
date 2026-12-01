@@ -1,19 +1,24 @@
+import { buildTextIndex, makeAnchor, locateInReader } from '../../../shared/text-anchor.ts';
+import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
+import { cleanNoteReferences, noteDiff } from '../../../shared/note-sections.ts';
+import '../../../shared/note-diff.css';
+import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, Crop, ExternalLink, Eye,
-  FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListPlus, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
+  FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
   Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
-import { createNoteEditor } from '../../../shared/note-editor.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
+import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
-  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReadingMaterial, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
+  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
-import { ChatPanel, SavedInsightCard, type PreviewEdits, type QueuedQuestion } from './ChatPanel.tsx';
+import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { HomeView } from './HomeView.tsx';
@@ -66,14 +71,6 @@ const COLOR_NAMES: Record<HighlightColor, [string, string]> = {
   sky: ['晴空蓝', 'Sky'],
   rose: ['珊瑚红', 'Rose'],
 };
-const CITE_LABELS: Record<Citation['kind'], [string, string]> = {
-  selection: ['引自选区', 'Selection'],
-  document: ['引自', 'Quoted from'],
-  annotation: ['引自批注', 'Note'],
-  insight: ['引自收录', 'Saved Q&A'],
-  web: ['联网检索', 'Web Search'],
-};
-
 async function hubRequest(path: string, token: string, init: RequestInit = {}, acceptConflict = false) {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -107,52 +104,6 @@ async function consumeSSE<T>(response: Response, onEvent: (event: T) => void) {
 }
 
 // Text-index anchoring inside Markdown/Web reader pane
-function buildTextIndex(root: HTMLElement) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const segments: Array<{ node: Text; start: number; end: number }> = [];
-  let text = '';
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    const data = node.data;
-    if (!data) continue;
-    const start = text.length;
-    text += data;
-    segments.push({ node, start, end: text.length });
-  }
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  const pageHash = (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
-  return { text, segments, pageHash };
-}
-
-function makeAnchor(range: Range, root: HTMLElement): Anchor | null {
-  if (!range.intersectsNode(root)) return null;
-  const { text, segments, pageHash } = buildTextIndex(root);
-  let start = -1;
-  let end = -1;
-  for (const segment of segments) {
-    const { node } = segment;
-    if (range.comparePoint(node, node.length) < 0) continue;
-    if (range.comparePoint(node, 0) > 0) break;
-    const from = node === range.startContainer ? segment.start + range.startOffset : segment.start;
-    const to = node === range.endContainer ? segment.start + range.endOffset : segment.end;
-    if (from >= to) continue;
-    if (start === -1) start = from;
-    end = to;
-  }
-  if (start < 0 || end <= start) return null;
-  const raw = text.slice(start, end);
-  const exact = raw.trim();
-  if (!exact || exact.length > MAX_QUOTE_CHARS) return null;
-  const trimStart = start + raw.length - raw.trimStart().length;
-  return {
-    exact,
-    start: trimStart,
-    prefix: text.slice(Math.max(0, trimStart - 48), trimStart),
-    suffix: text.slice(trimStart + exact.length, trimStart + exact.length + 48),
-    pageHash,
-  };
-}
-
 function stripMarkdownForMatch(raw: string): string {
   return raw
     .replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')
@@ -293,20 +244,6 @@ function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null 
     return makeSpan(longest.start, longest.end);
   }
   return null;
-}
-
-function locateInReader(anchor: Anchor, root: HTMLElement): Range | null {
-  const { text, segments } = buildTextIndex(root);
-  let pos = text.startsWith(anchor.exact, anchor.start) ? anchor.start : text.indexOf(anchor.exact);
-  if (pos < 0) return null;
-  const end = pos + anchor.exact.length;
-  const first = segments.find(s => s.end > pos);
-  const last = segments.find(s => s.end >= end);
-  if (!first || !last) return null;
-  const range = document.createRange();
-  range.setStart(first.node, Math.max(0, pos - first.start));
-  range.setEnd(last.node, Math.min(last.node.data.length, end - last.start));
-  return range;
 }
 
 function tightRect(range: Range) {
@@ -1989,6 +1926,19 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     }
   };
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
+  const excerptRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => excerptRequest.current?.abort(), [sourceId]);
+  const [chatTarget, setChatTarget] = useState<Anchor>();
+  const openAnnotation = useCallback((id: string) => {
+    setToolbar(null);
+    setWideDraft(false);
+    onOpenRight();
+    setSection('annotations');
+    setStudySubTab('highlights');
+    setFocusAnnotationId(id);
+    window.getSelection()?.removeAllRanges();
+    requestAnimationFrame(() => document.getElementById('annotation-' + id)?.scrollIntoView({ block: 'center' }));
+  }, [onOpenRight]);
   const [selection, setSelection] = useState<Anchor>();
   const [toolbar, setToolbar] = useState<FloatingToolbarState | null>(null);
   const [pdfLocate, setPdfLocate] = useState<{ page: number; seq: number }>();
@@ -2001,20 +1951,21 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   const temporaryDraft = useRef<ChatComposerDraft>(undefined);
   const chatNavigation = useRef<OpenSection>(undefined);
   const lastChatRemoval = useRef<ChatRemoval>(undefined);
-  const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
-  const [lastContext, setLastContext] = useState<{ input: Question; context: ContextPreview }>();
-  const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [omittedSections, setOmittedSections] = useState<Set<string>>(new Set());
+  const noteGeneration = useRef<AbortController | null>(null);
+  const autoAttempt = useRef('');
+  useEffect(() => () => noteGeneration.current?.abort(), []);
   const [organizer, setOrganizer] = useState<ReadingOrganizer>();
-  const [materialsExpanded, setMaterialsExpanded] = useState(true);
+  const [materialsExpanded, setMaterialsExpanded] = useState(false);
   const [reviewingProposal, setReviewingProposal] = useState(false);
   const [editDraft, setEditDraft] = useState(false);
   const draftEditor = useRef<HTMLTextAreaElement>(null);
   const [adoptingProposal, setAdoptingProposal] = useState(false);
   const [wideDraft, setWideDraft] = useState(false);
   const [purpose, setPurpose] = useState('');
-  const [thought, setThought] = useState('');
-  const [excludedMaterials, setExcludedMaterials] = useState<Set<string>>(() => new Set());
-  const [distillPreview, setDistillPreview] = useState<{ input: Question; context: ContextPreview }>();
+  function saveNotePreferences(patch: { autoPrepare: boolean }) {
+    void perform(async () => setOrganizer(await api<ReadingOrganizer>(path + '/organizer/preferences', token, patch, 'PUT')));
+  }
   const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
   const [distillPartial, setDistillPartial] = useState<string>();
   const [showNotionPublish, setShowNotionPublish] = useState(false);
@@ -2123,6 +2074,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
+  useEffect(() => {
+    setOmittedSections(new Set(proposal?.changes?.filter(c => c.protected || !c.after).map(c => c.heading)));
+  }, [proposal?.id]);
   const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
   const writingDraft = editDraft || !!noteView.conflict || (canEditNote && !note.trim());
 
@@ -2193,14 +2147,14 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
 
   useEffect(() => {
     let current = true;
-    void api<ReadingOrganizer>(`${path}/organizer`, token).then(value => {
+    void api<ReadingOrganizer>(`${path}/organizer/basis`, token).then(value => {
       if (current) {
         setOrganizer(value);
-        setPurpose(value.purpose);
+        if (!organizer) setPurpose(value.purpose);
       }
     }).catch(err => { if (current) setError(err instanceof Error ? err.message : '整理素材加载失败'); });
     return () => { current = false; };
-  }, [path, token]);
+  }, [path, token, reading?.annotations, reading?.insights, reading?.noteRevision]);
 
   const isPdf = reading?.source.kind === 'pdf';
   const isWeb = reading?.source.kind === 'web';
@@ -2235,6 +2189,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       sets.set(color, set);
     }
     for (const ann of reading.annotations) {
+      if (ann.anchor.chat) continue;
       const range = locateInReader(ann.anchor, root);
       if (range) sets.get(ann.color || 'amber')?.add(range);
     }
@@ -2291,20 +2246,22 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     const range = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
 
     // 1. Clean click: hit-test existing Markdown highlights to open Edit/Delete Liquid Glass toolbar!
-    if (!range) {
+    if (!range || event.detail >= 2) {
       const { clientX, clientY } = event;
       for (const ann of reading.annotations) {
+        if (ann.anchor.chat) continue;
         const located = locateInReader(ann.anchor, articleRef.current);
         if (!located) continue;
         const hit = Array.from(located.getClientRects()).some(
           r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
         );
         if (hit) {
+          if (event.detail >= 2) { openAnnotation(ann.id); return; }
           setToolbar({ mode: 'edit', rect: tightRect(located), annotation: ann });
           return;
         }
       }
-      return;
+      if (!range) return;
     }
 
     // 2. Text selection
@@ -2346,48 +2303,59 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     if (!toolbar) return;
     onOpenRight();
     if (toolbar.mode === 'edit') {
-      setFocusAnnotationId(toolbar.annotation.id);
-      setSection('annotations');
+      openAnnotation(toolbar.annotation.id);
       setToolbar(null);
       return;
     }
-    const { anchor } = toolbar;
+    const draft = toolbar;
     const id = crypto.randomUUID();
     setToolbar(null);
     window.getSelection()?.removeAllRanges();
     webLiveRef.current?.clearNativeSelection();
     void perform(async () => {
+      const anchor = draft.resolveImage ? await draft.resolveImage() : draft.anchor;
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations`, token, { id, anchor, color: 'amber' });
       setReading(cur => cur && { ...cur, annotations });
       onChanged();
-      setFocusAnnotationId(id);
-      setSection('annotations');
+      openAnnotation(id);
     });
   }
 
   function handleToolbarAskAI() {
-    if (!toolbar || toolbar.mode !== 'create') return;
+    if (!toolbar) return;
     onOpenRight();
-    setSelection(toolbar.anchor);
+    const draft = toolbar;
     setToolbar(null);
     setSection('questions');
+    if (draft.mode === 'create' && draft.resolveImage) {
+      void perform(async () => setSelection(await draft.resolveImage!()));
+    } else setSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
+  }
+
+  function insertImage(anchor: Anchor, comment?: string) {
+    if (!anchor.imageAsset) return;
+    const asset = anchor.imageAsset;
+    const caption = anchor.page ? L(locale, `第 ${anchor.page} 页截图`, `Page ${anchor.page} snapshot`) : L(locale, '阅读截图', 'Reading snapshot');
+    void perform(async () => {
+      await insertNoteImage(noteEditor, asset, caption, comment);
+      setReviewingProposal(false);
+      setSection('note');
+      setNotice(L(locale, '图片已插入笔记', 'Image inserted into note'));
+    });
   }
 
   function collectMaterial(input: Record<string, unknown>, onSaved?: () => void) {
     void perform(async () => {
-      const value = await api<ReadingOrganizer>(`${path}/organizer/materials`, token, input);
-      setOrganizer(value);
+      await api(`${path}/organizer/materials`, token, input);
+      setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/basis`, token));
       onSaved?.();
       setNotice(L(locale, '已加入整理', 'Added to materials'));
     });
   }
 
   function collectToolbarMaterial() {
-    if (!toolbar) return;
-    const target = toolbar;
-    collectMaterial(target.mode === 'edit'
-      ? { kind: 'annotation', annotationId: target.annotation.id }
-      : { kind: 'selection', anchor: target.anchor });
+    if (!toolbar || toolbar.mode === 'edit') return;
+    collectMaterial({ kind: 'selection', anchor: toolbar.anchor });
     setToolbar(null);
   }
 
@@ -2395,6 +2363,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     if (!toolbar || toolbar.mode !== 'edit') return;
     const targetId = toolbar.annotation.id;
     setToolbar(null);
+    if (toolbar.removeDrawing) { toolbar.removeDrawing(); return; }
     void perform(async () => {
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${targetId}`, token, undefined, 'DELETE');
       setReading(cur => cur && { ...cur, annotations });
@@ -2412,11 +2381,32 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   }
 
   function locateAnchor(anchor: Anchor) {
+    const chat = anchor.chat;
+    if (chat) {
+      const turn = reading?.turns.find(t => t.id === chat.turnId);
+      const revision = turn?.revisions?.findIndex(r => chatVersion(r[chat.part]) === chat.version) ?? -1;
+      if (!turn || (chatVersion(turn[chat.part]) !== chat.version && revision < 0)) {
+        setNotice(L(locale, '原对话或回答版本已移除，摘录已保留', 'The original conversation or version was removed. The excerpt is saved.'));
+        return;
+      }
+      if (busy || pendingStream.current) { setNotice(L(locale, '请在当前操作完成后定位对话', 'Finish the current operation to locate this passage')); return; }
+      switchChatSession(turn.sessionId);
+      setChatTarget({ ...anchor });
+      setSection('questions');
+      if (chatVersion(turn[chat.part]) !== chat.version) void perform(async () => {
+        setReading((await api<{ reading: Reading }>(path + '/turns/' + turn.id + '/revision', token, { index: revision }, 'PUT')).reading);
+      });
+      return;
+    }
     if (reading?.source.kind === 'pdf') {
       if (anchor.page) {
         setPdfCiteFlash({ page: anchor.page, rects: anchor.rects, text: anchor.exact, seq: Date.now() });
       }
       return;
+    }
+    if (!inLiveWeb && isWeb && anchor.pageUrl && articleRef.current && reading?.source.url.split('#')[0] === anchor.pageUrl.split('#')[0]) {
+      const range = locateInReader(anchor, articleRef.current);
+      if (range) { flashReaderRange(range); return; }
     }
     if (inLiveWeb || (isWeb && desktopBridge && anchor.pageUrl)) {
       if (!inLiveWeb) {
@@ -2438,6 +2428,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   }
 
   function locateCitation(citation: Citation) {
+    if (citation.anchor?.chat) { locateAnchor(citation.anchor); return; }
     if (citation.kind === 'web') return;
     if (reading?.source.kind === 'pdf') {
       setPdfCiteFlash({
@@ -2476,16 +2467,17 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     locateCitation(citation);
   }
 
-  async function runAskStream(target: { input: Question; context: ContextPreview }, signal: AbortSignal) {
+  async function runAskStream(input: Question, signal: AbortSignal) {
     setPartial('');
     setPartialThinking('');
     setThinkingSeconds(0);
     setStreamStatus('');
     setStreamSteps([]);
+    let deliveryKey: string | undefined;
     let thinkStart: number | null = null;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
-      method: 'POST', signal, body: JSON.stringify({ ...target.input, contextHash: target.context.hash }),
+      method: 'POST', signal, body: JSON.stringify(input),
     });
     await consumeSSE<AnswerEvent>(res, event => {
       if (event.type === 'error') throw new Error(event.message);
@@ -2512,12 +2504,19 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       if (event.type === 'done') {
         setStreamStatus('');
         setStreamSteps([]);
+        deliveryKey = event.deliveryKey;
+        if (event.note) {
+          const saved = event.note;
+          noteEditor.load(saved);
+          setReading(cur => cur && { ...cur, note: saved.body, noteRevision: saved.revision });
+          setNotice(L(locale, '已加入阅读笔记', 'Added to reading note'));
+        }
         const doneTurn = event.turn.createdAt
           ? event.turn
           : { ...event.turn, createdAt: new Date().toISOString() };
-        if (target.input.replaceTurnId) {
-          const targetId = target.input.replaceTurnId;
-          if (target.input.ephemeral) {
+        if (input.replaceTurnId) {
+          const targetId = input.replaceTurnId;
+          if (input.ephemeral) {
             setEphemeralTurns(cur => cur.map(t => {
               if (t.id !== targetId) return t;
               const prevRevs = t.revisions?.length
@@ -2544,7 +2543,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               turns: cur.turns.map(t => (t.id === doneTurn.id ? doneTurn : t)),
             });
           }
-        } else if (target.input.ephemeral) {
+        } else if (input.ephemeral) {
           setEphemeralTurns(cur => [...cur.filter(t => t.id !== doneTurn.id), doneTurn]);
         } else {
           setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== doneTurn.id), doneTurn] });
@@ -2553,12 +2552,12 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       }
     });
     if (!finished) throw new Error(L(locale, '连接中断，请重试', 'Connection interrupted, please retry'));
-    if (!target.input.ephemeral) {
+    if (!input.ephemeral) {
       void onChatProjectsChanged();
-      if (target.context.delivery && !target.input.replaceTurnId
-        && !reading?.turns.some(turn => turn.sessionId === target.input.sessionId)) {
-        const { id, sessionId, model } = target.input;
-        const metadata = { sessionId, model, automaticFor: id, deliveryKey: target.context.delivery.key };
+      if (deliveryKey && !input.replaceTurnId
+        && !reading?.turns.some(turn => turn.sessionId === input.sessionId)) {
+        const { id, sessionId, model } = input;
+        const metadata = { sessionId, model, automaticFor: id, deliveryKey };
         const kinds = reading?.turns.length ? ['conversation'] : ['conversation', 'project'];
         for (const kind of kinds) {
           void api(`${path}/chat-title`, token, { ...metadata, kind }).then(() => onChatProjectsChanged()).catch(() => {});
@@ -2578,12 +2577,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     return false;
   }
 
-  async function sendQuestionNow(item: QueuedQuestion, reviewed?: ContextPreview) {
+  async function sendQuestionNow(item: QueuedQuestion) {
     if (pendingStream.current) return;
     let effectiveInput = item.input;
     const controller = new AbortController();
     pendingStream.current = controller;
     setChatError(null);
+    setPartial('');
     setStreaming(true);
     setReplacingTurnId(effectiveInput.replaceTurnId);
     setStreamStatus('');
@@ -2593,7 +2593,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     let ok = false;
     await perform(async () => {
       try {
-        if (!reviewed && inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
+        if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
           const snap = await webLiveRef.current.extractPage();
           if (snap && snap.text.trim().length > 0) {
             effectiveInput = {
@@ -2603,34 +2603,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           }
         }
         controller.signal.throwIfAborted();
-        const context: ContextPreview = await (await hubRequest(`${path}/context`, token, {
-          method: 'POST', body: JSON.stringify(effectiveInput), signal: controller.signal,
-        })).json();
-        setStreamStatus('');
-        controller.signal.throwIfAborted();
-        const delivery = context.delivery;
-        const reviewEnabled = localStorage.getItem(REVIEW_EVERY_SEND_KEY) === '1';
-        if (reviewed) {
-          const priorEvidence = new Set(reviewed.citations.map(citation => JSON.stringify(citation)));
-          const covered = delivery?.key === reviewed.delivery?.key && delivery?.livePageKey === reviewed.delivery?.livePageKey
-            && context.citations.every(citation => priorEvidence.has(JSON.stringify(citation)))
-            && context.imageAssets.every(asset => reviewed.imageAssets.includes(asset))
-            && (!context.history.length || JSON.stringify(context.history) === JSON.stringify(reviewed.history));
-          if (!covered) {
-            const input = { ...effectiveInput, excludeCitationIds: undefined };
-            const next = effectiveInput.excludeCitationIds?.length ? await (await hubRequest(`${path}/context`, token, {
-              method: 'POST', body: JSON.stringify(input), signal: controller.signal,
-            })).json() as ContextPreview : context;
-            controller.signal.throwIfAborted();
-            setPreview({ input, context: next });
-            return;
-          }
-        } else if (!item.autoSend || reviewEnabled) {
-          setPreview({ input: effectiveInput, context });
-          return;
-        }
-        await runAskStream({ input: effectiveInput, context }, controller.signal);
-        setLastContext({ input: effectiveInput, context });
+        await runAskStream(effectiveInput, controller.signal);
         ok = true;
       } catch (err) {
         const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
@@ -2646,7 +2619,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
         setStreamSteps([]);
         setPendingQuestion(undefined);
         setPendingSelection(undefined);
-        setPartial('');
+        if (ok || controller.signal.aborted) setPartial('');
         setPartialThinking('');
       }
     });
@@ -2657,9 +2630,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   }
 
   function saveChatComposer(): ChatComposerDraft {
-    const draft = preview && !preview.input.replaceTurnId && !question && !selection
-      ? { question: preview.input.question, selection: preview.input.selection }
-      : composerRef.current;
+    const draft = composerRef.current;
     return { ...draft, queue: queuedRef.current };
   }
 
@@ -2668,12 +2639,10 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     setQuestion(composerRef.current.question);
     setSelection(composerRef.current.selection);
     updateQueue(() => next?.queue ?? []);
-    setPreview(undefined);
-    setLastContext(undefined);
-    setDistillPreview(undefined);
     setDistillCard(undefined);
     setEvidence(undefined);
     setChatError(null);
+    setPartial('');
     setFocusComposerSeq(n => n + 1);
   }
 
@@ -2742,9 +2711,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     void sendQuestionNow(item);
   }
 
-  function submitQuestion(text: string, autoSend: boolean) {
+  function submitQuestion(text: string) {
     const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
-    if (!clean || preview || (busy && !streaming)) return;
+    if (!clean ||  (busy && !streaming)) return;
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
@@ -2752,7 +2721,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
       ...(ephemeralMode ? { ephemeral: true } : {}),
     };
-    const item = { input, autoSend };
+    const item = { input };
     composerRef.current = { question: '', selection: undefined };
     setQuestion('');
     setSelection(undefined);
@@ -2775,13 +2744,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
 
   async function editTurn(turn: Turn, nextQuestion: string) {
     const clean = nextQuestion.trim();
-    if (!clean || busy || preview || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(clean, turn.id), autoSend: true });
+    if (!clean || busy || pendingStream.current) return;
+    void sendQuestionNow({ input: buildAskInput(clean, turn.id) });
   }
 
   async function regenerateTurn(turn: Turn) {
-    if (busy || preview || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(turn.question, turn.id), autoSend: true });
+    if (busy || pendingStream.current) return;
+    void sendQuestionNow({ input: buildAskInput(turn.question, turn.id) });
   }
 
   async function switchTurnRevision(turnId: string, index: number) {
@@ -2808,22 +2777,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     });
   }
 
-  function ask(edits: PreviewEdits) {
-    if (!preview || pendingStream.current) return;
-    const current = preview;
-    setPreview(undefined);
-    const questionChanged = edits.question !== current.input.question;
-    const input = { ...current.input, ...edits, excludeCitationIds: questionChanged ? undefined : edits.excludeCitationIds };
-    void sendQuestionNow({ input, autoSend: false }, questionChanged ? undefined : current.context);
-  }
-
-  function cancelAsk() {
-    if (!preview) return;
-    if (!preview.input.replaceTurnId) restoreQuestion({ input: preview.input, autoSend: false });
-    setPreview(undefined);
-  }
-
-  function previewDistill() {
+  function runDistill() {
     const input: Question = {
       id: crypto.randomUUID(),
       question: '请将当前多轮追问对话压缩提炼为一张结构清晰、可直接归档的 Q&A 知识卡片',
@@ -2831,20 +2785,14 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       ...(chatSessionId ? { sessionId: chatSessionId } : {}),
     };
     void perform(async () => {
-      setDistillPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
-    });
-  }
-
-  function runDistill() {
-    if (!distillPreview) return;
-    void perform(async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
       let finished: { text: string; provenance: CardProvenance } | undefined;
       setDistillPartial('');
       try {
+        const context = await api<ContextPreview>(path + '/context', token, input);
         const res = await hubRequest(`${path}/synthesize`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...distillPreview.input, contextHash: distillPreview.context.hash }),
+          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...input, contextHash: context.hash }),
         });
         await consumeSSE<SynthesizeEvent>(res, event => {
           if (event.type === 'error') throw new Error(event.message);
@@ -2857,7 +2805,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
         const saved = await api<{ reading: Reading }>(`${path}/knowledge-cards`, token, finished);
         setReading(saved.reading);
         setDistillCard(finished);
-        setDistillPreview(undefined);
         onChanged();
         setNotice(L(locale, '知识卡已自动收录至「收录」', 'Knowledge Card saved to Saved tab'));
       } catch (err) {
@@ -2869,74 +2816,79 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     });
   }
 
-  function previewSynthesize() {
-    const materialIds = (organizer?.materials ?? []).filter(item => !excludedMaterials.has(item.id)).map(item => item.id);
-    if (!materialIds.length) return;
-    setMaterialsExpanded(true);
-    void perform(async () => {
-      await saveOrganizerPurpose();
-      const base = await noteEditor.save();
-      const input: Question = {
-        id: crypto.randomUUID(),
-        question: purpose.trim() ? L(locale, '按这个阅读目的整理所选素材：\n', 'Organize the selected materials for this reading goal:\n') + purpose.trim()
-          : L(locale, '整理所选素材并给出有来源支持的分析', 'Organize the selected materials and provide an evidence-based analysis'),
-        mode: 'synthesize',
-        organizer: { materialIds, baseRevision: base.revision, locale },
-      };
-      setSynthPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
-    });
-  }
-
   async function saveOrganizerPurpose() {
     if (!organizer || organizer.purpose === purpose) return;
     await api(`${path}/organizer/purpose`, token, { purpose }, 'PUT');
     setOrganizer(value => value && { ...value, purpose });
   }
 
-  function runSynthesize() {
-    if (!synthPreview) return;
-    void perform(async () => {
-      const controller = new AbortController();
-      pendingStream.current = controller;
-      let proposal: ReadingOrganizer['proposal'];
-      setBuildingCandidate(true);
-      try {
-        const res = await hubRequest(`${path}/synthesize`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...synthPreview.input, contextHash: synthPreview.context.hash }),
-        });
-        await consumeSSE<SynthesizeEvent>(res, event => {
-          if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'done') proposal = event.proposal;
-        });
-        if (controller.signal.aborted) return;
-        if (!proposal) throw new Error(L(locale, '整理中断，请重试', 'Synthesis interrupted, please retry'));
-        setOrganizer(value => value && { ...value, proposal });
-        setSynthPreview(undefined);
-        if (document.activeElement !== draftEditor.current) setReviewingProposal(true);
-      } catch (err) {
-        if (!controller.signal.aborted) throw err;
-      } finally {
-        pendingStream.current = null;
-        setBuildingCandidate(false);
-      }
-    });
+  async function applyUpdate(proposal: NonNullable<ReadingOrganizer['proposal']>, selected?: string[]) {
+    await noteEditor.save();
+    const saved = await acceptNoteUpdate(path, token, proposal, api, selected);
+    noteEditor.load(saved);
+    setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
+    setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+    setReviewingProposal(false);
   }
+
+  async function generateNote(background = false) {
+    if (noteGeneration.current || !reading || !organizer) return;
+    const controller = new AbortController();
+    noteGeneration.current = controller;
+    setBuildingCandidate(true);
+    if (!background) setError('');
+    try {
+      if (background) {
+        const fresh = await api<ReadingOrganizer>(path + '/organizer/basis', token);
+        if (!fresh.autoPrepare || fresh.preparedKey === fresh.basisKey || fresh.proposal) { setOrganizer(fresh); return; }
+      }
+      await saveOrganizerPurpose();
+      const base = await noteEditor.save();
+      const snap = inLiveWeb ? await webLiveRef.current?.extractPage() : undefined;
+      const input: Question = {
+        id: crypto.randomUUID(), mode: 'synthesize', question: purpose.trim() || L(locale, '整理这篇文章的阅读笔记', 'Write my reading note in English'),
+        organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale },
+        ...(snap?.text.trim() ? { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } } : {}),
+      };
+      const update = await generateReadingNote(path, token, input, controller.signal, api, hubRequest, consumeSSE);
+      if (!base.body && !noteEditor.getSnapshot().body && update.changes?.length) {
+        await applyUpdate(update);
+        setEditDraft(false);
+      } else if (!update.changes?.length) {
+        await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
+        setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+        if (!background) setNotice(L(locale, '没有可更新的章节，已保留现有笔记', 'No changes to apply'));
+      } else {
+        setOrganizer(value => value && { ...value, proposal: update });
+        if (!background && document.activeElement !== draftEditor.current) setReviewingProposal(true);
+      }
+      return true;
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '笔记生成失败');
+    } finally {
+      noteGeneration.current = null;
+      setBuildingCandidate(false);
+    }
+  }
+  const generateRef = useRef(generateNote);
+  generateRef.current = generateNote;
+  const basisKey = organizer?.basisKey;
+  useEffect(() => {
+    if (!active || !organizer?.autoPrepare || !ai || busy || buildingCandidate || !canEditNote || noteView.conflict || !organizer.materials.length || proposal
+      || !basisKey || basisKey === organizer.preparedKey) return;
+    const timer = window.setTimeout(() => {
+      if (autoAttempt.current === basisKey) return;
+      autoAttempt.current = basisKey;
+      void generateRef.current(true);
+    }, 25_000);
+    return () => window.clearTimeout(timer);
+  }, [active, ai, organizer, busy, buildingCandidate, canEditNote, noteView.conflict, proposal, basisKey, sourceId]);
 
   function adoptProposal(proposal: NonNullable<ReadingOrganizer['proposal']>) {
     void perform(async () => {
       setAdoptingProposal(true);
-      try {
-        const current = await noteEditor.save();
-        if (current.revision !== proposal.baseRevision) throw new Error(L(locale, '整理稿已修改，请重新生成建议', 'Draft changed. Generate a new proposal.'));
-        const { note: saved } = await api<{ note: { body: string; revision: number } }>(`${path}/organizer/apply`, token, { proposalId: proposal.id });
-        noteEditor.load(saved);
-        setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
-        setOrganizer(value => value && { ...value, proposal: undefined });
-        setReviewingProposal(false);
-        setNotice(L(locale, '已采纳到整理稿', 'Added to draft'));
-      } finally {
-        setAdoptingProposal(false);
-      }
+      try { await applyUpdate(proposal, proposal.changes?.filter(c => !omittedSections.has(c.heading)).map(c => c.heading)); }
+      finally { setAdoptingProposal(false); }
     });
   }
 
@@ -3004,6 +2956,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           locateTarget={pdfLocate}
           citeFlash={pdfCiteFlash}
           onToolbar={setToolbar}
+          onOpenAnnotation={openAnnotation}
+          onDrawingsSaved={annotations => {
+            setReading(cur => cur && { ...cur, annotations });
+            onChanged();
+          }}
           onIndexed={indexPdf}
           onNotice={setNotice}
           onError={setError}
@@ -3019,6 +2976,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           hasOfflineArchive={!isLinkOnlyWeb}
           savingSnapshot={savingSnapshot}
           onToolbar={setToolbar}
+          onOpenAnnotation={openAnnotation}
           onSaveSnapshot={snap => void handleSaveLiveSnapshot(snap)}
           onSwitchToArchive={() => { setToolbar(null); setWebViewMode('archive'); }}
           onOpenExternal={desktopBridge?.openExternal ? url => void desktopBridge.openExternal!(url) : undefined}
@@ -3215,7 +3173,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       onHighlight={handleToolbarHighlight}
       onComment={handleToolbarComment}
       onAskAI={handleToolbarAskAI}
-      onCollect={collectToolbarMaterial}
+      onCollect={toolbar?.mode === 'edit' ? undefined : collectToolbarMaterial}
       onDelete={handleToolbarDelete}
       onClose={() => setToolbar(null)}
     />
@@ -3243,7 +3201,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           </button>
           <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
             <PenLine size={14} strokeWidth={1.7} />
-            <span>{L(locale, '整理', 'Organize')}</span>
+            <span>{L(locale, '笔记', 'Note')}</span>
           </button>
         </nav>
 
@@ -3278,7 +3236,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                 </p>
               )}
               {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
-                collect={() => collectMaterial({ kind: 'annotation', annotationId: item.id })}
+                insertImage={canEditNote && !noteView.conflict ? () => insertImage(item.anchor, item.comment) : undefined}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
                 askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
@@ -3293,6 +3251,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                   if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
                 })}
                 remove={() => void perform(async () => {
+                  if (item.anchor.chat && !confirmChatAnnotationRemoval(item, locale === 'en')) return;
                   const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
                   setReading(cur => cur && { ...cur, annotations });
                   onChanged();
@@ -3364,6 +3323,28 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           </section>}
 
           {reading && section === 'questions' && (
+            <ChatPassages.Provider value={{ locale, annotations: reading.annotations, target: chatTarget, open: openAnnotation,
+              change: ephemeralMode || busy ? undefined : change => void perform(async () => {
+                const { annotations } = await saveChatAnnotation(api, path, token, change);
+                setReading(cur => cur && { ...cur, annotations });
+                onChanged();
+                if (change.action === 'create' && change.openComment) openAnnotation(change.id);
+              }),
+              ask: ai && !busy ? anchor => { setSelection(anchor); setFocusComposerSeq(n => n + 1); } : undefined,
+            refine: !!ai,
+            insert: !busy && canEditNote && !noteView.conflict ? (text, part) => void perform(async () => {
+                if (excerptRequest.current || !text.trim()) return;
+                const controller = new AbortController();
+                excerptRequest.current = controller;
+                try {
+                  if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
+                  const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
+                  controller.signal.throwIfAborted();
+                  await appendNoteText(noteEditor, passage);
+                  setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
+                } finally { excerptRequest.current = null; }
+                setSection('note'); setReviewingProposal(false);
+              }) : undefined }}>
             <ChatPanel
               key={chatSessionId ?? 'original'}
               locale={locale}
@@ -3435,9 +3416,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               queuedQuestions={queuedQuestions}
               onRemoveQueued={qid => updateQueue(items => items.filter(item => item.input.id !== qid))}
               onStartQueued={startQueuedQuestion}
-              preview={preview}
-              lastContext={lastContext}
-              distillPreview={distillPreview}
               distillCard={distillCard}
               distillPartial={distillPartial}
               evidence={evidence}
@@ -3451,7 +3429,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                 setSelection(undefined);
                 void sendQuestionNow(retry);
               } : undefined}
-              onDismissError={() => { setChatError(null); setError(''); }}
+              onDismissError={() => { setChatError(null); setError(''); setPartial(''); }}
               onSelectCitation={handleSelectCitation}
               onOpenWebCitationUrl={openExternalHref}
               onImportWebCitation={onImportWebUrl}
@@ -3463,8 +3441,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               }}
               onClearSelection={() => setSelection(undefined)}
               onSubmitQuestion={submitQuestion}
-              onConfirmAsk={ask}
-              onCancelAsk={cancelAsk}
               onStopStream={() => pendingStream.current?.abort()}
               onSaveInsight={(turnId, text) => void perform(async () => {
                 setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId, text })).reading);
@@ -3482,80 +3458,55 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                 setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
               }}
               onOpenSavedTab={() => { setSection('annotations'); setStudySubTab('saved'); }}
-              onPreviewDistill={previewDistill}
-              onConfirmDistill={runDistill}
-              onCancelDistill={() => { if (busy) pendingStream.current?.abort(); else setDistillPreview(undefined); }}
+              onDistill={runDistill}
+              onCancelDistill={() => pendingStream.current?.abort()}
               onDismissDistillCard={() => setDistillCard(undefined)}
               onLocateCitation={locateCitation}
               onOpenModelSettings={onOpenSettings}
-            />
+            /></ChatPassages.Provider>
           )}
 
           {reading && section === 'note' && <section className={`organizer-workbench${wideDraft ? ' is-expanded' : ''}${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
             aria-label={L(locale, '整理工作台', 'Reading organizer')} onKeyDown={event => {
               if (wideDraft && event.key === 'Escape') setWideDraft(false);
             }}>
-            <section className="organizer-materials" aria-label={L(locale, '素材', 'Materials')}>
+            <section className="organizer-materials" aria-label={L(locale, '查看依据', 'Sources')}>
               <header className="organizer-header">
                 <h2><button type="button" className="ghost organizer-material-toggle" aria-expanded={materialsExpanded}
                   aria-controls={`organizer-materials-${sourceId}`}
                   onClick={() => setMaterialsExpanded(v => !v)}>
                   {materialsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  {L(locale, '素材', 'Materials')}
+                  {L(locale, '笔记依据', 'Note sources')}
                 </button></h2>
-                {buildingCandidate && <span className="muted" role="status">{L(locale, '生成候选稿中…', 'Generating draft…')}</span>}
-                {!synthPreview && <button type="button" className="tool-btn"
-                  disabled={busy || !ai || !organizer?.materials.some(item => !excludedMaterials.has(item.id))}
-                  onClick={previewSynthesize}>{L(locale, 'AI 整理', 'Organize with AI')}</button>}
+                {buildingCandidate ? <button className="tool-btn" onClick={() => noteGeneration.current?.abort()}>{L(locale, '正在整理 · 取消', 'Preparing · Cancel')}</button>
+                  : <button type="button" className="tool-btn" disabled={busy || !canEditNote || !organizer || !!noteView.conflict}
+                      onClick={() => ai ? void generateNote() : onOpenSettings()}>{!ai ? L(locale, '设置模型', 'Set up model') : note.trim() ? L(locale, '更新笔记', 'Update note') : L(locale, '生成阅读笔记', 'Generate reading note')}</button>}
               </header>
               <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
-                {synthPreview ? <PreviewCard compact locale={locale} preview={synthPreview.context} token={token} busy={busy}
-                  label={L(locale, '生成候选稿', 'Generate draft')} onConfirm={runSynthesize}
-                  onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />
-                  : <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '素材与阅读目的', 'Materials and reading goal')}>
+                <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '笔记依据', 'Note sources')}>
+                    <div className="note-preparation-row">
+                      <label htmlFor={`auto-note-${sourceId}`}>{L(locale, '阅读时自动整理', 'Prepare notes as I read')}</label>
+                      <button id={`auto-note-${sourceId}`} type="button" role="switch" className="toggle-switch"
+                        aria-checked={!!organizer?.autoPrepare} disabled={busy || !organizer}
+                        onClick={() => saveNotePreferences({ autoPrepare: !organizer?.autoPrepare })}><span className="toggle-knob" /></button>
+                    </div>
                     <label className="organizer-field">
                       <span>{L(locale, '阅读目的', 'Reading goal')}</span>
                       <textarea rows={1} maxLength={1_000} value={purpose} disabled={busy || !organizer} onChange={event => setPurpose(event.target.value)}
                         placeholder={L(locale, '希望留下什么？', 'What do you want to keep?')}
                         onBlur={() => { if (!busy) void saveOrganizerPurpose().catch(err => setError(err instanceof Error ? err.message : '保存阅读目的失败')); }} />
                     </label>
-                    <form className="organizer-thought" onSubmit={event => {
-                      event.preventDefault();
-                      if (thought.trim()) collectMaterial({ kind: 'thought', text: thought }, () => setThought(''));
-                    }}>
-                      <textarea rows={1} maxLength={8_000} value={thought} aria-label={L(locale, '我的想法', 'My thought')}
-                        placeholder={L(locale, '记下一个想法', 'Add a thought')} onChange={event => setThought(event.target.value)} />
-                      <button type="submit" className="icon-btn sm" aria-label={L(locale, '加入想法', 'Add thought')} title={L(locale, '加入想法', 'Add thought')} disabled={busy || !thought.trim()}><Plus size={16} /></button>
-                    </form>
-                    {!organizer ? <p className="muted">{L(locale, '正在加载素材…', 'Loading materials…')}</p> : (
-                      <div className="organizer-material-list">
-                        {!organizer.materials.length && <p className="muted">{L(locale, '从正文、批注或问答加入素材', 'Add material from the reader, highlights, or chat')}</p>}
-                        {organizer.materials.map(item => <OrganizerMaterialRow key={item.id} item={item} locale={locale} token={token}
-                          disabled={busy} checked={!excludedMaterials.has(item.id)} onCheck={checked => setExcludedMaterials(previous => {
-                            const next = new Set(previous);
-                            if (checked) next.delete(item.id); else next.add(item.id);
-                            return next;
-                          })}
-                          onLocate={item.citation ? () => { setWideDraft(false); locateCitation(item.citation!); } : undefined}
-                          onRemove={() => {
-                            if (!window.confirm(L(locale, '移除此素材快照？已采纳的稿件会保留。', 'Remove this material snapshot? Adopted content will be kept.'))) return;
-                            void perform(async () => {
-                              setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/materials/${item.id}`, token, undefined, 'DELETE'));
-                            });
-                          }} />)}
-                      </div>
-                    )}
-                  </div>}
+                  </div>
               </div>
             </section>
-            <section className="organizer-draft" aria-label={L(locale, '整理稿', 'Draft')}>
+            <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
               <header className="organizer-header">
                 {proposal && !noteView.conflict
                   ? <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
-                    <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '整理稿', 'Draft')}</button>
-                    <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '候选稿', 'Proposal')}</button>
+                    <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '阅读笔记', 'Reading note')}</button>
+                    <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '查看更新', 'Review changes')}</button>
                   </div>
-                  : <h2>{L(locale, '整理稿', 'Draft')}</h2>}
+                  : <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
                 <div className="actions">
                   {!visibleProposal && !noteView.conflict && (note.trim() || !writingDraft) && <button type="button" className="tool-btn"
                     onClick={() => {
@@ -3574,11 +3525,21 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               {wideDraft && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
               {wideDraft && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
               {visibleProposal || !writingDraft ? <div key={visibleProposal?.id ?? 'draft'} className="organizer-draft-scroll" tabIndex={0}
-                role="region" aria-label={visibleProposal ? L(locale, '候选稿预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
-                <div className="prose organizer-paper"><DocumentMarkdown markdown={visibleProposal?.body ?? note} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} /></div>
+                role="region" aria-label={visibleProposal ? L(locale, '更新预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
+                {visibleProposal?.changes ? <div className="note-updates">{visibleProposal.changes.map(change => <article key={change.heading}>
+                  <label><input type="checkbox" checked={!omittedSections.has(change.heading)} onChange={event => {
+                    const next = new Set(omittedSections); if (event.target.checked) next.delete(change.heading); else next.add(change.heading);
+                    setOmittedSections(next);
+                  }} />{change.heading || L(locale, '开篇', 'Opening')}<small>{!change.after ? L(locale, '移除此节', 'Remove section') : change.protected ? L(locale, '涉及手写内容', 'Includes your writing') : change.before ? L(locale, '修订', 'Revised') : L(locale, '新增', 'New')}</small></label>
+                  <div className="note-diff">{noteDiff(change.before, change.after).map((run, i) =>
+                <div key={i} className={run.kind}><span aria-hidden="true">{run.kind === 'added' ? '+' : run.kind === 'removed' ? '−' : ''}</span>
+                  {run.kind === 'added' ? <ins>{run.text.trimEnd()}</ins> : run.kind === 'removed' ? <del>{run.text.trimEnd()}</del> : <span>{run.text.trimEnd()}</span>}</div>
+              )}</div>
+              {change.after && <details><summary>{L(locale, '效果预览', 'Preview')}</summary><div className="prose"><DocumentMarkdown markdown={change.after} token={token} locale={locale} citations={visibleProposal.citations} onCite={locateCitation} allowRemoteImages={false} /></div></details>}
+                </article>)}</div> : <div className="prose organizer-paper"><DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} /></div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
                 <textarea ref={draftEditor} aria-label={L(locale, '编辑整理稿', 'Edit draft')} className="note-paper" maxLength={MAX_NOTE_CHARS}
-                  placeholder={L(locale, '写下你的整理稿', 'Write your draft')} disabled={!canEditNote || adoptingProposal}
+                  placeholder={L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')} disabled={!canEditNote || adoptingProposal}
                   value={note} onChange={event => {
                     if (!editDraft) setEditDraft(true);
                     noteEditor.edit(event.target.value);
@@ -3591,16 +3552,17 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                 </div>}
               </div>}
               {visibleProposal ? <footer className="organizer-draft-footer">
-                <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '丢弃候选稿', 'Discard proposal')} aria-label={L(locale, '丢弃候选稿', 'Discard proposal')}
+                <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '忽略更新', 'Dismiss update')} aria-label={L(locale, '忽略更新', 'Dismiss update')}
                   onClick={() => {
-                    if (!window.confirm(L(locale, '丢弃这份未采纳的候选稿？', 'Discard this unaccepted proposal?'))) return;
+                    if (!window.confirm(L(locale, '忽略这次建议的更新？', 'Dismiss these suggested changes?'))) return;
                     void perform(async () => {
-                      setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/proposal/${visibleProposal.id}`, token, undefined, 'DELETE'));
+                      await api(`${path}/organizer/proposal/${visibleProposal.id}`, token, undefined, 'DELETE');
+                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
                       setReviewingProposal(false);
                     });
                   }}><Trash2 size={15} /></button>
-                <button type="button" className="primary" disabled={busy || !canEditNote}
-                  onClick={() => adoptProposal(visibleProposal)}>{note.trim() ? L(locale, '追加到整理稿', 'Append to draft') : L(locale, '采用此稿', 'Accept draft')}</button>
+                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => omittedSections.has(c.heading))}
+                  onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
               </footer> : <footer className="organizer-draft-footer">
                 <div className="organizer-save">
                   <p className={`note-status is-${noteView.status}`} role="status">
@@ -3620,6 +3582,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                 </div>
                 {noteView.message && <p className="error organizer-save-error" role="alert">{noteView.message}</p>}
                 <div className="actions">
+                  {organizer?.undoRevision === reading.noteRevision && noteView.status === 'saved' && organizer?.undoRevision !== undefined &&
+                    <button type="button" className="ghost" disabled={busy || buildingCandidate} onClick={() => void perform(async () => {
+                      const { note: saved } = await api<NoteSaveResult>(path + '/organizer/undo', token, { revision: organizer.undoRevision });
+                      noteEditor.load(saved);
+                      setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
+                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+                    })}>{L(locale, '撤回更新', 'Undo update')}</button>}
                   <button type="button" className="primary" disabled={!canPublishDraft}
                     aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>
                 </div>
@@ -3681,10 +3650,11 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
   );
 }
 
-function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, collect, ocrAsset }: {
+function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertImage }: {
   locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
-  locate: () => void; askAbout: () => void; collect: () => void; ocrAsset: (asset: string) => Promise<string>;
+  insertImage?: () => void;
+  locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
   const [comment, setComment] = useState(annotation.comment);
   const [ocring, setOcring] = useState(false);
@@ -3693,16 +3663,18 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
   useEffect(() => { setComment(annotation.comment); }, [annotation.comment]);
   useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
   const activeColor = annotation.color || 'amber';
-  return <article className="card stack">
-    {annotation.anchor.imageAsset && <AssetImage asset={annotation.anchor.imageAsset} token={token} locale={locale} />}
+  return <article id={'annotation-' + annotation.id} className={'card stack' + (autoFocus ? ' annotation-current' : '')}>
+    {annotation.anchor.imageAsset && <button className="annotation-jump" onClick={locate} aria-label={L(locale, '定位框选区域', 'Locate marked region')}><AssetImage asset={annotation.anchor.imageAsset} token={token} locale={locale} /></button>}
     <blockquote className={`quote-${activeColor}`}>
+      <button className="annotation-jump" type="button" onClick={locate} title={L(locale, '定位来源', 'Locate source')}>
+      {annotation.anchor.chat && <span className="muted">{L(locale, '对话', 'Chat')} · </span>}
       {annotation.anchor.page && <span className="mono muted">p.{annotation.anchor.page} · </span>}
       {annotation.anchor.pageUrl && (
         <span className="ann-page-url mono muted" title={annotation.anchor.pageUrl}>
           {(() => { try { const u = new URL(annotation.anchor.pageUrl); return decodeURIComponent(u.pathname).replace(/^\/|\/$/g, '') || u.hostname; } catch { return annotation.anchor.pageUrl; } })()} ·{' '}
         </span>
       )}
-      {annotation.anchor.exact}
+      {annotation.anchor.exact}</button>
     </blockquote>
     {comment.includes('$') && (
       <div className="comment-math-preview">
@@ -3717,6 +3689,9 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
           aria-label={locale === 'en' ? COLOR_NAMES[color][1] : COLOR_NAMES[color][0]} aria-pressed={activeColor === color} disabled={busy} onClick={() => update({ color })} />)}
       </div>
       <div className="actions">
+        {annotation.anchor.imageAsset && <button type="button" className="tool-btn" disabled={busy || !insertImage} onClick={insertImage}>
+          <PenLine size={14} />{L(locale, '插入笔记', 'Insert into note')}
+        </button>}
         {annotation.anchor.imageAsset && ocrEnabled && (
           <button className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')}
             onClick={() => {
@@ -3731,70 +3706,12 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
           </button>
         )}
         <button className="icon-btn sm" title={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} onClick={askAbout}><MessageSquare size={14} /></button>
-        <button type="button" className="icon-btn sm" disabled={busy || comment !== annotation.comment}
-          title={L(locale, '加入整理', 'Add to materials')} aria-label={L(locale, '加入整理', 'Add to materials')} onClick={collect}><ListPlus size={14} /></button>
-        <button className="icon-btn sm" title={L(locale, '定位正文', 'Locate in document')} onClick={locate}><MapPin size={14} /></button>
+
         <button className="icon-btn sm danger" title={L(locale, '删除高亮', 'Delete highlight')} onClick={remove}><Trash2 size={14} /></button>
         <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>{L(locale, '保存', 'Save')}</button>
       </div>
     </div>
   </article>;
-}
-
-function OrganizerMaterialRow({ item, locale, token, checked, disabled, onCheck, onRemove, onLocate }: {
-  item: ReadingMaterial; locale: Locale; token: string; checked: boolean; disabled: boolean;
-  onCheck: (checked: boolean) => void; onRemove: () => void; onLocate?: () => void;
-}) {
-  const label = ({
-    excerpt: L(locale, '原文摘录', 'Excerpt'), annotation: L(locale, '我的批注', 'Annotation'),
-    answer: L(locale, 'AI 回答', 'AI reply'), image: L(locale, '图片', 'Image'), thought: L(locale, '我的想法', 'My thought'),
-  })[item.kind];
-  const page = item.citation?.anchor?.page;
-  const asset = item.citation?.anchor?.imageAsset;
-  return <article className="organizer-material">
-    <div className="organizer-material-top">
-      <label><input type="checkbox" checked={checked} disabled={disabled} onChange={event => onCheck(event.target.checked)} />
-        <span>{label}{page ? L(locale, ` · 第 ${page} 页`, ` · p. ${page}`) : ''}</span>
-      </label>
-      <div className="actions">
-        {onLocate && <button type="button" className="icon-btn xs" title={L(locale, '定位来源', 'Locate source')} aria-label={L(locale, '定位来源', 'Locate source')} onClick={onLocate}><MapPin size={13} /></button>}
-        <button type="button" className="icon-btn xs" disabled={disabled} title={L(locale, '移出素材', 'Remove material')} aria-label={L(locale, '移出素材', 'Remove material')} onClick={onRemove}><X size={13} /></button>
-      </div>
-    </div>
-    {asset && <AssetImage asset={asset} token={token} locale={locale} />}
-    <p>{item.text}</p>
-    {item.comment && <p className="muted">{item.comment}</p>}
-  </article>;
-}
-
-function PreviewCard({ locale, preview, token, busy, label, onConfirm, onCancel, compact }: {
-  locale: Locale; preview: ContextPreview; token: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void; compact?: boolean;
-}) {
-  return <section className={compact ? 'organizer-context' : 'card stack'}>
-    <div className="stack context-preview-content" tabIndex={compact ? 0 : undefined} role={compact ? 'region' : undefined}
-      aria-label={compact ? L(locale, '发送给模型的内容', 'Context sent to model') : undefined}>
-      <h2>{L(locale, '发送给模型的内容', 'Context Sent to Model')}</h2>
-      <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> {L(locale, '段证据', 'excerpts')}</p>
-      {preview.citations.map(c => (
-        <details key={c.id}>
-          <summary><span className="mono">{c.id}</span> · {locale === 'en' ? CITE_LABELS[c.kind][1] : CITE_LABELS[c.kind][0]}</summary>
-          <pre>{c.text}</pre>
-        </details>
-      ))}
-      {preview.history.length > 0 && <details>
-        <summary>{L(locale, `最近 ${preview.history.length} 轮对话`, `Last ${preview.history.length} turns`)}</summary>
-        {preview.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
-      </details>}
-      {preview.imageAssets.length > 0 && <details open>
-        <summary>{L(locale, `随请求发送的 ${preview.imageAssets.length} 张截图`, `${preview.imageAssets.length} attached snapshots`)}</summary>
-        {preview.imageAssets.map(asset => <AssetImage key={asset} asset={asset} token={token} locale={locale} />)}
-      </details>}
-    </div>
-    <div className="actions">
-      <button className="primary" disabled={busy} onClick={onConfirm}>{label}</button>
-      <button onClick={onCancel}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
-    </div>
-  </section>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

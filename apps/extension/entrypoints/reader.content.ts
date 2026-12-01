@@ -219,6 +219,7 @@ export default defineContentScript({
       if (!entries.length) return;
       const locate = locator(textIndex());
       for (const entry of entries) {
+        if (entry.anchor.chat) continue;
         const range = locate(entry.anchor);
         if (!range) continue;
         highlightSets.get(entry.color || 'amber')?.add(range);
@@ -353,7 +354,7 @@ export default defineContentScript({
     function onDocumentClick(event: MouseEvent) {
       if (!event.isTrusted || busy || event.composedPath().includes(element)) return;
       const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+      if (event.detail < 2 && selection && !selection.isCollapsed && selection.toString().trim()) return;
       const hit = rendered.find(({ range }) => {
         for (const rect of range.getClientRects()) {
           if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
@@ -365,6 +366,7 @@ export default defineContentScript({
       if (hit) {
         selected = null;
         setMode(hit.entry);
+        if (event.detail >= 2) { selection?.removeAllRanges(); void editExisting('comment'); return; }
         positionAt(hit.range.getBoundingClientRect());
       } else if (activeEntry) {
         activeEntry = null;

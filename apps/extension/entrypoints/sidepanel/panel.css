@@ -1,3 +1,5 @@
+@import '../../../../shared/toggle-switch.css';
+
 /* Minimalist Glasp-inspired rounded shell + subtle Liquid Glass & smooth motion.
    Automatically follows Chrome's prefers-color-scheme (Light & Dark). */
 :root {
@@ -210,6 +212,10 @@ input, textarea {
 }
 input:focus, textarea:focus { outline: none; border-color: var(--sky); background: var(--input-focus); }
 textarea { display: block; resize: vertical; }
+label:has(> input[type='checkbox']) { display: flex; align-items: baseline; gap: 8px; }
+input[type='checkbox'] { flex: none; width: 15px; height: 15px; padding: 0; margin: 0; accent-color: var(--sky); }
+input[type='checkbox']:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+details > .note-preparation-row { margin-block: 8px; }
 
 /* Clear, objective typography */
 label, summary { font-size: 13px; font-weight: 600; color: var(--ink); }

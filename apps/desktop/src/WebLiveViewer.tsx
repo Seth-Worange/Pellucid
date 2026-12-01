@@ -41,6 +41,7 @@ interface Props {
   annotations: Annotation[];
   hasOfflineArchive: boolean;
   savingSnapshot: boolean;
+  onOpenAnnotation: (id: string) => void;
   onToolbar: (state: FloatingToolbarState | null) => void;
   onSaveSnapshot: (snapshot: LivePageSnapshot) => void;
   onSwitchToArchive: () => void;
@@ -64,7 +65,7 @@ function normalizeUrl(raw: string): string {
 export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function WebLiveViewer(
   {
     locale, initialUrl, rootUrl, annotations, hasOfflineArchive, savingSnapshot,
-    onToolbar, onSaveSnapshot, onSwitchToArchive, onOpenExternal, onNotice,
+    onToolbar, onOpenAnnotation, onSaveSnapshot, onSwitchToArchive, onOpenExternal, onNotice,
     onAskImage, canCaptureRect, onCaptureRect,
   },
   ref,
@@ -227,6 +228,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
         const rect = payload.rect as { left: number; right: number; top: number; bottom: number } | undefined;
         const annotation = annotationsRef.current.find(a => a.id === annotationId);
         if (!annotation || !rect) return;
+        if (payload.open) { onOpenAnnotation(annotation.id); return; }
         const box = wv.getBoundingClientRect();
         onToolbar({
           mode: 'edit',
@@ -292,7 +294,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       wv.removeEventListener('did-navigate-in-page', onNavigate as EventListener);
       wv.removeEventListener('ipc-message', onIpc as EventListener);
     };
-  }, [locale, onNotice, onToolbar, pushHighlights]);
+  }, [locale, onNotice, onToolbar, onOpenAnnotation, pushHighlights]);
 
   const handleSaveCurrent = async () => {
     const snap = await extractPage();

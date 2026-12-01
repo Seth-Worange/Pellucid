@@ -8,9 +8,10 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS } from '../../../shared/protocol.ts';
+import { MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, annotationDrawing } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, PageDrawing, PdfRect } from '../../../shared/protocol.ts';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
@@ -256,6 +257,8 @@ interface PdfViewerProps {
   locateTarget?: { page: number; seq: number };
   citeFlash?: PdfCiteFlash | null;
   onToolbar: (state: FloatingToolbarState | null) => void;
+  onOpenAnnotation: (id: string) => void;
+  onDrawingsSaved: (annotations: Annotation[]) => void;
   onIndexed: (markdown: string) => Promise<void>;
   onNotice?: (message: string) => void;
   onError: (message: string) => void;
@@ -263,7 +266,7 @@ interface PdfViewerProps {
 
 export function PdfViewer({
   locale, active = true, sourceId, token, annotations, needsIndex,
-  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar, onIndexed, onNotice, onError,
+  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexed, onDrawingsSaved, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -278,7 +281,25 @@ export function PdfViewer({
   const [shiftSelect, setShiftSelect] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [armedTextPage, setArmedTextPage] = useState<number>();
-  const { drawings, current: drawingsRef, replace: replaceDrawings } = usePdfDrawings(sourceId, token, onError);
+  const { drawings, current: drawingsRef, replace: replaceDrawings } = usePdfDrawings(sourceId, token, onError, onDrawingsSaved);
+  const pendingShape = useRef<{ id: string; rect: FloatingToolbarState['rect'] } | null>(null);
+  const visibleDrawings = useMemo(() => [
+    ...drawings.filter(d => !d.rect || (d.kind !== 'rect' && d.kind !== 'ellipse')),
+    ...annotations.flatMap(a => annotationDrawing(a) ?? []),
+  ], [drawings, annotations]);
+  useEffect(() => {
+    const cancel = () => { pendingShape.current = null; };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    window.addEventListener('pointerdown', cancel, true);
+    window.addEventListener('scroll', cancel, true);
+    window.addEventListener('keydown', escape);
+    return () => {
+      cancel();
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('scroll', cancel, true);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [sourceId, active]);
   const [historyPast, setHistoryPast] = useState<DrawingHistory[]>([]);
   const [historyFuture, setHistoryFuture] = useState<DrawingHistory[]>([]);
   const panOriginRef = useRef<{ pointer: number; x: number; y: number; left: number; top: number; moved: boolean; textPage?: number } | null>(null);
@@ -297,10 +318,16 @@ export function PdfViewer({
     const prev = drawingsRef.current;
     const next = updater(prev);
     if (next === prev) return;
-    setHistoryPast(past => [...past.slice(-59), { before: prev, after: next }]);
+    const retained = new Set(next.map(d => d.id));
+    const before = prev.map(d => {
+      if (retained.has(d.id) || (d.kind !== 'rect' && d.kind !== 'ellipse')) return d;
+      const annotation = annotations.find(a => a.id === d.id);
+      return (annotation && annotationDrawing(annotation)) || d;
+    });
+    setHistoryPast(past => [...past.slice(-59), { before, after: next }]);
     setHistoryFuture([]);
     replaceDrawings(next);
-  }, [drawingsRef, replaceDrawings]);
+  }, [annotations, drawingsRef, replaceDrawings]);
 
   const addDrawings = useCallback((items: PageDrawing[]) => {
     if (!items.length) return;
@@ -315,6 +342,21 @@ export function PdfViewer({
     setSelectedDrawingId(cur => (cur === id ? null : cur));
   }, [commitDrawings]);
 
+  const onToolbar = useCallback((state: FloatingToolbarState | null) => {
+    if (state?.mode === 'edit' && state.annotation.anchor.shape) {
+      showToolbar({ ...state, removeDrawing: () => deleteDrawing(state.annotation.id) });
+    } else showToolbar(state);
+  }, [deleteDrawing, showToolbar]);
+  useEffect(() => {
+    const pending = pendingShape.current;
+    if (!pending || !active) return;
+    const annotation = annotations.find(a => a.id === pending.id);
+    if (annotation) {
+      pendingShape.current = null;
+      onToolbar({ mode: 'edit', rect: pending.rect, annotation });
+    }
+  }, [annotations, onToolbar, active]);
+
   const updateDrawingColor = useCallback((id: string, color: string) => {
     commitDrawings(prev => prev.map(d => (d.id === id ? { ...d, color } : d)));
   }, [commitDrawings]);
@@ -323,19 +365,21 @@ export function PdfViewer({
     const previous = historyPast.at(-1);
     if (!previous) return;
     setHistoryFuture(fut => [previous, ...fut.slice(0, 59)]);
+    showToolbar(null);
     replaceDrawings(applyDrawingHistory(drawingsRef.current, previous.after, previous.before));
     setSelectedDrawingId(null);
     setHistoryPast(past => past.slice(0, -1));
-  }, [drawingsRef, historyPast, replaceDrawings]);
+  }, [drawingsRef, historyPast, replaceDrawings, showToolbar]);
 
   const redoDrawing = useCallback(() => {
     const next = historyFuture[0];
     if (!next) return;
     setHistoryPast(past => [...past.slice(-59), next]);
+    showToolbar(null);
     replaceDrawings(applyDrawingHistory(drawingsRef.current, next.before, next.after));
     setSelectedDrawingId(null);
     setHistoryFuture(fut => fut.slice(1));
-  }, [drawingsRef, historyFuture, replaceDrawings]);
+  }, [drawingsRef, historyFuture, replaceDrawings, showToolbar]);
 
   // Keep PDF horizontally centered when window resizes
   useEffect(() => {
@@ -661,6 +705,12 @@ export function PdfViewer({
     const clamped = Math.max(1, Math.min(numPages, targetPage));
     setActiveCite({ page: clamped, rects: citeFlash.rects, text: cleanText, seq: citeFlash.seq });
     jumpToPage(clamped, false);
+    const first = citeFlash.rects?.[0], page = pageRefs.current.get(clamped), scroller = scrollerRef.current;
+    if (first && page && scroller) {
+      const p = page.getBoundingClientRect(), s = scroller.getBoundingClientRect();
+      scroller.scrollBy({ top: p.top + (first.y + first.h / 2) * p.height - s.top - s.height / 2,
+        left: p.left + (first.x + first.w / 2) * p.width - s.left - s.width / 2, behavior: 'instant' });
+    }
     const timer = setTimeout(() => {
       setActiveCite(cur => (cur?.seq === citeFlash.seq ? null : cur));
     }, 4500);
@@ -715,9 +765,11 @@ export function PdfViewer({
         redoDrawing();
         return;
       }
-      if (!inInput && (e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
+      const selected = selectedDrawingId || annotations.find(a => a.id === activeAnnotationId && a.anchor.shape)?.id;
+      if (!inInput && (e.key === 'Delete' || e.key === 'Backspace') && selected) {
         e.preventDefault();
-        deleteDrawing(selectedDrawingId);
+        showToolbar(null);
+        deleteDrawing(selected);
         return;
       }
       if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -759,7 +811,7 @@ export function PdfViewer({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [active, deleteDrawing, fitWidth, redoDrawing, selectedDrawingId, showFind, tool, undoDrawing, zoomTo]);
+  }, [active, activeAnnotationId, annotations, deleteDrawing, fitWidth, redoDrawing, selectedDrawingId, showFind, showToolbar, tool, undoDrawing, zoomTo]);
 
   const handleScroll = useCallback(() => {
     if (!suppressScrollRef.current) {
@@ -939,7 +991,7 @@ export function PdfViewer({
             onClick={() => switchTool('eraser')}>
             <Eraser size={15.5} strokeWidth={1.85} />
           </button>
-          <button className="seg-btn" aria-pressed={tool === 'area'} title={L(locale, '框选区域截图并自动复制到剪贴板（也可按住 Alt 拖选）', 'Snip region to clipboard & ask AI (or Alt + drag)')}
+          <button className="seg-btn" aria-pressed={tool === 'area'} title={L(locale, '截图到剪贴板（Alt + 拖选）', 'Copy region to clipboard (Alt + drag)')}
             onClick={() => switchTool('area')}>
             <Crop size={15.5} strokeWidth={1.85} />
           </button>
@@ -1040,13 +1092,6 @@ export function PdfViewer({
             <Trash2 size={13} /> {L(locale, '删除选中标注 (Delete)', 'Delete Selected (Del)')}
           </button>
         )}
-        <span className="muted annot-tip">
-          {tool === 'eraser'
-            ? L(locale, '点击或划过任意标注即可擦除 · Ctrl+Z 可撤销', 'Click or drag across any markup to erase · Ctrl+Z to undo')
-            : tool === 'note'
-              ? L(locale, '点击页面任意位置输入文字批注', 'Click anywhere on page to place a text note')
-              : L(locale, '点击已有标注可选中换色或按 Delete 删除 · Ctrl+Z 撤销', 'Click any markup to recolor or press Delete · Ctrl+Z undo')}
-        </span>
       </div>
     )}
 
@@ -1144,14 +1189,16 @@ export function PdfViewer({
               scrollerRef={scrollerRef}
               token={token}
               annotations={byPage.get(pageNum) ?? []}
-              drawings={drawings.filter(d => d.page === pageNum)}
+              drawings={visibleDrawings.filter(d => d.page === pageNum)}
               onAddDrawings={addDrawings}
               activeAnnotationId={activeAnnotationId}
               draftRects={draftSelection?.mode === 'create' && draftSelection.page === pageNum ? draftSelection.rects : undefined}
               citeHighlight={activeCite?.page === pageNum ? activeCite : null}
               isSearchHit={matches.includes(pageNum)}
               registerRef={el => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
+              onShapeStarted={(id, rect) => { pendingShape.current = { id, rect }; }}
               onSelect={handlePageSelect}
+              onOpenAnnotation={onOpenAnnotation}
               onNotice={onNotice}
               onError={onError}
             />
@@ -1316,7 +1363,7 @@ function findTextRangeInLayer(root: HTMLElement, query: string): Range | null {
 function PdfPageView({
   locale, doc, pageNum, scale, rotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
   selectedDrawingId, onSelectDrawing, onDeleteDrawing, didPanRef, scrollerRef, token,
-  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, onSelect, onNotice, onError,
+  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
   locale: Locale;
   doc: PDFDocumentProxy;
@@ -1343,6 +1390,8 @@ function PdfPageView({
   citeHighlight?: { page: number; rects?: PdfRect[]; text?: string; seq: number } | null;
   isSearchHit: boolean;
   registerRef: (el: HTMLDivElement | null) => void;
+  onOpenAnnotation: (id: string) => void;
+  onShapeStarted: (id: string, rect: FloatingToolbarState['rect']) => void;
   onSelect: (state: FloatingToolbarState | null, draft: DraftSelection | null) => void;
   onNotice?: (message: string) => void;
   onError: (message: string) => void;
@@ -1360,7 +1409,7 @@ function PdfPageView({
   const [visible, setVisible] = useState(pageNum <= 3);
   const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
-  const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [drag, setDrag] = useState<{ kind: 'area' | 'rect' | 'ellipse' | 'arrow'; x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [liveStroke, setLiveStroke] = useState<Array<{ x: number; y: number }> | null>(null);
   const [noteDraft, setNoteDraft] = useState<{ x: number; y: number; text: string } | null>(null);
 
@@ -1564,37 +1613,14 @@ function PdfPageView({
   }, [doc, locale, onError, pageNum, rotation, scale, scrollerRef, visible]);
 
   function handleMouseUp(event: React.MouseEvent<HTMLDivElement>) {
-    if (!wrapRef.current || didPanRef.current) return;
+    if (!wrapRef.current || didPanRef.current || event.button !== 0 || !['pan', 'text', 'underline', 'strike'].includes(tool) || event.altKey) return;
     const sel = window.getSelection();
     const allowTextSelect = tool === 'text' || tool === 'pan' || tool === 'underline' || tool === 'strike';
     const range = allowTextSelect && sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
 
     if (!range) {
       const box = wrapRef.current.getBoundingClientRect();
-      const nx = (event.clientX - box.left) / box.width;
-      const ny = (event.clientY - box.top) / box.height;
-
-      // Hit-test vector markups first so users can click any underline/strike/rect/ellipse/arrow/ink to select or delete
-      if (tool === 'pan' || tool === 'text') {
-        const hitDraw = [...drawings].reverse().find(d => hitTestDrawing(d, nx, ny));
-        if (hitDraw) {
-          onSelectDrawing(hitDraw.id);
-          onSelect(null, null);
-          return;
-        }
-        onSelectDrawing(null);
-      }
-
-      const pad = 0.004;
-      const hit = annotations.find(ann =>
-        (ann.anchor.rects ?? []).some(r => nx >= r.x - pad && nx <= r.x + r.w + pad && ny >= r.y - pad && ny <= r.y + r.h + pad),
-      );
-      if (hit && hit.anchor.rects?.length) {
-        onSelect(
-          { mode: 'edit', rect: normToScreenRect(box, hit.anchor.rects), annotation: hit },
-          { page: pageNum, rects: hit.anchor.rects, mode: 'edit', annotation: hit },
-        );
-      }
+      selectAt(box, event.clientX, event.clientY);
       return;
     }
 
@@ -1637,8 +1663,31 @@ function PdfPageView({
     );
   }
 
+  function selectAt(box: DOMRect, x: number, y: number, open = false) {
+    const nx = (x - box.left) / box.width, ny = (y - box.top) / box.height;
+    const hit = [...annotations].reverse().find(a => a.anchor.rects?.some(r => {
+      if (a.anchor.shape?.kind === 'ellipse') {
+        return Math.hypot((nx - r.x - r.w / 2) / (r.w / 2 + 3 / box.width),
+          (ny - r.y - r.h / 2) / (r.h / 2 + 3 / box.height)) <= 1;
+      }
+      return nx >= r.x - 3 / box.width && nx <= r.x + r.w + 3 / box.width
+        && ny >= r.y - 3 / box.height && ny <= r.y + r.h + 3 / box.height;
+    }));
+    if (hit?.anchor.rects) {
+      if (open) { onOpenAnnotation(hit.id); return true; }
+      onSelectDrawing(null);
+      onSelect({ mode: 'edit', rect: normToScreenRect(box, hit.anchor.rects), annotation: hit },
+        { page: pageNum, rects: hit.anchor.rects, mode: 'edit', annotation: hit });
+    } else if (!open) {
+      const drawing = [...drawings].reverse().find(d => hitTestDrawing(d, nx, ny));
+      onSelectDrawing(drawing?.id ?? null);
+      onSelect(null, null);
+    }
+    return !!hit;
+  }
+
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!wrapRef.current) return;
+    if (!wrapRef.current || event.button !== 0 || !event.isPrimary) return;
     if ((event.target as HTMLElement | null)?.closest('.pdf-note-editor')) return;
     const box = wrapRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(box.width, event.clientX - box.left));
@@ -1656,16 +1705,17 @@ function PdfPageView({
       return;
     }
 
-    if (tool === 'note') {
+    if (tool === 'note' && !event.altKey) {
+      if (selectAt(box, event.clientX, event.clientY)) return;
       event.preventDefault();
       event.stopPropagation();
       setNoteDraft({ x: Math.min(0.82, nx), y: Math.min(0.92, ny), text: '' });
       return;
     }
 
-    const isBoxTool = tool === 'area' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || event.altKey;
-    const isDrawTool = tool === 'draw';
-    if (!isBoxTool && !isDrawTool) return;
+    const boxKind = event.altKey ? 'area' : tool === 'area' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' ? tool : null;
+    const isDrawTool = tool === 'draw' && !boxKind;
+    if (!boxKind && !isDrawTool) return;
     event.preventDefault();
     event.stopPropagation();
     onSelect(null, null);
@@ -1673,8 +1723,8 @@ function PdfPageView({
     event.currentTarget.setPointerCapture(event.pointerId);
     if (isDrawTool) {
       setLiveStroke([{ x: nx, y: ny }]);
-    } else {
-      setDrag({ x0: x, y0: y, x1: x, y1: y });
+    } else if (boxKind) {
+      setDrag({ kind: boxKind, x0: x, y0: y, x1: x, y1: y });
     }
   }
 
@@ -1716,24 +1766,29 @@ function PdfPageView({
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
-      if (stroke.length >= 2) {
+      if (stroke.length === 1 && wrapRef.current) {
+        selectAt(wrapRef.current.getBoundingClientRect(), event.clientX, event.clientY);
+      } else if (stroke.length >= 2) {
         onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: 'draw', color: drawColor, strokeWidth, points: stroke }]);
       }
       return;
     }
     if (!drag || !wrapRef.current || !canvasRef.current) return;
     const box = wrapRef.current.getBoundingClientRect();
-    const left = Math.min(drag.x0, drag.x1);
-    const top = Math.min(drag.y0, drag.y1);
-    const widthPx = Math.abs(drag.x1 - drag.x0);
-    const heightPx = Math.abs(drag.y1 - drag.y0);
-    const rawDrag = drag;
+    const rawDrag = { ...drag, x1: Math.max(0, Math.min(box.width, event.clientX - box.left)),
+      y1: Math.max(0, Math.min(box.height, event.clientY - box.top)) };
+    const left = Math.min(drag.x0, rawDrag.x1), top = Math.min(drag.y0, rawDrag.y1);
+    const widthPx = Math.abs(rawDrag.x1 - drag.x0), heightPx = Math.abs(rawDrag.y1 - drag.y0);
     setDrag(null);
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
 
-    if (tool === 'arrow' && !event.altKey) {
+    if (widthPx < 5 && heightPx < 5) {
+      selectAt(box, event.clientX, event.clientY);
+      return;
+    }
+    if (drag.kind === 'arrow') {
       if (Math.hypot(rawDrag.x1 - rawDrag.x0, rawDrag.y1 - rawDrag.y0) < 10) return;
       onAddDrawings([{
         id: crypto.randomUUID(),
@@ -1760,11 +1815,18 @@ function PdfPageView({
       h: heightPx / box.height,
     };
 
-    if ((tool === 'rect' || tool === 'ellipse') && !event.altKey) {
-      onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: tool, color: drawColor, strokeWidth, rect: norm }]);
-      return;
+    const bounds = normToScreenRect(box, [norm]);
+    const shape: PageDrawing | undefined = drag.kind === 'rect' || drag.kind === 'ellipse' ? { id: crypto.randomUUID(), page: pageNum,
+      kind: drag.kind, color: drawColor, strokeWidth, rect: norm } : undefined;
+    if (shape) {
+      onShapeStarted(shape.id, bounds);
+      const words: string[] = [];
+      for (const span of textLayerRef.current?.querySelectorAll('span[role="presentation"]') ?? []) {
+        const r = span.getBoundingClientRect();
+        if (r.right > bounds.left && r.left < bounds.right && r.bottom > bounds.top && r.top < bounds.bottom && span.textContent) words.push(span.textContent);
+      }
+      shape.text = words.join(' ').trim().slice(0, MAX_QUOTE_CHARS) || undefined;
     }
-
     try {
       const src = canvasRef.current;
       const sx = Math.floor(norm.x * src.width);
@@ -1775,47 +1837,27 @@ function PdfPageView({
       crop.width = sw;
       crop.height = sh;
       crop.getContext('2d')?.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-      const dataUrl = crop.toDataURL('image/png');
-      let copiedToClipboard = false;
-      const bridge = (window as unknown as { pellucidDesktop?: { copyImage?: (d: string) => Promise<boolean> } }).pellucidDesktop;
-      if (bridge?.copyImage) {
-        copiedToClipboard = await bridge.copyImage(dataUrl).catch(() => false);
-      } else if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-        try {
-          const blob = await new Promise<Blob | null>(res => crop.toBlob(res, 'image/png'));
-          if (blob) {
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-            copiedToClipboard = true;
-          }
-        } catch { /* ignore clipboard permission error in browser */ }
+      const png = new Promise<Blob>((resolve, reject) => crop.toBlob(blob =>
+        blob ? resolve(blob) : reject(new Error(L(locale, '无法读取框选区域', 'Could not read the selected region'))), 'image/png'));
+      const upload = async () => uploadImageAsset(await blobToUploadableDataUrl(await png), token);
+      if (shape) {
+        shape.imageAsset = await upload();
+        onAddDrawings([shape]);
+        return;
       }
-      const res = await fetch('/v1/assets', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl }),
-      });
-      if (!res.ok) throw new Error(L(locale, '保存区域截图失败', 'Failed to save region snapshot'));
-      const { asset } = await res.json() as { asset: string };
-      const anchor: Anchor = {
-        exact: L(locale, `[PDF 第 ${pageNum} 页区域截图]`, `[PDF Page ${pageNum} Snapshot]`),
-        prefix: '',
-        suffix: '',
-        start: pageNum,
-        pageHash: quickHash(`pdf-area-${pageNum}-${asset}`),
-        page: pageNum,
-        rects: [norm],
-        imageAsset: asset,
-      };
-      onSelect(
-        {
-          mode: 'create',
-          rect: { left: box.left + left, right: box.left + left + widthPx, top: box.top + top, bottom: box.top + top + heightPx },
-          anchor,
-        },
-        { page: pageNum, rects: [norm], mode: 'create', anchor },
-      );
-      if (copiedToClipboard) onNotice?.(L(locale, '区域截图已复制到剪贴板', 'Region snapshot copied to clipboard'));
+      const anchor: Anchor = { exact: L(locale, `第 ${pageNum} 页截图`, `Page ${pageNum} snapshot`),
+        prefix: '', suffix: '', start: pageNum, page: pageNum, rects: [norm],
+        pageHash: quickHash(`pdf-area-${pageNum}-${JSON.stringify(norm)}`) };
+      onSelect({ mode: 'create', rect: bounds, anchor, resolveImage: async () => ({ ...anchor, imageAsset: await upload() }) }, null);
+      const bridge = (window as unknown as { pellucidDesktop?: { copyImage?: (url: string) => Promise<boolean> } }).pellucidDesktop;
+      if (bridge?.copyImage) {
+        if (!await bridge.copyImage(await blobToUploadableDataUrl(await png))) throw new Error(L(locale, '未能复制截图', 'Could not copy the snapshot'));
+      } else {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      }
+      onNotice?.(L(locale, '截图已复制', 'Snapshot copied'));
     } catch (err) {
+      if (shape) onAddDrawings([shape]);
       onError(err instanceof Error ? err.message : L(locale, '区域截图失败', 'Region capture failed'));
     }
   }
@@ -1854,9 +1896,11 @@ function PdfPageView({
     className={`pdf-page${textArmed ? ' text-armed' : ''}${isAreaCursor ? ' area-mode' : ''}${tool === 'eraser' ? ' eraser-mode' : ''}${isSearchHit ? ' search-hit' : ''}${citeHighlight ? ' cite-hit' : ''}`}
     style={{ width, height }}
     onMouseUp={handleMouseUp}
+    onDoubleClick={e => { if (tool !== 'eraser') selectAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, true); }}
     onPointerDown={handlePointerDown}
     onPointerMove={handlePointerMove}
     onPointerUp={e => void handlePointerUp(e)}
+    onPointerCancel={() => { setDrag(null); setLiveStroke(null); erasingRef.current = false; }}
   >
     <canvas ref={canvasRef} className="pdf-base-canvas" />
     <canvas ref={tileCanvasRef} className="pdf-tile-canvas" style={{ display: 'none' }} />
@@ -1871,7 +1915,7 @@ function PdfPageView({
         </defs>
         {drawings.map(item => {
           const sw = item.strokeWidth ?? 2.5;
-          const isSel = selectedDrawingId === item.id;
+          const isSel = selectedDrawingId === item.id || activeAnnotationId === item.id;
           const dash = isSel ? '6 4' : undefined;
           if (item.kind === 'rect' && item.rect) {
             return (
@@ -1971,7 +2015,7 @@ function PdfPageView({
           }
           return null;
         })}
-        {drag && tool === 'ellipse' && width > 0 && height > 0 && (
+        {drag && drag.kind === 'ellipse' && width > 0 && height > 0 && (
           <ellipse
             cx={((drag.x0 + drag.x1) / 2 / width) * 1000}
             cy={((drag.y0 + drag.y1) / 2 / height) * 1000}
@@ -1984,7 +2028,7 @@ function PdfPageView({
             vectorEffect="non-scaling-stroke"
           />
         )}
-        {drag && tool === 'arrow' && width > 0 && height > 0 && (
+        {drag && drag.kind === 'arrow' && width > 0 && height > 0 && (
           <line
             x1={(drag.x0 / width) * 1000}
             y1={(drag.y0 / height) * 1000}
@@ -2066,7 +2110,7 @@ function PdfPageView({
       </div>
     )}
     <div className="pdf-overlay" aria-hidden="true">
-      {annotations.map(ann => (ann.anchor.rects ?? []).map((rect, idx) => (
+      {annotations.filter(ann => !ann.anchor.shape).map(ann => (ann.anchor.rects ?? []).map((rect, idx) => (
         <div
           key={`${ann.id}-${idx}`}
           className={`pdf-mark mark-${ann.color || 'amber'}${ann.anchor.imageAsset ? ' is-area' : ''}${activeAnnotationId === ann.id ? ' active' : ''}`}
@@ -2102,7 +2146,7 @@ function PdfPageView({
           }}
         />
       ))}
-      {drag && (tool === 'area' || tool === 'rect') && <div className="pdf-drag-box" style={{
+      {drag && (drag.kind === 'area' || drag.kind === 'rect') && <div className="pdf-drag-box" style={{
         left: Math.min(drag.x0, drag.x1),
         top: Math.min(drag.y0, drag.y1),
         width: Math.abs(drag.x1 - drag.x0),

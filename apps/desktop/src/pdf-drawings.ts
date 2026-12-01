@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PageDrawing, PdfDrawingEdit } from '../../../shared/protocol.ts';
+import type { Annotation, PageDrawing, PdfDrawingEdit } from '../../../shared/protocol.ts';
 
 function storedList<T extends { id: string }>(key: string): T[] {
   try {
@@ -17,7 +17,7 @@ function project(base: PageDrawing[], pending: PdfDrawingEdit[]) {
   return [...drawings.values()];
 }
 
-export function usePdfDrawings(sourceId: string, token: string, onError: (message: string) => void) {
+export function usePdfDrawings(sourceId: string, token: string, onError: (message: string) => void, onSaved: (items: Annotation[]) => void) {
   const session = useMemo(() => {
     const legacyKey = `pellucid-pdf-drawings:${sourceId}`;
     const pendingKey = `${legacyKey}:pending`;
@@ -31,6 +31,8 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
   const current = useRef(drawings);
   const errorHandler = useRef(onError);
   errorHandler.current = onError;
+  const savedHandler = useRef(onSaved);
+  savedHandler.current = onSaved;
 
   const publish = useCallback(() => {
     if (!session.active) return;
@@ -64,7 +66,9 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
         const detail = await response.json().catch(() => null);
         throw new Error(detail?.message || `HTTP ${response.status}`);
       }
-      return (await response.json() as { drawings: PageDrawing[] }).drawings;
+      const data = await response.json() as { drawings: PageDrawing[]; annotations?: Annotation[] };
+      if (session.active && data.annotations) savedHandler.current(data.annotations);
+      return data.drawings;
     }
     try {
       if (!session.loaded) {

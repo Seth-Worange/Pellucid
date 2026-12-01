@@ -245,3 +245,14 @@ export function insertCandidateSelection(note: HTMLTextAreaElement, candidate: H
     note.setSelectionRange(position + inserted.length, position + inserted.length);
   });
 }
+export async function insertNoteImage(editor: ReturnType<typeof createNoteEditor>, asset: string, caption: string, comment?: string) {
+  const image = '![' + caption + '](assets/' + asset + ')';
+  return appendNoteText(editor, image + (comment ? '\n\n' + comment : ''));
+}
+
+export async function appendNoteText(editor: ReturnType<typeof createNoteEditor>, text: string) {
+  const draft = editor.getSnapshot();
+  if (draft.conflict || draft.status === 'loading' || draft.status === 'unavailable') throw new Error('请先完成笔记加载或处理编辑冲突');
+  editor.edit(draft.body + (draft.body ? '\n\n' : '') + text);
+  await editor.save();
+}

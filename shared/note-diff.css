@@ -1,0 +1,7 @@
+.note-diff { margin-block: 8px; font-size: .93em; line-height: 1.65; }
+.note-diff > div { display: grid; grid-template-columns: 1.3em minmax(0, 1fr); padding: 3px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-diff .same { color: var(--ink-secondary); }
+.note-diff .removed { background: color-mix(in srgb, #d64d62 14%, var(--card-bg)); border-inline-start: 2px solid #c35b67; }
+.note-diff .added { background: color-mix(in srgb, #38a479 15%, var(--card-bg)); border-inline-start: 2px solid #37946d; }
+.note-diff .removed del { text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+.note-diff .added ins { text-decoration: none; }

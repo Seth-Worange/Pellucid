@@ -1,0 +1,37 @@
+.note-preparation-row {
+  display: flex; align-items: center; gap: 12px; min-height: 36px;
+  border-bottom: 1px solid var(--divider); padding-bottom: 8px;
+}
+.note-preparation-row label {
+  display: flex; align-items: center; flex: 1; min-width: 0; min-height: 28px;
+  font-weight: 500; font-size: 13px; cursor: pointer;
+}
+button.toggle-switch {
+  position: relative; width: 40px; height: 22px; min-height: 22px; padding: 0; border-radius: 999px;
+  border: 1px solid var(--divider); background: var(--track); flex-shrink: 0; cursor: pointer;
+  transition: background-color var(--dur-base, 150ms) var(--ease), border-color var(--dur-base, 150ms) var(--ease), box-shadow var(--dur-base, 150ms) var(--ease);
+}
+button.toggle-switch:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 14%, var(--track));
+  border-color: color-mix(in srgb, var(--ink) 24%, var(--divider));
+}
+button.toggle-switch[aria-checked='true'] {
+  background: var(--sky); border-color: var(--sky);
+}
+button.toggle-switch[aria-checked='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, #ffffff 10%, var(--sky));
+  border-color: var(--sky);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sky) 18%, transparent);
+}
+button.toggle-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sky) 24%, transparent);
+}
+.toggle-knob {
+  position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform var(--dur-base, 150ms) var(--ease);
+}
+button.toggle-switch[aria-checked='true'] .toggle-knob {
+  transform: translateX(18px);
+}

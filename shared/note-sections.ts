@@ -1,0 +1,134 @@
+import type { NoteChange } from './protocol.ts';
+
+// Strip generated evidence markers while retaining Markdown links, code and image placeholders.
+export function cleanNoteReferences(text: string, known?: ReadonlySet<string>) {
+  return text.replace(/(`{3,}[^]*?`{3,}|~~~[^]*?~~~|`[^`\n]*`)|[ \t]*\[(?:[EW]\d+)(?:\s*[,，、]\s*[EW]\d+)*\](?![(:\[])/g,
+    (match, code: string | undefined) => code || (known && !match.match(/[EW]\d+/g)?.every(id => known.has(id)) ? match : ''));
+}
+
+// Keep intact lines as context. Bound the comparison for very large pasted sections.
+export function noteDiff(before: string, after: string) {
+  const old = before.match(/[^\n]+\n?|\n/g) ?? [];
+  const next = after.match(/[^\n]+\n?|\n/g) ?? [];
+  const runs: { kind: 'same' | 'added' | 'removed'; text: string }[] = [];
+  function push(kind: typeof runs[number]['kind'], text: string) {
+    if (!text) return;
+    const last = runs.at(-1);
+    if (last?.kind === kind) last.text += text;
+    else runs.push({ kind, text });
+  }
+  let i = 0, j = 0, endOld = old.length, endNext = next.length;
+  while (i < endOld && j < endNext && old[i] === next[j]) { push('same', old[i++]!); j++; }
+  while (endOld > i && endNext > j && old[endOld - 1] === next[endNext - 1]) { endOld--; endNext--; }
+  const width = endNext - j + 1, startOld = i, startNext = j;
+  if ((endOld - i + 1) * width <= 250_000) {
+    const lengths = new Uint32Array((endOld - i + 1) * width);
+    const index = (a: number, b: number) => (a - startOld) * width + b - startNext;
+    for (let a = endOld - 1; a >= i; a--) {
+      for (let b = endNext - 1; b >= j; b--) {
+        const n = index(a, b);
+        lengths[n] = old[a] === next[b] ? 1 + lengths[n + width + 1]! : Math.max(lengths[n + width]!, lengths[n + 1]!);
+      }
+    }
+    while (i < endOld && j < endNext) {
+      const n = index(i, j);
+      if (old[i] === next[j]) { push('same', old[i++]!); j++; }
+      else if (lengths[n + width]! >= lengths[n + 1]!) push('removed', old[i++]!);
+      else push('added', next[j++]!);
+    }
+  }
+  push('removed', old.slice(i, endOld).join(''));
+  push('added', next.slice(j, endNext).join(''));
+  push('same', next.slice(endNext).join(''));
+  return runs;
+}
+
+// Offsets let us replace one section without normalizing whitespace anywhere else.
+function sections(body: string) {
+  const starts = [{ heading: '', start: 0 }];
+  let fence = '';
+  for (const line of body.matchAll(/^.*$/gm)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
+    if (marker) {
+      if (!fence) fence = marker[1]!;
+      else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = '';
+    } else if (!fence && /^#{1,2}\s+/.test(line[0])) {
+      starts.push({ heading: line[0].replace(/^#+\s+/, '').trim(), start: line.index });
+    }
+  }
+  return starts.map(({ heading, start }, i) => {
+    const text = body.slice(start, starts[i + 1]?.start).replace(/(?:\r?\n)+$/, '');
+    return { heading, start, text };
+  }).filter(s => s.text.trim());
+}
+
+export function noteChanges(body: string, generated: string, owned: string[], completePrevious = false): NoteChange[] {
+  const current = sections(body);
+  const proposed = sections(generated);
+  const baseline = owned.flatMap(sections);
+  const changes: NoteChange[] = proposed.flatMap(({ heading, text: after }, index) => {
+    if (proposed.filter(s => s.heading === heading).length !== 1) return [];
+    const matches = current.filter(s => s.heading === heading);
+    const before = matches[0]?.text ?? '';
+    const prior = baseline.find(s => s.heading === heading);
+    if (matches.length > 1 || before === after || (prior && !before)) return [];
+    const protectedText = !!before && (!prior || prior.text !== before);
+    const following = before ? undefined : proposed.slice(index + 1).find(s => current.some(c => c.heading === s.heading));
+    return [{ heading, before, after, ...(protectedText ? { protected: true } : {}), ...(following ? { insertBefore: following.heading } : {}) }];
+  });
+  if (completePrevious && proposed.length) {
+    for (const part of current) {
+      if (owned.includes(part.text) && !proposed.some(s => s.heading === part.heading)) changes.push({ heading: part.heading, before: part.text, after: '' });
+    }
+  }
+  return changes;
+}
+
+export function mergeNoteChanges(body: string, changes: NoteChange[], owned: string[], approved: string[] = []) {
+  let applied = 0;
+  for (const { heading, before, after, insertBefore, protected: protectedText } of changes) {
+    const matches = sections(body).filter(s => s.heading === heading);
+    if (!after && !approved.includes(heading)) continue;
+    if (before) {
+      const match = matches[0];
+      if (!match || matches.length !== 1 || match.text !== before) continue;
+      if (protectedText ? !approved.includes(heading) : !owned.includes(before)) continue;
+      body = body.slice(0, match.start) + after + body.slice(match.start + before.length);
+      owned = owned.filter(text => text !== before);
+    } else {
+      if (matches.length || owned.some(text => sections(text)[0]?.heading === heading)) continue;
+      const following = insertBefore !== undefined ? sections(body).find(s => s.heading === insertBefore) : undefined;
+      if (following) body = body.slice(0, following.start) + after + '\n\n' + body.slice(following.start);
+      else body += (body ? '\n\n' : '') + after;
+    }
+    if (after && !protectedText) owned = [...owned, after];
+    applied++;
+  }
+  return { body, owned, applied };
+}
+
+// Used only when someone has edited the published page. Match intact sections exactly.
+export function reconcilePublishedNote(previous: string, local: string, remote: string) {
+  const original = sections(previous);
+  const next = sections(local);
+  let result = remote;
+  const retained = new Set(original.map(s => s.heading).filter(h => next.some(s => s.heading === h)));
+  if (original.filter(s => retained.has(s.heading)).map(s => s.heading).join('\n') !== next.filter(s => retained.has(s.heading)).map(s => s.heading).join('\n')) {
+    return { conflict: '章节顺序' } as const;
+  }
+  if (new Set(original.map(s => s.heading)).size !== original.length ||
+      new Set(next.map(s => s.heading)).size !== next.length) return { conflict: '重复的小标题' } as const;
+  for (const old of original) {
+    const change = next.find(s => s.heading === old.heading);
+    if (change?.text === old.text) continue;
+    const matches = sections(result).filter(s => s.heading === old.heading);
+    const here = matches[0];
+    if (!here || matches.length !== 1 || here.text !== old.text) return { conflict: old.heading || '开篇' } as const;
+    result = result.slice(0, here.start) + (change?.text ?? '') + result.slice(here.start + here.text.length);
+  }
+  for (const added of next.filter(s => !original.some(old => old.heading === s.heading))) {
+    if (sections(result).some(s => s.heading === added.heading)) return { conflict: added.heading || '开篇' } as const;
+    result += (result ? '\n\n' : '') + added.text;
+  }
+  return { body: result } as const;
+}

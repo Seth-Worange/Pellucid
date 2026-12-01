@@ -1,3 +1,4 @@
+import { reconcilePublishedNote } from '../../shared/note-sections.ts';
 import type { NoteVersion, NotionExportResult, NotionExportTarget, Source } from '../../shared/protocol.ts';
 import { hash, HttpError, type Store } from './store.ts';
 
@@ -18,6 +19,10 @@ interface ExportRecord {
   hash: string;
   remote_hash: string | null;
   pending_hash: string | null;
+  pending_note: string | null;
+  stage_hash: string | null;
+  local_body: string | null;
+  kept_edits: number;
 }
 
 interface NotionPage {
@@ -130,7 +135,7 @@ async function resolveExportTarget(store: Store, source: Source, config: NotionC
   const parentField: ParentField = parentType === 'database' ? 'database_id' : 'page_id';
   const parentId = normalizeId(config.parentId);
   const targetKey = parentType + ':' + parentId;
-  const record = store.db.prepare(`SELECT target_key, page_id, hash, remote_hash, pending_hash
+  const record = store.db.prepare(`SELECT target_key, page_id, hash, remote_hash, pending_hash, pending_note, stage_hash, local_body, kept_edits
     FROM notion_exports WHERE source_id = ? AND target_key = ?`);
   let existing = (record.get(source.id, targetKey) ?? record.get(source.id, '')) as ExportRecord | undefined;
   let replacePage = false;
@@ -150,27 +155,21 @@ async function resolveExportTarget(store: Store, source: Source, config: NotionC
   return { notion, target, targetKey, parentField, parentId, existing, replacePage };
 }
 
-function notionNoteTitle(source: Source, imageRevision?: number) {
-  return imageRevision === undefined ? source.title.slice(0, 200) : (source.title.slice(0, 175) + ` · v${imageRevision}`).trim();
-}
+function notionNoteTitle(source: Source) { return source.title.slice(0, 200); }
 
 function reservePage(store: Store, sourceId: string, targetKey: string, digest: string, noteRevision: number | null, replacedPageId?: string) {
   const reservation = store.db.prepare(`INSERT INTO notion_exports (source_id, target_key, page_id, hash, pending_hash, note_revision)
     VALUES (?, ?, '', '', ?, ?)
-    ON CONFLICT (source_id, target_key) DO UPDATE SET page_id = '', hash = '', remote_hash = NULL,
-      pending_hash = excluded.pending_hash, note_revision = excluded.note_revision
+    ON CONFLICT (source_id, target_key) DO UPDATE SET page_id = '', hash = '', remote_hash = NULL, stage_hash = NULL,
+      pending_hash = excluded.pending_hash, pending_note = NULL, local_body = NULL, kept_edits = 0, note_revision = excluded.note_revision
     WHERE notion_exports.page_id = ?`).run(sourceId, targetKey, digest, noteRevision, replacedPageId ?? null);
   if (!reservation.changes) conflict('同步记录已改变，请重新确认');
 }
 
-export async function previewNotionTarget(store: Store, source: Source, config: NotionConfig, note?: NoteVersion): Promise<NotionExportTarget> {
+export async function previewNotionTarget(store: Store, source: Source, config: NotionConfig, _note?: NoteVersion): Promise<NotionExportTarget> {
   const { notion, target, parentField } = await resolveExportTarget(store, source, config, false);
   const destination = await readDestination(notion, parentField, config.parentId);
-  const imageSnapshot = note && snapshotParts(note.body).some(part => LOCAL_IMAGE.test(part));
-  return {
-    ...target, destinationTitle: destination.title, noteTitle: notionNoteTitle(source, imageSnapshot ? note?.revision : undefined),
-    ...(imageSnapshot ? { imageSnapshot: true } : {}),
-  };
+  return { ...target, destinationTitle: destination.title, noteTitle: notionNoteTitle(source) };
 }
 
 const LOCAL_IMAGE = /^!\[([^\]\n]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))\)$/;
@@ -205,119 +204,48 @@ function snapshotParts(markdown: string) {
   return parts;
 }
 
-async function publishImageSnapshot(
-  store: Store, source: Source, config: NotionConfig, resolved: Awaited<ReturnType<typeof resolveExportTarget>>,
-  parts: string[], noteRevision: number, digest: string,
-): Promise<NotionExportResult> {
-  const { notion, parentField, parentId } = resolved;
-  const binding = resolved.targetKey + ':image-snapshot:' + digest;
-  const marker = 'PellucidRevision' + digest;
-  const title = notionNoteTitle(source, noteRevision);
-  const db = store.db;
-  const existing = db.prepare('SELECT page_id, hash FROM notion_exports WHERE source_id = ? AND target_key = ?')
-    .get(source.id, binding) as Pick<ExportRecord, 'page_id' | 'hash'> | undefined;
-  const result = (pageId: string, url?: string, updated = false) => ({
-    pageId, url: url || 'https://www.notion.so/' + pageId.replaceAll('-', ''), updated,
-  });
-  const bind = (pageId: string) => db.prepare('UPDATE notion_exports SET page_id = ?, hash = ?, pending_hash = NULL WHERE source_id = ? AND target_key = ?')
-    .run(pageId, digest, source.id, binding);
-  const imageCount = parts.filter(part => LOCAL_IMAGE.test(part)).length;
-  async function verify(pageId: string) {
-    const children = await notion<{ results: { type: string; paragraph?: { rich_text: Array<{ plain_text?: string; text?: { content: string } }> } }[] }>(
-      'GET', '/blocks/' + encodeURIComponent(pageId) + '/children?page_size=100', undefined, MARKDOWN_API_VERSION);
-    if (children.results.filter(block => block.type === 'image').length < imageCount
-      || !children.results.some(block => block.paragraph?.rich_text.map(text => text.plain_text ?? text.text?.content).join('') === marker)) {
-      conflict('Notion 尚未确认此版本的全部图文内容');
+type Figure = { marker: string; caption: string; name: string };
+type MediaBlock = { id: string; type: string; has_children?: boolean; paragraph?: { rich_text: NotionRichText[] };
+  image?: { type: string; caption?: NotionRichText[] } };
+
+const plain = (parts?: NotionRichText[]) => parts?.map(t => t.plain_text ?? t.text?.content ?? '').join('') ?? '';
+const stageHash = (section: string) => hash(section.replace(/(https:\/\/[^)\s"<>?]+)\?[^)\s"<>]+/g, (url, path: string) =>
+  /[?&]X-Amz-Signature=/i.test(url) && /\.(?:amazonaws\.com|notion\.so)\//i.test(path) ? path : url));
+
+async function fillFigures(store: Store, notion: ReturnType<typeof notionClient>, pageId: string, figures: Figure[], start: string, end: string) {
+  const blocks: MediaBlock[] = [];
+  let cursor: string | undefined;
+  do {
+    const batch: { results: MediaBlock[]; next_cursor?: string | null } = await notion('GET', '/blocks/' + encodeURIComponent(pageId)
+      + '/children?page_size=100' + (cursor ? '&start_cursor=' + encodeURIComponent(cursor) : ''), undefined, MARKDOWN_API_VERSION);
+    blocks.push(...batch.results);
+    cursor = batch.next_cursor ?? undefined;
+  } while (cursor);
+  const first = blocks.findIndex(b => plain(b.paragraph?.rich_text) === start);
+  const last = blocks.findIndex(b => plain(b.paragraph?.rich_text) === end);
+  if (first < 0 || last <= first) conflict('无法定位 Notion 笔记中的图片');
+  const managed = blocks.slice(first + 1, last);
+  for (const figure of figures) {
+    const index = managed.findIndex(b => plain(b.paragraph?.rich_text) === figure.marker);
+    const isFigure = (b?: MediaBlock) => b?.type === 'image' && b.image?.type !== 'external' && plain(b.image?.caption) === figure.caption;
+    if (index < 0) {
+      if (managed.filter(isFigure).length !== 1) conflict('无法确认 Notion 配图');
+      continue;
     }
-  }
-  if (existing?.page_id) {
-    const pageId = existing.page_id;
-    const status = await checkPublishedPage(notion, pageId, parentField, parentId);
-    if (status === 'moved') conflict('已同步的页面已移出原来的 Notion 位置');
-    if (status === 'active') {
-      if (existing.hash !== digest) {
-        await verify(pageId);
-        bind(pageId);
-      }
-      return result(pageId);
+    const slot = managed[index]!;
+    if (slot.has_children) conflict('Notion 配图位置已被编辑');
+    if (!isFigure(managed[index + 1])) {
+      const asset = store.readAsset(figure.name);
+      const upload = await notion<{ id: string }>('POST', '/file_uploads', { mode: 'single_part', filename: figure.name, content_type: asset.mime }, MARKDOWN_API_VERSION);
+      const data = new FormData();
+      data.append('file', new Blob([new Uint8Array(asset.buffer)], { type: asset.mime }), figure.name);
+      const sent = await notion<{ status: string }>('POST', '/file_uploads/' + encodeURIComponent(upload.id) + '/send', data, MARKDOWN_API_VERSION);
+      if (sent.status !== 'uploaded') throw new HttpError(502, 'Notion 尚未确认图片上传');
+      await notion('PATCH', '/blocks/' + encodeURIComponent(pageId) + '/children', { after: slot.id, children: [{
+        type: 'image', image: { type: 'file_upload', file_upload: { id: upload.id }, caption: [{ type: 'text', text: { content: figure.caption } }] },
+      }] }, BLOCK_API_VERSION);
     }
-  } else if (existing) {
-    let cursor: string | undefined;
-    let found: NotionPage | undefined;
-    do {
-      const search: { results: NotionPage[]; next_cursor?: string | null } = await notion('POST', '/search', {
-        query: title, filter: { property: 'object', value: 'page' }, ...(cursor ? { start_cursor: cursor } : {}),
-      });
-      for (const page of search.results) {
-        if (trashed(page) || normalizeId(page.parent?.[parentField] ?? '') !== parentId) continue;
-        const remote = await notion<NotionMarkdown>('GET', '/pages/' + encodeURIComponent(page.id) + '/markdown?markdown_version=v2', undefined, MARKDOWN_API_VERSION);
-        if (!remote.truncated && remote.markdown?.split('\n').includes(marker)) {
-          if (found) conflict('找到多个匹配的 Notion 图文版本');
-          found = page;
-        }
-      }
-      cursor = search.next_cursor ?? undefined;
-    } while (cursor);
-    if (!found) conflict('上次发布 Notion 图文版本的结果尚未确认，请稍后重试');
-    await verify(found.id);
-    bind(found.id);
-    return result(found.id, found.url);
-  }
-  const richText = (value: string) => Array.from(value).reduce<string[]>((chunks, char) => {
-    const last = chunks.length - 1;
-    if (last < 0 || chunks[last]!.length + char.length > 2_000) chunks.push(char);
-    else chunks[last] += char;
-    return chunks;
-  }, []).map(content => ({ type: 'text', text: { content } }));
-  const paragraph = (text: string) => ({ type: 'paragraph', paragraph: { rich_text: richText(text) } });
-  if (parts.length > 98) throw new HttpError(400, 'Notion 图文版本最多支持 98 个内容块');
-  const assets = new Map([...new Set(parts.flatMap(part => LOCAL_IMAGE.exec(part)?.[2] ?? []))]
-    .map(name => [name, store.readAsset(name)]));
-  const destination = existing || parentField === 'database_id' ? await readDestination(notion, parentField, config.parentId) : undefined;
-  const titleProperty = destination?.titleProperty ?? 'title';
-  const uploaded = new Map<string, string>();
-  for (const [name, asset] of assets) {
-    const created = await notion<{ id?: string }>('POST', '/file_uploads', {
-      mode: 'single_part', filename: name, content_type: asset.mime,
-    }, MARKDOWN_API_VERSION);
-    if (!created.id) throw new HttpError(502, 'Notion 未返回图片上传 ID');
-    const data = new FormData();
-    data.append('file', new Blob([new Uint8Array(asset.buffer)], { type: asset.mime }), name);
-    const sent = await notion<{ status?: string }>('POST', '/file_uploads/' + encodeURIComponent(created.id) + '/send', data, MARKDOWN_API_VERSION);
-    if (sent.status !== 'uploaded') throw new HttpError(502, 'Notion 尚未确认图片上传');
-    uploaded.set(name, created.id);
-  }
-  const children = [paragraph('来源：' + source.url), ...parts.map(part => {
-    const image = LOCAL_IMAGE.exec(part);
-    if (image?.[2]) return {
-      type: 'image', image: { type: 'file_upload', file_upload: { id: uploaded.get(image[2]) }, caption: richText(image[1] ?? '') },
-    };
-    const heading = /^(#{1,6}) (.+)$/.exec(part);
-    if (heading?.[1] && heading[2]) {
-      const type = `heading_${Math.min(heading[1].length, 3)}`;
-      return { type, [type]: { rich_text: richText(heading[2]) } };
-    }
-    const lines = part.split('\n');
-    if (lines.every(line => line.startsWith('> '))) {
-      return { type: 'quote', quote: { rich_text: richText(lines.map(line => line.slice(2)).join('\n')) } };
-    }
-    return paragraph(part);
-  }), paragraph(marker)];
-  reservePage(store, source.id, binding, digest, noteRevision, existing?.page_id);
-  try {
-    const page = await notion<NotionPage>('POST', '/pages', {
-      parent: { [parentField]: config.parentId },
-      properties: { [titleProperty]: { type: 'title', title: richText(title) } },
-      children,
-    });
-    if (!page.id) throw new HttpError(502, 'Notion 未返回新页面的标识');
-    db.prepare('UPDATE notion_exports SET page_id = ? WHERE source_id = ? AND target_key = ?').run(page.id, source.id, binding);
-    await verify(page.id);
-    bind(page.id);
-    return result(page.id, page.url, true);
-  } catch (error) {
-    if (isDefiniteRejection(error)) db.prepare("DELETE FROM notion_exports WHERE source_id = ? AND target_key = ? AND page_id = ''").run(source.id, binding);
-    throw error;
+    await notion('DELETE', '/blocks/' + encodeURIComponent(slot.id), undefined, MARKDOWN_API_VERSION);
   }
 }
 
@@ -330,17 +258,12 @@ export async function exportNotion(
   if (parts.some(part => !/^ {0,3}(`{3,}|~{3,})/.test(part) && INLINE_LOCAL_IMAGE.test(part) && !LOCAL_IMAGE.test(part))) {
     throw new HttpError(400, '请把本地图片单独放在一行，再发布到 Notion');
   }
-  const imageSnapshot = parts.some(part => LOCAL_IMAGE.test(part));
-  const resolved = await resolveExportTarget(store, source, config, !imageSnapshot);
+  const resolved = await resolveExportTarget(store, source, config, true);
   const { notion, target, targetKey, parentField, parentId, replacePage } = resolved;
   if (target.confirmation !== confirmation) conflict('Notion 同步位置已改变，请重新确认');
-  if (imageSnapshot) {
-    const digest = hash(JSON.stringify([source.title, source.url, clean]));
-    return publishImageSnapshot(store, source, config, resolved, parts, noteRevision, digest);
-  }
 
   const db = store.db;
-  const existing = replacePage ? undefined : resolved.existing;
+  let existing = replacePage ? undefined : resolved.existing;
   if (existing?.page_id && !existing.target_key) {
     db.prepare("UPDATE notion_exports SET target_key = ? WHERE source_id = ? AND target_key = ''").run(targetKey, source.id);
   }
@@ -352,8 +275,18 @@ export async function exportNotion(
   const revision = 'PellucidRevision' + digest;
   if (clean.includes(start) || clean.includes(end)) throw new HttpError(400, '笔记包含 Notion 同步标记');
   const sourceLabel = '来源：' + source.url.replace(/[\\\x60*_[\]<>]/g, '\\$&');
-  const notionBody = closeMarkdownFence(clean);
-  const desired = [start, revision, sourceLabel, notionBody, end].join('\n\n');
+  const figures: Figure[] = [];
+  const notionBody = closeMarkdownFence(parts.some(p => LOCAL_IMAGE.test(p)) ? parts.map(part => {
+    const match = LOCAL_IMAGE.exec(part);
+    if (!match) return part;
+    const name = match[2]!;
+    if (!store.hasAsset(name)) throw new HttpError(404, '找不到笔记中的图片');
+    const marker = 'PellucidFigure' + digest + 'x' + figures.length;
+    const caption = '图 ' + (figures.length + 1) + (match[1] ? ' · ' + match[1].slice(0, 800) : '');
+    figures.push({ marker, caption, name });
+    return marker;
+  }).join('\n\n') : clean);
+  let desired = [start, revision, sourceLabel, notionBody, end].join('\n\n');
 
   const markdownPath = (id: string) => '/pages/' + encodeURIComponent(id) + '/markdown';
   const read = (id: string) => notion<NotionMarkdown>('GET', markdownPath(id) + '?markdown_version=v2', undefined, MARKDOWN_API_VERSION);
@@ -418,27 +351,89 @@ export async function exportNotion(
 
   const url = pageUrl || 'https://www.notion.so/' + pageId.replaceAll('-', '');
   const section = extractSection(await read(pageId));
-  const sectionHash = section === null ? null : hash(section);
+  const sectionHash = section === null ? null : stageHash(section);
+  let keptEdits = existing?.kept_edits ?? 0;
   const finish = (remote: string) => {
-    db.prepare('UPDATE notion_exports SET hash = ?, remote_hash = ?, pending_hash = NULL, note_revision = ? WHERE source_id = ? AND target_key = ?')
-      .run(digest, hash(remote), noteRevision, source.id, targetKey);
+    db.prepare('UPDATE notion_exports SET hash = ?, remote_hash = ?, pending_hash = NULL, pending_note = NULL, note_revision = ?, local_body = ?, kept_edits = ? WHERE source_id = ? AND target_key = ?')
+      .run(digest, stageHash(remote), noteRevision, clean, keptEdits, source.id, targetKey);
     return { pageId, url, updated: true };
   };
 
-  if (existing?.pending_hash === digest && section === desired) return finish(section);
+  // After a dropped response the remote section may contain a slot, its uploaded
+  // sibling, or just the native image. Fold those states back to the staged text.
+  function projected(text: string, forDigest: string, captions: string[]) {
+    return text.split('\n\n').reduce<string[]>((out, part, offset, parts) => {
+      const md = /^!\[([^\]]*)\]\([^\n]+\)$/.exec(part);
+      const xml = /^<image\b[^>]*>([\s\S]*?)<\/image>$/.exec(part);
+      const caption = md?.[1] ?? xml?.[1]?.trim();
+      // Notion returns native captions as escaped Markdown on their own line.
+      const unescaped = caption?.replace(/\\([!-/:-@\[-`{-~])/g, '$1');
+      const index = captions.findIndex(c => c === caption || c === unescaped);
+      if (index >= 0) {
+        const marker = 'PellucidFigure' + forDigest + 'x' + index;
+        if (parts[offset - 1] !== marker) out.push(marker);
+      } else out.push(part);
+      return out;
+    }, []).join('\n\n');
+  }
+  const captions = figures.map(f => f.caption);
+  async function finishMedia(staged: string, expected: string) {
+    if (stageHash(projected(staged, digest, captions)) !== expected) conflict('Notion 图文内容已被修改');
+    await fillFigures(store, notion, pageId!, figures, start, end);
+    const remote = extractSection(await read(pageId!));
+    if (!remote || figures.some(f => remote.includes(f.marker)) || stageHash(projected(remote, digest, captions)) !== expected) conflict('Notion 尚未确认本次图文更新');
+    return finish(remote);
+  }
+  const pending = existing?.pending_note ? JSON.parse(existing.pending_note) as {
+    body: string; captions: string[]; keptEdits: number;
+  } : undefined;
+  const pendingHash = existing?.pending_hash;
+  const hasPendingRevision = !!pendingHash && section?.split('\n').find((line, index) => index > 0 && line.trim()) === 'PellucidRevision' + pendingHash;
+  if (existing && hasPendingRevision && section && pendingHash === digest) {
+    keptEdits = pending?.keptEdits ?? keptEdits;
+    if (figures.length) return finishMedia(section, existing.stage_hash || stageHash(desired));
+    if (section === desired || existing.stage_hash === stageHash(section)) {
+      keptEdits = pending?.keptEdits ?? Number(section !== desired);
+      return finish(section);
+    }
+  }
+  // A newer draft may supersede an interrupted publication. Check the page against
+  // the staged version before changing the baseline or writing to Notion.
+  if (existing && pendingHash && pendingHash !== digest && hasPendingRevision && section && existing.stage_hash &&
+      (pending || !existing.remote_hash) &&
+      stageHash(projected(section, pendingHash, pending?.captions ?? captions)) === existing.stage_hash) {
+    const previousHash = section.includes('PellucidFigure' + pendingHash) ? '' : pendingHash;
+    keptEdits = pending?.keptEdits ?? 0;
+    db.prepare('UPDATE notion_exports SET hash = ?, remote_hash = ?, local_body = ?, kept_edits = ?, pending_hash = NULL, pending_note = NULL WHERE source_id = ? AND target_key = ?')
+      .run(previousHash, sectionHash, pending?.body ?? null, keptEdits, source.id, targetKey);
+    existing = { ...existing, hash: previousHash, remote_hash: sectionHash, local_body: pending?.body ?? null, kept_edits: keptEdits };
+  }
   if (existing?.remote_hash) {
-    if (sectionHash !== existing.remote_hash) conflict('Notion 管理区已被修改，请检查远端内容');
+    const changedRemotely = sectionHash !== existing.remote_hash && (!section || hash(section) !== existing.remote_hash);
+    if (changedRemotely || keptEdits) {
+      if (!section || existing.local_body == null || figures.length || INLINE_LOCAL_IMAGE.test(existing.local_body)) {
+        conflict('Notion 中的图文或旧版笔记已被编辑，请核对此页');
+      }
+      const prefix = [start, 'PellucidRevision' + existing.hash, sourceLabel, ''].join('\n\n');
+      if (!section.startsWith(prefix) || !section.endsWith('\n\n' + end)) conflict('Notion 笔记的来源或同步标记已被编辑');
+      const remoteBody = section.slice(prefix.length, -end.length - 2);
+      const merged = reconcilePublishedNote(existing.local_body, clean, remoteBody);
+      if (merged.conflict !== undefined) conflict('本地和 Notion 都修改了「' + merged.conflict + '」，请核对这一节');
+      desired = [start, revision, sourceLabel, merged.body, end].join('\n\n');
+      keptEdits = Number(merged.body !== clean);
+    }
     if (existing.hash === digest) {
       db.prepare('UPDATE notion_exports SET note_revision = ? WHERE source_id = ? AND target_key = ?').run(noteRevision, source.id, targetKey);
       return { pageId, url, updated: false };
     }
   } else if (section !== null && !isEmpty(section)) {
-    conflict('无法确认 Notion 管理区的内容，请检查上次同步结果');
+    conflict('Notion 页面与上次同步记录不一致，请核对页面内容');
   } else if (section === null && (existing?.pending_hash || !existing)) {
     conflict('无法确认 Notion 管理区的位置，请检查上次同步结果');
   }
 
-  db.prepare('UPDATE notion_exports SET pending_hash = ? WHERE source_id = ? AND target_key = ?').run(digest, source.id, targetKey);
+  db.prepare('UPDATE notion_exports SET pending_hash = ?, stage_hash = ?, pending_note = ? WHERE source_id = ? AND target_key = ?')
+    .run(digest, stageHash(desired), JSON.stringify({ body: clean, captions, keptEdits }), source.id, targetKey);
   try {
     const patch = section === null
       ? { type: 'insert_content', insert_content: { content: desired } }
@@ -448,10 +443,15 @@ export async function exportNotion(
     }, MARKDOWN_API_VERSION);
     const updated = extractSection(result);
     if (!updated || !updated.split('\n').includes(revision)) conflict('Notion 未确认本次管理区更新');
+    if (figures.length) {
+      const expected = stageHash(updated);
+      db.prepare('UPDATE notion_exports SET stage_hash = ? WHERE source_id = ? AND target_key = ?').run(expected, source.id, targetKey);
+      return await finishMedia(updated, expected);
+    }
     return finish(updated);
   } catch (error) {
-    if (isDefiniteRejection(error)) {
-      db.prepare('UPDATE notion_exports SET pending_hash = NULL WHERE source_id = ? AND target_key = ?').run(source.id, targetKey);
+    if (!figures.length && isDefiniteRejection(error)) {
+      db.prepare('UPDATE notion_exports SET pending_hash = NULL, pending_note = NULL WHERE source_id = ? AND target_key = ?').run(source.id, targetKey);
     }
     throw error;
   }

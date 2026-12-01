@@ -8,7 +8,7 @@ type Publication =
   | { phase: 'preparing' }
   | { phase: 'ready'; review: Review }
   | { phase: 'publishing'; review: Review }
-  | { phase: 'failed'; message: string }
+  | { phase: 'failed'; message: string; pageId?: string | null }
   | { phase: 'done'; result: NotionExportResult };
 
 export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenPage }: {
@@ -44,7 +44,7 @@ export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenP
     try {
       setState({ phase: 'done', result: await publish(review) });
     } catch (error) {
-      setState({ phase: 'failed', message: error instanceof Error ? error.message : L(locale, '无法发布到 Notion', 'Could not publish to Notion') });
+      setState({ phase: 'failed', pageId: review.target.pageId, message: error instanceof Error ? error.message : L(locale, '无法发布到 Notion', 'Could not publish to Notion') });
     }
   }
 
@@ -76,6 +76,9 @@ export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenP
         {!publishing && <button type="button" autoFocus onClick={onClose}>{state.phase === 'done'
           ? L(locale, '完成', 'Done') : L(locale, '取消', 'Cancel')}</button>}
         {state.phase === 'ready' && <button type="button" className="primary" onClick={() => void confirm(state.review)}>{L(locale, '同步', 'Sync')}</button>}
+        {state.phase === 'failed' && state.pageId && <button type="button" onClick={() => onOpenPage('https://www.notion.so/' + state.pageId!.replaceAll('-', ''))}>
+          {L(locale, '查看页面', 'View page')} <ArrowUpRight size={14} aria-hidden="true" />
+        </button>}
         {state.phase === 'failed' && <button type="button" className="primary" onClick={() => {
           setState({ phase: 'preparing' });
           setAttempt(value => value + 1);

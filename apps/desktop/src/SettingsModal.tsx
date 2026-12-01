@@ -7,7 +7,7 @@ import {
 import type {
   AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { REASONING_LABELS, REVIEW_EVERY_SEND_KEY, reasoningProfile } from '../../../shared/protocol.ts';
+import { REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
@@ -183,7 +183,7 @@ export function SettingsModal({
   const [searchApiKey, setSearchApiKey] = useState('');
   const [clearSearchApiKey, setClearSearchApiKey] = useState(false);
   const [hasSearchApiKey, setHasSearchApiKey] = useState(false);
-  const [reviewEachSend, setReviewEachSend] = useState(() => localStorage.getItem(REVIEW_EVERY_SEND_KEY) === '1');
+
 
   const [models, setModels] = useState<ModelOption[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -1026,33 +1026,13 @@ export function SettingsModal({
 
                     <div className="setting-slider">
                       <div className="section-head">
-                        <span className="field-title">{L(locale, '单次文档注入预算', 'Document Context Budget')}</span>
+                        <label htmlFor="document-context-budget" className="field-title">{L(locale, '每次发送的资料字数上限', 'Document characters per request')}</label>
                         <span className="mono tabular pill-readout">{aiContextChars.toLocaleString()} {L(locale, '字符', 'chars')}</span>
                       </div>
                       <input
-                        type="range" min={4_000} max={120_000} step={2_000} value={aiContextChars}
+                        id="document-context-budget" type="range" min={4_000} max={120_000} step={2_000} value={aiContextChars}
                         onChange={e => setAiContextChars(Number(e.target.value))}
                       />
-                    </div>
-                    <div className="setting-row">
-                      <span className="field-title-row">
-                        <span className="field-title">{L(locale, '每次发送前审阅', 'Review before sending')}</span>
-                        <InfoTip text={L(locale, '开启后每次发送前可编辑问题并勾选证据与历史；关闭后直接发送，可点输入框「上下文」按需预览', 'Review & edit prompt and context before every send; when off, send directly and use Context on demand')} />
-                      </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={reviewEachSend}
-                        aria-label={L(locale, '每次发送前审阅', 'Review before sending')}
-                        className="toggle-switch"
-                        onClick={() => {
-                          const next = !reviewEachSend;
-                          setReviewEachSend(next);
-                          localStorage.setItem(REVIEW_EVERY_SEND_KEY, next ? '1' : '0');
-                        }}
-                      >
-                        <span className="toggle-knob" />
-                      </button>
                     </div>
                   </div>
 

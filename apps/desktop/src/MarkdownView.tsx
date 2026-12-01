@@ -497,9 +497,11 @@ function renderBlocks(
 }
 
 export function DocumentMarkdown({
-  markdown, token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale = 'zh',
+  markdown, token, citations, onCite, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale = 'zh',
 }: {
   markdown: string;
+  citations?: Citation[];
+  onCite?: (citation: Citation) => void;
   token?: string;
   sourceUrl?: string;
   onOpenLink?: (url: string) => void;
@@ -508,7 +510,7 @@ export function DocumentMarkdown({
   allowRemoteImages?: boolean;
   locale?: Locale;
 }) {
-  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale, headingIds: true, copyableCode: true })}</>;
+  return <>{renderBlocks(markdown, { token, citations, onCite, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale, headingIds: true, copyableCode: true })}</>;
 }
 
 export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {

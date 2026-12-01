@@ -25,6 +25,8 @@ await build({
   },
 });
 
+cpSync(join(repoRoot, 'apps/hub/reading-note.md'), join(desktopDir, 'dist-hub/reading-note.md'));
+
 // 2. Stage minimal app payload (no node_modules needed at runtime!)
 rmSync(stageDir, { recursive: true, force: true });
 mkdirSync(stageDir, { recursive: true });

@@ -1,3 +1,7 @@
+import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
+import { cleanNoteReferences, noteDiff } from '../../../../shared/note-sections.ts';
+import '../../../../shared/note-diff.css';
+import { refineChatExcerpt, generateReadingNote, acceptNoteUpdate } from '../../../../shared/reading-note-client.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -7,11 +11,11 @@ import {
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, insightMarkdown, sourceUrl } from '../../../../shared/protocol.ts';
-import { createNoteEditor, insertCandidateSelection } from '../../../../shared/note-editor.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, sourceUrl } from '../../../../shared/protocol.ts';
+import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../../shared/note-editor.ts';
 import type {
-  Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation, ContextPreview,
-  HighlightColor, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, SynthesizeEvent, Turn,
+  Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
+  HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, Turn,
 } from '../../../../shared/protocol.ts';
 import { api, errorMessage, request, storedToken, unwrap } from '../../lib/api';
 import './panel.css';
@@ -274,14 +278,23 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const [reading, setReading] = useState<Reading | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [section, setSection] = useState<Section>('annotations');
+  const excerptRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => excerptRequest.current?.abort(), [reading?.source.id]);
+  const [chatTarget, setChatTarget] = useState<Anchor>();
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
   const [selection, setSelection] = useState<Anchor>();
   const [question, setQuestion] = useState('');
-  const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
-  const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [askStatus, setAskStatus] = useState('');
   const [partial, setPartial] = useState('');
-  const [candidate, setCandidate] = useState('');
-  const [buildingCandidate, setBuildingCandidate] = useState<string>();
+  useEffect(() => setPartial(''), [reading?.source.id]);
+  const [basis, setBasis] = useState<ReadingOrganizer>();
+  const [destination, setDestination] = useState<NoteDestination>('local');
+  const autoAttempt = useRef('');
+  const noteStream = useRef<AbortController | null>(null);
+  useEffect(() => () => noteStream.current?.abort(), []);
+  const [update, setUpdate] = useState<ReadingOrganizer['proposal']>();
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [generating, setGenerating] = useState(false);
   const [archive, setArchive] = useState<string>();
   const [evidence, setEvidence] = useState<Citation>();
   const [error, setError] = useState('');
@@ -296,7 +309,6 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const focusKey = page ? `focus:${page.id}` : '';
   const path = `/v1/sources/${reading?.source.id}`;
   const noteField = useRef<HTMLTextAreaElement>(null);
-  const candidateField = useRef<HTMLTextAreaElement>(null);
   const noteSourceId = reading?.source.id ?? '';
   const noteEditor = useMemo(() => createNoteEditor(noteSourceId, localStorage, async draft => {
     const res = await request(`${path}/note`, token, { method: 'PUT', body: JSON.stringify(draft) }, true);
@@ -330,7 +342,6 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     function acceptSelection(value: { url: string; anchor: Anchor } | undefined) {
       if (page && value?.url === page.url) {
         setSelection(value.anchor);
-        setPreview(undefined);
         setSection('questions');
       } else setSelection(undefined);
     }
@@ -383,6 +394,17 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   }
 
   function locate(anchor: Anchor) {
+    if (anchor.chat) {
+      const { turnId, part, version } = anchor.chat;
+      const turn = reading?.turns.find(t => t.id === turnId);
+      const revision = turn?.revisions?.findIndex(r => chatVersion(r[part]) === version) ?? -1;
+      if (!turn || (chatVersion(turn[part]) !== version && revision < 0)) { setNotice('原对话或版本已移除，摘录已保留'); return; }
+      setChatTarget({ ...anchor }); setSection('questions');
+      if (chatVersion(turn[part]) !== version) void perform(async () => {
+        setReading((await api<{ reading: Reading }>(path + '/turns/' + turnId + '/revision', token, { index: revision }, 'PUT')).reading);
+      });
+      return;
+    }
     if (!matchesActiveTab || !page) { setNotice('当前正在查看其他归档，请打开对应网页定位'); return; }
     void perform(async () => {
       if (!await reader<boolean>(page.id, { type: 'reader:locate', anchor }).catch(() => false)) {
@@ -391,90 +413,108 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     });
   }
 
-  function previewQuestion(event: FormEvent<HTMLFormElement>) {
+  function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const input: Question = {
-      id: crypto.randomUUID(), question: question.trim(), selection, mode: 'qa',
-      includeDocument: form.has('includeDocument'), includeNotes: form.has('includeNotes'),
-      includeLibrary: form.has('includeLibrary'), webSearch: form.has('webSearch'),
-    };
-    void perform(async () => {
-      setPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
-    });
-  }
-
-  function ask() {
-    if (!preview) return;
+    if (busy || !question.trim()) return;
+    const input: Question = { id: crypto.randomUUID(), question: question.trim(), selection, mode: 'qa' };
     void perform(async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
+      setAskStatus('正在回答');
+      setPartial('');
       let finished = false;
       try {
         const response = await request(`${path}/ask`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...preview.input, contextHash: preview.context.hash }),
+          method: 'POST', signal: controller.signal, body: JSON.stringify(input),
         });
         await consumeSSE<AnswerEvent>(response, event => {
           if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'delta') setPartial(text => text + event.text);
+          if (event.type === 'status') setAskStatus(event.text);
+          if (event.type === 'delta') { setAskStatus('正在回答'); setPartial(text => text + event.text); }
           if (event.type === 'done') {
+            if (event.note) {
+              const saved = event.note;
+              noteEditor.load(saved);
+              setReading(current => current && { ...current, note: saved.body, noteRevision: saved.revision });
+              setNotice('已加入阅读笔记');
+            }
             setReading(current => current && { ...current, turns: [...current.turns.filter(turn => turn.id !== event.turn.id), event.turn] });
             finished = true;
           }
         });
         if (!finished) throw new Error('连接中断，请重试发送');
-        setPreview(undefined);
         setQuestion('');
         if (selectionKey) await browser.storage.session.remove(selectionKey);
       } catch (failure) {
         if (!controller.signal.aborted) throw failure;
       } finally {
         pendingStream.current = null;
-        setPartial('');
+        setAskStatus('');
+        if (finished || controller.signal.aborted) setPartial('');
       }
     });
   }
 
-  function previewSynthesize() {
-    const input: Question = {
-      id: crypto.randomUUID(),
-      question: '请结合全文、我的批注与精选问答，整理一份结构清晰的 Markdown 阅读笔记',
-      mode: 'synthesize',
-    };
-    void perform(async () => {
-      setSynthPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
-    });
+  useEffect(() => {
+    let current = true;
+    setUpdate(undefined);
+    if (noteSourceId) void Promise.all([api<ReadingOrganizer>(path + '/organizer/basis', token),
+      api<{ noteDestination: NoteDestination }>('/v1/status', token)]).then(([value, status]) => {
+      if (current) {
+        setBasis(value); setDestination(status.noteDestination ?? 'local');
+        setUpdate(value.proposal); setSkipped(value.proposal?.changes?.filter(c => c.protected || !c.after).map(c => c.heading) ?? []);
+      }
+    }).catch(error => { if (current) setError(errorMessage(error)); });
+    return () => { current = false; };
+  }, [noteSourceId, path, token, reading?.annotations, reading?.insights, reading?.noteRevision]);
+
+  async function applyUpdate(proposal: NonNullable<ReadingOrganizer['proposal']>, selected?: string[]) {
+    await noteEditor.save();
+    const saved = await acceptNoteUpdate(path, token, proposal, api, selected);
+    noteEditor.load(saved);
+    setReading(value => value?.source.id === noteSourceId ? { ...value, note: saved.body, noteRevision: saved.revision } : value);
+    setUpdate(undefined);
+    setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token));
   }
 
-  function runSynthesize() {
-    if (!synthPreview) return;
-    void perform(async () => {
+  function prepareNote(background = false) {
+    const run = async () => {
+      if (noteStream.current) return;
       const controller = new AbortController();
-      pendingStream.current = controller;
-      let finished: string | undefined;
-      setBuildingCandidate('');
+      noteStream.current = controller;
+      setGenerating(true);
       try {
-        const response = await request(`${path}/synthesize`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...synthPreview.input, contextHash: synthPreview.context.hash }),
-        });
-        await consumeSSE<SynthesizeEvent>(response, event => {
-          if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'delta') setBuildingCandidate(current => (current ?? '') + event.text);
-          if (event.type === 'done') finished = event.note;
-        });
-        if (controller.signal.aborted) return;
-        if (finished === undefined) throw new Error('整理中断，请重试');
-        setCandidate(finished);
-        setSynthPreview(undefined);
-        setNotice('AI 候选稿已生成，可选中文字插入手写笔记');
-      } catch (failure) {
-        if (!controller.signal.aborted) throw failure;
-      } finally {
-        pendingStream.current = null;
-        setBuildingCandidate(undefined);
-      }
-    });
+        const base = await noteEditor.save();
+        const basis = await api<ReadingOrganizer>(path + '/organizer/basis', token);
+        if (background && (!basis.autoPrepare || basis.preparedKey === basis.basisKey || basis.proposal)) return;
+        const input: Question = { id: crypto.randomUUID(), question: basis.purpose || '整理这篇文章的阅读笔记',
+          mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: base.revision, locale: 'zh' } };
+        const proposal = await generateReadingNote(path, token, input, controller.signal, api, request, consumeSSE);
+        if (!base.body && !noteEditor.getSnapshot().body && proposal.changes?.length) await applyUpdate(proposal);
+        else if (!proposal.changes?.length) {
+          await api(path + '/organizer/proposal/' + proposal.id, token, undefined, 'DELETE');
+          setUpdate(undefined);
+          setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+          if (!background) setNotice('没有可更新的章节，已保留现有笔记');
+        } else { setUpdate(proposal); setSkipped(proposal.changes.filter(c => c.protected || !c.after).map(c => c.heading)); }
+      } catch (error) { if (!controller.signal.aborted) throw error; }
+      finally { noteStream.current = null; setGenerating(false); }
+    };
+    if (background) void run().catch(error => setError(errorMessage(error)));
+    else void perform(run);
   }
+  const prepareRef = useRef(prepareNote);
+  prepareRef.current = prepareNote;
+  useEffect(() => {
+    if (!basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || busy || generating || !ai || !canEditNote || noteView.conflict) return;
+    const key = basis.basisKey;
+    const timer = window.setTimeout(() => {
+      if (autoAttempt.current === key) return;
+      autoAttempt.current = key;
+      prepareRef.current(true);
+    }, 25_000);
+    return () => window.clearTimeout(timer);
+  }, [basis, update, busy, generating, ai, canEditNote, noteView.conflict]);
 
   function saveInsight(turn: Turn, text: string) {
     void perform(async () => {
@@ -550,7 +590,11 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           annotation={item}
           busy={busy}
           autoFocus={focusAnnotationId === item.id}
-          canLocate={matchesActiveTab}
+          insertImage={item.anchor.imageAsset && canEditNote && !noteView.conflict ? () => void perform(async () => {
+            await insertNoteImage(noteEditor, item.anchor.imageAsset!, item.anchor.page ? '第 ' + item.anchor.page + ' 页截图' : '阅读截图', item.comment);
+            setSection('note');
+          }) : undefined}
+          canLocate={matchesActiveTab || !!item.anchor.chat}
           locate={() => locate(item.anchor)}
           update={patch => void perform(async () => {
             const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
@@ -559,6 +603,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
             if (patch.comment !== undefined) setNotice('批注已保存');
           })}
           remove={() => void perform(async () => {
+            if (item.anchor.chat && !confirmChatAnnotationRemoval(item)) return;
             const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
             setReading(current => current && { ...current, annotations: value.annotations });
             syncTabHighlights();
@@ -567,7 +612,31 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       </section>}
 
       {reading && section === 'questions' && <section className="stack fade-in" aria-label="问答">
-        {reading.turns.filter(turn => !turn.sessionId).map(turn => <AnswerCard key={turn.id} turn={turn} busy={busy} cite={setEvidence} save={text => saveInsight(turn, text)} />)}
+        <ChatPassages.Provider value={{ annotations: reading.annotations, target: chatTarget,
+          open: id => { setSection('annotations'); setFocusAnnotationId(id); },
+          change: busy ? undefined : change => void perform(async () => {
+            const { annotations } = await saveChatAnnotation(api, path, token, change);
+            setReading(current => current && { ...current, annotations });
+            if (change.action === 'create' && change.openComment) {
+              setFocusAnnotationId(change.id); setSection('annotations');
+            }
+          }),
+          ask: ai && !busy ? anchor => { setSelection(anchor); document.getElementById('question')?.focus(); } : undefined,
+            refine: !!ai,
+            insert: !busy && canEditNote && !noteView.conflict ? (text, part) => void perform(async () => {
+            if (excerptRequest.current || !text.trim()) return;
+                const controller = new AbortController();
+                excerptRequest.current = controller;
+                try {
+                  if (ai && part === 'answer') setNotice('正在整理选段…');
+                  const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, 'zh', controller.signal, request, consumeSSE) : text;
+                  controller.signal.throwIfAborted();
+                  await appendNoteText(noteEditor, passage);
+                  setNotice('选段已加入笔记');
+                } finally { excerptRequest.current = null; } setSection('note');
+          }) : undefined }}>
+        {reading.turns.filter(turn => !turn.sessionId || turn.id === chatTarget?.chat?.turnId).map(turn => <AnswerCard key={turn.id} turn={turn} busy={busy} cite={setEvidence} save={text => saveInsight(turn, text)} />)}
+        </ChatPassages.Provider>
         {evidence && <section className="card stack fade-in">
           <div className="section-head">
             <h2>引用 {evidence.id} · {LABELS[evidence.kind]}</h2>
@@ -581,30 +650,23 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
               : <button disabled={busy} onClick={() => openArchive(evidence.versionId)}><FileText size={15} strokeWidth={1.8} /> 查看归档</button>}
           </div>
         </section>}
-        {partial && <article className="card stack" aria-live="off"><h2>正在回答</h2><MarkdownText text={partial} citations={[]} onCite={() => {}} /></article>}
-        {!ai ? <p className="muted">在 <code>.env</code> 配置 <code>PELLUCID_AI_MODEL</code> 并重启本地服务即可开启问答。</p> : <form className="card stack" onSubmit={previewQuestion}>
+        {partial && <article className="card stack" aria-live="off"><h2>{pendingStream.current ? '正在回答' : '已收到的回复'}</h2><MarkdownText text={partial} citations={[]} onCite={() => {}} /></article>}
+        {!ai ? <p className="muted">在 <code>.env</code> 配置 <code>PELLUCID_AI_MODEL</code> 并重启本地服务即可开启问答。</p> : <form className="card stack" onSubmit={ask}>
           {selection && <div className="selection">
             <blockquote>{selection.exact}</blockquote>
             <button type="button" className="ghost" disabled={busy} onClick={() => {
-              setSelection(undefined); setPreview(undefined); if (selectionKey) void browser.storage.session.remove(selectionKey);
+              setSelection(undefined); if (selectionKey) void browser.storage.session.remove(selectionKey);
             }}>清除选区</button>
           </div>}
           <label htmlFor="question">{selection ? '针对选区提问' : '针对全文提问'}</label>
           <textarea id="question" placeholder="输入你的问题…" rows={3} maxLength={4000} value={question} disabled={busy}
-            onChange={event => { setQuestion(event.target.value); setPreview(undefined); }} />
-          <details onChange={() => setPreview(undefined)}>
-            <summary>模型可检索的资料</summary>
-            <div className="stack">
-              <label><input type="checkbox" name="includeDocument" defaultChecked disabled={busy} /> 当前资料全文</label>
-              <label><input type="checkbox" name="includeNotes" disabled={busy} /> 手写笔记和更多批注</label>
-              <label><input type="checkbox" name="includeLibrary" disabled={busy} /> 资料库中的其他资料</label>
-              <label><input type="checkbox" name="webSearch" disabled={busy} /> 向外部服务发送搜索词及读取网页</label>
-            </div>
-          </details>
-          <div className="actions"><button className="primary" disabled={busy || !question.trim()}><MessageSquare size={15} strokeWidth={1.8} /> 预览发送内容</button></div>
+            onChange={event => { setQuestion(event.target.value); }} />
+          <div className="actions">
+            {askStatus ? <button type="button" onClick={() => pendingStream.current?.abort()}>停止</button>
+              : <button className="primary" disabled={busy || !question.trim()}><MessageSquare size={15} />发送</button>}
+            {askStatus && <span role="status" className="muted">{askStatus}</span>}
+          </div>
         </form>}
-        {preview && <ContextPreviewCard key={preview.context.hash} preview={preview.context} token={token} busy={busy} confirmLabel="发送给模型"
-          onConfirm={ask} onCancel={() => busy ? pendingStream.current?.abort() : setPreview(undefined)} />}
       </section>}
 
       {reading && section === 'note' && <section className="stack fade-in" aria-label="笔记">
@@ -623,19 +685,22 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           </div>
         </details>}
 
-        {synthPreview && <ContextPreviewCard preview={synthPreview.context} token={token} busy={busy} confirmLabel="生成候选稿"
-          onConfirm={runSynthesize} onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />}
-
         <div className="card stack">
           <div className="section-head">
-            <label htmlFor="note">手写笔记</label>
-            <div className="actions">
-              {ai && <button disabled={busy} onClick={previewSynthesize}><PenLine size={15} strokeWidth={1.8} /> AI 整理笔记</button>}
-              <button disabled={busy || !canEditNote} onClick={() => void perform(async () => { noteEditor.edit(updateExcerpt(note, reading)); })}>
-                {note.includes(EXCERPT_START) ? '更新摘记' : '插入摘记'}
+            <label htmlFor="note">阅读笔记</label>
+            {generating ? <button onClick={() => noteStream.current?.abort()}>正在整理 · 取消</button> :
+              ai && <button disabled={busy || !canEditNote || !!noteView.conflict} onClick={() => prepareNote()}><PenLine size={15} /> {note.trim() ? '更新笔记' : '生成阅读笔记'}</button>}
+          </div>
+          <details><summary>笔记依据</summary>
+            <div className="note-preparation-row">
+              <label htmlFor="auto-note">阅读时自动整理</label>
+              <button id="auto-note" type="button" role="switch" className="toggle-switch" aria-checked={!!basis?.autoPrepare}
+                disabled={!basis || busy} onClick={() => void perform(async () =>
+                  setBasis(await api<ReadingOrganizer>(path + '/organizer/preferences', token, { autoPrepare: !basis?.autoPrepare }, 'PUT')))}>
+                <span className="toggle-knob" />
               </button>
             </div>
-          </div>
+          </details>
           <textarea id="note" ref={noteField} rows={10} maxLength={MAX_NOTE_CHARS}
             disabled={!canEditNote} placeholder="记录你的思考"
             value={note} onChange={event => noteEditor.edit(event.target.value)} />
@@ -651,24 +716,47 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
             <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>已核对，保存手写区</button>
           </div>}
           <div className="actions">
+            {basis?.undoRevision !== undefined && basis.undoRevision === reading.noteRevision && noteView.status === 'saved' &&
+              <button disabled={busy || generating} onClick={() => void perform(async () => {
+                const { note: saved } = await api<NoteSaveResult>(path + '/organizer/undo', token, { revision: basis.undoRevision });
+                noteEditor.load(saved); setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
+                setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token)); setUpdate(undefined);
+              })}>撤回更新</button>}
             <button disabled={busy || !['editing', 'failed'].includes(noteView.status)}
       onClick={() => void perform(() => noteEditor.save())}>立即保存</button>
             <button className="primary" disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()} onClick={() => void perform(async () => {
-              const result = await api<{ path: string }>(`${path}/export`, token, { revision: await noteEditor.publicationRevision() });
-              setNotice(`已导出到 ${result.path}`);
-            })}><ArrowUpRight size={15} strokeWidth={1.8} /> 导出 Markdown</button>
+              const revision = await noteEditor.publicationRevision();
+              const status = await api<{ noteDestination: NoteDestination }>('/v1/status', token);
+              if (status.noteDestination !== destination) { setDestination(status.noteDestination); setNotice('导出位置已更新'); return; }
+              if (destination === 'notion') {
+                const { target } = await api<{ target: NotionExportTarget }>(path + '/export/notion/target?revision=' + revision, token);
+                if (!window.confirm('将《' + target.noteTitle + '》同步到 ' + target.destinationTitle + '？')) return;
+                await api(path + '/export/notion', token, { revision, confirmation: target.confirmation });
+                setNotice('已同步到 Notion');
+              } else {
+                const result = await api<{ path: string }>(path + '/export', token, { revision, destination });
+                setNotice('已导出到 ' + result.path);
+              }
+            })}><ArrowUpRight size={15} strokeWidth={1.8} /> {{ notion: '同步到 Notion', obsidian: '导出到 Obsidian', typora: '导出到 Typora', local: '导出 Markdown' }[destination]}</button>
           </div>
         </div>
-        {(candidate || buildingCandidate !== undefined) && <div className="card stack">
-          <label htmlFor="note-candidate">AI 候选稿</label>
-          <textarea id="note-candidate" ref={candidateField} rows={8} readOnly
-            value={buildingCandidate ?? candidate} placeholder="正在生成候选稿…" />
-          <p className="muted">选中要采纳的文字，插入手写笔记的光标处。</p>
+        {update && <div className="card stack">
+          <strong>查看更新</strong>
+          {update.changes ? update.changes.map(change => <div key={change.heading}>
+            <label><input type="checkbox" checked={!skipped.includes(change.heading)} onChange={event =>
+              setSkipped(event.target.checked ? skipped.filter(key => key !== change.heading) : [...skipped, change.heading])} />{change.heading || '开篇'}{!change.after ? ' · 移除此节' : change.protected ? ' · 涉及手写内容' : ''}</label>
+            <div className="note-diff">{noteDiff(change.before, change.after).map((run, i) =>
+                <div key={i} className={run.kind}><span aria-hidden="true">{run.kind === 'added' ? '+' : run.kind === 'removed' ? '−' : ''}</span>
+                  {run.kind === 'added' ? <ins>{run.text.trimEnd()}</ins> : run.kind === 'removed' ? <del>{run.text.trimEnd()}</del> : <span>{run.text.trimEnd()}</span>}</div>
+              )}</div>
+              {change.after && <details><summary>效果预览</summary><MarkdownText text={change.after} citations={update.citations ?? []} onCite={item => { setEvidence(item); setSection('questions'); }} /></details>}
+          </div>) : <p style={{ whiteSpace: 'pre-wrap' }}>{update.body}</p>}
           <div className="actions">
-            <button type="button" disabled={busy || !canEditNote || !candidate} onClick={() => void perform(async () => {
-              if (noteField.current && candidateField.current) insertCandidateSelection(noteField.current, candidateField.current, noteEditor.edit);
-            })}>插入选中文字</button>
-            <button type="button" disabled={busy} onClick={() => setCandidate('')}>丢弃候选稿</button>
+            <button disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => skipped.includes(c.heading))} onClick={() => void perform(() =>
+              applyUpdate(update, update.changes?.filter(c => !skipped.includes(c.heading)).map(c => c.heading)))}>采用所选更新</button>
+            <button disabled={busy} onClick={() => void perform(async () => {
+              await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE'); setUpdate(undefined);
+            })}>忽略更新</button>
           </div>
         </div>}
       </section>}
@@ -700,59 +788,8 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   </>;
 }
 
-function ContextPreviewCard({ preview, token, busy, confirmLabel, onConfirm, onCancel }: {
-  preview: ContextPreview; token: string; busy: boolean; confirmLabel: string; onConfirm: () => void; onCancel: () => void;
-}) {
-  const [loadedImages, setLoadedImages] = useState<string[]>([]);
-  return <section className="card stack preview fade-in" aria-label="发送前预览">
-    <h2>发送给模型的内容</h2>
-    <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> 段证据</p>
-    {preview.toolScope && <p className="muted">允许追加读取：{[
-      preview.toolScope.document && '当前资料全文', preview.toolScope.notes && '手写笔记和更多批注',
-      preview.toolScope.library && '资料库中的其他资料', preview.toolScope.web && '公开网页（搜索词将发送至外部服务）',
-    ].filter(Boolean).join('、') || '无'}</p>}
-    {preview.citations.map(citation => <details key={citation.id}>
-      <summary><span className="mono">{citation.id}</span> · {LABELS[citation.kind]}</summary>
-      <pre>{citation.text}</pre>
-    </details>)}
-    {preview.history.length > 0 && <details>
-      <summary>最近 <span className="mono tabular">{preview.history.length}</span> 轮对话</summary>
-      {preview.history.map(({ question, answer }, index) => <pre key={index}>{question}{'\n\n'}{answer}</pre>)}
-    </details>}
-    {preview.imageAssets.length > 0 && <details open>
-      <summary>随请求发送的 {preview.imageAssets.length} 张截图</summary>
-      {preview.imageAssets.map(asset =>
-        <PreviewImage key={asset} asset={asset} token={token} onLoad={() => setLoadedImages(images => [...images, asset])} />)}
-    </details>}
-    <div className="actions">
-      <button className="primary" disabled={busy || !preview.imageAssets.every(asset => loadedImages.includes(asset))} onClick={onConfirm}>{confirmLabel}</button>
-      <button onClick={onCancel}>{busy ? '停止' : '取消'}</button>
-    </div>
-  </section>;
-}
-
-function PreviewImage({ asset, token, onLoad }: { asset: string; token: string; onLoad: () => void }) {
-  const [src, setSrc] = useState('');
-  const [failure, setFailure] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    let url: string | undefined;
-    void request(`/v1/assets/${asset}`, token, { signal: controller.signal }).then(res => res.blob()).then(blob => {
-      if (controller.signal.aborted) return;
-      url = URL.createObjectURL(blob);
-      setSrc(url);
-    }).catch(error => { if (!controller.signal.aborted) setFailure(errorMessage(error)); });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [asset, token]);
-  if (failure || !src) return <p>{failure || '正在加载截图…'}</p>;
-  return <img src={src} alt="PDF 区域截图" style={{ maxWidth: '100%' }} onLoad={onLoad} onError={() => setFailure('截图加载失败，请重新预览')} />;
-}
-
-function AnnotationCard({ annotation, busy, autoFocus, canLocate, update, remove, locate }: {
-  annotation: Annotation; busy: boolean; autoFocus: boolean; canLocate: boolean;
+function AnnotationCard({ annotation, busy, autoFocus, canLocate, update, remove, locate, insertImage }: {
+  annotation: Annotation; busy: boolean; autoFocus: boolean; canLocate: boolean; insertImage?: () => void;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void; locate: () => void;
 }) {
   const [comment, setComment] = useState(annotation.comment);
@@ -770,6 +807,7 @@ function AnnotationCard({ annotation, busy, autoFocus, canLocate, update, remove
     <blockquote className={`quote-${activeColor}`}>{annotation.anchor.exact}</blockquote>
     <textarea ref={textareaRef} aria-label="批注内容" rows={2} maxLength={8000} placeholder="写下你的批注…"
       value={comment} onChange={event => setComment(event.target.value)} />
+    {annotation.anchor.imageAsset && <button type="button" disabled={busy || !insertImage} onClick={insertImage}>插入笔记</button>}
     <div className="card-footer">
       <div className="swatches" role="group" aria-label="切换高亮颜色">
         {HIGHLIGHT_COLORS.map(color => <button key={color} type="button" className={`swatch swatch-${color}`}
@@ -777,7 +815,7 @@ function AnnotationCard({ annotation, busy, autoFocus, canLocate, update, remove
           onClick={() => update({ color })} />)}
       </div>
       <div className="actions">
-        {canLocate && <button className="icon-btn" disabled={busy} title="定位原文" aria-label="定位原文" onClick={locate}><MapPin size={15} strokeWidth={1.8} /></button>}
+        {canLocate && <button className="icon-btn" disabled={busy} title="定位来源" aria-label="定位来源" onClick={locate}><MapPin size={15} strokeWidth={1.8} /></button>}
         <button className="icon-btn danger" disabled={busy} title="删除高亮" aria-label="删除高亮" onClick={remove}><Trash2 size={15} strokeWidth={1.8} /></button>
         <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>保存</button>
       </div>
@@ -788,8 +826,8 @@ function AnnotationCard({ annotation, busy, autoFocus, canLocate, update, remove
 function AnswerCard({ turn, busy, cite, save }: { turn: Turn; busy: boolean; cite: (item: Citation) => void; save: (text: string) => void }) {
   const container = useRef<HTMLDivElement>(null);
   return <article className="card stack answer">
-    <h2>{turn.question}</h2>
-    <div ref={container}><MarkdownText text={turn.answer} citations={turn.citations} onCite={cite} /></div>
+    <ChatPassage turn={turn} part="question"><h2>{turn.question}</h2></ChatPassage>
+    <div ref={container}><ChatPassage turn={turn} part="answer"><MarkdownText text={turn.answer} citations={turn.citations} onCite={cite} /></ChatPassage></div>
     <div className="actions">
       <button disabled={busy} onMouseDown={event => event.preventDefault()} onClick={() => {
         const selected = window.getSelection();
@@ -843,35 +881,6 @@ function MarkdownText({ text, citations, onCite }: { text: string; citations: Ci
     flushList(`ul-end-${segIdx}`);
   });
   return <div className="markdown">{blocks}</div>;
-}
-
-const EXCERPT_START = '<!-- PELLUCID:EXCERPTS -->';
-const EXCERPT_END = '<!-- PELLUCID:END-EXCERPTS -->';
-
-function updateExcerpt(note: string, reading: Reading) {
-  const blocks = [];
-  if (reading.annotations.length) blocks.push('## 阅读批注', ...reading.annotations.map(item =>
-    `${item.anchor.exact.split(/\r?\n/).map(line => `> ${line}`).join('\n')}${item.comment ? `\n\n${item.comment}` : ''}`));
-  if (reading.insights.length) blocks.push('## 精选问答', ...reading.insights.map(item => {
-    if (item.provenance) return insightMarkdown(item, reading.turns);
-    const turn = reading.turns.find(turn => turn.id === item.turnId);
-    const text = turn ? `**${turn.question}**\n\n${item.text}` : item.text;
-    const citations = turn?.citations.filter(citation => item.text.includes(`[${citation.id}]`));
-    return citations?.length ? `${text}\n\n${citations.map(citation => `- [${citation.id}] ${LABELS[citation.kind]} · ${citation.text.slice(0, 180).replace(/\s+/g, ' ')}`).join('\n')}` : text;
-  }));
-  if (!blocks.length) throw new Error('保存批注或收藏回答后即可整理摘记');
-  const generated = `${EXCERPT_START}\n${blocks.join('\n\n')}\n${EXCERPT_END}`;
-  const start = note.indexOf(EXCERPT_START);
-  const end = note.indexOf(EXCERPT_END);
-  const firstDraft = start === -1 && end === -1;
-  if (!firstDraft && (start === -1 || end < start || note.lastIndexOf(EXCERPT_START) !== start || note.lastIndexOf(EXCERPT_END) !== end)) {
-    throw new Error('阅读摘记的起止标记不完整，请修正后重试');
-  }
-  const title = `# ${reading.source.title.replace(/\s+/g, ' ').trim()}`;
-  const updated = firstDraft ? `${note.trim() ? note.trimEnd() : title}\n\n${generated}`
-    : note.slice(0, start) + generated + note.slice(end + EXCERPT_END.length);
-  if (updated.length > 60_000) throw new Error('笔记超过 60,000 字，请精简选摘后再更新');
-  return updated;
 }
 
 createRoot(document.getElementById('root')!).render(<Panel />);

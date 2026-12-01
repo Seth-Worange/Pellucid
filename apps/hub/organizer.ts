@@ -1,4 +1,7 @@
-import { MAX_NOTE_CHARS } from '../../shared/protocol.ts';
+import { cleanNoteReferences } from '../../shared/note-sections.ts';
+import { noteChanges } from '../../shared/note-sections.ts';
+import { prepareContext } from './ai.ts';
+import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Anchor, Citation, ContextPreview, Question, Reading, ReadingMaterial, ReadingOrganizer } from '../../shared/protocol.ts';
 import { hash, HttpError, type Store } from './store.ts';
 
@@ -120,5 +123,100 @@ export function saveOrganizerProposal(store: Store, reading: Reading, input: Que
   const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body };
   store.db.prepare(`INSERT INTO reading_organizers (source_id, proposal) VALUES (?, ?)
     ON CONFLICT(source_id) DO UPDATE SET proposal = excluded.proposal`).run(reading.source.id, JSON.stringify(proposal));
+  return proposal;
+}
+
+export function readingNoteBasis(store: Store, reading: Reading): ReadingOrganizer {
+  const organizer = readOrganizer(store, reading.source.id);
+  const materials: ReadingMaterial[] = reading.annotations.map(a => ({
+    id: hash(a.id), automatic: true, kind: a.anchor.imageAsset ? 'image' : 'annotation', text: a.anchor.exact,
+    comment: a.comment, citation: { id: '', versionId: a.versionId, kind: 'annotation', title: reading.source.title, anchor: a.anchor, text: a.anchor.exact },
+  }));
+  for (const item of reading.insights) {
+    materials.push({ id: hash(item.id), automatic: true, kind: 'answer', text: item.text,
+      references: item.provenance?.citations ?? reading.turns.find(turn => turn.id === item.turnId)?.citations, comment: reading.turns.find(turn => turn.id === item.turnId)?.question });
+  }
+  for (const saved of organizer.materials) {
+    const anchor = saved.citation?.anchor;
+    if (materials.some(item => anchor
+      ? item.citation?.versionId === saved.citation?.versionId && JSON.stringify(item.citation?.anchor) === JSON.stringify(anchor)
+      : item.kind === saved.kind && item.text === saved.text)) continue;
+    materials.push(saved);
+  }
+  const row = store.db.prepare("SELECT note_citations, excluded, prepared_key, json_extract(last_apply, '$.revision') AS undo_revision FROM reading_organizers WHERE source_id = ?").get(reading.source.id);
+  const excluded: string[] = JSON.parse(String(row?.excluded ?? '[]'));
+  const basisKey = hash(JSON.stringify([reading.source.versionId, organizer.purpose, materials]));
+  const preference = store.db.prepare('SELECT auto_prepare FROM note_preferences WHERE id = 1').get();
+  return { ...organizer, materials, undoRevision: row?.undo_revision === reading.noteRevision ? reading.noteRevision : undefined, excluded, basisKey, preparedKey: String(row?.prepared_key ?? ''), autoPrepare: !!preference?.auto_prepare,
+    citations: JSON.parse(String(row?.note_citations ?? '[]')) };
+}
+
+export function readingNoteContext(store: Store, reading: Reading, input: Question, maxChars: number) {
+  const basis = readingNoteBasis(store, reading);
+  const chosen = basis.materials;
+  const previousNote = (reading.note ?? '').slice(0, Math.floor(maxChars / 4));
+  const budget = maxChars - previousNote.length;
+  const document = prepareContext(store, { ...reading, annotations: [], insights: [] }, input, budget);
+  const citations: Citation[] = [];
+  const prior = basis.citations ?? [];
+  const key = ({ id: _id, ...rest }: Citation) => JSON.stringify(rest);
+  const known = new Map(prior.map(c => [key(c), c.id]));
+  let next = Math.max(0, ...prior.map(c => Number(c.id.slice(1)) || 0));
+  function add(c: Citation) {
+    const identity = key(c);
+    const id = known.get(identity) ?? 'E' + (++next);
+    known.set(identity, id);
+    if (!citations.some(item => item.id === id)) citations.push({ ...c, id });
+  }
+  let remaining = chosen.length ? Math.floor(budget * 0.55) : 0;
+  const perItem = Math.max(90, Math.min(1800, Math.floor(remaining / Math.max(1, chosen.length))));
+  for (const item of [...chosen].reverse()) {
+    if (remaining <= 0) break;
+    const text = [item.comment && (item.kind === 'answer' ? '提问：' : '用户原话：') + item.comment,
+      (item.citation?.anchor?.chat?.part === 'answer' ? '聊天中标注的 AI 回答：' : item.citation?.anchor?.chat?.part === 'question' ? '聊天中标注的用户提问：' : item.kind === 'thought' ? '用户原话：' : item.kind === 'answer' ? '已收录的回答：' : '') + item.text].filter(Boolean).join('\n').slice(0, Math.min(remaining, perItem));
+    add({ ...(item.citation ?? { kind: 'insight', versionId: reading.source.versionId }), id: '', text });
+    remaining -= text.length;
+    if (item.kind === 'answer') {
+      for (const ref of item.references?.slice(0, 3) ?? []) {
+        if (remaining < 80) break;
+        const excerpt = ref.text.slice(0, Math.min(remaining, 280));
+        add({ ...ref, text: excerpt });
+        remaining -= excerpt.length;
+      }
+    }
+  }
+  remaining = budget - citations.reduce((sum, item) => sum + item.text.length, 0);
+  for (const c of document.citations) {
+    if (remaining <= 0) break;
+    if (c.text.trim() === WEB_LIVE_ARCHIVE || c.text.trim() === PDF_PENDING_ARCHIVE) continue;
+    const text = c.text.slice(0, remaining);
+    const asset = /!\[[^\]\n]*\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))\)/.exec(text)?.[1];
+    add({ ...c, text, ...(asset && c.anchor && store.hasAsset(asset) ? { anchor: { ...c.anchor, imageAsset: asset } } : {}) });
+    remaining -= text.length;
+  }
+  const imageAssets = [...new Set(citations.flatMap(c => c.anchor?.imageAsset ?? []))].slice(0, 4);
+  if (!citations.length) throw new HttpError(400, '还没有可整理的正文，请先保存网页正文或添加批注');
+  const context = { ...document, previousNote, basisKey: basis.basisKey, citations, imageAssets };
+  return { ...context, hash: hash(JSON.stringify([context, input.organizer])) };
+}
+
+function ownedSections(store: Store, sourceId: string): string[] {
+  const row = store.db.prepare('SELECT owned_sections FROM reading_organizers WHERE source_id = ?').get(sourceId);
+  return JSON.parse(String(row?.owned_sections ?? '[]'));
+}
+
+export function saveNoteUpdate(store: Store, reading: Reading, input: Question, context: ContextPreview, generated: string) {
+  const body = cleanNoteReferences(generated.trim()).replace(/\{\{image:(E\d+)\}\}/g, (_, id: string) => {
+    const citation = context.citations.find(c => c.id === id);
+    const asset = citation?.anchor?.imageAsset;
+    return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
+  });
+  if (!body || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
+  const changes = noteChanges(reading.note ?? '', body, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note);
+  const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, changes,
+    citations: context.citations.filter(c => body.includes('[' + c.id + ']')) };
+  store.db.prepare(`INSERT INTO reading_organizers (source_id, proposal, prepared_key) VALUES (?, ?, ?)
+    ON CONFLICT(source_id) DO UPDATE SET proposal = excluded.proposal, prepared_key = excluded.prepared_key`)
+    .run(reading.source.id, JSON.stringify(proposal), context.basisKey ?? null);
   return proposal;
 }

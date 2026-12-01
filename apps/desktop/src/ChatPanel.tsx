@@ -1,10 +1,11 @@
+import { ChatPassage } from '../../../shared/chat-passage.tsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Eye,
+  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
 } from 'lucide-react';
 import type {
-  AiProtocol, Anchor, CardProvenance, Citation, ContextPreview, HubStatus, Insight,
+  AiProtocol, Anchor, CardProvenance, Citation, HubStatus, Insight,
   ModelCapabilities, ModelOption, Question, ReasoningEffort, SourceKind, Turn,
 } from '../../../shared/protocol.ts';
 import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
@@ -232,7 +233,6 @@ function ReasoningMenu({
 
 export interface QueuedQuestion {
   input: Question;
-  autoSend: boolean;
   retry?: boolean;
 }
 
@@ -277,9 +277,6 @@ interface ChatPanelProps {
   queuedQuestions: QueuedQuestion[];
   onRemoveQueued: (id: string) => void;
   onStartQueued: (item: QueuedQuestion) => void;
-  preview?: { input: Question; context: ContextPreview };
-  lastContext?: { input: Question; context: ContextPreview };
-  distillPreview?: { input: Question; context: ContextPreview };
   distillCard?: { text: string; provenance: CardProvenance };
   distillPartial?: string;
   evidence?: Citation;
@@ -289,17 +286,14 @@ interface ChatPanelProps {
   onSelectCitation: (c: Citation) => void;
   onCloseEvidence: () => void;
   onClearSelection: () => void;
-  onSubmitQuestion: (text: string, autoSend: boolean) => void;
-  onConfirmAsk: (edits: PreviewEdits) => void;
-  onCancelAsk: () => void;
+  onSubmitQuestion: (text: string) => void;
   onStopStream: () => void;
   onSaveInsight: (turnId: string, text: string) => void;
   onCollectTurn?: (turn: Turn, excerpt?: string) => void;
   onCollectSelection?: (anchor: Anchor) => void;
   onInsertInsightToNote: (markdown: string) => void;
   onOpenSavedTab: () => void;
-  onPreviewDistill: () => void;
-  onConfirmDistill: () => void;
+  onDistill: () => void;
   onCancelDistill: () => void;
   onDismissDistillCard: () => void;
   onLocateCitation: (citation: Citation) => void;
@@ -309,8 +303,6 @@ interface ChatPanelProps {
   onOpenModelSettings: () => void;
 }
 
-export type PreviewEdits = Pick<Question, 'question' | 'excludeCitationIds' | 'includeHistory' | 'includeImages' | 'includeDocument' | 'includeNotes' | 'includeLibrary' | 'webSearch'>;
-
 export function ChatPanel({
   locale, sourceKind, sourceTitle, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
@@ -319,27 +311,17 @@ export function ChatPanel({
   activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   partialThinking, thinkingSeconds, partial, queuedQuestions, onRemoveQueued, onStartQueued,
-  preview, lastContext, distillPreview, distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
+  distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
-  onConfirmAsk, onCancelAsk, onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
-  onPreviewDistill, onConfirmDistill, onCancelDistill,
+  onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
+  onDistill, onCancelDistill,
   onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showLastContext, setShowLastContext] = useState(false);
-  const [draftQuestion, setDraftQuestion] = useState('');
-  const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
-  const [includeHistory, setIncludeHistory] = useState(true);
-  const [includeImages, setIncludeImages] = useState(true);
-  const [includeDocument, setIncludeDocument] = useState(true);
-  const [includeNotes, setIncludeNotes] = useState(false);
-  const [includeLibrary, setIncludeLibrary] = useState(false);
-  const [webSearch, setWebSearch] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedPending, setCopiedPending] = useState(false);
   const [imageDropActive, setImageDropActive] = useState(false);
-  const shownContext = preview ?? (showLastContext ? lastContext : undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
@@ -347,18 +329,6 @@ export function ChatPanel({
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const prevStreamingRef = useRef(streaming);
-
-  useEffect(() => {
-    if (!preview) return;
-    setDraftQuestion(preview.input.question);
-    setExcludedIds(new Set(preview.input.excludeCitationIds ?? []));
-    setIncludeHistory(preview.input.includeHistory !== false);
-    setIncludeImages(preview.input.includeImages !== false);
-    setIncludeDocument(preview.input.includeDocument !== false);
-    setIncludeNotes(preview.input.includeNotes === true);
-    setIncludeLibrary(preview.input.includeLibrary === true);
-    setWebSearch(preview.input.webSearch === true);
-  }, [preview]);
 
   useEffect(() => {
     if (!modelMenuOpen) return;
@@ -428,7 +398,7 @@ export function ChatPanel({
     } else {
       setShowScrollBottom(el.scrollHeight - el.clientHeight > 80);
     }
-  }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, preview, distillPreview, chatError]);
+  }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, chatError]);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -439,11 +409,10 @@ export function ChatPanel({
 
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
-    if ((!text && !selection?.imageAsset) || !hubStatus.aiEnabled || preview || (busy && !streaming)) return;
-    setShowLastContext(false);
+    if ((!text && !selection?.imageAsset) || !hubStatus.aiEnabled || (busy && !streaming)) return;
     pinnedToBottomRef.current = true;
     setShowScrollBottom(false);
-    onSubmitQuestion(text, true);
+    onSubmitQuestion(text);
   };
 
   const aiEnabled = hubStatus.aiEnabled;
@@ -464,7 +433,7 @@ export function ChatPanel({
   const modelLabel = currentOption?.label || currentOption?.id || L(locale, '未配置模型', 'No model');
   const protoLabel = hubStatus.aiProtocol ? protocolBadge(locale, hubStatus.aiProtocol) : '';
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
-  const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && !preview && (!busy || streaming);
+  const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && (!busy || streaming);
   const displayedTitle = ephemeralMode ? undefined : sessionTitle;
 
   return (
@@ -525,7 +494,7 @@ export function ChatPanel({
             type="button"
             className={`tool-btn${ephemeralMode ? ' active-saved' : ''}`}
             aria-pressed={ephemeralMode}
-            disabled={busy || streaming || Boolean(preview || distillPreview) || queuedQuestions.length > 0}
+            disabled={busy || streaming || queuedQuestions.length > 0}
             onClick={onToggleEphemeral}
             title={t(locale, 'chat.tempHint')}
             aria-label={t(locale, 'chat.tempHint')}
@@ -551,7 +520,7 @@ export function ChatPanel({
               type="button"
               className="tool-btn"
               disabled={busy}
-              onClick={onPreviewDistill}
+              onClick={onDistill}
               title={L(locale, '将多轮对话提炼为结构化知识卡并自动收录', 'Distill conversation into a saved Knowledge Card')}
               aria-label={t(locale, 'chat.distill')}
             >
@@ -654,7 +623,7 @@ export function ChatPanel({
             </div>
           )}
 
-          {aiEnabled && turns.length === 0 && !streaming && !preview && (
+          {aiEnabled && turns.length === 0 && !streaming && (
             <div className="chat-empty-state">
               <h3>{L(locale, 'How can I help you today?', 'How can I help you today?')}</h3>
               <div className="chat-starters">
@@ -758,21 +727,6 @@ export function ChatPanel({
             </div>
           )}
 
-          {distillPreview && (
-            <div className="chat-inline-card">
-              <div className="section-head">
-                <strong>{L(locale, '确认提炼知识卡上下文', 'Confirm Knowledge Card Context')}</strong>
-                <span className="mono muted">
-                  {L(locale, `${distillPreview.context.history.length} 轮问答 · ${distillPreview.context.citations.length} 段证据`, `${distillPreview.context.history.length} turns · ${distillPreview.context.citations.length} sources`)}
-                </span>
-              </div>
-              <div className="actions">
-                <button type="button" className="primary" disabled={busy} onClick={onConfirmDistill}>{L(locale, '开始提炼', 'Distill')}</button>
-                <button type="button" onClick={onCancelDistill}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
-              </div>
-            </div>
-          )}
-
           {(distillCard || distillPartial !== undefined) && (
             <div className="chat-inline-card distill-card">
               <div className="section-head">
@@ -782,6 +736,7 @@ export function ChatPanel({
                     ? L(locale, '正在提炼知识卡…', 'Distilling Knowledge Card…')
                     : L(locale, '知识卡已自动收录', 'Knowledge Card Saved')}
                 </strong>
+                {distillPartial !== undefined && <button type="button" className="tool-btn" onClick={onCancelDistill}>{L(locale, '停止', 'Stop')}</button>}
                 <button type="button" className="icon-btn xs" disabled={busy} onClick={onDismissDistillCard} aria-label={L(locale, '关闭', 'Close')}>
                   <X size={13} />
                 </button>
@@ -817,6 +772,10 @@ export function ChatPanel({
                 )}
               </div>
               <p className="chat-error-text">{chatError}</p>
+              {partial && !streaming && <details className="chat-interrupted-answer" open>
+                <summary>{L(locale, '已收到的回复', 'Partial reply')}</summary>
+                <RichText locale={locale} text={partial} citations={[]} onCite={() => {}} />
+              </details>}
               {onRetryError && !busy && (
                 <div className="actions">
                   <button type="button" className="chat-action-btn" onClick={onRetryError}>
@@ -849,7 +808,7 @@ export function ChatPanel({
                 <div key={item.input.id} className="queued-chip">
                   <span className="queued-badge">{item.retry ? L(locale, '待重试', 'Retry') : L(locale, '待发送', 'Queued')}</span>
                   <span className="queued-text" title={item.input.question}>{item.input.question}</span>
-                  {!busy && !preview && <button type="button" className="chat-action-btn" onClick={() => onStartQueued(item)}>
+                  {!busy && <button type="button" className="chat-action-btn" onClick={() => onStartQueued(item)}>
                     {item.retry ? t(locale, 'chat.retry') : L(locale, '继续', 'Send')}
                   </button>}
                   <button
@@ -862,143 +821,6 @@ export function ChatPanel({
                   </button>
                 </div>
               ))}
-            </div>
-          )}
-
-          {shownContext && (
-            <div className="chat-preview-popover">
-              <div className="section-head">
-                <strong>{preview ? L(locale, '审阅与微调发送内容', 'Review & Edit Before Sending') : L(locale, '上次发送的上下文', 'Last sent context')}</strong>
-                <span className="mono muted">
-                  {preview
-                    ? L(locale, `${shownContext.context.citations.length - excludedIds.size}/${shownContext.context.citations.length} 证据`, `${shownContext.context.citations.length - excludedIds.size}/${shownContext.context.citations.length} excerpts`)
-                    : L(locale, `${shownContext.context.citations.length} 证据 · ${shownContext.context.history.length} 历史`, `${shownContext.context.citations.length} excerpts · ${shownContext.context.history.length} turns`)}
-                </span>
-              </div>
-              {shownContext.context.delivery?.label && <div className="muted">{L(locale, '接收方', 'Recipient')} · {shownContext.context.delivery.label}</div>}
-              {shownContext.input.livePage && <div className="muted preview-question" title={shownContext.input.livePage.url}>
-                {L(locale, '在线页面', 'Live page')} · {shownContext.input.livePage.title || shownContext.input.livePage.url}
-              </div>}
-              {preview ? (
-                <textarea
-                  className="preview-edit-input"
-                  rows={2}
-                  value={draftQuestion}
-                  aria-label={L(locale, '编辑本次发送问题', 'Edit prompt before sending')}
-                  onChange={e => setDraftQuestion(e.target.value)}
-                />
-              ) : (
-                <p className="preview-question">{shownContext.input.question}</p>
-              )}
-              {shownContext.input.model && (
-                <div className="muted">
-                  {shownContext.input.model}
-                  {shownContext.input.reasoningEffort && shownContext.input.reasoningEffort !== 'auto'
-                    && ` · ${locale === 'en' ? EFFORT_FULL_EN[shownContext.input.reasoningEffort] : REASONING_LABELS[shownContext.input.reasoningEffort]}`}
-                </div>
-              )}
-              {preview && (
-                <div className="preview-opt-strip">
-                  {shownContext.context.history.length > 0 && (
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={includeHistory} onChange={e => setIncludeHistory(e.target.checked)} />
-                      <span>{L(locale, `附带最近 ${shownContext.context.history.length} 轮对话`, `Include ${shownContext.context.history.length} recent turns`)}</span>
-                    </label>
-                  )}
-                  {shownContext.context.imageAssets.length > 0 && (
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={includeImages} onChange={e => setIncludeImages(e.target.checked)} />
-                      <span>{L(locale, `附带 ${shownContext.context.imageAssets.length} 张截图`, `Include ${shownContext.context.imageAssets.length} images`)}</span>
-                    </label>
-                  )}
-                  {shownContext.context.toolScope && <>
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={includeDocument && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeDocument(e.target.checked)} />
-                      <span>{L(locale, '允许继续检索当前资料全文', 'Allow searching the full current document')}</span>
-                    </label>
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={includeNotes && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeNotes(e.target.checked)} />
-                      <span>{L(locale, '允许读取手写笔记和更多批注', 'Allow reading handwritten notes and more annotations')}</span>
-                    </label>
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={includeLibrary && !excludedIds.size} disabled={excludedIds.size > 0} onChange={e => setIncludeLibrary(e.target.checked)} />
-                      <span>{L(locale, '允许检索资料库中的其他资料', 'Allow searching other library documents')}</span>
-                    </label>
-                    <label className="preview-check-row">
-                      <input type="checkbox" checked={webSearch} onChange={e => setWebSearch(e.target.checked)} />
-                      <span>{L(locale, '允许向外部服务发送搜索词及读取网页', 'Allow sending queries to a search provider and fetching webpages')}</span>
-                    </label>
-                  </>}
-                </div>
-              )}
-              <div className="preview-details-scroll">
-                {shownContext.context.citations.map(c => {
-                  const checked = !excludedIds.has(c.id);
-                  return (
-                    <div key={c.id} className="mini-detail-row">
-                      {preview && (
-                        <label className="mini-detail-check">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            aria-label={c.id}
-                            onChange={e => {
-                              setExcludedIds(prev => {
-                                const next = new Set(prev);
-                                if (e.target.checked) next.delete(c.id);
-                                else next.add(c.id);
-                                return next;
-                              });
-                            }}
-                          />
-                        </label>
-                      )}
-                      <details className="mini-detail">
-                        <summary>
-                          <span className={`mono${c.id.startsWith('W') ? ' web-ref' : ''}`}>{c.id}</span> · {evidenceLabel(locale, c.kind)}
-                          {c.title ? ` · ${c.title}` : ''}
-                        </summary>
-                        <div className="evidence-body compact">{c.text}</div>
-                      </details>
-                    </div>
-                  );
-                })}
-                {!preview && shownContext.context.history.length > 0 && (
-                  <details className="mini-detail">
-                    <summary>{L(locale, `最近 ${shownContext.context.history.length} 轮对话`, `Last ${shownContext.context.history.length} turns`)}</summary>
-                    {shownContext.context.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
-                  </details>
-                )}
-                {shownContext.context.imageAssets.length > 0 && (!preview || includeImages) && (
-                  <div className="preview-img-strip">
-                    {shownContext.context.imageAssets.filter(asset => !preview || shownContext.context.citations.some(c => c.anchor?.imageAsset === asset && !excludedIds.has(c.id))).map(asset => (
-                      <AssetImage key={asset} asset={asset} token={token} locale={locale} />
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="actions">
-                {preview ? <>
-                  <button
-                    type="button"
-                    className="primary"
-                    disabled={busy || !draftQuestion.trim()}
-                    onClick={() => onConfirmAsk({
-                      question: draftQuestion.trim(),
-                      excludeCitationIds: [...excludedIds],
-                      includeHistory,
-                      includeImages,
-                      includeDocument,
-                      includeNotes,
-                      includeLibrary,
-                      webSearch,
-                    })}
-                  >
-                    {draftQuestion.trim() !== preview.input.question ? L(locale, '更新预览', 'Update preview') : L(locale, '确认发送', 'Confirm Send')}
-                  </button>
-                  <button type="button" onClick={onCancelAsk}>{L(locale, '返回聊天框', 'Back')}</button>
-                </> : <button type="button" onClick={() => setShowLastContext(false)}>{L(locale, '关闭', 'Close')}</button>}
-              </div>
             </div>
           )}
 
@@ -1140,20 +962,6 @@ export function ChatPanel({
                   <ReasoningMenu locale={locale} key={activeModel || hubStatus.aiModel} value={reasoningEffort} levels={effortLevels} onChange={onChangeReasoningEffort} />
                 )}
 
-                <button
-                  type="button"
-                  className={`composer-toggle${shownContext ? ' active' : ''}`}
-                  disabled={Boolean(preview) || (!lastContext && (!canSendInput || busy))}
-                  onClick={() => {
-                    if (canSendInput && !busy && !showLastContext) onSubmitQuestion(question, false);
-                    else setShowLastContext(open => !open);
-                  }}
-                  title={L(locale, '查看发送给模型的内容', 'Inspect what is sent to the model')}
-                  aria-expanded={Boolean(shownContext)}
-                >
-                  <Eye size={13} />
-                  <span>{L(locale, '上下文', 'Context')}</span>
-                </button>
               </div>
 
               <div className="composer-right-btns">
@@ -1394,7 +1202,7 @@ function ChatTurnItem({
             </div>
           ) : (
             <>
-              <div className="chat-user-bubble">{displayedQuestion}</div>
+              <ChatPassage className="chat-user-bubble" turn={turn} part="question">{displayedQuestion}</ChatPassage>
               <div className="chat-user-toolbar">
                 <button
                   type="button"
@@ -1441,9 +1249,9 @@ function ChatTurnItem({
         ) : (
           <div className="chat-ai-body">
             {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
-            <div ref={answerRef}>
+            <div ref={answerRef}><ChatPassage turn={turn} part="answer">
               <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />
-            </div>
+            </ChatPassage></div>
 
             <div className="chat-ai-toolbar">
               {onCollect && <button type="button" className="chat-action-btn" disabled={busy} onMouseDown={event => event.preventDefault()}

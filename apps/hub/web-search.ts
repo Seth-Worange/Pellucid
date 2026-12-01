@@ -143,8 +143,10 @@ export async function searchWeb(
   const clean = query.trim().slice(0, 180);
   if (!clean) return [];
   const fetcher = config.fetchImpl ?? smartFetch;
-  const timeoutSignal = AbortSignal.timeout(10_000);
-  const signal = outerSignal ? AbortSignal.any([outerSignal, timeoutSignal]) : timeoutSignal;
+  function attemptSignal(ms = 8_000) {
+    const timeout = AbortSignal.timeout(ms);
+    return outerSignal ? AbortSignal.any([outerSignal, timeout]) : timeout;
+  }
   const provider = config.provider ?? 'auto';
   const apiKey = config.apiKey?.trim() || '';
 
@@ -152,7 +154,7 @@ export async function searchWeb(
     if (provider === 'tavily' && apiKey) {
       const res = await fetcher('https://api.tavily.com/search', {
         method: 'POST',
-        signal,
+        signal: attemptSignal(),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ api_key: apiKey, query: clean, max_results: 5, search_depth: 'basic' }),
       });
@@ -169,7 +171,7 @@ export async function searchWeb(
     if (provider === 'brave' && apiKey) {
       const res = await fetcher(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(clean)}&count=5`, {
         method: 'GET',
-        signal,
+        signal: attemptSignal(),
         headers: { Accept: 'application/json', 'X-Subscription-Token': apiKey },
       });
       if (res.ok) {
@@ -182,33 +184,38 @@ export async function searchWeb(
       }
     }
 
-    // Keyless default & fallback chain: DuckDuckGo HTML -> Bing HTML
+    // Each provider gets its own deadline so a stalled search cannot cancel the fallback.
     const headers = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     };
     try {
-      const ddg = await fetcher(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(clean)}`, { method: 'GET', signal, headers });
+      const ddg = await fetcher(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(clean)}`, { method: 'GET', signal: attemptSignal(4_000), headers });
       if (ddg.ok) {
         const parsed = parseDuckDuckGoHtml(await ddg.text());
         if (parsed.length) return parsed;
       }
     } catch {
-      if (signal.aborted) return [];
+      if (outerSignal?.aborted) return [];
     }
 
     try {
-      const bing = await fetcher(`https://www.bing.com/search?q=${encodeURIComponent(clean)}&setlang=zh-hans`, { method: 'GET', signal, headers });
+      const bing = await fetcher(`https://www.bing.com/search?format=rss&q=${encodeURIComponent(clean)}`, { method: 'GET', signal: attemptSignal(), headers });
       if (bing.ok) {
-        const parsed = parseBingHtml(await bing.text());
+        const body = await bing.text();
+        const parsed = /<rss\b/i.test(body) ? dedupeResults(Array.from(body.matchAll(/<item>([\s\S]*?)<\/item>/gi), ([, item]) => ({
+          title: stripTags(/<title>([\s\S]*?)<\/title>/i.exec(item!)?.[1] ?? ''),
+          url: decodeHtml(/<link>(https?:\/\/[^<]+)<\/link>/i.exec(item!)?.[1] ?? ''),
+          snippet: stripTags(/<description>([\s\S]*?)<\/description>/i.exec(item!)?.[1] ?? ''),
+        }))) : parseBingHtml(body);
         if (parsed.length) return parsed;
       }
     } catch {
-      if (signal.aborted) return [];
+      if (outerSignal?.aborted) return [];
     }
 
     try {
-      const cnBing = await fetcher(`https://cn.bing.com/search?q=${encodeURIComponent(clean)}&setlang=zh-hans`, { method: 'GET', signal, headers });
+      const cnBing = await fetcher(`https://cn.bing.com/search?q=${encodeURIComponent(clean)}&setlang=zh-hans`, { method: 'GET', signal: attemptSignal(), headers });
       if (cnBing.ok) {
         return parseBingHtml(await cnBing.text());
       }

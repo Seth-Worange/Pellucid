@@ -1,3 +1,5 @@
+import { noteFlowPattern } from '../../shared/note-flow.ts';
+import { cleanNoteReferences, mergeNoteChanges } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
@@ -7,7 +9,7 @@ import type {
   Annotation, Capture, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
 } from '../../shared/protocol.ts';
-import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, sourceUrl } from '../../shared/protocol.ts';
+import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
 const ASSET_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
@@ -92,6 +94,9 @@ const schema = `
   CREATE TABLE IF NOT EXISTS reading_organizers (
     source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
     purpose TEXT NOT NULL DEFAULT '', proposal TEXT
+  );
+  CREATE TABLE IF NOT EXISTS note_preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1), auto_prepare INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS reading_materials (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -303,6 +308,11 @@ export function openStore(directory: string) {
     )
     WHERE created_at IS NULL OR created_at = ''
   `);
+  ensureColumn(db, 'reading_organizers', 'last_apply', 'TEXT');
+  ensureColumn(db, 'reading_organizers', 'excluded', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'reading_organizers', 'prepared_key', 'TEXT');
+  ensureColumn(db, 'reading_organizers', 'owned_sections', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'reading_organizers', 'note_citations', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'notes', 'revision', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'exports', 'note_revision', 'INTEGER');
   ensureColumn(db, 'notion_exports', 'note_revision', 'INTEGER');
@@ -322,6 +332,10 @@ export function openStore(directory: string) {
       throw error;
     }
   }
+  ensureColumn(db, 'notion_exports', 'stage_hash', 'TEXT');
+  ensureColumn(db, 'notion_exports', 'pending_note', 'TEXT');
+  ensureColumn(db, 'notion_exports', 'local_body', 'TEXT');
+  ensureColumn(db, 'notion_exports', 'kept_edits', 'INTEGER NOT NULL DEFAULT 0');
 
   const touch = (id: string) => db.prepare('UPDATE sources SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(id);
 
@@ -920,7 +934,10 @@ export function openStore(directory: string) {
     const fields: string[] = [];
     const values: string[] = [];
     if (patch.comment !== undefined) { fields.push('comment = ?'); values.push(patch.comment); }
-    if (patch.color !== undefined) { fields.push('color = ?'); values.push(patch.color); }
+    if (patch.color !== undefined) {
+      fields.push('color = ?', "anchor = CASE WHEN json_type(anchor, '$.shape') = 'object' THEN json_set(anchor, '$.shape.stroke', ?) ELSE anchor END");
+      values.push(patch.color, SHAPE_COLORS[patch.color]);
+    }
     if (!fields.length) return annotations(sourceId);
     const changed = db.prepare(`UPDATE annotations SET ${fields.join(', ')} WHERE source_id = ? AND id = ?`)
       .run(...values, sourceId, annotationId).changes;
@@ -936,7 +953,7 @@ export function openStore(directory: string) {
     return annotations(sourceId);
   }
 
-  function saveTurn(id: string, turn: Turn, livePage?: Question['livePage']): Turn {
+  function saveTurn(id: string, turn: Turn, livePage?: Question['livePage'], addition?: { markdown: string; citations: Citation[] }): Turn {
     db.exec('BEGIN IMMEDIATE');
     try {
       const createdAt = turn.createdAt ?? new Date().toISOString();
@@ -950,6 +967,19 @@ export function openStore(directory: string) {
       if (turn.sessionId) requireChatSession(id, turn.sessionId);
       db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null);
+      if (addition) {
+        const current = noteVersion(id);
+        const row = db.prepare('SELECT note_citations, owned_sections FROM reading_organizers WHERE source_id = ?').get(id);
+        const prior = String(row?.note_citations ?? '[]');
+        const markdown = cleanNoteReferences(addition.markdown).trim();
+        if (!markdown) throw new HttpError(400, '没有可加入笔记的内容');
+        const body = current.body + (current.body ? '\n\n' : '') + markdown;
+        if (body.length > MAX_NOTE_CHARS) throw new HttpError(409, '笔记已达到长度上限');
+        const saved = writeNote(id, body, current.revision).note;
+        const undo = JSON.stringify({ revision: saved.revision, body: current.body, owned: row?.owned_sections ?? '[]', citations: prior });
+        db.prepare(`INSERT INTO reading_organizers (source_id, note_citations, last_apply) VALUES (?, ?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET note_citations = excluded.note_citations, last_apply = excluded.last_apply`).run(id, prior, undo);
+      }
       touch(id);
       db.exec('COMMIT');
       return turn;
@@ -1046,10 +1076,23 @@ export function openStore(directory: string) {
     return reading(sourceId);
   }
 
+  function saveShape(id: string, drawing: PageDrawing, versionId: string) {
+    if (drawing.kind !== 'rect' && drawing.kind !== 'ellipse' || !drawing.rect) return false;
+    const a = shapeAnnotation(drawing, versionId)!;
+    // Keep the annotation row as the sole owner of the shape and of its handwritten comment.
+    const saved = db.prepare(`INSERT INTO annotations (id, source_id, versionId, anchor, color, comment) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET anchor = excluded.anchor, color = excluded.color
+      WHERE annotations.source_id = excluded.source_id AND json_type(annotations.anchor, '$.shape') = 'object'`)
+      .run(a.id, id, a.versionId, JSON.stringify(a.anchor), a.color, a.comment);
+    if (!saved.changes) throw new HttpError(409, '标注标识已被占用');
+    return true;
+  }
+
   function pdfDrawings(id: string): PageDrawing[] {
     if (source(id).kind !== 'pdf') throw new HttpError(400, '此资料不是 PDF');
     const row = db.prepare('SELECT drawings FROM pdf_drawings WHERE source_id = ?').get(id);
-    return row ? JSON.parse(String(row.drawings)) as PageDrawing[] : [];
+    const plain: PageDrawing[] = row ? JSON.parse(String(row.drawings)) : [];
+    return plain.concat(annotations(id).flatMap(a => annotationDrawing(a) ?? []));
   }
 
   function editPdfDrawings(id: string, edit: PdfDrawingEdit): PageDrawing[] {
@@ -1060,16 +1103,25 @@ export function openStore(directory: string) {
         db.exec('COMMIT');
         return current;
       }
+      const versionId = source(id).versionId;
       const initialized = db.prepare('SELECT 1 FROM pdf_drawings WHERE source_id = ?').get(id);
-      const drawings = new Map((initialized ? current : edit.legacy ?? []).map(item => [item.id, item]));
-      for (const key of edit.remove) drawings.delete(key);
-      for (const item of edit.upsert) drawings.set(item.id, item);
-      const next = [...drawings.values()];
-      const json = JSON.stringify(next);
+      const drawings = new Map(current.map(item => [item.id, item]));
+      const removed = new Set(edit.remove);
+      for (const key of removed) {
+        drawings.delete(key);
+        db.prepare("DELETE FROM annotations WHERE source_id = ? AND id = ? AND json_type(anchor, '$.shape') = 'object'").run(id, key);
+      }
+      for (const item of [...(!initialized ? edit.legacy ?? [] : []), ...edit.upsert]) {
+        if (removed.has(item.id)) continue;
+        if (saveShape(id, item, versionId)) drawings.delete(item.id);
+        else drawings.set(item.id, item);
+      }
+      const json = JSON.stringify([...drawings.values()].filter(d => d.kind !== 'rect' && d.kind !== 'ellipse' || !d.rect));
       if (Buffer.byteLength(json) > 16 * 1024 * 1024) throw new HttpError(400, 'PDF 绘图数据超过保存上限');
       db.prepare('INSERT INTO pdf_drawings (source_id, drawings) VALUES (?, ?) ON CONFLICT(source_id) DO UPDATE SET drawings = excluded.drawings').run(id, json);
+      const result = pdfDrawings(id);
       db.exec('COMMIT');
-      return next;
+      return result;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -1182,21 +1234,60 @@ export function openStore(directory: string) {
     }
   }
 
-  function applyReadingProposal(id: string, proposalId: string): NoteVersion {
+  function applyReadingProposal(id: string, proposalId: string, selected?: string[], diagrams?: Record<string, string>): NoteVersion {
     db.exec('BEGIN IMMEDIATE');
     try {
       source(id);
-      const row = db.prepare('SELECT proposal FROM reading_organizers WHERE source_id = ?').get(id);
+      const row = db.prepare('SELECT proposal, owned_sections, note_citations FROM reading_organizers WHERE source_id = ?').get(id);
       const proposal = row?.proposal && JSON.parse(String(row.proposal)) as ReadingOrganizer['proposal'];
       if (!proposal || proposal.id !== proposalId) throw new HttpError(409, '候选稿已改变，请重新核对');
       const current = noteVersion(id);
-      if (current.revision !== proposal.baseRevision) throw new HttpError(409, '整理稿已编辑，请重新生成建议');
-      const body = current.body ? current.body + '\n\n' + proposal.body : proposal.body;
+      let body: string;
+      if (proposal.changes) {
+        const changes = proposal.changes.filter(change => !selected || selected.includes(change.heading)).map(change => ({
+          ...change, after: change.after.replace(noteFlowPattern(), (block, steps: string) => {
+            const asset = diagrams?.[block];
+            if (asset && hasAsset(asset)) return '![' + steps.trim().split(/\r?\n/).join(' → ').replace(/[[\]]/g, '') + '](assets/' + asset + ')';
+            return steps.trim().split(/\r?\n/).map((line, i) => (i + 1) + '. ' + line.trim()).join('\n');
+          }),
+        }));
+        const merged = mergeNoteChanges(current.body, changes, JSON.parse(String(row!.owned_sections)), selected);
+        if (changes.length && !merged.applied) throw new HttpError(409, '这部分笔记已修改，请重新查看更新');
+        body = merged.body;
+        const citations = [...JSON.parse(String(row!.note_citations)), ...(proposal.citations ?? [])] as Citation[];
+        const refs = new Map(citations.filter(c => body.includes('[' + c.id + ']')).map(c => [c.id, c]));
+        db.prepare('UPDATE reading_organizers SET owned_sections = ?, note_citations = ? WHERE source_id = ?')
+          .run(JSON.stringify(merged.owned), JSON.stringify([...refs.values()]), id);
+      } else {
+        // A pending draft saved before section ownership was introduced still needs explicit acceptance.
+        if (current.revision !== proposal.baseRevision) throw new HttpError(409, '笔记已编辑，请重新生成建议');
+        body = current.body ? current.body + '\n\n' + proposal.body : proposal.body;
+      }
       if (body.length > MAX_NOTE_CHARS) throw new HttpError(400, '采纳后整理稿超过长度上限');
       const result = writeNote(id, body, current.revision);
-      db.prepare('UPDATE reading_organizers SET proposal = NULL WHERE source_id = ?').run(id);
+      const undo = result.note.revision !== current.revision ? JSON.stringify({
+        revision: result.note.revision, body: current.body, owned: row!.owned_sections, citations: row!.note_citations,
+      }) : null;
+      db.prepare('UPDATE reading_organizers SET proposal = NULL, last_apply = ? WHERE source_id = ?').run(undo, id);
       db.exec('COMMIT');
       return result.note;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function undoReadingUpdate(id: string, revision: number): NoteVersion {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare('SELECT last_apply FROM reading_organizers WHERE source_id = ?').get(id);
+      const undo = row?.last_apply && JSON.parse(String(row.last_apply));
+      if (!undo || undo.revision !== revision || noteVersion(id).revision !== revision) throw new HttpError(409, '笔记已有新修改，无法撤回这次更新');
+      const reverted = writeNote(id, undo.body, revision).note;
+      db.prepare('UPDATE reading_organizers SET owned_sections = ?, note_citations = ?, last_apply = NULL, proposal = NULL WHERE source_id = ?')
+        .run(undo.owned, undo.citations, id);
+      db.exec('COMMIT');
+      return reverted;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -1207,7 +1298,11 @@ export function openStore(directory: string) {
     const current = noteVersion(id);
     if (current.revision !== revision) throw new HttpError(409, '笔记已经更新，请核对当前版本后重新发布');
     if (!current.body.trim()) throw new HttpError(400, '笔记内容为空，无法发布');
-    return current;
+    const row = db.prepare('SELECT note_citations FROM reading_organizers WHERE source_id = ?').get(id);
+    const citations: Citation[] = JSON.parse(String(row?.note_citations ?? '[]'));
+    if (!citations.length) return current;
+    const body = cleanNoteReferences(current.body, new Set(citations.map(c => c.id)));
+    return { ...current, body };
   }
 
   function excerptAround(text: string, term: string) {
@@ -1272,6 +1367,21 @@ export function openStore(directory: string) {
     return hits.slice(0, 30);
   }
 
+  // Upgrade saved vector regions in place. Other drawings keep their original representation.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const row of db.prepare("SELECT p.source_id, p.drawings, s.versionId FROM pdf_drawings p JOIN sources s ON s.id = p.source_id WHERE EXISTS (SELECT 1 FROM json_each(p.drawings) WHERE value ->> 'kind' IN ('rect', 'ellipse') AND json_type(value, '$.rect') = 'object')").all()) {
+      const id = String(row.source_id);
+      const drawings: PageDrawing[] = JSON.parse(String(row.drawings));
+      const remaining = drawings.filter(d => !saveShape(id, d, String(row.versionId)));
+      db.prepare('UPDATE pdf_drawings SET drawings = ? WHERE source_id = ?').run(JSON.stringify(remaining), id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
   return {
     db, source, setParseStatus, updateSource, listSources, listTrash, searchAll, reading, annotations, idForUrl, capture, importMarkdown, importPdf,
     readPdfBinary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
@@ -1279,7 +1389,7 @@ export function openStore(directory: string) {
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
-    insight, deleteInsight, saveKnowledgeCard, saveNote, noteForPublication, applyReadingProposal,
+    insight, deleteInsight, saveKnowledgeCard, noteVersion, saveNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
   };
 }
 
