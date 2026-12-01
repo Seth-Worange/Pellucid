@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Eye,
-  FileText, Globe, History, Image as ImageIcon, Layers, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
+  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Eye,
+  History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
 } from 'lucide-react';
 import type {
   AiProtocol, Anchor, CardProvenance, Citation, ContextPreview, HubStatus, Insight,
-  ModelCapabilities, ModelOption, Question, ReasoningEffort, SourceKind, SourceSummary, Turn,
+  ModelCapabilities, ModelOption, Question, ReasoningEffort, SourceKind, Turn,
 } from '../../../shared/protocol.ts';
 import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
 import { L, t, type Locale } from './i18n.ts';
@@ -17,6 +17,7 @@ import {
   type DraggedImagePayload,
 } from './imageUtils.ts';
 import { RichText } from './MarkdownView.tsx';
+import { Presence } from './motion.tsx';
 import { AssetImage } from './PdfViewer.tsx';
 
 function protocolBadge(locale: Locale, protocol: AiProtocol): string {
@@ -29,24 +30,6 @@ function protocolBadge(locale: Locale, protocol: AiProtocol): string {
     'claude-cli': ['Claude CLI', 'Claude CLI'],
   };
   return locale === 'en' ? map[protocol][1] : map[protocol][0];
-}
-
-function plainTextExcerpt(md: string): string {
-  return md
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/\[[EW]\d+\]/g, '')
-    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
-    .replace(/(^|\n)\s*(?:>\s?|[-*+]\s+|\d+\.\s+)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\*([^*\n]+)\*/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 180);
 }
 
 function formatTurnTime(iso: string | undefined, locale: Locale): string {
@@ -203,7 +186,7 @@ function ReasoningMenu({
         <ChevronDown size={11} className="effort-chevron" />
       </button>
 
-      {open && (
+      <Presence show={open}>{open && (
         <div className={`effort-popover level-${current}`} role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}>
           <div className="effort-pop-head">
             <span className="effort-pop-title">{L(locale, '思考强度', 'Reasoning')}</span>
@@ -242,7 +225,7 @@ function ReasoningMenu({
           </div>
           <div className="effort-pop-desc muted">{locale === 'en' ? EFFORT_DESC[current][1] : EFFORT_DESC[current][0]}</div>
         </div>
-      )}
+      )}</Presence>
     </div>
   );
 }
@@ -255,18 +238,14 @@ export interface QueuedQuestion {
 
 interface ChatPanelProps {
   locale: Locale;
-  sourceId: string;
   sourceKind: SourceKind;
   sourceTitle: string;
   hasAnnotations: boolean;
   turns: Turn[];
   insights: Insight[];
-  chatSessions: SourceSummary[];
-  documentSessions: { id?: string; title: string }[];
-  currentSessionId?: string;
+  sessionTitle?: string;
   onNewSession: () => void;
-  onSwitchSession: (id?: string) => void;
-  onDeleteSession: (id: string) => void;
+  onOpenHistory: () => void;
   hubStatus: HubStatus;
   token: string;
   busy: boolean;
@@ -282,7 +261,6 @@ interface ChatPanelProps {
   onWithdrawPending?: () => void;
   onDeleteTurn: (turnId: string) => void;
   onClearTurns: () => void;
-  onSwitchSourceToChat: (sourceId: string) => void;
   activeModel: string;
   onSelectModel: (modelId: string) => void;
   reasoningEffort: ReasoningEffort;
@@ -316,6 +294,8 @@ interface ChatPanelProps {
   onCancelAsk: () => void;
   onStopStream: () => void;
   onSaveInsight: (turnId: string, text: string) => void;
+  onCollectTurn?: (turn: Turn, excerpt?: string) => void;
+  onCollectSelection?: (anchor: Anchor) => void;
   onInsertInsightToNote: (markdown: string) => void;
   onOpenSavedTab: () => void;
   onPreviewDistill: () => void;
@@ -332,21 +312,20 @@ interface ChatPanelProps {
 export type PreviewEdits = Pick<Question, 'question' | 'excludeCitationIds' | 'includeHistory' | 'includeImages' | 'includeDocument' | 'includeNotes' | 'includeLibrary' | 'webSearch'>;
 
 export function ChatPanel({
-  locale, sourceId, sourceKind, sourceTitle, hasAnnotations, turns, insights, chatSessions, hubStatus, token, busy,
-  documentSessions, currentSessionId, onNewSession, onSwitchSession, onDeleteSession,
+  locale, sourceKind, sourceTitle, hasAnnotations, turns, insights, hubStatus, token, busy,
+  sessionTitle, onNewSession, onOpenHistory,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
-  onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns, onSwitchSourceToChat,
+  onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
   activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   partialThinking, thinkingSeconds, partial, queuedQuestions, onRemoveQueued, onStartQueued,
   preview, lastContext, distillPreview, distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
-  onConfirmAsk, onCancelAsk, onStopStream, onSaveInsight, onInsertInsightToNote, onOpenSavedTab,
+  onConfirmAsk, onCancelAsk, onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
   onPreviewDistill, onConfirmDistill, onCancelDistill,
   onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showLastContext, setShowLastContext] = useState(false);
   const [draftQuestion, setDraftQuestion] = useState('');
@@ -359,16 +338,11 @@ export function ChatPanel({
   const [webSearch, setWebSearch] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedPending, setCopiedPending] = useState(false);
-  const [activeTurnId, setActiveTurnId] = useState('');
-  const [hoveredRail, setHoveredRail] = useState<{ id: string; index: number; top: number } | null>(null);
   const [imageDropActive, setImageDropActive] = useState(false);
   const shownContext = preview ?? (showLastContext ? lastContext : undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
-  const railRef = useRef<HTMLElement>(null);
-  const turnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const streamingTurnRef = useRef<HTMLDivElement>(null);
   const pinnedToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
@@ -432,22 +406,7 @@ export function ChatPanel({
     }
     lastScrollTopRef.current = el.scrollTop;
     setShowScrollBottom(!pinnedToBottomRef.current && el.scrollHeight - el.clientHeight > 80);
-
-    const anchorY = el.getBoundingClientRect().top + el.clientHeight * 0.25;
-    let bestId = '';
-    let bestDist = Infinity;
-    for (const turn of turns) {
-      const node = turnRefs.current.get(turn.id);
-      if (!node) continue;
-      const dist = Math.abs(node.getBoundingClientRect().top - anchorY);
-      if (dist < bestDist) { bestDist = dist; bestId = turn.id; }
-    }
-    if (!replacingTurnId && streaming && pendingQuestion && streamingTurnRef.current) {
-      const dist = Math.abs(streamingTurnRef.current.getBoundingClientRect().top - anchorY);
-      if (dist < bestDist) bestId = '__streaming__';
-    }
-    if (bestId) setActiveTurnId(bestId);
-  }, [pendingQuestion, replacingTurnId, streaming, turns]);
+  }, []);
 
   useEffect(() => {
     if (streaming && !prevStreamingRef.current && !replacingTurnId) {
@@ -470,47 +429,6 @@ export function ChatPanel({
       setShowScrollBottom(el.scrollHeight - el.clientHeight > 80);
     }
   }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, preview, distillPreview, chatError]);
-
-  const railItems = useMemo(() => {
-    const items = turns.map((turn, idx) => {
-      const isLive = Boolean(streaming && replacingTurnId === turn.id);
-      return {
-        id: turn.id,
-        index: idx + 1,
-        label: isLive && pendingQuestion ? pendingQuestion : turn.question,
-        answer: plainTextExcerpt(isLive ? (partial || '') : turn.answer),
-        createdAt: turn.createdAt,
-        live: isLive,
-      };
-    });
-    if (streaming && pendingQuestion && !replacingTurnId) {
-      items.push({
-        id: '__streaming__',
-        index: turns.length + 1,
-        label: pendingQuestion,
-        answer: plainTextExcerpt(partial || ''),
-        createdAt: undefined,
-        live: true,
-      });
-    }
-    return items;
-  }, [partial, pendingQuestion, replacingTurnId, streaming, turns]);
-
-  const currentRailId = (activeTurnId && railItems.some(i => i.id === activeTurnId))
-    ? activeTurnId
-    : (railItems.at(-1)?.id ?? '');
-  const hoveredRailIdx = hoveredRail ? railItems.findIndex(i => i.id === hoveredRail.id) : -1;
-  const hoveredRailItem = hoveredRailIdx >= 0 ? railItems[hoveredRailIdx] : undefined;
-
-  const jumpToTurn = useCallback((id: string) => {
-    const node = id === '__streaming__' ? streamingTurnRef.current : turnRefs.current.get(id);
-    if (!node) return;
-    pinnedToBottomRef.current = false;
-    programmaticScrollRef.current = true;
-    node.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setActiveTurnId(id);
-    window.setTimeout(() => { programmaticScrollRef.current = false; }, 350);
-  }, []);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -547,9 +465,7 @@ export function ChatPanel({
   const protoLabel = hubStatus.aiProtocol ? protocolBadge(locale, hubStatus.aiProtocol) : '';
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
   const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && !preview && (!busy || streaming);
-  const sessionTitle = currentSessionId && !ephemeralMode
-    ? documentSessions.find(item => item.id === currentSessionId)?.title
-    : undefined;
+  const displayedTitle = ephemeralMode ? undefined : sessionTitle;
 
   return (
     <div
@@ -589,20 +505,21 @@ export function ChatPanel({
     >
       <div className="chat-header">
         <div className="chat-header-group">
-          <button type="button" className="tool-btn" disabled={busy || streaming || ephemeralMode} onClick={onNewSession}>
+          <button type="button" className="tool-btn" disabled={busy || streaming || ephemeralMode} onClick={onNewSession}
+            title={L(locale, '新会话', 'New chat')} aria-label={L(locale, '新会话', 'New chat')}>
             <Plus size={14} strokeWidth={1.7} />
-            <span>{L(locale, '新会话', 'New chat')}</span>
+            <span className="chat-command-text">{L(locale, '新会话', 'New chat')}</span>
           </button>
           <button
             type="button"
-            className="tool-btn"
-            aria-pressed={showHistory}
-            onClick={() => setShowHistory(v => !v)}
-            title={sessionTitle || t(locale, 'chat.history')}
-            aria-label={sessionTitle ? L(locale, `会话历史，当前会话 ${sessionTitle}`, `Chat history, current conversation ${sessionTitle}`) : t(locale, 'chat.history')}
+            className="tool-btn chat-history-trigger"
+            aria-haspopup="dialog"
+            onClick={onOpenHistory}
+            title={displayedTitle || t(locale, 'chat.history')}
+            aria-label={displayedTitle ? L(locale, `历史会话，当前会话 ${displayedTitle}`, `Conversations, current chat ${displayedTitle}`) : t(locale, 'chat.history')}
           >
             <History size={14} strokeWidth={1.7} />
-            <span className="chat-header-session-title">{sessionTitle || t(locale, 'chat.history')}</span>
+            <span className="chat-header-session-title">{displayedTitle || t(locale, 'chat.history')}</span>
           </button>
           <button
             type="button"
@@ -611,8 +528,9 @@ export function ChatPanel({
             disabled={busy || streaming || Boolean(preview || distillPreview) || queuedQuestions.length > 0}
             onClick={onToggleEphemeral}
             title={t(locale, 'chat.tempHint')}
+            aria-label={t(locale, 'chat.tempHint')}
           >
-            <MessageSquareDashed size={14} strokeWidth={1.7} /> {t(locale, 'chat.temp')}
+            <MessageSquareDashed size={14} strokeWidth={1.7} /> <span className="chat-command-text">{t(locale, 'chat.temp')}</span>
           </button>
         </div>
 
@@ -635,8 +553,9 @@ export function ChatPanel({
               disabled={busy}
               onClick={onPreviewDistill}
               title={L(locale, '将多轮对话提炼为结构化知识卡并自动收录', 'Distill conversation into a saved Knowledge Card')}
+              aria-label={t(locale, 'chat.distill')}
             >
-              <Layers size={14} strokeWidth={1.7} /> {t(locale, 'chat.distill')}
+              <Layers size={14} strokeWidth={1.7} /> <span className="chat-command-text">{t(locale, 'chat.distill')}</span>
             </button>
           )}
           {turns.length > 0 && (
@@ -666,87 +585,6 @@ export function ChatPanel({
         <div className="chat-temp-banner">
           <MessageSquareDashed size={13} />
           <span>{t(locale, 'chat.tempHint')}</span>
-        </div>
-      )}
-
-      {showHistory && (
-        <div className="chat-history-drawer" role="region" aria-label={L(locale, '历史聊天记录', 'Chat history')}>
-          <div className="section-head">
-            <strong>{L(locale, '历史聊天记录', 'Chat History')}</strong>
-            <button type="button" className="icon-btn xs" onClick={() => setShowHistory(false)} aria-label={L(locale, '关闭历史', 'Close history')}>
-              <X size={13} />
-            </button>
-          </div>
-          <div className="history-group">
-            <div className="history-group-label">{L(locale, '当前资料的会话', 'Conversations in this document')}</div>
-            <div className="history-list">
-              {documentSessions.map(item => (
-                <div key={item.id ?? 'original'} className={`chat-session-item${item.id === currentSessionId ? ' active' : ''}`}>
-                  <button
-                    type="button"
-                    className="chat-session-main"
-                    disabled={busy || streaming || ephemeralMode}
-                    aria-current={item.id === currentSessionId}
-                    onClick={() => { setShowHistory(false); onSwitchSession(item.id); }}
-                  >
-                    <span className="chat-session-title">{item.title}</span>
-                  </button>
-                  {item.id && <button
-                    type="button"
-                    className="icon-btn xs danger"
-                    disabled={busy || streaming || ephemeralMode}
-                    aria-label={L(locale, `删除会话 ${item.title}`, `Delete conversation ${item.title}`)}
-                    onClick={() => onDeleteSession(item.id!)}
-                  ><Trash2 size={12} /></button>}
-                </div>
-              ))}
-            </div>
-          </div>
-          {turns.length > 0 && !ephemeralMode && (
-            <div className="history-group">
-              <div className="history-group-label">{L(locale, '当前会话目录', 'Current conversation outline')}</div>
-              <div className="history-list">
-                {turns.map((turn, idx) => (
-                  <button
-                    key={turn.id}
-                    type="button"
-                    className="history-turn-jump"
-                    onClick={() => {
-                      setShowHistory(false);
-                      jumpToTurn(turn.id);
-                    }}
-                  >
-                    <span className="mono muted">#{idx + 1}</span>
-                    <span className="history-turn-q">{turn.question}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {chatSessions.some(item => item.id !== sourceId) && (
-            <div className="history-group">
-              <div className="history-group-label">{L(locale, '其他资料', 'Other documents')}</div>
-              <div className="history-list">
-                {chatSessions.filter(item => item.id !== sourceId).map(item => (
-                  <div key={item.id} className="chat-session-item">
-                    <button
-                      type="button"
-                      className="chat-session-main"
-                      onClick={() => { setShowHistory(false); onSwitchSourceToChat(item.id); }}
-                    >
-                      <span className={`kind-icon kind-${item.kind}`}>
-                        {item.kind === 'pdf' ? <BookOpen size={12} /> : item.kind === 'web' ? <Globe size={12} /> : <FileText size={12} />}
-                      </span>
-                      <div className="chat-session-copy">
-                        <span className="chat-session-title">{item.title}</span>
-                        {item.lastQuestion && <span className="chat-session-last muted">{item.lastQuestion}</span>}
-                      </div>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -806,7 +644,7 @@ export function ChatPanel({
       )}
 
       <div className="chat-stage">
-        <div ref={scrollRef} className={`chat-stream${railItems.length >= 2 ? ' has-rail' : ''}`} onScroll={handleStreamScroll}>
+        <div ref={scrollRef} className="chat-stream" onScroll={handleStreamScroll}>
           {!aiEnabled && (
             <div className="chat-empty-state">
               <h3>{L(locale, '配置问答模型', 'Configure an AI Model')}</h3>
@@ -839,10 +677,7 @@ export function ChatPanel({
           {turns.map(turn => {
             const isReplacing = Boolean(streaming && replacingTurnId === turn.id);
             return (
-              <div
-                key={turn.id}
-                ref={el => { if (el) turnRefs.current.set(turn.id, el); else turnRefs.current.delete(turn.id); }}
-              >
+              <div key={turn.id}>
                 <ChatTurnItem
                   locale={locale}
                   turn={turn}
@@ -860,6 +695,7 @@ export function ChatPanel({
                   onLocate={onLocateCitation}
                   onOpenWebUrl={onOpenWebCitationUrl}
                   onSave={text => onSaveInsight(turn.id, text)}
+                  onCollect={ephemeralMode || !onCollectTurn ? undefined : excerpt => onCollectTurn(turn, excerpt)}
                   onEdit={nextQ => onEditTurn(turn, nextQ)}
                   onRegenerate={() => onRegenerateTurn(turn)}
                   onSwitchRevision={idx => onSwitchTurnRevision(turn.id, idx)}
@@ -871,7 +707,7 @@ export function ChatPanel({
           })}
 
           {streaming && !replacingTurnId && (
-            <div className="chat-turn" ref={streamingTurnRef}>
+            <div className="chat-turn">
               {pendingQuestion && (
                 <div className="chat-user-row">
                   <div className="chat-user-stack">
@@ -992,73 +828,7 @@ export function ChatPanel({
           )}
         </div>
 
-        {railItems.length >= 2 && (
-          <nav
-            ref={railRef}
-            className="chat-turn-rail"
-            aria-label={L(locale, '对话节点索引', 'Conversation turn index')}
-            onMouseLeave={() => setHoveredRail(null)}
-            onBlur={e => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoveredRail(null);
-            }}
-          >
-            <div className="chat-turn-ticks">
-              {railItems.map((item, idx) => {
-                const isHovered = hoveredRailIdx === idx;
-                const isNear = hoveredRailIdx >= 0 && Math.abs(hoveredRailIdx - idx) === 1;
-                const updateHover = (target: HTMLButtonElement) => {
-                  const railRect = railRef.current?.getBoundingClientRect();
-                  const tickRect = target.getBoundingClientRect();
-                  if (!railRect) return;
-                  const rawTop = tickRect.top - railRect.top + tickRect.height / 2;
-                  const pad = Math.min(64, railRect.height / 2);
-                  const maxTop = Math.max(pad, railRect.height - pad);
-                  setHoveredRail({
-                    id: item.id,
-                    index: item.index,
-                    top: Math.max(pad, Math.min(maxTop, rawTop)),
-                  });
-                };
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`chat-turn-tick${item.id === currentRailId ? ' active' : ''}${item.live ? ' live' : ''}${isHovered ? ' hovered' : ''}${isNear ? ' near' : ''}`}
-                    aria-label={`${item.index} of ${railItems.length}: ${item.label}`}
-                    onMouseEnter={e => updateHover(e.currentTarget)}
-                    onFocus={e => updateHover(e.currentTarget)}
-                    onClick={() => jumpToTurn(item.id)}
-                  >
-                    <span className="chat-turn-bar" aria-hidden="true" />
-                  </button>
-                );
-              })}
-            </div>
-            {hoveredRailItem && hoveredRail && (() => {
-              const excerpt = hoveredRailItem.answer
-                || (hoveredRailItem.live ? L(locale, '正在生成回答…', 'Generating response…') : '');
-              const timeLabel = hoveredRailItem.live
-                ? L(locale, '生成中…', 'Live')
-                : formatTurnTime(hoveredRailItem.createdAt, locale);
-              return (
-                <div
-                  className={`chat-turn-tooltip${hoveredRailItem.id === currentRailId ? ' active' : ''}${hoveredRailItem.live ? ' live' : ''}`}
-                  style={{ top: hoveredRail.top }}
-                  role="tooltip"
-                >
-                  <div className="chat-turn-tooltip-title">{hoveredRailItem.label}</div>
-                  {excerpt && <div className="chat-turn-tooltip-excerpt">{excerpt}</div>}
-                  <div className="chat-turn-tooltip-foot">
-                    <span className="tabular">{hoveredRailItem.index} of {railItems.length}</span>
-                    {timeLabel && <span className="chat-turn-tooltip-time tabular">{timeLabel}</span>}
-                  </div>
-                </div>
-              );
-            })()}
-          </nav>
-        )}
-
-        {showScrollBottom && (
+        <Presence show={showScrollBottom}>{showScrollBottom && (
           <button
             type="button"
             className="chat-scroll-bottom-btn"
@@ -1068,7 +838,7 @@ export function ChatPanel({
             <ArrowDown size={13} />
             <span>{L(locale, '回到底部', 'Latest')}</span>
           </button>
-        )}
+        )}</Presence>
       </div>
 
       {aiEnabled && (
@@ -1256,6 +1026,9 @@ export function ChatPanel({
                   </span>
                   <span className="attachment-text">{selection.exact}</span>
                 </div>
+                {onCollectSelection && <button type="button" className="icon-btn xs" disabled={busy}
+                  title={L(locale, '加入整理', 'Add to materials')} aria-label={L(locale, '加入整理', 'Add to materials')}
+                  onClick={() => onCollectSelection(selection)}><ListPlus size={14} /></button>}
                 <button
                   type="button"
                   className="icon-btn xs"
@@ -1313,7 +1086,7 @@ export function ChatPanel({
                     <span className="composer-model-label">{modelLabel}</span>
                     <ChevronDown size={12} />
                   </button>
-                  {modelMenuOpen && (
+                  <Presence show={modelMenuOpen}>{modelMenuOpen && (
                     <div className="composer-model-popover" role="group" aria-label={L(locale, '切换常用模型', 'Switch favorite model')}>
                       <div className="popover-head">
                         <span>{protoLabel || L(locale, '常用模型', 'Favorites')}</span>
@@ -1360,7 +1133,7 @@ export function ChatPanel({
                         <Settings2 size={12} /> {L(locale, '在设置中管理常用模型…', 'Manage models in Settings…')}
                       </button>
                     </div>
-                  )}
+                  )}</Presence>
                 </div>
 
                 {effortLevels?.length && (
@@ -1449,7 +1222,11 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
         </span>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </button>
-      {open && <div className="thinking-body">{text}</div>}
+      <div className="collapse" data-open={open}>
+        <div className="collapse-inner">
+          <div className="thinking-body">{text}</div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1518,7 +1295,7 @@ function StreamingReplyBody({
 function ChatTurnItem({
   locale, turn, savedCount, busy, ephemeral,
   isReplacing, liveQuestion, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
-  onCite, onLocate, onOpenWebUrl, onSave, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
+  onCite, onLocate, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   locale: Locale;
   turn: Turn;
@@ -1536,6 +1313,7 @@ function ChatTurnItem({
   onLocate: (c: Citation) => void;
   onOpenWebUrl?: (url: string) => void;
   onSave: (text: string) => void;
+  onCollect?: (excerpt?: string) => void;
   onEdit: (nextQuestion: string) => void;
   onRegenerate: () => void;
   onSwitchRevision: (index: number) => void;
@@ -1668,6 +1446,14 @@ function ChatTurnItem({
             </div>
 
             <div className="chat-ai-toolbar">
+              {onCollect && <button type="button" className="chat-action-btn" disabled={busy} onMouseDown={event => event.preventDefault()}
+                title={L(locale, '加入整理，可先划选回答片段', 'Add to materials. Select an excerpt to add just that part.')}
+                onClick={() => {
+                  const selection = window.getSelection();
+                  const part = selection?.anchorNode && selection.focusNode && answerRef.current?.contains(selection.anchorNode)
+                    && answerRef.current.contains(selection.focusNode) ? selection.toString().trim() : '';
+                  onCollect(part || undefined);
+                }}><ListPlus size={12} /> {L(locale, '加入整理', 'Add to materials')}</button>}
               <button
                 type="button"
                 className="chat-action-btn"
@@ -1778,7 +1564,7 @@ function ChatTurnItem({
               )}
             </div>
 
-            {showRefs && turn.citations.length > 0 && (
+            <Presence show={showRefs && turn.citations.length > 0}>{showRefs && turn.citations.length > 0 && (
               <div className="chat-refs-list">
                 {turn.citations.map(c => (
                   <div key={c.id} className="chat-ref-item">
@@ -1805,7 +1591,7 @@ function ChatTurnItem({
                   </div>
                 ))}
               </div>
-            )}
+            )}</Presence>
           </div>
         )}
       </div>

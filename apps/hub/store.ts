@@ -4,10 +4,10 @@ import { basename, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
-  Annotation, Capture, CardProvenance, Citation, CreateAnnotation, HighlightColor, Insight,
-  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, Question, Reading, SearchHit, Source, SourceSummary, Turn, TurnRevision,
+  Annotation, Capture, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
+  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
 } from '../../shared/protocol.ts';
-import { MAX_ARCHIVE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, sourceUrl } from '../../shared/protocol.ts';
+import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, sourceUrl } from '../../shared/protocol.ts';
 
 const ASSET_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
@@ -24,6 +24,18 @@ export class HttpError extends Error {
 }
 
 export const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+export function cleanChatTitle(text: string) {
+  return Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
+}
+
+function titleFromQuestion(question: string) {
+  const firstLine = question.trim().split(/\r?\n/)[0] ?? '';
+  const topic = firstLine.replace(/^(?:请(?:帮我|你)?|帮我)\s*/, '')
+    .replace(/[.!?。？！]+$/, '').trim();
+  const chars = Array.from(topic || firstLine);
+  return chars.length > 48 ? chars.slice(0, 47).join('').trimEnd() + '…' : chars.join('');
+}
 
 export function replaceFile(path: string, contents: string, beforeRename?: () => void) {
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -77,6 +89,15 @@ const schema = `
   CREATE TABLE IF NOT EXISTS notes (
     source_id TEXT PRIMARY KEY REFERENCES sources(id), body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
   );
+  CREATE TABLE IF NOT EXISTS reading_organizers (
+    source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL DEFAULT '', proposal TEXT
+  );
+  CREATE TABLE IF NOT EXISTS reading_materials (
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, snapshot TEXT NOT NULL,
+    PRIMARY KEY (source_id, id)
+  );
   CREATE TABLE IF NOT EXISTS pdf_drawings (
     source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE, drawings TEXT NOT NULL
   );
@@ -90,6 +111,7 @@ const schema = `
   ${notionExportSchema}
   CREATE INDEX IF NOT EXISTS annotations_source ON annotations(source_id);
   CREATE INDEX IF NOT EXISTS turns_source ON turns(source_id);
+  CREATE INDEX IF NOT EXISTS chat_sessions_source ON chat_sessions(source_id);
 `;
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string) {
@@ -255,6 +277,13 @@ export function openStore(directory: string) {
   ensureColumn(db, 'turns', 'active_revision', 'INTEGER');
   ensureColumn(db, 'turns', 'created_at', 'TEXT');
   ensureColumn(db, 'turns', 'session_id', 'TEXT REFERENCES chat_sessions(id)');
+  ensureColumn(db, 'sources', 'chat_project_title', 'TEXT');
+  ensureColumn(db, 'sources', 'chat_project_auto_title', 'TEXT');
+  ensureColumn(db, 'sources', 'original_chat_title', 'TEXT');
+  ensureColumn(db, 'sources', 'original_chat_auto_title', 'TEXT');
+  ensureColumn(db, 'chat_sessions', 'title', 'TEXT');
+  ensureColumn(db, 'chat_sessions', 'auto_title', 'TEXT');
+  ensureColumn(db, 'chat_sessions', 'created_at', 'TEXT');
   db.exec(`
     UPDATE turns
     SET created_at = COALESCE(
@@ -463,8 +492,113 @@ export function openStore(directory: string) {
   function createChatSession(sourceId: string) {
     source(sourceId);
     const id = randomUUID();
-    db.prepare('INSERT INTO chat_sessions (id, source_id) VALUES (?, ?)').run(id, sourceId);
+    db.prepare('INSERT INTO chat_sessions (id, source_id, created_at) VALUES (?, ?, ?)').run(id, sourceId, new Date().toISOString());
     return id;
+  }
+
+  function listChatProjects(sourceId?: string): ChatProject[] {
+    const filter = sourceId ? 'AND s.id = ?' : '';
+    const parameters = sourceId ? [sourceId] : [];
+    const sources = db.prepare(`SELECT s.id, s.title, s.kind, s.updated_at, s.chat_project_title, s.chat_project_auto_title, s.original_chat_title, s.original_chat_auto_title
+      FROM sources s WHERE s.deleted_at IS NULL ${filter}
+        AND (EXISTS (SELECT 1 FROM chat_sessions c WHERE c.source_id = s.id)
+          OR EXISTS (SELECT 1 FROM turns t WHERE t.source_id = s.id)
+          OR s.chat_project_title IS NOT NULL OR s.original_chat_title IS NOT NULL)`).all(...parameters);
+    const projects = new Map(sources.map(row => {
+      const sourceTitle = String(row.title);
+      const project: ChatProject = {
+        sourceId: String(row.id), sourceTitle, kind: row.kind as Source['kind'],
+        title: String(row.chat_project_title ?? row.chat_project_auto_title
+          ?? (cleanChatTitle(sourceTitle.replace(/\.(pdf|md|markdown)$/i, '')) || sourceTitle)),
+        updatedAt: String(row.updated_at), conversations: [],
+      };
+      return [project.sourceId, project];
+    }));
+    const sessions = db.prepare(`SELECT c.id, c.source_id, c.title, c.auto_title, c.created_at
+      FROM chat_sessions c JOIN sources s ON s.id = c.source_id WHERE s.deleted_at IS NULL ${filter}
+      ORDER BY c.rowid DESC`).all(...parameters);
+    const histories = db.prepare(`WITH activity AS (
+        SELECT t.source_id, t.session_id, MIN(t.rowid) AS first_turn, MAX(t.rowid) AS last_turn
+        FROM turns t JOIN sources s ON s.id = t.source_id
+        WHERE s.deleted_at IS NULL ${filter} GROUP BY t.source_id, t.session_id
+      ) SELECT activity.source_id, activity.session_id, first.question, last.created_at
+        FROM activity JOIN turns first ON first.rowid = activity.first_turn JOIN turns last ON last.rowid = activity.last_turn`).all(...parameters);
+    const historyBySession = new Map(histories.map(row => [`${row.source_id}:${row.session_id ?? ''}`, row]));
+    const forSort = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z') || 0;
+    const add = (project: ChatProject, id: string | undefined, title: string | null, createdAt?: string) => {
+      const history = historyBySession.get(`${project.sourceId}:${id ?? ''}`);
+      const conversation: ChatConversation = {
+        ...(id ? { id } : {}),
+        title: title || (history ? titleFromQuestion(String(history.question)) : ''),
+        updatedAt: String(history?.created_at ?? createdAt ?? project.updatedAt),
+      };
+      project.conversations.push(conversation);
+    };
+    for (const row of sessions) {
+      const project = projects.get(String(row.source_id));
+      if (project) add(project, String(row.id), (row.title ?? row.auto_title) as string | null, row.created_at as string | undefined);
+    }
+    for (const row of sources) {
+      const project = projects.get(String(row.id))!;
+      if (row.original_chat_title || historyBySession.has(`${project.sourceId}:`)) {
+        add(project, undefined, (row.original_chat_title ?? row.original_chat_auto_title) as string | null);
+      }
+      project.conversations.sort((a, b) => forSort(b.updatedAt) - forSort(a.updatedAt));
+      project.updatedAt = project.conversations[0]?.updatedAt ?? project.updatedAt;
+    }
+    return [...projects.values()].sort((a, b) => forSort(b.updatedAt) - forSort(a.updatedAt));
+  }
+
+  function chatTitleTurns(sourceId: string, sessionId: string | null | undefined, count: number) {
+    const onlySession = sessionId === undefined ? '' : 'AND session_id IS ?';
+    const params = sessionId === undefined ? [sourceId, count] : [sourceId, sessionId, count];
+    return db.prepare(`SELECT id, question, citations FROM turns WHERE source_id = ? ${onlySession} ORDER BY rowid LIMIT ?`).all(...params)
+      .map(row => ({ id: String(row.id), question: String(row.question), citations: JSON.parse(String(row.citations)) as Citation[] }));
+  }
+
+  function renameChatProject(sourceId: string, title: string) {
+    source(sourceId);
+    db.prepare('UPDATE sources SET chat_project_title = ? WHERE id = ?').run(title || null, sourceId);
+  }
+
+  function needsAutomaticProjectTitle(sourceId: string) {
+    return Boolean(db.prepare('SELECT 1 FROM sources WHERE id = ? AND chat_project_title IS NULL AND chat_project_auto_title IS NULL').get(sourceId));
+  }
+
+  function saveAutomaticProjectTitle(sourceId: string, title: string) {
+    db.prepare('UPDATE sources SET chat_project_auto_title = ? WHERE id = ? AND chat_project_title IS NULL AND chat_project_auto_title IS NULL')
+      .run(title, sourceId);
+  }
+
+  function renameChatSession(sourceId: string, sessionId: string | undefined, title: string) {
+    source(sourceId);
+    if (sessionId) {
+      requireChatSession(sourceId, sessionId);
+      db.prepare('UPDATE chat_sessions SET title = ? WHERE source_id = ? AND id = ?').run(title || null, sourceId, sessionId);
+    } else {
+      db.prepare('UPDATE sources SET original_chat_title = ? WHERE id = ?').run(title || null, sourceId);
+    }
+  }
+
+  function saveAutomaticChatTitle(sourceId: string, sessionId: string | undefined, title: string) {
+    if (sessionId) {
+      db.prepare('UPDATE chat_sessions SET auto_title = ? WHERE source_id = ? AND id = ? AND title IS NULL AND auto_title IS NULL')
+        .run(title, sourceId, sessionId);
+    } else {
+      db.prepare('UPDATE sources SET original_chat_auto_title = ? WHERE id = ? AND original_chat_title IS NULL AND original_chat_auto_title IS NULL')
+        .run(title, sourceId);
+    }
+  }
+
+  function needsAutomaticChatTitle(sourceId: string, sessionId?: string) {
+    return Boolean(sessionId
+      ? db.prepare('SELECT 1 FROM chat_sessions WHERE source_id = ? AND id = ? AND title IS NULL AND auto_title IS NULL').get(sourceId, sessionId)
+      : db.prepare('SELECT 1 FROM sources WHERE id = ? AND original_chat_title IS NULL AND original_chat_auto_title IS NULL').get(sourceId));
+  }
+
+  function resetAutomaticChatTitle(sourceId: string, sessionId: string | null) {
+    if (sessionId) db.prepare('UPDATE chat_sessions SET auto_title = NULL WHERE source_id = ? AND id = ?').run(sourceId, sessionId);
+    else db.prepare('UPDATE sources SET original_chat_auto_title = NULL WHERE id = ?').run(sourceId);
   }
 
   function idForUrl(url: string) {
@@ -701,6 +835,8 @@ export function openStore(directory: string) {
     db.prepare('DELETE FROM chat_sessions WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM annotations WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM notes WHERE source_id = ?').run(id);
+    db.prepare('DELETE FROM reading_materials WHERE source_id = ?').run(id);
+    db.prepare('DELETE FROM reading_organizers WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM exports WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM notion_exports WHERE source_id = ?').run(id);
     db.prepare('DELETE FROM passages WHERE version_id IN (SELECT id FROM versions WHERE source_id = ?)').run(id);
@@ -943,10 +1079,14 @@ export function openStore(directory: string) {
   function deleteTurn(sourceId: string, turnId: string) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const belongs = db.prepare('SELECT 1 FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
-      if (!belongs) throw new HttpError(404, '找不到该条问答记录');
+      const existing = db.prepare('SELECT session_id FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
+      if (!existing) throw new HttpError(404, '找不到该条问答记录');
       db.prepare('DELETE FROM insights WHERE turnId = ?').run(turnId);
       db.prepare('DELETE FROM turns WHERE source_id = ? AND id = ?').run(sourceId, turnId);
+      const sessionId = existing.session_id as string | null;
+      if (!db.prepare('SELECT 1 FROM turns WHERE source_id = ? AND session_id IS ? LIMIT 1').get(sourceId, sessionId)) {
+        resetAutomaticChatTitle(sourceId, sessionId);
+      }
       touch(sourceId);
       db.exec('COMMIT');
     } catch (error) {
@@ -966,6 +1106,8 @@ export function openStore(directory: string) {
       db.prepare(`DELETE FROM insights WHERE turnId IN (SELECT id FROM turns WHERE ${filter})`).run(...params);
       db.prepare(`DELETE FROM turns WHERE ${filter}`).run(...params);
       if (deleteSession && sessionId) db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(sessionId);
+      else resetAutomaticChatTitle(sourceId, sessionId ?? null);
+      if (sessionId === undefined) db.prepare('UPDATE chat_sessions SET auto_title = NULL WHERE source_id = ?').run(sourceId);
       touch(sourceId);
       db.exec('COMMIT');
     } catch (error) {
@@ -1016,21 +1158,45 @@ export function openStore(directory: string) {
     return row ? { body: row.body, revision: row.revision } : { body: '', revision: 0 };
   }
 
+  function writeNote(id: string, body: string, baseRevision: number): NoteSaveResult {
+    const current = noteVersion(id);
+    if (body === current.body) return { saved: true, note: current };
+    if (current.revision !== baseRevision) return { saved: false, note: current };
+    const revision = current.revision + 1;
+    db.prepare(`INSERT INTO notes (source_id, body, revision) VALUES (?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET body = excluded.body, revision = excluded.revision`).run(id, body, revision);
+    touch(id);
+    return { saved: true, note: { body, revision } };
+  }
+
   function saveNote(id: string, body: string, baseRevision: number): NoteSaveResult {
     db.exec('BEGIN IMMEDIATE');
     try {
       source(id);
-      const current = noteVersion(id);
-      let result: NoteSaveResult = { saved: body === current.body, note: current };
-      if (!result.saved && current.revision === baseRevision) {
-        const revision = current.revision + 1;
-        db.prepare(`INSERT INTO notes (source_id, body, revision) VALUES (?, ?, ?)
-          ON CONFLICT(source_id) DO UPDATE SET body = excluded.body, revision = excluded.revision`).run(id, body, revision);
-        touch(id);
-        result = { saved: true, note: { body, revision } };
-      }
+      const result = writeNote(id, body, baseRevision);
       db.exec('COMMIT');
       return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function applyReadingProposal(id: string, proposalId: string): NoteVersion {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      source(id);
+      const row = db.prepare('SELECT proposal FROM reading_organizers WHERE source_id = ?').get(id);
+      const proposal = row?.proposal && JSON.parse(String(row.proposal)) as ReadingOrganizer['proposal'];
+      if (!proposal || proposal.id !== proposalId) throw new HttpError(409, '候选稿已改变，请重新核对');
+      const current = noteVersion(id);
+      if (current.revision !== proposal.baseRevision) throw new HttpError(409, '整理稿已编辑，请重新生成建议');
+      const body = current.body ? current.body + '\n\n' + proposal.body : proposal.body;
+      if (body.length > MAX_NOTE_CHARS) throw new HttpError(400, '采纳后整理稿超过长度上限');
+      const result = writeNote(id, body, current.revision);
+      db.prepare('UPDATE reading_organizers SET proposal = NULL WHERE source_id = ?').run(id);
+      db.exec('COMMIT');
+      return result.note;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -1111,7 +1277,9 @@ export function openStore(directory: string) {
     readPdfBinary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings,
-    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, insight, deleteInsight, saveKnowledgeCard, saveNote, noteForPublication,
+    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
+    renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
+    insight, deleteInsight, saveKnowledgeCard, saveNote, noteForPublication, applyReadingProposal,
   };
 }
 

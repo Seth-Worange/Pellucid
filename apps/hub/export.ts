@@ -11,13 +11,14 @@ function conflict(message: string): never {
   throw new HttpError(409, `${message}。草稿已保存在 Pellucid。`);
 }
 
-export function exportMarkdown(store: Store, source: Source, { body, revision }: NoteVersion, dataDir: string, vault?: string) {
+export function exportMarkdown(store: Store, source: Source, { body, revision }: NoteVersion, dataDir: string,
+  target?: { destination: 'obsidian' | 'typora'; directory: string }) {
   if (body.includes(START) || body.includes(END)) throw new HttpError(400, '草稿包含导出标记，请移除后重试');
-  if (vault && (!existsSync(vault) || !lstatSync(vault).isDirectory())) {
-    throw new HttpError(400, '配置的 Obsidian Vault 目录不存在');
+  if (target && (!existsSync(target.directory) || !lstatSync(target.directory).isDirectory())) {
+    throw new HttpError(400, target.destination === 'typora' ? 'Typora 导出目录不存在' : 'Obsidian 笔记库目录不存在');
   }
-  const parent = realpathSync(vault || dataDir);
-  const directory = join(parent, vault ? 'Pellucid' : 'exports');
+  const parent = realpathSync(target?.directory ?? dataDir);
+  const directory = target?.destination === 'typora' ? parent : join(parent, target ? 'Pellucid' : 'exports');
   mkdirSync(directory, { recursive: true });
   if (realpathSync(directory) !== resolve(directory)) throw new HttpError(409, '导出目录指向其他位置');
 
@@ -50,23 +51,23 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
     output = ['---', `pellucid_source_id: ${source.id}`, `pellucid_note_id: ${source.id}`, '---', '', generated, ''].join(newline);
   }
 
+  const refs = [...new Set([...body.matchAll(ASSET_REF)].map(m => m[1]!))];
+  if (refs.length) {
+    const targetAssets = join(directory, 'assets');
+    mkdirSync(targetAssets, { recursive: true });
+    if (realpathSync(targetAssets) !== targetAssets) conflict('图片目录指向其他位置');
+    for (const name of refs) {
+      const src = join(dataDir, 'assets', name);
+      const dest = join(targetAssets, name);
+      if (existsSync(src) && !existsSync(dest)) copyFileSync(src, dest);
+    }
+  }
   if (output !== existing) {
     const current = existsSync(path) && lstatSync(path).isFile() ? readFileSync(path, 'utf8') : null;
     if (current !== existing || (current === null && existsSync(path))) conflict('导出期间目标文件发生变化');
     db.prepare('UPDATE exports SET hash = ?, pending_hash = ? WHERE source_id = ? AND directory = ?')
       .run(previousHash, nextHash, source.id, directory);
     replaceFile(path, output);
-  }
-  // Copy referenced PDF area screenshots into <exportDir>/assets/ for offline Obsidian rendering
-  const refs = [...new Set([...body.matchAll(ASSET_REF)].map(m => m[1]!))];
-  if (refs.length) {
-    const targetAssets = join(directory, 'assets');
-    mkdirSync(targetAssets, { recursive: true });
-    for (const name of refs) {
-      const src = join(dataDir, 'assets', name);
-      const dest = join(targetAssets, name);
-      if (existsSync(src) && !existsSync(dest)) copyFileSync(src, dest);
-    }
   }
   db.prepare('UPDATE exports SET hash = ?, pending_hash = NULL, note_revision = ? WHERE source_id = ? AND directory = ?')
     .run(nextHash, revision, source.id, directory);

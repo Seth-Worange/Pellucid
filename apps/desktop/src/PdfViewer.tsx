@@ -251,23 +251,19 @@ interface PdfViewerProps {
   token: string;
   annotations: Annotation[];
   needsIndex: boolean;
-  parserEnabled?: boolean;
-  parserBusy?: boolean;
-  parseStatus?: 'native' | 'parsing' | 'parsed' | 'failed';
   activeAnnotationId?: string;
   toolbarOpen?: boolean;
   locateTarget?: { page: number; seq: number };
   citeFlash?: PdfCiteFlash | null;
   onToolbar: (state: FloatingToolbarState | null) => void;
   onIndexed: (markdown: string) => Promise<void>;
-  onDeepParse?: () => Promise<void>;
   onNotice?: (message: string) => void;
   onError: (message: string) => void;
 }
 
 export function PdfViewer({
-  locale, active = true, sourceId, token, annotations, needsIndex, parserEnabled, parserBusy, parseStatus,
-  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar, onIndexed, onDeepParse, onNotice, onError,
+  locale, active = true, sourceId, token, annotations, needsIndex,
+  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar, onIndexed, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -955,16 +951,6 @@ export function PdfViewer({
         <button className="icon-btn sm" disabled={historyFuture.length === 0} title={L(locale, '重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')} onClick={redoDrawing}>
           <Redo2 size={15.5} strokeWidth={1.85} />
         </button>
-        {parserEnabled && onDeepParse && (
-          <button className="tool-btn" disabled={parserBusy || parseStatus === 'parsing'} title={L(locale, '调用外部 MinerU / Docling 深度解析双栏与公式', 'Run external MinerU / Docling deep PDF parser')}
-            onClick={() => void onDeepParse()}>
-            {parseStatus === 'parsing'
-              ? L(locale, '深度解析中…', 'Parsing…')
-              : parseStatus === 'parsed'
-                ? L(locale, '已深度解析', 'Parsed')
-                : L(locale, '深度解析', 'Deep Parse')}
-          </button>
-        )}
       </div>
 
       <div className="subbar-group page-nav">

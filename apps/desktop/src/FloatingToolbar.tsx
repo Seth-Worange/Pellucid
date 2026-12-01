@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ListPlus } from 'lucide-react';
 import { HIGHLIGHT_COLORS } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, HighlightColor } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
+import { usePresence } from './motion.tsx';
 
 export type FloatingToolbarState =
   | { mode: 'create'; rect: { left: number; right: number; top: number; bottom: number }; anchor: Anchor }
@@ -22,27 +24,29 @@ interface Props {
   onHighlight: (color: HighlightColor) => void;
   onComment: () => void;
   onAskAI: () => void;
+  onCollect?: () => void;
   onDelete: () => void;
   onClose: () => void;
 }
 
-export function FloatingToolbar({ locale, state, busy, onHighlight, onComment, onAskAI, onDelete, onClose }: Props) {
+export function FloatingToolbar({ locale, state: liveState, busy, onHighlight, onComment, onAskAI, onCollect, onDelete, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 });
+  const { value: state, closing } = usePresence(liveState, 130);
 
   useLayoutEffect(() => {
-    if (!state || !ref.current) return;
+    if (!liveState || !ref.current) return;
     const width = ref.current.offsetWidth || 206;
     const height = ref.current.offsetHeight || 42;
-    const center = (state.rect.left + state.rect.right) / 2;
+    const center = (liveState.rect.left + liveState.rect.right) / 2;
     const left = Math.max(10, Math.min(center - width / 2, window.innerWidth - width - 10));
-    const preferTop = state.rect.top - height - 10;
-    const top = preferTop >= 48 ? preferTop : Math.min(window.innerHeight - height - 10, state.rect.bottom + 10);
+    const preferTop = liveState.rect.top - height - 10;
+    const top = preferTop >= 48 ? preferTop : Math.min(window.innerHeight - height - 10, liveState.rect.bottom + 10);
     setPos({ left, top });
-  }, [state]);
+  }, [liveState]);
 
   useEffect(() => {
-    if (!state) return;
+    if (!liveState) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Element | null;
@@ -55,7 +59,7 @@ export function FloatingToolbar({ locale, state, busy, onHighlight, onComment, o
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('mousedown', onPointerDown, true);
     };
-  }, [onClose, state]);
+  }, [onClose, liveState]);
 
   if (!state) return null;
   const activeColor = state.mode === 'edit' ? (state.annotation.color || 'amber') : null;
@@ -67,6 +71,7 @@ export function FloatingToolbar({ locale, state, busy, onHighlight, onComment, o
     <div
       ref={ref}
       className="glass-toolbar"
+      data-state={closing ? 'closed' : 'open'}
       style={{ left: pos.left, top: pos.top }}
       onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
       role="toolbar"
@@ -95,6 +100,10 @@ export function FloatingToolbar({ locale, state, busy, onHighlight, onComment, o
         })}
       </div>
       <span className="glass-divider" />
+      {onCollect && <button type="button" className="glass-action" disabled={busy} onClick={onCollect}
+        aria-label={L(locale, '加入整理', 'Add to materials')} title={L(locale, '加入整理', 'Add to materials')}>
+        <ListPlus size={16} strokeWidth={1.8} />
+      </button>}
       <button
         type="button"
         className="glass-action comment"

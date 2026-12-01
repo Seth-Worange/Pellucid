@@ -6,6 +6,7 @@ import {
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
+import { AnimatedNumber } from './motion.tsx';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
 type CatalogSort = 'recent' | 'activity' | 'title';
@@ -435,12 +436,12 @@ export function HomeView({
                       <div className="catalog-card-meta tabular">
                         {item.annotationCount > 0 && (
                           <span className="catalog-mini-stat" title={t(locale, 'sidebar.annotations')}>
-                            <Highlighter size={11} /> {item.annotationCount}
+                            <Highlighter size={11} /> <AnimatedNumber value={item.annotationCount} />
                           </span>
                         )}
                         {(item.turnCount ?? 0) > 0 && (
                           <span className="catalog-mini-stat" title={t(locale, 'sidebar.turns')}>
-                            <MessageSquare size={11} /> {item.turnCount}
+                            <MessageSquare size={11} /> <AnimatedNumber value={item.turnCount ?? 0} />
                           </span>
                         )}
                         <span className="catalog-card-date">{formatShortDate(item.updatedAt, locale)}</span>

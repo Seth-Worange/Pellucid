@@ -5,7 +5,7 @@ import {
   Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
-  AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, ReasoningEffort, WebSearchProvider,
+  AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
 import { REASONING_LABELS, REVIEW_EVERY_SEND_KEY, reasoningProfile } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
@@ -197,12 +197,13 @@ export function SettingsModal({
   const [scannedOnce, setScannedOnce] = useState(false);
 
   const [vault, setVault] = useState('');
+  const [typoraDirectory, setTyporaDirectory] = useState('');
+  const [noteDestination, setNoteDestination] = useState<NoteDestination>();
   const [notionParentId, setNotionParentId] = useState('');
   const [notionParentType, setNotionParentType] = useState<'page' | 'database'>('page');
   const [notionToken, setNotionToken] = useState('');
   const [clearNotionToken, setClearNotionToken] = useState(false);
   const [hasNotionToken, setHasNotionToken] = useState(false);
-  const [parserUrl, setParserUrl] = useState('');
 
   const backdropDownRef = useRef(false);
 
@@ -223,10 +224,11 @@ export function SettingsModal({
     setHasAiKey(settings.hasAiKey);
     setAiContextChars(settings.aiContextChars);
     setVault(settings.vault);
+    setTyporaDirectory(settings.typoraDirectory ?? '');
+    setNoteDestination(settings.noteDestination ?? (settings.hasNotionToken && settings.notionParentId ? 'notion' : settings.vault ? 'obsidian' : 'local'));
     setNotionParentId(settings.notionParentId);
     setNotionParentType(settings.notionParentType);
     setHasNotionToken(settings.hasNotionToken);
-    setParserUrl(settings.parserUrl);
     setSearchProvider(settings.searchProvider ?? 'auto');
     setHasSearchApiKey(Boolean(settings.hasSearchApiKey));
   }, []);
@@ -1200,46 +1202,51 @@ export function SettingsModal({
                   className="settings-stack"
                   onSubmit={e => {
                     e.preventDefault();
+                    if (!noteDestination) return;
                     void savePatch({
-                      vault,
-                      parserUrl,
-                      notionParentId,
-                      notionParentType,
-                      ...(clearNotionToken ? { notionToken: '' } : notionToken.trim() ? { notionToken: notionToken.trim() } : {}),
+                      noteDestination,
+                      ...(noteDestination === 'obsidian' ? { vault } : {}),
+                      ...(noteDestination === 'typora' ? { typoraDirectory } : {}),
+                      ...(noteDestination === 'notion' ? { notionParentId, notionParentType } : {}),
+                      ...(clearNotionToken ? { notionToken: '' }
+                        : noteDestination === 'notion' && notionToken.trim() ? { notionToken: notionToken.trim() } : {}),
                     });
                   }}
                 >
                   <div className="settings-card settings-stack">
-                    <label className="field-block">
-                      <span className="field-title-row">
-                        <span className="field-title">{L(locale, 'Obsidian Vault 导出目录', 'Obsidian Vault Export Folder')}</span>
-                        <InfoTip text={L(locale, '留空则导出至本地 .pellucid/exports 目录', 'Defaults to local .pellucid/exports when blank')} />
-                      </span>
-                      <div className="inline-form">
-                        <input value={vault} onChange={e => setVault(e.target.value)} placeholder={L(locale, '默认 .pellucid/exports', 'Default .pellucid/exports')} />
-                        {onPickDirectory && (
-                          <button type="button" onClick={() => void onPickDirectory().then(dir => { if (dir) setVault(dir); })}>
-                            <FolderOpen size={14} /> {L(locale, '选择', 'Browse')}
-                          </button>
-                        )}
-                      </div>
-                    </label>
-
-                    <label className="field-block">
-                      <span className="field-title-row">
-                        <span className="field-title">{L(locale, 'PDF 深度解析服务', 'PDF Deep Parser')}</span>
-                        <InfoTip text={L(locale, '可选，兼容 MinerU / Docling HTTP 解析接口，用于双栏论文与公式重构', 'Optional; compatible with MinerU / Docling HTTP APIs for multi-column & equation parsing')} />
-                      </span>
-                      <input value={parserUrl} onChange={e => setParserUrl(e.target.value)} placeholder="http://127.0.0.1:8000/parse" />
-                    </label>
+                    <div className="field-title">{L(locale, '导出到', 'Export to')}</div>
+                    <CustomSelect ariaLabel={L(locale, '导出到', 'Export to')}
+                      value={noteDestination ?? ''} disabled={!noteDestination || saving}
+                      options={[
+                        { value: 'local', label: L(locale, '本地 Markdown', 'Local Markdown') },
+                        { value: 'obsidian', label: 'Obsidian' },
+                        { value: 'typora', label: 'Typora' },
+                        { value: 'notion', label: 'Notion' },
+                      ]}
+                      onChange={value => { setNoteDestination(value as NoteDestination); setSavedMsg(''); setErrMsg(''); }} />
                   </div>
+                  {(noteDestination === 'obsidian' || noteDestination === 'typora') && <div className="settings-card">
+                    <label className="field-block" key={noteDestination}>
+                      <span className="field-title-row">
+                        <span className="field-title">{noteDestination === 'obsidian'
+                          ? L(locale, 'Obsidian 笔记库', 'Obsidian vault') : L(locale, 'Typora 导出目录', 'Typora export folder')}</span>
+                        {noteDestination === 'obsidian' && <InfoTip text={L(locale, '选择包含 .obsidian 文件夹的笔记库目录', 'Select the vault folder containing .obsidian')} />}
+                      </span>
+                      <span className="inline-form">
+                        <input value={noteDestination === 'obsidian' ? vault : typoraDirectory}
+                          onChange={e => (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(e.target.value)} required />
+                        {onPickDirectory && <button type="button" onClick={() => void onPickDirectory().then(dir => {
+                          if (dir) (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(dir);
+                        })}><FolderOpen size={14} /> {L(locale, '选择', 'Browse')}</button>}
+                      </span>
+                    </label>
+                  </div>}
 
-                  <div className="settings-card settings-stack">
-                    <div className="field-title">{L(locale, 'Notion 增量同步', 'Notion Incremental Sync')}</div>
+                  {noteDestination === 'notion' && <div className="settings-card settings-stack">
                     <div className="field-grid">
                       <label className="field-block">
                         <span>{L(locale, '目标 ID', 'Target ID')}</span>
-                        <input value={notionParentId} onChange={e => setNotionParentId(e.target.value)} placeholder={L(locale, 'Page ID 或 Database ID', 'Page ID or Database ID')} />
+                        <input value={notionParentId} onChange={e => setNotionParentId(e.target.value)} placeholder={L(locale, 'Page ID 或 Database ID', 'Page ID or Database ID')} required />
                       </label>
                       <div className="field-block">
                         <span>{L(locale, '目标类型', 'Target Type')}</span>
@@ -1264,22 +1271,25 @@ export function SettingsModal({
                           type="password"
                           autoComplete="off"
                           value={notionToken}
+                          required={!hasNotionToken || clearNotionToken}
                           onChange={e => { setNotionToken(e.target.value); setClearNotionToken(false); }}
                           placeholder={hasNotionToken ? L(locale, '留空保持不变', 'Leave blank to keep') : 'ntn_... / secret_...'}
                         />
                         {hasNotionToken && (
-                          <button type="button" className="danger" onClick={() => { setNotionToken(''); setClearNotionToken(true); }}>
-                            {clearNotionToken ? L(locale, '待清除', 'Clearing') : L(locale, '清除', 'Clear')}
+                          <button type="button" className={clearNotionToken ? undefined : 'danger'}
+                            title={clearNotionToken ? undefined : L(locale, '保存后清除令牌，需要重新填写才能同步', 'Saving removes the token. Re-enter it to sync again.')}
+                            onClick={() => { setNotionToken(''); setClearNotionToken(value => !value); }}>
+                            {clearNotionToken ? L(locale, '撤销清除', 'Undo removal') : L(locale, '清除', 'Clear')}
                           </button>
                         )}
                       </div>
                     </label>
-                  </div>
+                  </div>}
 
                   <div className="settings-footer-actions">
                     {!hasDesktopBridge && <span className="field-hint">{L(locale, '请在桌面应用中保存服务设置', 'Save service settings in the Desktop app')}</span>}
-                    <button className="primary" disabled={saving || !hasDesktopBridge}>
-                      {saving ? L(locale, '保存中…', 'Saving…') : L(locale, '保存解析与导出配置', 'Save Export Settings')}
+                    <button className="primary" disabled={saving || !hasDesktopBridge || !noteDestination}>
+                      {saving ? L(locale, '保存中…', 'Saving…') : L(locale, '保存', 'Save')}
                     </button>
                   </div>
                 </form>
@@ -1304,14 +1314,6 @@ export function SettingsModal({
                       <div className="status-tile">
                         <span className="field-hint">{L(locale, '公式 / 表格 OCR', 'Formula / Table OCR')}</span>
                         <strong className="mono">{status.ocrEnabled ? L(locale, '已启用', 'Enabled') : L(locale, '未配置', 'Not configured')}</strong>
-                      </div>
-                      <div className="status-tile">
-                        <span className="field-hint">{L(locale, 'PDF 解析管线', 'PDF Parser')}</span>
-                        <strong className="mono">{status.parserEnabled ? L(locale, '外部深度解析', 'External Deep Parser') : L(locale, '内置文本索引', 'Built-in Index')}</strong>
-                      </div>
-                      <div className="status-tile">
-                        <span className="field-hint">{L(locale, 'Notion 同步', 'Notion Sync')}</span>
-                        <strong className="mono">{status.notionEnabled ? L(locale, '已连接', 'Connected') : L(locale, '未配置', 'Not configured')}</strong>
                       </div>
                     </div>
                   </div>

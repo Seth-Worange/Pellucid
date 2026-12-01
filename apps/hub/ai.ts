@@ -613,6 +613,7 @@ export type Answer = (
   signal: AbortSignal,
   images?: string[],
   tools?: AgentTools,
+  titleTask?: 'conversation' | 'project',
 ) => AsyncIterable<AnswerChunk>;
 export type OcrFormula = (imageDataUrl: string, kind: 'formula' | 'table' | 'text', signal: AbortSignal) => Promise<string>;
 
@@ -1784,10 +1785,19 @@ export function modelFromConfig(config: ModelConfig): Answer {
     const { local } = normalizeBaseUrl(config.baseUrl, protocol);
     if (!config.apiKey && !local) throw new Error('在线模型需要配置 API Key');
   }
-  return async function* (input, context, signal, images, tools) {
+  return async function* (input, context, signal, images, tools, titleTask) {
     try {
+      if (titleTask) {
+        const topic = titleTask === 'project' ? '阅读项目资料' : '阅读会话的用户问题';
+        const system = `为提供的${topic}概括一个短标题。沿用资料或问题的语言，突出具体主题。只输出一行标题，无编号、引号、解释或 Markdown。`;
+        yield* streamByProtocol(config, system, input.question, input.model?.trim() || config.model,
+          signal, JSON.stringify([context.sourceId, 'title', titleTask]), undefined, 'off');
+        return;
+      }
       const mode = input.mode ?? 'qa';
-      const system = buildRuntimeSystemPrompt(mode, tools?.runtimeMeta);
+      const system = buildRuntimeSystemPrompt(mode, tools?.runtimeMeta) + (mode === 'synthesize' && input.organizer
+        ? '\n按阅读目的写一份 Markdown 分析。只使用本次选定的材料和图片，用 [E1] 等编号。区分证据、用户的疑问和你的推断。用户原话及原图会由程序另附，请勿复述成用户观点或输出图片链接。'
+        : '');
       const payload = buildPayloadText(input, context);
       const chatModel = input.model?.trim() || config.model;
       const chatHasVision = Boolean(inferModelCapabilities(chatModel).vision);

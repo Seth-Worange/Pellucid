@@ -121,6 +121,9 @@ export interface NotionExportTarget {
   parentId: string;
   parentType: 'page' | 'database';
   pageId: string | null;
+  destinationTitle: string;
+  noteTitle: string;
+  imageSnapshot?: boolean;
 }
 
 export interface CreateAnnotation {
@@ -211,6 +214,21 @@ export interface Reading {
   noteRevision: number;
 }
 
+export interface ChatConversation {
+  id?: string;
+  title: string;
+  updatedAt: string;
+}
+
+export interface ChatProject {
+  sourceId: string;
+  sourceTitle: string;
+  title: string;
+  kind: SourceKind;
+  updatedAt: string;
+  conversations: ChatConversation[];
+}
+
 export interface NoteVersion {
   body: string;
   revision: number;
@@ -219,6 +237,22 @@ export interface NoteVersion {
 export interface NoteSaveResult {
   saved: boolean;
   note: NoteVersion;
+}
+
+export interface ReadingMaterial {
+  id: string;
+  kind: 'excerpt' | 'annotation' | 'answer' | 'image' | 'thought';
+  text: string;
+  comment?: string;
+  citation?: Citation;
+  references?: Citation[];
+  answerVersion?: { turnId: string; createdAt?: string };
+}
+
+export interface ReadingOrganizer {
+  purpose: string;
+  materials: ReadingMaterial[];
+  proposal?: { id: string; body: string; baseRevision: number };
 }
 
 export const REASONING_EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -230,6 +264,7 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 export interface Question {
   id: string;
   sessionId?: string;
+  organizer?: { materialIds: string[]; baseRevision: number; locale?: 'zh' | 'en' };
   question: string;
   selection?: Anchor;
   livePage?: { url: string; title?: string; text: string };
@@ -345,11 +380,15 @@ export interface LocalAiProvider {
   defaultModel?: string;
 }
 
+export const NOTE_DESTINATIONS = ['local', 'obsidian', 'typora', 'notion'] as const;
+export type NoteDestination = typeof NOTE_DESTINATIONS[number];
+
 export interface HubStatus {
   aiEnabled: boolean;
   ocrEnabled: boolean;
   notionEnabled: boolean;
-  parserEnabled: boolean;
+  parserEnabled?: boolean;
+  noteDestination: NoteDestination;
   aiModel?: string;
   aiProtocol?: AiProtocol;
   aiModelCapabilities?: ModelCapabilities;
@@ -370,6 +409,8 @@ export interface HubSettingsView {
   aiContextChars: number;
   hasAiKey: boolean;
   vault: string;
+  typoraDirectory: string;
+  noteDestination: NoteDestination;
   notionParentId: string;
   notionParentType: 'page' | 'database';
   hasNotionToken: boolean;
@@ -388,6 +429,8 @@ export interface HubSettingsPatch {
   aiContextChars?: number;
   aiKey?: string;
   vault?: string;
+  typoraDirectory?: string;
+  noteDestination?: NoteDestination;
   notionParentId?: string;
   notionParentType?: 'page' | 'database';
   notionToken?: string;
@@ -428,7 +471,7 @@ export type AnswerEvent =
 
 export type SynthesizeEvent =
   | { type: 'delta'; text: string }
-  | { type: 'done'; note: string; provenance?: CardProvenance }
+  | { type: 'done'; note: string; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
   | { type: 'error'; message: string };
 
 export type ReaderRequest =

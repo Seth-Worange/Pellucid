@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { usePresence } from './motion.tsx';
 
 export interface SelectOption {
   value: string;
@@ -31,6 +32,7 @@ export function CustomSelect({
   disabled = false,
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
+  const menuView = usePresence(open ? true : null, 140);
   const [activeIdx, setActiveIdx] = useState(0);
   const [pos, setPos] = useState<{ left: number; top: number; minWidth: number }>({
     left: -9999,
@@ -128,12 +130,13 @@ export function CustomSelect({
         <ChevronDown size={size === 'sm' ? 13 : 14} className="custom-select-chevron" />
       </button>
 
-      {open && createPortal(
+      {menuView.value !== null && createPortal(
         <div
           ref={menuRef}
           role="listbox"
           aria-label={ariaLabel}
           className="custom-select-menu"
+          data-state={menuView.closing ? 'closed' : 'open'}
           style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth }}
         >
           {options.map((opt, idx) => {

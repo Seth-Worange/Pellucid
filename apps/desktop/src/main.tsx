@@ -3,23 +3,26 @@ import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, Crop, ExternalLink, Eye,
-  FileText, Folder, FolderPlus, Globe, Highlighter, Home, Inbox, LayoutPanelLeft, Link2, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
+  FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListPlus, ListTree, MapPin, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
   Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REVIEW_EVERY_SEND_KEY, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
-import { createNoteEditor, insertCandidateSelection } from '../../../shared/note-editor.ts';
+import { createNoteEditor } from '../../../shared/note-editor.ts';
 import type {
-  Anchor, Annotation, AnswerEvent, CardProvenance, Citation, ContextPreview, HighlightColor, HubStatus,
-  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
+  Anchor, Annotation, AnswerEvent, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
+  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReadingMaterial, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
 import { ChatPanel, SavedInsightCard, type PreviewEdits, type QueuedQuestion } from './ChatPanel.tsx';
+import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { HomeView } from './HomeView.tsx';
 import { DocumentMarkdown, RichText } from './MarkdownView.tsx';
 import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
 import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
+import { NotionPublishDialog } from './NotionPublishDialog.tsx';
 import { TooltipLayer } from './TooltipLayer.tsx';
+import { AnimatedNumber, Presence } from './motion.tsx';
 import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 import {
@@ -36,6 +39,9 @@ import { L, t, type Locale } from './i18n.ts';
 import './desktop.css';
 
 type Section = 'annotations' | 'questions' | 'note';
+type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
+type ChatRemoval = { sourceId: string; sessionId: string; reading: Reading };
+type ChatComposerDraft = { question: string; selection?: Anchor; queue: QueuedQuestion[] };
 type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
 type FilterKind = 'all' | 'pinned' | 'active' | 'unfiled' | 'trash';
 type SourceSort = 'recent' | 'activity' | 'title';
@@ -344,11 +350,34 @@ function Brand() {
   </div>;
 }
 
+function SourceActivity({ item, locale }: { item: SourceSummary; locale: Locale }) {
+  const hasAnnotations = item.annotationCount > 0;
+  const hasChat = (item.turnCount ?? 0) > 0;
+  if (!hasAnnotations && !hasChat) return null;
+
+  const annotations = L(locale, '有批注', 'Has annotations');
+  const chat = L(locale, '有问答', 'Has chat history');
+  return (
+    <span className="source-activity">
+      {hasAnnotations && (
+        <span role="img" aria-label={annotations} title={annotations}>
+          <Highlighter size={13} strokeWidth={1.7} aria-hidden="true" />
+        </span>
+      )}
+      {hasChat && (
+        <span role="img" aria-label={chat} title={chat}>
+          <MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />
+        </span>
+      )}
+    </span>
+  );
+}
+
 function App() {
   const [token, setToken] = useState(() => desktopBridge ? 'desktop' : localStorage.getItem('pellucid-token') || '');
   const [tokenInput, setTokenInput] = useState(() => desktopBridge ? '' : localStorage.getItem('pellucid-token') || '');
   const [connected, setConnected] = useState(false);
-  const [hubStatus, setHubStatus] = useState<HubStatus>({ aiEnabled: false, ocrEnabled: false, notionEnabled: false, parserEnabled: false });
+  const [hubStatus, setHubStatus] = useState<HubStatus>({ aiEnabled: false, ocrEnabled: false, notionEnabled: false, noteDestination: 'local' });
   const [authError, setAuthError] = useState('');
 
   // Mature desktop shell state: collapsible panels, theme, Liquid Glass settings, modals
@@ -530,7 +559,12 @@ function App() {
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
   const [sourceMetaErr, setSourceMetaErr] = useState('');
   const [copiedSourceId, setCopiedSourceId] = useState<string | null>(null);
-  const [openSectionHint, setOpenSectionHint] = useState<{ sourceId: string; section: Section; seq: number }>();
+  const [openSectionHint, setOpenSectionHint] = useState<OpenSection & { sourceId: string }>();
+  const [catalog, setCatalog] = useState<{ sourceId?: string; sessionId?: string }>();
+  const [chatProjects, setChatProjects] = useState<ChatProject[]>();
+  const [chatProjectsError, setChatProjectsError] = useState('');
+  const [chatRemoval, setChatRemoval] = useState<ChatRemoval>();
+  const chatProjectsRequest = useRef(0);
   const [importPath, setImportPath] = useState('');
   const [importUrl, setImportUrl] = useState('');
   const [webImportMode, setWebImportMode] = useState<'link' | 'archive'>(() => (desktopBridge ? 'link' : 'archive'));
@@ -654,7 +688,7 @@ function App() {
         aiEnabled: Boolean(status.aiEnabled),
         ocrEnabled: Boolean(status.ocrEnabled),
         notionEnabled: Boolean(status.notionEnabled),
-        parserEnabled: Boolean(status.parserEnabled),
+        noteDestination: status.noteDestination ?? (status.notionEnabled ? 'notion' : 'local'),
       });
     } catch (err) {
       setConnected(false);
@@ -956,10 +990,41 @@ function App() {
     setSelectedId(current => current === id ? (openTabs[index + 1] ?? openTabs[index - 1] ?? null) : current);
   }
 
-  const chatSessions = useMemo(
-    () => allSources.filter(s => (s.turnCount ?? 0) > 0),
-    [allSources],
-  );
+  const refreshChatProjects = useCallback(async () => {
+    const request = ++chatProjectsRequest.current;
+    try {
+      const { projects } = await api<{ projects: ChatProject[] }>('/v1/chat-projects', token);
+      if (request === chatProjectsRequest.current) { setChatProjects(projects); setChatProjectsError(''); }
+    } catch (error) {
+      if (request === chatProjectsRequest.current) setChatProjectsError(error instanceof Error ? error.message : L(locale, '无法读取历史会话', 'Could not load conversations'));
+    }
+  }, [locale, token]);
+
+  useEffect(() => {
+    if (connected) void refreshChatProjects();
+  }, [connected, refreshChatProjects]);
+
+  function openChatCatalog(sourceId?: string, sessionId?: string) {
+    setCatalog({ sourceId, sessionId });
+    void refreshChatProjects();
+  }
+
+  async function renameChatTitle(target: ChatTitleTarget, title: string) {
+    const path = target.kind === 'project' ? 'chat-project/title' : `chat-sessions/${target.sessionId ?? 'original'}/title`;
+    await api(`/v1/sources/${target.sourceId}/${path}`, token, { title }, 'PUT');
+    await refreshChatProjects();
+  }
+
+  async function suggestChatTitle(target: ChatTitleTarget) {
+    const { title } = await api<{ title: string }>(`/v1/sources/${target.sourceId}/chat-title`, token, target);
+    return title;
+  }
+
+  async function removeCatalogSession(sourceId: string, sessionId: string) {
+    const { reading } = await api<{ reading: Reading }>(`/v1/sources/${sourceId}/chat-sessions/${sessionId}`, token, undefined, 'DELETE');
+    setChatRemoval({ sourceId, sessionId, reading });
+    await Promise.all([refreshChatProjects(), loadSources()]);
+  }
 
   const collections = useMemo(
     () => [...new Set([...customCollections, ...allSources.map(s => (s.collection || '').trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b)),
@@ -1005,11 +1070,13 @@ function App() {
     return list;
   }, [collectionFilter, kindFilter, locale, sourceSort, sources]);
 
-  const openSourceInChat = useCallback((id: string) => {
+  function openSourceInChat(id: string, sessionId?: string) {
+    setCatalog(undefined);
+    setOpenTabs(previous => previous.includes(id) ? previous : [...previous, id]);
     setSelectedId(id);
     setShowRight(true);
-    setOpenSectionHint({ sourceId: id, section: 'questions', seq: Date.now() });
-  }, []);
+    setOpenSectionHint({ sourceId: id, section: 'questions', seq: Date.now(), conversation: { id: sessionId } });
+  }
 
   const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
 
@@ -1088,6 +1155,10 @@ function App() {
         <button className="icon-btn sm" aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
           <PanelLeft size={16} strokeWidth={1.8} />
         </button>
+        <button type="button" className="tool-btn" aria-haspopup="dialog" title={L(locale, '历史会话', 'Conversations')}
+          aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
+          <History size={15} strokeWidth={1.8} /> {L(locale, '会话', 'Chats')}
+        </button>
         <button className="tool-btn" title={L(locale, '导入本地文件或网页链接', 'Import PDF, Markdown, or Web URL')} onClick={() => { setShowImport(true); setImportError(''); }}>
           <Plus size={14} strokeWidth={2} /> {t(locale, 'btn.import')}
         </button>
@@ -1105,7 +1176,7 @@ function App() {
           >
             <LayoutPanelLeft size={15} strokeWidth={1.8} />
           </button>
-          {layoutMenuOpen && (
+          <Presence show={layoutMenuOpen}>{layoutMenuOpen && (
             <div className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
               <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
               <button type="button" className={`layout-option${showLeft && showRight && !swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('classic')}>
@@ -1121,7 +1192,7 @@ function App() {
                 <Maximize2 size={14} /> <span>{t(locale, 'layout.zen')}</span> <span className="muted">{t(locale, 'layout.zenDesc')}</span>
               </button>
             </div>
-          )}
+          )}</Presence>
         </div>
         <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
@@ -1138,7 +1209,7 @@ function App() {
           const source = allSources.find(item => item.id === id);
           const Icon = source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
           const active = id === selectedId;
-          const label = source?.title ?? L(locale, '正在加载', 'Loading');
+          const label = source?.title ?? chatProjects?.find(project => project.sourceId === id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
           return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
             <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
               className="source-tab-select" title={label} tabIndex={active ? 0 : -1} onClick={() => setSelectedId(id)} onKeyDown={event => {
@@ -1233,7 +1304,7 @@ function App() {
               >
                 <BookOpen size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.all')}</span>
-                <span className="lib-nav-count mono tabular">{libraryCounts.all}</span>
+                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.all} /></span>
               </button>
               <button
                 type="button"
@@ -1253,7 +1324,7 @@ function App() {
               >
                 <Star size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.pinned')}</span>
-                <span className="lib-nav-count mono tabular">{libraryCounts.pinned}</span>
+                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.pinned} /></span>
               </button>
               <button
                 type="button"
@@ -1262,7 +1333,7 @@ function App() {
               >
                 <Highlighter size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.active')}</span>
-                <span className="lib-nav-count mono tabular">{libraryCounts.active}</span>
+                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.active} /></span>
               </button>
               <button
                 type="button"
@@ -1282,7 +1353,7 @@ function App() {
               >
                 <Inbox size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.unfiled')}</span>
-                <span className="lib-nav-count mono tabular">{libraryCounts.unfiled}</span>
+                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.unfiled} /></span>
               </button>
 
               <div className="lib-section-head">
@@ -1365,7 +1436,7 @@ function App() {
                     >
                       <Folder size={14} strokeWidth={1.7} />
                       <span className="lib-nav-label">{col}</span>
-                      <span className="lib-nav-count mono tabular">{libraryCounts.byCol.get(col) ?? 0}</span>
+                      <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.byCol.get(col) ?? 0} /></span>
                     </button>
                     <div className="lib-col-actions">
                       <button
@@ -1410,7 +1481,7 @@ function App() {
               >
                 <Trash2 size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.trash')}</span>
-                <span className="lib-nav-count mono tabular">{trashedSources.length}</span>
+                <span className="lib-nav-count mono tabular"><AnimatedNumber value={trashedSources.length} /></span>
               </button>
             </nav>
 
@@ -1418,7 +1489,7 @@ function App() {
               <datalist id="pellucid-collections">
                 {collections.map(col => <option key={col} value={col} />)}
               </datalist>
-              {undoTrash && kindFilter !== 'trash' && (
+              <Presence show={!!undoTrash && kindFilter !== 'trash'}>{undoTrash && kindFilter !== 'trash' && (
                 <div className="trash-undo-banner" role="status">
                   <span className="trash-undo-text" title={undoTrash.title}>
                     {L(locale, `已移至回收站：${undoTrash.title}`, `Moved to Trash: ${undoTrash.title}`)}
@@ -1432,7 +1503,7 @@ function App() {
                     </button>
                   </div>
                 </div>
-              )}
+              )}</Presence>
               {kindFilter === 'trash' ? (
                 <>
                   <div className="trash-bar">
@@ -1492,7 +1563,7 @@ function App() {
                           </div>
                           <div className="source-item-meta">
                             <span className="meta-sub">{item.collection || (item.kind === 'web' ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })() : item.kind.toUpperCase())}</span>
-                            <span className="tabular meta-counts">{item.annotationCount} {t(locale, 'sidebar.annotations')} · {item.turnCount ?? 0} {t(locale, 'sidebar.turns')}</span>
+                            <SourceActivity item={item} locale={locale} />
                           </div>
                         </div>
                       ))
@@ -1583,11 +1654,7 @@ function App() {
                         {subtitle}
                       </span>
                     </span>
-                    <span className="tabular meta-counts">
-                      {item.annotationCount > 0 ? `${item.annotationCount} ${t(locale, 'sidebar.annotations')}` : ''}
-                      {item.annotationCount > 0 && (item.turnCount ?? 0) > 0 ? ' · ' : ''}
-                      {(item.turnCount ?? 0) > 0 ? `${item.turnCount} ${t(locale, 'sidebar.turns')}` : (item.annotationCount === 0 ? `0 ${t(locale, 'sidebar.annotations')}` : '')}
-                    </span>
+                    <SourceActivity item={item} locale={locale} />
                   </div>
                   {isExpanded && (
                     <form
@@ -1677,7 +1744,8 @@ function App() {
           token={token}
           locale={locale}
           hubStatus={hubStatus}
-          chatSessions={chatSessions}
+          chatProject={chatProjects?.find(project => project.sourceId === id)}
+          chatRemoval={chatRemoval?.sourceId === id ? chatRemoval : undefined}
           openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
           showRight={showRight}
           swapInspector={swapInspector}
@@ -1690,7 +1758,8 @@ function App() {
             localStorage.setItem('pellucid-right-ratio', ratio.toFixed(4));
           }}
           onOpenRight={() => setShowRight(true)}
-          onSwitchSourceToChat={openSourceInChat}
+          onOpenHistory={sessionId => openChatCatalog(id, sessionId)}
+          onChatProjectsChanged={refreshChatProjects}
           onImportWebUrl={url => void importByUrl(url)}
           onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
           onStatusChange={setHubStatus}
@@ -1723,7 +1792,7 @@ function App() {
       )}
     </div>
 
-    {showImport && (
+    <Presence show={showImport}>{showImport && (
       <div
         className="modal-backdrop"
         onPointerDown={e => { importBackdropDownRef.current = e.target === e.currentTarget; }}
@@ -1810,9 +1879,13 @@ function App() {
           {importError && <p className="error">{importError}</p>}
         </section>
       </div>
-    )}
+    )}</Presence>
 
-    {showSettings && (
+    {catalog && <ChatCatalog locale={locale} projects={chatProjects} error={chatProjectsError}
+      activeSourceId={catalog.sourceId} activeSessionId={catalog.sessionId} aiEnabled={hubStatus.aiEnabled}
+      onClose={() => setCatalog(undefined)} onOpen={openSourceInChat}
+      onRename={renameChatTitle} onSuggest={suggestChatTitle} onDelete={removeCatalogSession} />}
+    <Presence show={showSettings}>{showSettings && (
       <SettingsModal
         token={token}
         tokenInput={tokenInput}
@@ -1851,20 +1924,20 @@ function App() {
         onClose={() => setShowSettings(false)}
         apiFetch={api}
       />
-    )}
+    )}</Presence>
     <TooltipLayer />
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSessions, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onSwitchSourceToChat, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
-  sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus; chatSessions: SourceSummary[];
-  openSectionHint?: { section: Section; seq: number };
+function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+  sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
+  chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
-  onOpenRight: () => void; onSwitchSourceToChat: (id: string) => void;
+  onOpenRight: () => void; onOpenHistory: (id?: string) => void; onChatProjectsChanged: () => Promise<void>;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
   const ai = hubStatus.aiEnabled;
-  const notion = hubStatus.notionEnabled;
+  const noteDestination = hubStatus.noteDestination ?? (hubStatus.notionEnabled ? 'notion' : 'local');
   const [reading, setReading] = useState<Reading | null>(null);
   const [markdown, setMarkdown] = useState('');
   const [editBody, setEditBody] = useState('');
@@ -1924,15 +1997,27 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [question, setQuestion] = useState('');
   const chatPreferenceKey = `pellucid-chat-session:${sourceId}`;
   const [chatSessionId, setChatSessionId] = useState(() => localStorage.getItem(chatPreferenceKey) ?? undefined);
-  const chatDrafts = useRef(new Map<string | undefined, { question: string; selection?: Anchor; queue: QueuedQuestion[] }>());
+  const chatDrafts = useRef(new Map<string | undefined, ChatComposerDraft>());
+  const temporaryDraft = useRef<ChatComposerDraft>(undefined);
+  const chatNavigation = useRef<OpenSection>(undefined);
+  const lastChatRemoval = useRef<ChatRemoval>(undefined);
   const [preview, setPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [lastContext, setLastContext] = useState<{ input: Question; context: ContextPreview }>();
   const [synthPreview, setSynthPreview] = useState<{ input: Question; context: ContextPreview }>();
+  const [organizer, setOrganizer] = useState<ReadingOrganizer>();
+  const [materialsExpanded, setMaterialsExpanded] = useState(true);
+  const [reviewingProposal, setReviewingProposal] = useState(false);
+  const [editDraft, setEditDraft] = useState(false);
+  const draftEditor = useRef<HTMLTextAreaElement>(null);
+  const [adoptingProposal, setAdoptingProposal] = useState(false);
+  const [wideDraft, setWideDraft] = useState(false);
+  const [purpose, setPurpose] = useState('');
+  const [thought, setThought] = useState('');
+  const [excludedMaterials, setExcludedMaterials] = useState<Set<string>>(() => new Set());
   const [distillPreview, setDistillPreview] = useState<{ input: Question; context: ContextPreview }>();
   const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
   const [distillPartial, setDistillPartial] = useState<string>();
-  const [notionReview, setNotionReview] = useState<{ target: NotionExportTarget; revision: number }>();
-  const [deepParsing, setDeepParsing] = useState(false);
+  const [showNotionPublish, setShowNotionPublish] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [replacingTurnId, setReplacingTurnId] = useState<string>();
   const [streamStatus, setStreamStatus] = useState('');
@@ -1951,8 +2036,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     setQueuedQuestions(queuedRef.current);
   }
   const citeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [candidate, setCandidate] = useState('');
-  const [buildingCandidate, setBuildingCandidate] = useState<string>();
+  const [buildingCandidate, setBuildingCandidate] = useState(false);
   const [evidence, setEvidence] = useState<Citation>();
   const [chatError, setChatError] = useState<{ message: string; retryItem?: QueuedQuestion } | null>(null);
   const [error, setError] = useState('');
@@ -1984,7 +2068,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const [mdCaptureMode, setMdCaptureMode] = useState(false);
   const pendingStream = useRef<AbortController | null>(null);
   const path = `/v1/sources/${sourceId}`;
-  const noteField = useRef<HTMLTextAreaElement>(null);
 
   const attachImageToChat = useCallback(async (
     payload: DraggedImagePayload & { file?: File; label?: string; pageUrl?: string },
@@ -2030,7 +2113,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       });
     });
   }, [attachImageToChat, locale]);
-  const candidateField = useRef<HTMLTextAreaElement>(null);
   const noteSourceId = sourceId;
   const noteEditor = useMemo(() => createNoteEditor(noteSourceId, localStorage, async draft => {
     const res = await hubRequest(`${path}/note`, token, { method: 'PUT', body: JSON.stringify(draft) }, true);
@@ -2039,6 +2121,42 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   const note = noteView.body;
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
+  const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();
+  const proposal = organizer?.proposal;
+  const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
+  const writingDraft = editDraft || !!noteView.conflict || (canEditNote && !note.trim());
+
+  const prepareNotion = useCallback(async () => {
+    const revision = await noteEditor.publicationRevision();
+    const { target } = await api<{ target: NotionExportTarget }>(`${path}/export/notion/target?revision=${revision}`, token);
+    return { target, revision };
+  }, [noteEditor, path, token]);
+
+  async function publishNotion({ target, revision }: { target: NotionExportTarget; revision: number }) {
+    if (await noteEditor.publicationRevision() !== revision) {
+      throw new Error(L(locale, '笔记已经修改，请重新确认发布', 'Draft changed; please confirm again'));
+    }
+    return api<NotionExportResult>(`${path}/export/notion`, token, { revision, confirmation: target.confirmation });
+  }
+
+  function publishDraft() {
+    if (noteDestination === 'notion') {
+      setShowNotionPublish(true);
+      return;
+    }
+    void perform(async () => {
+      const revision = await noteEditor.publicationRevision();
+      const res = await api<{ path: string }>(`${path}/export`, token, { revision, destination: noteDestination });
+      setNotice(L(locale, `已导出到 ${res.path}`, `Exported to ${res.path}`));
+    });
+  }
+
+  const publishLabel = {
+    local: L(locale, '导出 Markdown', 'Export Markdown'),
+    obsidian: L(locale, '导出到 Obsidian', 'Export to Obsidian'),
+    typora: L(locale, '导出到 Typora', 'Export to Typora'),
+    notion: L(locale, '同步到 Notion', 'Sync to Notion'),
+  }[noteDestination];
 
   useEffect(() => noteEditor.activate(), [noteEditor]);
   useEffect(() => {
@@ -2072,6 +2190,17 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     void load().catch(err => setError(err instanceof Error ? err.message : L(locale, '加载失败', 'Failed to load')));
     return () => { pendingStream.current?.abort(); };
   }, [load]);
+
+  useEffect(() => {
+    let current = true;
+    void api<ReadingOrganizer>(`${path}/organizer`, token).then(value => {
+      if (current) {
+        setOrganizer(value);
+        setPurpose(value.purpose);
+      }
+    }).catch(err => { if (current) setError(err instanceof Error ? err.message : '整理素材加载失败'); });
+    return () => { current = false; };
+  }, [path, token]);
 
   const isPdf = reading?.source.kind === 'pdf';
   const isWeb = reading?.source.kind === 'web';
@@ -2244,6 +2373,24 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     setSection('questions');
   }
 
+  function collectMaterial(input: Record<string, unknown>, onSaved?: () => void) {
+    void perform(async () => {
+      const value = await api<ReadingOrganizer>(`${path}/organizer/materials`, token, input);
+      setOrganizer(value);
+      onSaved?.();
+      setNotice(L(locale, '已加入整理', 'Added to materials'));
+    });
+  }
+
+  function collectToolbarMaterial() {
+    if (!toolbar) return;
+    const target = toolbar;
+    collectMaterial(target.mode === 'edit'
+      ? { kind: 'annotation', annotationId: target.annotation.id }
+      : { kind: 'selection', anchor: target.anchor });
+    setToolbar(null);
+  }
+
   function handleToolbarDelete() {
     if (!toolbar || toolbar.mode !== 'edit') return;
     const targetId = toolbar.annotation.id;
@@ -2406,6 +2553,18 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       }
     });
     if (!finished) throw new Error(L(locale, '连接中断，请重试', 'Connection interrupted, please retry'));
+    if (!target.input.ephemeral) {
+      void onChatProjectsChanged();
+      if (target.context.delivery && !target.input.replaceTurnId
+        && !reading?.turns.some(turn => turn.sessionId === target.input.sessionId)) {
+        const { id, sessionId, model } = target.input;
+        const metadata = { sessionId, model, automaticFor: id, deliveryKey: target.context.delivery.key };
+        const kinds = reading?.turns.length ? ['conversation'] : ['conversation', 'project'];
+        for (const kind of kinds) {
+          void api(`${path}/chat-title`, token, { ...metadata, kind }).then(() => onChatProjectsChanged()).catch(() => {});
+        }
+      }
+    }
   }
 
   function restoreQuestion(item: QueuedQuestion) {
@@ -2497,20 +2656,18 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     }
   }
 
-  function switchChatSession(nextId?: string) {
-    if (nextId === chatSessionId || pendingStream.current || ephemeralMode) return;
+  function saveChatComposer(): ChatComposerDraft {
     const draft = preview && !preview.input.replaceTurnId && !question && !selection
       ? { question: preview.input.question, selection: preview.input.selection }
       : composerRef.current;
-    chatDrafts.current.set(chatSessionId, { ...draft, queue: queuedRef.current });
-    const next = chatDrafts.current.get(nextId);
+    return { ...draft, queue: queuedRef.current };
+  }
+
+  function loadChatComposer(next?: ChatComposerDraft) {
     composerRef.current = { question: next?.question ?? '', selection: next?.selection };
     setQuestion(composerRef.current.question);
     setSelection(composerRef.current.selection);
     updateQueue(() => next?.queue ?? []);
-    setChatSessionId(nextId);
-    if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
-    else localStorage.removeItem(chatPreferenceKey);
     setPreview(undefined);
     setLastContext(undefined);
     setDistillPreview(undefined);
@@ -2520,24 +2677,62 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     setFocusComposerSeq(n => n + 1);
   }
 
+  function switchChatSession(nextId?: string) {
+    if (pendingStream.current || (nextId === chatSessionId && !ephemeralMode)) return;
+    if (ephemeralMode) {
+      temporaryDraft.current = saveChatComposer();
+      setEphemeralMode(false);
+    } else {
+      chatDrafts.current.set(chatSessionId, saveChatComposer());
+    }
+    loadChatComposer(chatDrafts.current.get(nextId));
+    setChatSessionId(nextId);
+    if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
+    else localStorage.removeItem(chatPreferenceKey);
+  }
+
+  function toggleTemporaryChat() {
+    if (ephemeralMode) {
+      setEphemeralTurns([]);
+      temporaryDraft.current = undefined;
+      loadChatComposer(chatDrafts.current.get(chatSessionId));
+    } else {
+      chatDrafts.current.set(chatSessionId, saveChatComposer());
+      loadChatComposer(temporaryDraft.current);
+    }
+    setEphemeralMode(!ephemeralMode);
+  }
+
+  useEffect(() => {
+    if (!reading || busy || !openSectionHint?.conversation || chatNavigation.current === openSectionHint) return;
+    chatNavigation.current = openSectionHint;
+    const id = openSectionHint.conversation.id;
+    switchChatSession(id && reading.chatSessionIds?.includes(id) ? id : undefined);
+  }, [reading, busy, openSectionHint, chatSessionId, ephemeralMode]);
+
+  useEffect(() => {
+    if (!chatRemoval || lastChatRemoval.current === chatRemoval) return;
+    lastChatRemoval.current = chatRemoval;
+    const { sessionId, reading: current } = chatRemoval;
+    if (sessionId === chatSessionId) {
+      if (ephemeralMode) {
+        setChatSessionId(undefined);
+        localStorage.removeItem(chatPreferenceKey);
+      } else switchChatSession(current.chatSessionIds?.[0]);
+    }
+    chatDrafts.current.delete(sessionId);
+    setReading(previous => previous && {
+      ...previous, turns: current.turns, chatSessionIds: current.chatSessionIds, insights: current.insights,
+    });
+  }, [chatRemoval, chatSessionId, ephemeralMode]);
+
   function createChatSession() {
     if (busy || pendingStream.current || ephemeralMode) return;
     void perform(async () => {
       const { sessionId } = await api<{ sessionId: string }>(`${path}/chat-sessions`, token, {});
       setReading(cur => cur && { ...cur, chatSessionIds: [sessionId, ...(cur.chatSessionIds ?? [])] });
       switchChatSession(sessionId);
-    });
-  }
-
-  function deleteChatSession(sessionId: string) {
-    if (busy || pendingStream.current || ephemeralMode) return;
-    if (!window.confirm(L(locale, '删除此会话、问答及其已收录的回答？此操作无法撤销。', 'Delete this conversation, its messages, and saved replies? This cannot be undone.'))) return;
-    void perform(async () => {
-      const result = await api<{ reading: Reading }>(`${path}/chat-sessions/${sessionId}`, token, undefined, 'DELETE');
-      if (sessionId === chatSessionId) switchChatSession(result.reading.chatSessionIds?.[0]);
-      chatDrafts.current.delete(sessionId);
-      setReading(result.reading);
-      onChanged();
+      void onChatProjectsChanged();
     });
   }
 
@@ -2675,14 +2870,27 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
   }
 
   function previewSynthesize() {
-    const input: Question = {
-      id: crypto.randomUUID(),
-      question: '请结合全文、我的批注与精选问答，整理一份结构清晰的 Markdown 阅读笔记',
-      mode: 'synthesize',
-    };
+    const materialIds = (organizer?.materials ?? []).filter(item => !excludedMaterials.has(item.id)).map(item => item.id);
+    if (!materialIds.length) return;
+    setMaterialsExpanded(true);
     void perform(async () => {
+      await saveOrganizerPurpose();
+      const base = await noteEditor.save();
+      const input: Question = {
+        id: crypto.randomUUID(),
+        question: purpose.trim() ? L(locale, '按这个阅读目的整理所选素材：\n', 'Organize the selected materials for this reading goal:\n') + purpose.trim()
+          : L(locale, '整理所选素材并给出有来源支持的分析', 'Organize the selected materials and provide an evidence-based analysis'),
+        mode: 'synthesize',
+        organizer: { materialIds, baseRevision: base.revision, locale },
+      };
       setSynthPreview({ input, context: await api<ContextPreview>(`${path}/context`, token, input) });
     });
+  }
+
+  async function saveOrganizerPurpose() {
+    if (!organizer || organizer.purpose === purpose) return;
+    await api(`${path}/organizer/purpose`, token, { purpose }, 'PUT');
+    setOrganizer(value => value && { ...value, purpose });
   }
 
   function runSynthesize() {
@@ -2690,27 +2898,44 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
     void perform(async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
-      let finished: string | undefined;
-      setBuildingCandidate('');
+      let proposal: ReadingOrganizer['proposal'];
+      setBuildingCandidate(true);
       try {
         const res = await hubRequest(`${path}/synthesize`, token, {
           method: 'POST', signal: controller.signal, body: JSON.stringify({ ...synthPreview.input, contextHash: synthPreview.context.hash }),
         });
         await consumeSSE<SynthesizeEvent>(res, event => {
           if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'delta') setBuildingCandidate(current => (current ?? '') + event.text);
-          if (event.type === 'done') finished = event.note;
+          if (event.type === 'done') proposal = event.proposal;
         });
         if (controller.signal.aborted) return;
-        if (finished === undefined) throw new Error(L(locale, '整理中断，请重试', 'Synthesis interrupted, please retry'));
-        setCandidate(finished);
+        if (!proposal) throw new Error(L(locale, '整理中断，请重试', 'Synthesis interrupted, please retry'));
+        setOrganizer(value => value && { ...value, proposal });
         setSynthPreview(undefined);
-        setNotice(L(locale, 'AI 候选稿已生成，可选中文字插入手写笔记', 'AI candidate draft ready — select text to insert into your draft'));
+        if (document.activeElement !== draftEditor.current) setReviewingProposal(true);
       } catch (err) {
         if (!controller.signal.aborted) throw err;
       } finally {
         pendingStream.current = null;
-        setBuildingCandidate(undefined);
+        setBuildingCandidate(false);
+      }
+    });
+  }
+
+  function adoptProposal(proposal: NonNullable<ReadingOrganizer['proposal']>) {
+    void perform(async () => {
+      setAdoptingProposal(true);
+      try {
+        const current = await noteEditor.save();
+        if (current.revision !== proposal.baseRevision) throw new Error(L(locale, '整理稿已修改，请重新生成建议', 'Draft changed. Generate a new proposal.'));
+        const { note: saved } = await api<{ note: { body: string; revision: number } }>(`${path}/organizer/apply`, token, { proposalId: proposal.id });
+        noteEditor.load(saved);
+        setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
+        setOrganizer(value => value && { ...value, proposal: undefined });
+        setReviewingProposal(false);
+        setNotice(L(locale, '已采纳到整理稿', 'Added to draft'));
+      } finally {
+        setAdoptingProposal(false);
       }
     });
   }
@@ -2773,29 +2998,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           sourceId={sourceId}
           token={token}
           annotations={reading.annotations}
-          needsIndex={markdown === PDF_PENDING_ARCHIVE && !deepParsing}
-          parserEnabled={hubStatus.parserEnabled}
-          parserBusy={busy}
-          parseStatus={deepParsing ? 'parsing' : reading.source.parseStatus}
+          needsIndex={markdown === PDF_PENDING_ARCHIVE}
           activeAnnotationId={toolbar?.mode === 'edit' ? toolbar.annotation.id : undefined}
           toolbarOpen={Boolean(toolbar)}
           locateTarget={pdfLocate}
           citeFlash={pdfCiteFlash}
           onToolbar={setToolbar}
           onIndexed={indexPdf}
-          onDeepParse={async () => {
-            setDeepParsing(true);
-            try {
-              await perform(async () => {
-                await api(`${path}/parse`, token, {});
-                await load();
-                onChanged();
-                setNotice(L(locale, '已完成 PDF 深度解析并更新全文索引', 'Deep PDF parse completed and index updated'));
-              });
-            } finally {
-              setDeepParsing(false);
-            }
-          }}
           onNotice={setNotice}
           onError={setError}
         />
@@ -3006,6 +3215,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
       onHighlight={handleToolbarHighlight}
       onComment={handleToolbarComment}
       onAskAI={handleToolbarAskAI}
+      onCollect={collectToolbarMaterial}
       onDelete={handleToolbarDelete}
       onClose={() => setToolbar(null)}
     />
@@ -3033,13 +3243,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
           </button>
           <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
             <PenLine size={14} strokeWidth={1.7} />
-            <span>{t(locale, 'tab.note')}</span>
+            <span>{L(locale, '整理', 'Organize')}</span>
           </button>
         </nav>
 
-        <div className={`inspector-body${section === 'questions' ? ' chat-mode' : ''}`}>
+        <div className={`inspector-body${section === 'questions' ? ' chat-mode' : section === 'note' ? ' organizer-mode' : ''}`}>
           {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
-          {notice && <p className="notice inspector-banner" role="status">{notice}</p>}
+          <Presence show={!!notice}><p className="notice inspector-banner" role="status">{notice}</p></Presence>
 
           {reading && section === 'annotations' && <section className="stack">
             <div className="study-subtabs" role="group" aria-label={L(locale, '摘记分类', 'Clippings view')}>
@@ -3050,7 +3260,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 onClick={() => setStudySubTab('highlights')}
               >
                 <span>{t(locale, 'tab.highlights')}</span>
-                <span className="tab-count tabular">{reading.annotations.length}</span>
               </button>
               <button
                 type="button"
@@ -3059,7 +3268,6 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 onClick={() => setStudySubTab('saved')}
               >
                 <span>{t(locale, 'tab.saved')}</span>
-                <span className="tab-count tabular">{reading.insights.length}</span>
               </button>
             </div>
 
@@ -3070,6 +3278,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 </p>
               )}
               {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
+                collect={() => collectMaterial({ kind: 'annotation', annotationId: item.id })}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
                 askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
@@ -3139,6 +3348,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                         const md = insightMarkdown(item, reading.turns);
                         const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
                         noteEditor.edit(next);
+                        setReviewingProposal(false);
                         setSection('note');
                         setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
                       }}
@@ -3157,36 +3367,20 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
             <ChatPanel
               key={chatSessionId ?? 'original'}
               locale={locale}
-              sourceId={sourceId}
               sourceTitle={reading.source.title}
               sourceKind={reading.source.kind}
               hasAnnotations={reading.annotations.length > 0}
               turns={ephemeralMode ? ephemeralTurns : reading.turns.filter(turn => turn.sessionId === chatSessionId)}
-              currentSessionId={chatSessionId}
-              documentSessions={[
-                ...(reading.chatSessionIds ?? []).map((id, index, ids) => ({
-                  id,
-                  title: reading.turns.find(turn => turn.sessionId === id)?.question
-                    || L(locale, `新会话 ${ids.length - index}`, `New chat ${ids.length - index}`),
-                })),
-                { title: L(locale, '原始会话', 'Original chat') },
-              ]}
+              sessionTitle={chatProject?.conversations.find(item => item.id === chatSessionId)?.title
+                || (chatSessionId ? L(locale, '新会话', 'New chat') : undefined)}
               onNewSession={createChatSession}
-              onSwitchSession={switchChatSession}
-              onDeleteSession={deleteChatSession}
+              onOpenHistory={() => onOpenHistory(chatSessionId)}
               insights={reading.insights}
-              chatSessions={chatSessions}
               hubStatus={hubStatus}
               token={token}
               busy={busy}
               ephemeralMode={ephemeralMode}
-              onToggleEphemeral={() => {
-                setEphemeralMode(v => {
-                  const next = !v;
-                  if (!next) setEphemeralTurns([]);
-                  return next;
-                });
-              }}
+              onToggleEphemeral={toggleTemporaryChat}
               focusComposerSeq={focusComposerSeq}
               replacingTurnId={replacingTurnId}
               onEditTurn={(turn, nextQuestion) => { void editTurn(turn, nextQuestion); }}
@@ -3212,6 +3406,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 void perform(async () => {
                   setReading((await api<{ reading: Reading }>(`${path}/turns/${turnId}`, token, undefined, 'DELETE')).reading);
                   onChanged();
+                  void onChatProjectsChanged();
                 });
               }}
               onClearTurns={() => {
@@ -3219,9 +3414,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 void perform(async () => {
                   setReading((await api<{ reading: Reading }>(`${path}/turns?sessionId=${chatSessionId ?? 'original'}`, token, undefined, 'DELETE')).reading);
                   onChanged();
+                  void onChatProjectsChanged();
                 });
               }}
-              onSwitchSourceToChat={onSwitchSourceToChat}
               activeModel={activeModel}
               onSelectModel={handleSelectModel}
               reasoningEffort={reasoningEffort}
@@ -3276,10 +3471,13 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
                 onChanged();
                 setNotice(L(locale, '已收录至「摘记 · 收录」', 'Saved to Clippings · Saved'));
               })}
+              onCollectTurn={(turn, excerpt) => collectMaterial({ kind: 'answer', turnId: turn.id, createdAt: turn.createdAt, ...(excerpt ? { excerpt } : {}) })}
+              onCollectSelection={anchor => collectMaterial({ kind: 'selection', anchor })}
               onInsertInsightToNote={md => {
                 if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
                 const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
                 noteEditor.edit(next);
+                setReviewingProposal(false);
                 setSection('note');
                 setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
               }}
@@ -3293,89 +3491,146 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatSes
             />
           )}
 
-          {reading && section === 'note' && <section className="stack">
-            {synthPreview && <PreviewCard locale={locale} preview={synthPreview.context} token={token} busy={busy} label={L(locale, '生成候选稿', 'Generate Draft')}
-              onConfirm={runSynthesize} onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />}
-            <div className="card stack note-card">
-              <div className="section-head">
-                <label htmlFor="note">{L(locale, '手写笔记', 'Reading Draft')}</label>
+          {reading && section === 'note' && <section className={`organizer-workbench${wideDraft ? ' is-expanded' : ''}${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
+            aria-label={L(locale, '整理工作台', 'Reading organizer')} onKeyDown={event => {
+              if (wideDraft && event.key === 'Escape') setWideDraft(false);
+            }}>
+            <section className="organizer-materials" aria-label={L(locale, '素材', 'Materials')}>
+              <header className="organizer-header">
+                <h2><button type="button" className="ghost organizer-material-toggle" aria-expanded={materialsExpanded}
+                  aria-controls={`organizer-materials-${sourceId}`}
+                  onClick={() => setMaterialsExpanded(v => !v)}>
+                  {materialsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  {L(locale, '素材', 'Materials')}
+                </button></h2>
+                {buildingCandidate && <span className="muted" role="status">{L(locale, '生成候选稿中…', 'Generating draft…')}</span>}
+                {!synthPreview && <button type="button" className="tool-btn"
+                  disabled={busy || !ai || !organizer?.materials.some(item => !excludedMaterials.has(item.id))}
+                  onClick={previewSynthesize}>{L(locale, 'AI 整理', 'Organize with AI')}</button>}
+              </header>
+              <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
+                {synthPreview ? <PreviewCard compact locale={locale} preview={synthPreview.context} token={token} busy={busy}
+                  label={L(locale, '生成候选稿', 'Generate draft')} onConfirm={runSynthesize}
+                  onCancel={() => busy ? pendingStream.current?.abort() : setSynthPreview(undefined)} />
+                  : <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '素材与阅读目的', 'Materials and reading goal')}>
+                    <label className="organizer-field">
+                      <span>{L(locale, '阅读目的', 'Reading goal')}</span>
+                      <textarea rows={1} maxLength={1_000} value={purpose} disabled={busy || !organizer} onChange={event => setPurpose(event.target.value)}
+                        placeholder={L(locale, '希望留下什么？', 'What do you want to keep?')}
+                        onBlur={() => { if (!busy) void saveOrganizerPurpose().catch(err => setError(err instanceof Error ? err.message : '保存阅读目的失败')); }} />
+                    </label>
+                    <form className="organizer-thought" onSubmit={event => {
+                      event.preventDefault();
+                      if (thought.trim()) collectMaterial({ kind: 'thought', text: thought }, () => setThought(''));
+                    }}>
+                      <textarea rows={1} maxLength={8_000} value={thought} aria-label={L(locale, '我的想法', 'My thought')}
+                        placeholder={L(locale, '记下一个想法', 'Add a thought')} onChange={event => setThought(event.target.value)} />
+                      <button type="submit" className="icon-btn sm" aria-label={L(locale, '加入想法', 'Add thought')} title={L(locale, '加入想法', 'Add thought')} disabled={busy || !thought.trim()}><Plus size={16} /></button>
+                    </form>
+                    {!organizer ? <p className="muted">{L(locale, '正在加载素材…', 'Loading materials…')}</p> : (
+                      <div className="organizer-material-list">
+                        {!organizer.materials.length && <p className="muted">{L(locale, '从正文、批注或问答加入素材', 'Add material from the reader, highlights, or chat')}</p>}
+                        {organizer.materials.map(item => <OrganizerMaterialRow key={item.id} item={item} locale={locale} token={token}
+                          disabled={busy} checked={!excludedMaterials.has(item.id)} onCheck={checked => setExcludedMaterials(previous => {
+                            const next = new Set(previous);
+                            if (checked) next.delete(item.id); else next.add(item.id);
+                            return next;
+                          })}
+                          onLocate={item.citation ? () => { setWideDraft(false); locateCitation(item.citation!); } : undefined}
+                          onRemove={() => {
+                            if (!window.confirm(L(locale, '移除此素材快照？已采纳的稿件会保留。', 'Remove this material snapshot? Adopted content will be kept.'))) return;
+                            void perform(async () => {
+                              setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/materials/${item.id}`, token, undefined, 'DELETE'));
+                            });
+                          }} />)}
+                      </div>
+                    )}
+                  </div>}
+              </div>
+            </section>
+            <section className="organizer-draft" aria-label={L(locale, '整理稿', 'Draft')}>
+              <header className="organizer-header">
+                {proposal && !noteView.conflict
+                  ? <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
+                    <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '整理稿', 'Draft')}</button>
+                    <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '候选稿', 'Proposal')}</button>
+                  </div>
+                  : <h2>{L(locale, '整理稿', 'Draft')}</h2>}
                 <div className="actions">
-                  {ai && <button disabled={busy} onClick={previewSynthesize}><PenLine size={14} /> {L(locale, 'AI 整理', 'AI Synthesize')}</button>}
-                  <button disabled={busy || !canEditNote} onClick={() => void perform(async () => { noteEditor.edit(updateExcerpt(note, reading)); })}>
-                    {note.includes(EXCERPT_START) ? L(locale, '更新摘记', 'Update Excerpts') : L(locale, '插入摘记', 'Insert Excerpts')}
-                  </button>
+                  {!visibleProposal && !noteView.conflict && (note.trim() || !writingDraft) && <button type="button" className="tool-btn"
+                    onClick={() => {
+                      setEditDraft(!writingDraft);
+                      if (!writingDraft) requestAnimationFrame(() => draftEditor.current?.focus());
+                    }} disabled={!canEditNote}>
+                    {writingDraft ? <Eye size={14} /> : <Pencil size={14} />}
+                    {writingDraft ? L(locale, '预览', 'Preview') : L(locale, '编辑', 'Edit')}
+                  </button>}
+                  <button type="button" className="icon-btn sm" aria-pressed={wideDraft}
+                    aria-label={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
+                    title={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
+                    onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>
                 </div>
-              </div>
-              <textarea id="note" className="note-paper" ref={noteField} rows={13} maxLength={MAX_NOTE_CHARS}
-                disabled={!canEditNote} placeholder={L(locale, '记录你的思考', 'Write your reading notes…')}
-                value={note} onChange={event => noteEditor.edit(event.target.value)} />
-              <p className={`note-status is-${noteView.status}`} role="status">
-                <span className="note-status-dot" aria-hidden="true" />
-                {({
-                  loading: L(locale, '正在加载笔记', 'Loading draft…'),
-                  unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
-                  saved: L(locale, '已保存', 'Saved'),
-                  editing: L(locale, '等待自动保存', 'Unsaved changes…'),
-                  saving: L(locale, '正在保存', 'Saving…'),
-                  failed: L(locale, '自动保存失败，可重试', 'Autosave failed — retry'),
-                  conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
-                })[noteView.status]}
-              </p>
-              {noteView.message && <p className="error" role="alert">{noteView.message}</p>}
-              {noteView.conflict && <div className="stack">
-                <label htmlFor="note-conflict">{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
-                <textarea id="note-conflict" rows={5} value={noteView.conflict.body} readOnly />
-                <p className="muted">{L(locale, '对照两个版本，在手写区合并后保存。', 'Compare both versions, merge into your draft, then save.')}</p>
-                <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存手写区', 'Save Merged Draft')}</button>
+              </header>
+              {wideDraft && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
+              {wideDraft && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
+              {visibleProposal || !writingDraft ? <div key={visibleProposal?.id ?? 'draft'} className="organizer-draft-scroll" tabIndex={0}
+                role="region" aria-label={visibleProposal ? L(locale, '候选稿预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
+                <div className="prose organizer-paper"><DocumentMarkdown markdown={visibleProposal?.body ?? note} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} /></div>
+              </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
+                <textarea ref={draftEditor} aria-label={L(locale, '编辑整理稿', 'Edit draft')} className="note-paper" maxLength={MAX_NOTE_CHARS}
+                  placeholder={L(locale, '写下你的整理稿', 'Write your draft')} disabled={!canEditNote || adoptingProposal}
+                  value={note} onChange={event => {
+                    if (!editDraft) setEditDraft(true);
+                    noteEditor.edit(event.target.value);
+                  }} />
+                {noteView.conflict && <div className="stack organizer-draft-conflict">
+                  <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
+                  <textarea id={`note-conflict-${sourceId}`} rows={5} value={noteView.conflict.body} readOnly />
+                  <p className="muted">{L(locale, '对照两份稿件，在编辑区合并后保存。', 'Compare both drafts, merge in the editor, then save.')}</p>
+                  <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存合并稿', 'Save merged draft')}</button>
+                </div>}
               </div>}
-              <div className="actions">
-                <button disabled={busy || !['editing', 'failed'].includes(noteView.status)}
-                  onClick={() => void perform(() => noteEditor.save())}>{L(locale, '立即保存', 'Save Now')}</button>
-                <button className="primary" disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()} onClick={() => void perform(async () => {
-                  const res = await api<{ path: string }>(`${path}/export`, token, { revision: await noteEditor.publicationRevision() });
-                  setNotice(L(locale, `已导出到 ${res.path}`, `Exported to ${res.path}`));
-                })}><ArrowUpRight size={14} /> {L(locale, '导出 Markdown', 'Export Markdown')}</button>
-                {notion && <button disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()} onClick={() => void perform(async () => {
-                  const revision = await noteEditor.publicationRevision();
-                  const { target } = await api<{ target: NotionExportTarget }>(`${path}/export/notion/target`, token);
-                  setNotionReview({ target, revision });
-                })}><ArrowUpRight size={14} /> {L(locale, '同步 Notion', 'Sync Notion')}</button>}
-              </div>
-            </div>
-            {notionReview && <div className="card stack">
-              <h2>{L(locale, '确认 Notion 发布目标', 'Confirm Notion Target')}</h2>
-              <p>{notionReview.target.parentType === 'database' ? L(locale, '目标数据库', 'Database') : L(locale, '目标父页面', 'Parent page')} <code>{notionReview.target.parentId}</code></p>
-              <p>{notionReview.target.pageId ? <>{L(locale, '更新已绑定页面', 'Update linked page')} <code>{notionReview.target.pageId}</code></> : L(locale, '在当前目标下创建或恢复已发起的页面', 'Create or resume page under this target')}</p>
-              <div className="actions">
-                <button className="primary" disabled={busy} onClick={() => void perform(async () => {
-                  if (await noteEditor.publicationRevision() !== notionReview.revision) {
-                    setNotionReview(undefined);
-                    throw new Error(L(locale, '笔记已经修改，请重新确认发布', 'Draft changed; please confirm again'));
-                  }
-                  const res = await api<NotionExportResult>(`${path}/export/notion`, token, {
-                    revision: notionReview.revision, confirmation: notionReview.target.confirmation,
-                  });
-                  setNotionReview(undefined);
-                  setNotice(res.updated ? L(locale, `已同步到 Notion：${res.url}`, `Synced to Notion: ${res.url}`) : L(locale, 'Notion 已是最新版本', 'Notion is already up to date'));
-                })}>{L(locale, '确认发布', 'Publish')}</button>
-                <button disabled={busy} onClick={() => setNotionReview(undefined)}>{L(locale, '取消', 'Cancel')}</button>
-              </div>
-            </div>}
-            {(candidate || buildingCandidate !== undefined) && <div className="card stack note-candidate-card">
-              <label htmlFor="note-candidate">{L(locale, 'AI 候选稿', 'AI Candidate Draft')}</label>
-              <textarea id="note-candidate" ref={candidateField} rows={8} readOnly
-                value={buildingCandidate ?? candidate} placeholder={L(locale, '正在生成候选稿…', 'Generating candidate draft…')} />
-              <div className="actions">
-                <button type="button" disabled={busy || !canEditNote || !candidate} onClick={() => void perform(async () => {
-                  if (noteField.current && candidateField.current) insertCandidateSelection(noteField.current, candidateField.current, noteEditor.edit);
-                })}>{L(locale, '插入选中文字', 'Insert Selection')}</button>
-                <button type="button" disabled={busy} onClick={() => setCandidate('')}>{L(locale, '丢弃候选稿', 'Discard')}</button>
-              </div>
-            </div>}
+              {visibleProposal ? <footer className="organizer-draft-footer">
+                <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '丢弃候选稿', 'Discard proposal')} aria-label={L(locale, '丢弃候选稿', 'Discard proposal')}
+                  onClick={() => {
+                    if (!window.confirm(L(locale, '丢弃这份未采纳的候选稿？', 'Discard this unaccepted proposal?'))) return;
+                    void perform(async () => {
+                      setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/proposal/${visibleProposal.id}`, token, undefined, 'DELETE'));
+                      setReviewingProposal(false);
+                    });
+                  }}><Trash2 size={15} /></button>
+                <button type="button" className="primary" disabled={busy || !canEditNote}
+                  onClick={() => adoptProposal(visibleProposal)}>{note.trim() ? L(locale, '追加到整理稿', 'Append to draft') : L(locale, '采用此稿', 'Accept draft')}</button>
+              </footer> : <footer className="organizer-draft-footer">
+                <div className="organizer-save">
+                  <p className={`note-status is-${noteView.status}`} role="status">
+                    <span className="note-status-dot" aria-hidden="true" />
+                    {({
+                      loading: L(locale, '正在加载笔记', 'Loading draft…'),
+                      unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
+                      saved: L(locale, '已保存', 'Saved'),
+                      editing: L(locale, '等待自动保存', 'Unsaved changes…'),
+                      saving: L(locale, '正在保存', 'Saving…'),
+                      failed: L(locale, '自动保存失败', 'Autosave failed'),
+                      conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
+                    })[noteView.status]}
+                  </p>
+                  {['editing', 'failed'].includes(noteView.status) && <button type="button" className="ghost" disabled={busy}
+                    onClick={() => void perform(() => noteEditor.save())}>{noteView.status === 'failed' ? L(locale, '重试', 'Retry') : L(locale, '立即保存', 'Save now')}</button>}
+                </div>
+                {noteView.message && <p className="error organizer-save-error" role="alert">{noteView.message}</p>}
+                <div className="actions">
+                  <button type="button" className="primary" disabled={!canPublishDraft}
+                    aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>
+                </div>
+              </footer>}
+            </section>
           </section>}
         </div>
       </aside>
     </div>}
+    {showNotionPublish && <NotionPublishDialog locale={locale} prepare={prepareNotion} publish={publishNotion}
+      onClose={() => setShowNotionPublish(false)} onOpenPage={openExternalHref} />}
   </>;
 }
 
@@ -3426,10 +3681,10 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
   );
 }
 
-function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset }: {
+function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, collect, ocrAsset }: {
   locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
-  locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
+  locate: () => void; askAbout: () => void; collect: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
   const [comment, setComment] = useState(annotation.comment);
   const [ocring, setOcring] = useState(false);
@@ -3476,6 +3731,8 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
           </button>
         )}
         <button className="icon-btn sm" title={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} onClick={askAbout}><MessageSquare size={14} /></button>
+        <button type="button" className="icon-btn sm" disabled={busy || comment !== annotation.comment}
+          title={L(locale, '加入整理', 'Add to materials')} aria-label={L(locale, '加入整理', 'Add to materials')} onClick={collect}><ListPlus size={14} /></button>
         <button className="icon-btn sm" title={L(locale, '定位正文', 'Locate in document')} onClick={locate}><MapPin size={14} /></button>
         <button className="icon-btn sm danger" title={L(locale, '删除高亮', 'Delete highlight')} onClick={remove}><Trash2 size={14} /></button>
         <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>{L(locale, '保存', 'Save')}</button>
@@ -3484,53 +3741,60 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
   </article>;
 }
 
-function PreviewCard({ locale, preview, token, busy, label, onConfirm, onCancel }: {
-  locale: Locale; preview: ContextPreview; token: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void;
+function OrganizerMaterialRow({ item, locale, token, checked, disabled, onCheck, onRemove, onLocate }: {
+  item: ReadingMaterial; locale: Locale; token: string; checked: boolean; disabled: boolean;
+  onCheck: (checked: boolean) => void; onRemove: () => void; onLocate?: () => void;
 }) {
-  return <section className="card stack">
-    <h2>{L(locale, '发送给模型的内容', 'Context Sent to Model')}</h2>
-    <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> {L(locale, '段证据', 'excerpts')}</p>
-    {preview.citations.map(c => (
-      <details key={c.id}>
-        <summary><span className="mono">{c.id}</span> · {locale === 'en' ? CITE_LABELS[c.kind][1] : CITE_LABELS[c.kind][0]}</summary>
-        <pre>{c.text}</pre>
-      </details>
-    ))}
-    {preview.history.length > 0 && <details>
-      <summary>{L(locale, `最近 ${preview.history.length} 轮对话`, `Last ${preview.history.length} turns`)}</summary>
-      {preview.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
-    </details>}
-    {preview.imageAssets.length > 0 && <details open>
-      <summary>{L(locale, `随请求发送的 ${preview.imageAssets.length} 张截图`, `${preview.imageAssets.length} attached snapshots`)}</summary>
-      {preview.imageAssets.map(asset => <AssetImage key={asset} asset={asset} token={token} locale={locale} />)}
-    </details>}
+  const label = ({
+    excerpt: L(locale, '原文摘录', 'Excerpt'), annotation: L(locale, '我的批注', 'Annotation'),
+    answer: L(locale, 'AI 回答', 'AI reply'), image: L(locale, '图片', 'Image'), thought: L(locale, '我的想法', 'My thought'),
+  })[item.kind];
+  const page = item.citation?.anchor?.page;
+  const asset = item.citation?.anchor?.imageAsset;
+  return <article className="organizer-material">
+    <div className="organizer-material-top">
+      <label><input type="checkbox" checked={checked} disabled={disabled} onChange={event => onCheck(event.target.checked)} />
+        <span>{label}{page ? L(locale, ` · 第 ${page} 页`, ` · p. ${page}`) : ''}</span>
+      </label>
+      <div className="actions">
+        {onLocate && <button type="button" className="icon-btn xs" title={L(locale, '定位来源', 'Locate source')} aria-label={L(locale, '定位来源', 'Locate source')} onClick={onLocate}><MapPin size={13} /></button>}
+        <button type="button" className="icon-btn xs" disabled={disabled} title={L(locale, '移出素材', 'Remove material')} aria-label={L(locale, '移出素材', 'Remove material')} onClick={onRemove}><X size={13} /></button>
+      </div>
+    </div>
+    {asset && <AssetImage asset={asset} token={token} locale={locale} />}
+    <p>{item.text}</p>
+    {item.comment && <p className="muted">{item.comment}</p>}
+  </article>;
+}
+
+function PreviewCard({ locale, preview, token, busy, label, onConfirm, onCancel, compact }: {
+  locale: Locale; preview: ContextPreview; token: string; busy: boolean; label: string; onConfirm: () => void; onCancel: () => void; compact?: boolean;
+}) {
+  return <section className={compact ? 'organizer-context' : 'card stack'}>
+    <div className="stack context-preview-content" tabIndex={compact ? 0 : undefined} role={compact ? 'region' : undefined}
+      aria-label={compact ? L(locale, '发送给模型的内容', 'Context sent to model') : undefined}>
+      <h2>{L(locale, '发送给模型的内容', 'Context Sent to Model')}</h2>
+      <p className="muted">{preview.title} · <span className="mono tabular">{preview.citations.length}</span> {L(locale, '段证据', 'excerpts')}</p>
+      {preview.citations.map(c => (
+        <details key={c.id}>
+          <summary><span className="mono">{c.id}</span> · {locale === 'en' ? CITE_LABELS[c.kind][1] : CITE_LABELS[c.kind][0]}</summary>
+          <pre>{c.text}</pre>
+        </details>
+      ))}
+      {preview.history.length > 0 && <details>
+        <summary>{L(locale, `最近 ${preview.history.length} 轮对话`, `Last ${preview.history.length} turns`)}</summary>
+        {preview.history.map(({ question, answer }, i) => <pre key={i}>{question}{'\n\n'}{answer}</pre>)}
+      </details>}
+      {preview.imageAssets.length > 0 && <details open>
+        <summary>{L(locale, `随请求发送的 ${preview.imageAssets.length} 张截图`, `${preview.imageAssets.length} attached snapshots`)}</summary>
+        {preview.imageAssets.map(asset => <AssetImage key={asset} asset={asset} token={token} locale={locale} />)}
+      </details>}
+    </div>
     <div className="actions">
       <button className="primary" disabled={busy} onClick={onConfirm}>{label}</button>
       <button onClick={onCancel}>{busy ? L(locale, '停止', 'Stop') : L(locale, '取消', 'Cancel')}</button>
     </div>
   </section>;
-}
-
-const EXCERPT_START = '<!-- PELLUCID:EXCERPTS -->';
-const EXCERPT_END = '<!-- PELLUCID:END-EXCERPTS -->';
-
-function updateExcerpt(note: string, reading: Reading) {
-  const blocks = [];
-  if (reading.annotations.length) blocks.push('## 阅读批注', ...reading.annotations.map(item => {
-    const pagePrefix = item.anchor.page ? `[p.${item.anchor.page}] ` : '';
-    const quote = item.anchor.exact.split(/\r?\n/).map((l, i) => `> ${i === 0 ? pagePrefix : ''}${l}`).join('\n');
-    const image = item.anchor.imageAsset ? `\n\n![PDF 区域截图](assets/${item.anchor.imageAsset})` : '';
-    const comment = item.comment ? `\n\n${item.comment}` : '';
-    return `${quote}${image}${comment}`;
-  }));
-  if (reading.insights.length) blocks.push('## 精选问答', ...reading.insights.map(item => insightMarkdown(item, reading.turns)));
-  if (!blocks.length) throw new Error('保存批注或收藏回答后即可整理摘记');
-  const generated = `${EXCERPT_START}\n${blocks.join('\n\n')}\n${EXCERPT_END}`;
-  const start = note.indexOf(EXCERPT_START);
-  const end = note.indexOf(EXCERPT_END);
-  if (start === -1 && end === -1) return `${note.trim() ? note.trimEnd() : `# ${reading.source.title}`}\n\n${generated}`;
-  if (start === -1 || end < start) throw new Error('阅读摘记的起止标记不完整');
-  return note.slice(0, start) + generated + note.slice(end + EXCERPT_END.length);
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

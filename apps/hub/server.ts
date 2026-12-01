@@ -1,18 +1,19 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
+import { addReadingMaterial, organizerContext, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { createRuntimeConfig } from './settings.ts';
-import { hash, HttpError, openStore } from './store.ts';
+import { cleanChatTitle, hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
 import { searchWeb } from './web-search.ts';
 
@@ -57,6 +58,8 @@ const reasoningEffort = z.enum(REASONING_EFFORTS);
 const questionFields = z.object({
   id: uuid, question: z.string().trim().max(4_000).default(''),
   sessionId: uuid.optional(),
+  organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(30)
+    .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), locale: z.enum(['zh', 'en']).optional() }).optional(),
   selection: anchor.optional(),
   livePage: z.object({
     url: url.pipe(z.string().max(2_048)),
@@ -124,6 +127,8 @@ const settingsPatch = z.object({
   aiKey: z.string().max(512).optional(),
   aiContextChars: z.number().int().min(4_000).max(120_000).optional(),
   vault: z.string().max(2_048).optional(),
+  typoraDirectory: z.string().max(2_048).optional(),
+  noteDestination: z.enum(NOTE_DESTINATIONS).optional(),
   notionToken: z.string().max(512).optional(),
   notionParentId: z.string().max(160).optional(),
   notionParentType: z.enum(['page', 'database']).optional(),
@@ -153,6 +158,12 @@ const card = z.object({
     })).max(100),
   }),
 });
+const readingMaterial = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('selection'), anchor }),
+  z.object({ kind: z.literal('annotation'), annotationId: uuid }),
+  z.object({ kind: z.literal('answer'), turnId: uuid, createdAt: z.string().max(64).optional(), excerpt: z.string().min(1).max(32_000).optional() }),
+  z.object({ kind: z.literal('thought'), text: z.string().max(8_000).refine(text => Boolean(text.trim())) }),
+]);
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -194,11 +205,14 @@ export function createHub(options: HubOptions) {
   const running = new Set<string>();
   const parsing = new Set<string>();
   const notionExports = new Set<string>();
+  const recordingTitles = new Set<string>();
   const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
 
   function aiContext(reading: Reading, input: Question) {
     if (input.sessionId) store.requireChatSession(reading.source.id, input.sessionId);
-    const context = prepareContext(store, reading, input, runtime.maxContextChars);
+    const context = input.mode === 'synthesize' && input.organizer
+      ? organizerContext(store, reading, input, runtime.maxContextChars).context
+      : prepareContext(store, reading, input, runtime.maxContextChars);
     const { key, ...delivery } = runtime.delivery;
     const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
@@ -368,6 +382,7 @@ export function createHub(options: HubOptions) {
       const { q, kind } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional() }).parse(request.query);
       return { sources: store.listSources(q, kind) };
     });
+    api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
     api.get('/trash', () => ({ sources: store.listTrash() }));
     api.post('/trash/:id/restore', request => {
       const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
@@ -465,6 +480,34 @@ export function createHub(options: HubOptions) {
     api.register((api, _options, done) => {
       const id = (request: { params: unknown }) => z.object({ id: uuid }).parse(request.params).id;
       api.get('/', request => ({ reading: store.reading(id(request)) }));
+      api.get('/organizer', request => readOrganizer(store, id(request)));
+      api.put('/organizer/purpose', request => {
+        const sourceId = id(request);
+        store.source(sourceId);
+        const { purpose } = z.object({ purpose: z.string().max(1_000) }).parse(request.body);
+        store.db.prepare(`INSERT INTO reading_organizers (source_id, purpose) VALUES (?, ?)
+          ON CONFLICT(source_id) DO UPDATE SET purpose = excluded.purpose`).run(sourceId, purpose);
+        return { purpose };
+      });
+      api.post('/organizer/materials', request => addReadingMaterial(store, store.reading(id(request)), readingMaterial.parse(request.body)));
+      api.delete('/organizer/materials/:materialId', request => {
+        const sourceId = id(request);
+        store.source(sourceId);
+        const { materialId } = z.object({ materialId: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.params);
+        store.db.prepare('DELETE FROM reading_materials WHERE source_id = ? AND id = ?').run(sourceId, materialId);
+        return readOrganizer(store, sourceId);
+      });
+      api.post('/organizer/apply', request => {
+        const { proposalId } = z.object({ proposalId: uuid }).parse(request.body);
+        return { note: store.applyReadingProposal(id(request), proposalId) };
+      });
+      api.delete('/organizer/proposal/:proposalId', request => {
+        const sourceId = id(request);
+        store.source(sourceId);
+        const { proposalId } = z.object({ proposalId: uuid }).parse(request.params);
+        store.db.prepare("UPDATE reading_organizers SET proposal = NULL WHERE source_id = ? AND json_extract(proposal, '$.id') = ?").run(sourceId, proposalId);
+        return readOrganizer(store, sourceId);
+      });
       api.put('/', request => {
         const patch = z.object({
           title: z.string().trim().min(1).max(400).optional(),
@@ -538,6 +581,79 @@ export function createHub(options: HubOptions) {
         return { reading: store.deleteTurn(id(request), turnId) };
       });
       api.post('/chat-sessions', request => ({ sessionId: store.createChatSession(id(request)) }));
+      api.put('/chat-project/title', request => {
+        const { title } = z.object({ title: z.string().max(240) }).parse(request.body);
+        store.renameChatProject(id(request), cleanChatTitle(title));
+        return { project: store.listChatProjects(id(request))[0] };
+      });
+      api.put('/chat-sessions/:sessionId/title', request => {
+        const { sessionId } = z.object({ sessionId: z.union([uuid, z.literal('original')]) }).parse(request.params);
+        const { title } = z.object({ title: z.string().max(240) }).parse(request.body);
+        store.renameChatSession(id(request), sessionId === 'original' ? undefined : sessionId, cleanChatTitle(title));
+        return { project: store.listChatProjects(id(request))[0] };
+      });
+      api.post('/chat-title', async request => {
+        const sourceId = id(request);
+        const input = z.object({
+          kind: z.enum(['project', 'conversation']), sessionId: uuid.optional(),
+          automaticFor: uuid.optional(), deliveryKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+          model: z.string().max(160).optional(),
+        }).parse(request.body);
+        const source = store.source(sourceId);
+        const conversation = input.kind === 'conversation';
+        if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
+        const automatic = Boolean(input.automaticFor);
+        const matchingTurns = () => store.chatTitleTurns(sourceId, conversation ? input.sessionId ?? null : undefined, automatic ? 1 : 4);
+        const turns = automatic || conversation ? matchingTurns() : [];
+        const first = turns[0];
+        if (automatic && (first?.id !== input.automaticFor || input.deliveryKey !== hash(runtime.delivery.key)
+          || !(conversation ? store.needsAutomaticChatTitle(sourceId, input.sessionId) : store.needsAutomaticProjectTitle(sourceId)))) return {};
+        if (conversation && !first) throw new HttpError(400, '发送一个问题后即可概括会话标题');
+        const answer = runtime.answer;
+        if (!answer) throw new HttpError(503, '请先在设置中配置模型');
+        const key = JSON.stringify([sourceId, input.kind, input.sessionId]);
+        if (recordingTitles.has(key)) {
+          if (automatic) return {};
+          throw new HttpError(409, '标题正在生成，请稍后再试');
+        }
+        const text = conversation
+          ? turns.slice(0, automatic ? 1 : 4).map(turn => turn.question.slice(0, 600)).join('\n')
+          : [source.title, automatic
+              ? first?.citations.filter(c => c.kind === 'document' || c.kind === 'selection').map(c => c.text).join('\n').slice(0, 2_400)
+              : store.archive(sourceId, source.versionId).slice(0, 2_400),
+            ].filter(Boolean).join('\n\n');
+        const signal = AbortSignal.timeout(12_000);
+        recordingTitles.add(key);
+        try {
+          let result = '';
+          for await (const chunk of answer({ id: randomUUID(), question: text, model: input.model },
+            { sourceId, versionId: source.versionId, hash: '', title: '', citations: [], history: [], imageAssets: [] },
+            signal, undefined, undefined, input.kind)) {
+            signal.throwIfAborted();
+            if (typeof chunk === 'string' || chunk.kind === 'text') {
+              result += typeof chunk === 'string' ? chunk : chunk.text;
+              if (result.length > 360) break;
+            }
+          }
+          const title = cleanChatTitle(result.trim().split(/\r?\n/)[0]?.replace(/^\s*(?:#{1,6}\s+|标题[:：]\s*)/, '')
+            .replace(/^["“「\x60]+|["”」\x60]+$/g, '') ?? '');
+          if (!title) throw new HttpError(502, '模型未返回标题');
+          if (automatic) {
+            store.source(sourceId);
+            const currentFirst = matchingTurns()[0];
+            if (currentFirst?.id !== first?.id || currentFirst?.question !== first?.question) return {};
+            if (conversation) store.saveAutomaticChatTitle(sourceId, input.sessionId, title);
+            else store.saveAutomaticProjectTitle(sourceId, title);
+          }
+          return { title };
+        } catch (error) {
+          if (automatic) return {};
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(502, '暂时无法生成标题');
+        } finally {
+          recordingTitles.delete(key);
+        }
+      });
       api.delete('/chat-sessions/:sessionId', request => {
         const sourceId = id(request);
         const { sessionId } = z.object({ sessionId: uuid }).parse(request.params);
@@ -597,17 +713,28 @@ export function createHub(options: HubOptions) {
         }
       });
       api.post('/export', request => {
-        const { revision } = publishNote.parse(request.body);
+        const { revision, destination: requested } = publishNote.extend({ destination: z.enum(NOTE_DESTINATIONS).optional() }).parse(request.body);
+        const destination = runtime.noteDestination;
+        if (destination === 'notion' || (requested && requested !== destination)) {
+          throw new HttpError(409, '当前导出目的地已变更，请重新选择导出操作');
+        }
         const source = store.source(id(request));
-        return exportMarkdown(store, source, store.noteForPublication(source.id, revision), options.dataDir, runtime.vault);
+        const directory = destination === 'obsidian' ? runtime.vault : runtime.typoraDirectory;
+        if (destination !== 'local' && !directory) throw new HttpError(400, '请先选择导出目录');
+        return exportMarkdown(store, source, store.noteForPublication(source.id, revision), options.dataDir,
+          destination === 'local' || !directory ? undefined : { destination, directory });
       });
       api.get('/export/notion/target', async request => {
+        if (runtime.noteDestination !== 'notion') throw new HttpError(409, '请在导出设置中选择 Notion');
         const notion = runtime.notion;
         if (!notion) throw new HttpError(503, '请先配置 Notion 发布目标');
         const source = store.source(id(request));
-        return { target: await previewNotionTarget(store, source.id, notion) };
+        const { revision } = z.object({ revision: z.coerce.number().int().positive().optional() }).parse(request.query);
+        const note = revision === undefined ? undefined : store.noteForPublication(source.id, revision);
+        return { target: await previewNotionTarget(store, source, notion, note) };
       });
       api.post('/export/notion', async request => {
+        if (runtime.noteDestination !== 'notion') throw new HttpError(409, '请在导出设置中选择 Notion');
         const notion = runtime.notion;
         if (!notion) throw new HttpError(503, '请先在设置中配置 Notion Token 与目标页面 ID');
         const { revision, confirmation } = publishNote.extend({ confirmation: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.body);
@@ -754,8 +881,19 @@ export function createHub(options: HubOptions) {
         const context = aiContext(reading, input);
         if (mode === 'distill' && !context.turnIds?.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-        return streamAI(reply, sourceId, signal => answer(input, context, signal), full => {
+        const selected = mode === 'synthesize' && input.organizer
+          ? organizerContext(store, reading, input, runtime.maxContextChars).materials : undefined;
+        const images = selected ? context.imageAssets.map(asset => {
+          const data = store.readAssetDataUrl(asset);
+          if (!data) throw new HttpError(409, '找不到所选图片，请重新选择素材');
+          return data;
+        }) : undefined;
+        return streamAI(reply, sourceId, signal => answer(input, context, signal, images), full => {
           const text = normalizeMathDelimiters(full);
+          if (selected) {
+            const proposal = saveOrganizerProposal(store, reading, input, selected, text);
+            return { type: 'done', note: proposal.body, proposal };
+          }
           const provenance = context.turnIds ? {
             turnIds: context.turnIds,
             citations: context.citations.filter(citation => text.includes('[' + citation.id + ']')),

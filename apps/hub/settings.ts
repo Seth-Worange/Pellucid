@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  AI_PROTOCOLS,
-  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type ReasoningEffort, type WebSearchProvider,
+  AI_PROTOCOLS, NOTE_DESTINATIONS,
+  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type NoteDestination, type ReasoningEffort, type WebSearchProvider,
 } from '../../shared/protocol.ts';
 import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
 import type { NotionConfig } from './notion.ts';
@@ -19,6 +19,8 @@ interface StoredSettings {
   aiKeyEndpoint?: string;
   aiContextChars?: number;
   vault?: string;
+  typoraDirectory?: string;
+  noteDestination?: NoteDestination;
   notionToken?: string;
   notionParentId?: string;
   notionParentType?: 'page' | 'database';
@@ -115,6 +117,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       : selectedEndpoint === endpointKey(envEndpoint) ? (env.PELLUCID_AI_KEY || '').trim() : '';
     const aiContextChars = settings.aiContextChars ?? defaults.maxContextChars ?? (Number(env.PELLUCID_AI_CONTEXT_CHARS) || 24_000);
     const rawVault = (settings.vault ?? defaults.vault ?? env.PELLUCID_VAULT ?? '').trim();
+    const rawTyporaDirectory = (settings.typoraDirectory ?? '').trim();
     const notionToken = (settings.notionToken ?? defaults.notion?.token ?? env.PELLUCID_NOTION_TOKEN ?? '').trim();
     const notionParentId = (settings.notionParentId ?? defaults.notion?.parentId ?? env.PELLUCID_NOTION_PARENT_ID ?? '').trim();
     const notionParentType: 'page' | 'database' =
@@ -126,7 +129,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const searchApiKey = (settings.searchApiKey ?? '').trim();
     return {
       aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey, aiContextChars,
-      rawVault, notionToken, notionParentId, notionParentType, rawParser, searchProvider, searchApiKey,
+      rawVault, rawTyporaDirectory, notionToken, notionParentId, notionParentType, rawParser, searchProvider, searchApiKey,
     };
   }
 
@@ -191,6 +194,10 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     }
 
     const vault = cfg.rawVault ? resolve(cfg.rawVault) : undefined;
+    const typoraDirectory = cfg.rawTyporaDirectory ? resolve(cfg.rawTyporaDirectory) : undefined;
+    const noteDestination: NoteDestination = settings.noteDestination && NOTE_DESTINATIONS.includes(settings.noteDestination)
+      ? settings.noteDestination
+      : notion ? 'notion' : vault ? 'obsidian' : 'local';
     const maxContextChars = Math.max(4_000, Math.min(120_000, Math.round(cfg.aiContextChars || 24_000)));
     if (cfg.rawParser) {
       try {
@@ -213,7 +220,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const activeModelId = cfg.aiModel || (cfg.aiProtocol === 'codex-cli' ? 'Codex 默认' : cfg.aiProtocol === 'claude-cli' ? 'Claude 默认' : '');
     const favMatch = cfg.aiFavoriteModels.find(m => m.id === cfg.aiModel);
     return {
-      answer, ocr, notion, vault, maxContextChars, parserUrl, modelScope, delivery,
+      answer, ocr, notion, vault, typoraDirectory, noteDestination, maxContextChars, parserUrl, modelScope, delivery,
       aiModel: activeModelId,
       aiProtocol: cfg.aiProtocol,
       aiModelCapabilities: cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined,
@@ -239,6 +246,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiContextChars: active.maxContextChars,
       hasAiKey: Boolean(cfg.aiKey),
       vault: cfg.rawVault,
+      typoraDirectory: cfg.rawTyporaDirectory,
+      noteDestination: active.noteDestination,
       notionParentId: cfg.notionParentId,
       notionParentType: cfg.notionParentType,
       hasNotionToken: Boolean(cfg.notionToken),
@@ -252,8 +261,9 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     return {
       aiEnabled: Boolean(active.answer),
       ocrEnabled: Boolean(active.ocr),
-      notionEnabled: Boolean(active.notion),
+      notionEnabled: active.noteDestination === 'notion' && Boolean(active.notion),
       parserEnabled: Boolean(active.parserUrl),
+      noteDestination: active.noteDestination,
       aiModel: active.answer ? active.aiModel : undefined,
       aiProtocol: active.answer ? active.aiProtocol : undefined,
       aiModelCapabilities: active.answer ? active.aiModelCapabilities : undefined,
@@ -301,6 +311,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     }
     if (patch.aiContextChars !== undefined) next.aiContextChars = Math.max(4_000, Math.min(120_000, Math.round(patch.aiContextChars)));
     if (patch.vault !== undefined) next.vault = patch.vault.trim();
+    if (patch.typoraDirectory !== undefined) next.typoraDirectory = patch.typoraDirectory.trim();
+    if (patch.noteDestination !== undefined) next.noteDestination = patch.noteDestination;
     if (patch.notionToken !== undefined) next.notionToken = patch.notionToken.trim();
     if (patch.notionParentId !== undefined) next.notionParentId = patch.notionParentId.trim();
     if (patch.notionParentType !== undefined) next.notionParentType = patch.notionParentType;
@@ -315,6 +327,13 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     if (patch.searchApiKey !== undefined) next.searchApiKey = patch.searchApiKey.trim();
 
     const updated = build(next, true);
+    if (patch.noteDestination === 'obsidian' || patch.noteDestination === 'typora') {
+      const directory = patch.noteDestination === 'obsidian' ? updated.vault : updated.typoraDirectory;
+      if (!directory || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new HttpError(400, patch.noteDestination === 'obsidian' ? '请选择有效的 Obsidian 笔记库目录' : '请选择有效的 Typora 导出目录');
+      }
+    }
+    if (patch.noteDestination === 'notion' && !updated.notion) throw new HttpError(400, '请填写 Notion 页面 ID 和令牌，或选择其他导出方式');
     replaceFile(filePath, JSON.stringify(next, null, 2));
     stored = next;
     active = updated;
@@ -326,6 +345,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     get ocr() { return active.ocr; },
     get notion() { return active.notion; },
     get vault() { return active.vault; },
+    get typoraDirectory() { return active.typoraDirectory; },
+    get noteDestination() { return active.noteDestination; },
     get maxContextChars() { return active.maxContextChars; },
     get parserUrl() { return active.parserUrl; },
     get modelScope() { return active.modelScope; },

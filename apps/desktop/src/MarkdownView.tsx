@@ -171,6 +171,7 @@ function renderInline(
     onOpenLink?: (url: string) => void;
     onOpenExternal?: (url: string) => void;
     onAskImage?: (payload: DraggedImagePayload) => void;
+    allowRemoteImages?: boolean;
   } = {},
 ): ReactNode[] {
   const text = normalizeMathDelimiters(raw);
@@ -202,7 +203,7 @@ function renderInline(
         const assetMatch = src.match(ASSET_PATH);
         const imgNode = assetMatch && options.token
           ? <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />
-          : /^https?:\/\//.test(src)
+          : options.allowRemoteImages !== false && /^https?:\/\//.test(src)
             ? <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />
             : <span>[{alt}]</span>;
         return (
@@ -235,7 +236,7 @@ function renderInline(
             </InteractiveImage>
           );
         }
-        if (/^https?:\/\//.test(src)) {
+        if (options.allowRemoteImages !== false && /^https?:\/\//.test(src)) {
           return (
             <InteractiveImage key={idx} payload={{ src, alt, referer: options.sourceUrl }} locale={options.locale} onAskImage={options.onAskImage}>
               <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={options.locale} onOpenExternal={options.onOpenExternal} />
@@ -303,6 +304,7 @@ function renderBlocks(
     onOpenLink?: (url: string) => void;
     onOpenExternal?: (url: string) => void;
     onAskImage?: (payload: DraggedImagePayload) => void;
+    allowRemoteImages?: boolean;
     headingIds?: boolean;
     copyableCode?: boolean;
   } = {},
@@ -319,6 +321,7 @@ function renderBlocks(
     onCite: options.onCite,
     onOpenLink: options.onOpenLink,
     onOpenExternal: options.onOpenExternal,
+    allowRemoteImages: options.allowRemoteImages,
   };
   let i = 0;
 
@@ -378,7 +381,7 @@ function renderBlocks(
             </InteractiveImage>
           </figure>,
         );
-      } else if (/^https?:\/\//.test(src)) {
+      } else if (options.allowRemoteImages !== false && /^https?:\/\//.test(src)) {
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
             <InteractiveImage payload={{ src, alt, referer: options.sourceUrl }} locale={locale} onAskImage={options.onAskImage}>
@@ -494,7 +497,7 @@ function renderBlocks(
 }
 
 export function DocumentMarkdown({
-  markdown, token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, locale = 'zh',
+  markdown, token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale = 'zh',
 }: {
   markdown: string;
   token?: string;
@@ -502,9 +505,10 @@ export function DocumentMarkdown({
   onOpenLink?: (url: string) => void;
   onOpenExternal?: (url: string) => void;
   onAskImage?: (payload: DraggedImagePayload) => void;
+  allowRemoteImages?: boolean;
   locale?: Locale;
 }) {
-  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, locale, headingIds: true, copyableCode: true })}</>;
+  return <>{renderBlocks(markdown, { token, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale, headingIds: true, copyableCode: true })}</>;
 }
 
 export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {

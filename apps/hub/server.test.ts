@@ -366,9 +366,14 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
 test('cross-source search, Obsidian asset copy on export, and Notion incremental sync', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-v1-'));
   const vault = join(dir, 'vault');
+  const typoraDirectory = join(dir, 'typora');
   await mkdir(vault);
+  await mkdir(typoraDirectory);
   const notionCalls: Array<{ method: string; url: string }> = [];
   const parents = new Map([['legacy-page', 'parent-1']]);
+  const trashedPages = new Set<string>();
+  const refusedPages = new Map<string, number>();
+  let nextPageId: string | undefined;
   let notionMarkdown = '';
   let remoteConflict = false;
   let loseCreateResponse = false;
@@ -381,7 +386,8 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
         children: Array<{ paragraph: { rich_text: Array<{ text: { content: string } }> } }>;
         parent: { page_id: string };
       };
-      const id = parent.page_id === 'parent-2' ? 'page-5678' : 'page-1234';
+      const id = nextPageId ?? (parent.page_id === 'parent-2' ? 'page-5678' : 'page-1234');
+      nextPageId = undefined;
       parents.set(id, parent.page_id);
       notionMarkdown = children.map(block => block.paragraph.rich_text[0]!.text.content).join('\n\n');
       if (loseCreateResponse) {
@@ -396,7 +402,12 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
     if (method === 'GET' && url.includes('/markdown?')) return Response.json({ markdown: notionMarkdown });
     if (method === 'GET' && /\/pages\/[^/]+$/.test(url)) {
       const id = url.split('/').at(-1)!;
-      return Response.json({ id, parent: { page_id: parents.get(id) } });
+      const refusal = refusedPages.get(id);
+      if (refusal) return Response.json({ code: refusal === 404 ? 'object_not_found' : 'restricted_resource' }, { status: refusal });
+      if (id === 'parent-1' || id === 'parent-2') return Response.json({ id, properties: {
+        Name: { type: 'title', title: [{ plain_text: 'Pellucid ' }, { text: { content: id === 'parent-1' ? 'Notes' : 'Archive' } }] },
+      } });
+      return Response.json({ id, in_trash: trashedPages.has(id), parent: { page_id: parents.get(id) } });
     }
     if (method === 'PATCH' && url.endsWith('/markdown')) {
       const patch = JSON.parse(String(init?.body)) as {
@@ -454,21 +465,69 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
     return { revision: response.json<NoteSaveResult>().note.revision };
   }
   const first = await save(src.id, noteBody);
-  const exported = (await call(`/v1/sources/${src.id}/export`, first)).json<{ path: string }>();
+  const exportPath = `/v1/sources/${src.id}/export`;
+  assert.equal((await call(exportPath, { ...first, destination: 'obsidian' })).statusCode, 409);
+  assert.equal((await call('/v1/settings', { noteDestination: 'typora' }, 'PUT')).statusCode, 400);
+  const typoraSettings = await call('/v1/settings', { noteDestination: 'typora', typoraDirectory }, 'PUT');
+  assert.equal(typoraSettings.statusCode, 200, typoraSettings.body);
+  assert.equal(typoraSettings.json().status.noteDestination, 'typora');
+  assert.equal(typoraSettings.json().settings.hasNotionToken, true);
+  assert.equal(typoraSettings.json().status.notionEnabled, false);
+  assert.equal(createRuntimeConfig({ dataDir: dir }).status().noteDestination, 'typora');
+  assert.equal((await call(exportPath, { ...first, destination: 'obsidian' })).statusCode, 409);
+  const previousNotionRequests = notionCalls.length;
+  assert.equal((await call(exportPath + '/notion/target')).statusCode, 409);
+  assert.equal(notionCalls.length, previousNotionRequests);
+  const typoraResponse = await call(exportPath, { ...first, destination: 'typora' });
+  assert.equal(typoraResponse.statusCode, 200, typoraResponse.body);
+  const typoraPath = typoraResponse.json<{ path: string }>().path;
+  assert.equal(typoraPath.startsWith(typoraDirectory), true);
+  const typoraBody = await readFile(typoraPath, 'utf8');
+  assert.ok(typoraBody.includes(`![图1](assets/${asset})`));
+  assert.ok((await readFile(join(typoraDirectory, 'assets', asset))).length > 0);
+  const typoraHandwritten = typoraBody + '\nTypora 中补写的内容\n';
+  await writeFile(typoraPath, typoraHandwritten);
+  assert.equal((await call(exportPath, { ...first, destination: 'typora' })).statusCode, 200);
+  assert.equal(await readFile(typoraPath, 'utf8'), typoraHandwritten);
+
+  assert.equal((await call('/v1/settings', { noteDestination: 'obsidian', vault }, 'PUT')).statusCode, 200);
+  const exported = (await call(exportPath, { ...first, destination: 'obsidian' })).json<{ path: string }>();
   const copiedAsset = join(vault, 'Pellucid', 'assets', asset);
   assert.equal((await readFile(copiedAsset)).length > 0, true);
   assert.ok(exported.path.endsWith('.md'));
+  const switchBack = await call('/v1/settings', { noteDestination: 'notion' }, 'PUT');
+  assert.equal(switchBack.statusCode, 200, switchBack.body);
+  assert.equal(switchBack.json().settings.typoraDirectory, typoraDirectory);
+  assert.equal(switchBack.json().settings.vault, vault);
 
-  const n1 = (await publish(src.id, first)).json<{ pageId: string; updated: boolean }>();
+  const textOnly = await save(src.id, '# 知识图谱\n\n核心结论。', first.revision);
+  const n1 = (await publish(src.id, textOnly)).json<{ pageId: string; updated: boolean }>();
   assert.equal(n1.pageId, 'page-1234');
   assert.equal(n1.updated, true);
 
-  const n2 = (await publish(src.id, first)).json<{ updated: boolean }>();
+  const beforeReview = notionCalls.length;
+  const linkedTarget = await target(src.id);
+  assert.equal(linkedTarget.pageId, 'page-1234');
+  assert.equal(linkedTarget.destinationTitle, 'Pellucid Notes');
+  assert.equal(linkedTarget.noteTitle, src.title);
+  assert.deepEqual(notionCalls.slice(beforeReview).map(call => new URL(call.url).pathname), ['/v1/pages/parent-1']);
+  const n2 = (await publish(src.id, textOnly, linkedTarget.confirmation)).json<{ updated: boolean }>();
   assert.equal(n2.updated, false);
+  assert.deepEqual(notionCalls.slice(beforeReview).map(call => [call.method, new URL(call.url).pathname]), [
+    ['GET', '/v1/pages/parent-1'],
+    ['GET', '/v1/pages/page-1234'],
+    ['GET', '/v1/pages/page-1234/markdown'],
+  ]);
+
+  parents.set('page-1234', 'parent-elsewhere');
+  const beforeMovedPage = notionCalls.length;
+  assert.equal((await publish(src.id, textOnly, linkedTarget.confirmation)).statusCode, 409);
+  assert.deepEqual(notionCalls.slice(beforeMovedPage).map(call => call.method), ['GET']);
+  parents.set('page-1234', 'parent-1');
 
   notionMarkdown += '\n\n保留手写段落';
-  const second = await save(src.id, `${noteBody}\n\n补充第二版结论。`, first.revision);
-  assert.equal((await publish(src.id, first)).statusCode, 409);
+  const second = await save(src.id, '# 知识图谱\n\n核心结论。\n\n补充第二版结论。', textOnly.revision);
+  assert.equal((await publish(src.id, textOnly)).statusCode, 409);
   const n3 = (await publish(src.id, second)).json<{ updated: boolean }>();
   assert.equal(n3.updated, true);
   assert.match(notionMarkdown, /补充第二版结论。/);
@@ -521,7 +580,31 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
   assert.equal(moved.statusCode, 200, moved.body);
   assert.equal(moved.json().pageId, 'page-5678');
   assert.equal((await call('/v1/settings', { notionParentId: 'parent-1' }, 'PUT')).statusCode, 200);
-  assert.equal((await target(src.id)).pageId, 'page-1234');
+  const previousTarget = await target(src.id);
+  assert.equal(previousTarget.pageId, 'page-1234');
+  const beforeUnavailable = notionCalls.length;
+  refusedPages.set('page-1234', 403);
+  assert.equal((await publish(src.id, fourth, previousTarget.confirmation)).statusCode, 502);
+  refusedPages.delete('page-1234');
+  trashedPages.add('page-1234');
+  refusedPages.set('parent-1', 404);
+  assert.equal((await publish(src.id, fourth, previousTarget.confirmation)).statusCode, 502);
+  refusedPages.delete('parent-1');
+  assert.ok(notionCalls.slice(beforeUnavailable).every(call => call.method === 'GET'));
+
+  nextPageId = 'page-after-trash';
+  const recreated = await publish(src.id, fourth, previousTarget.confirmation);
+  assert.equal(recreated.statusCode, 200, recreated.body);
+  assert.equal(recreated.json().pageId, 'page-after-trash');
+  assert.match(notionMarkdown, /第四版/);
+  assert.equal((await publish(src.id, fourth, previousTarget.confirmation)).statusCode, 409);
+
+  refusedPages.set('page-after-trash', 404);
+  nextPageId = 'page-after-missing';
+  const restored = await publish(src.id, fourth);
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.equal(restored.json().pageId, 'page-after-missing');
+  assert.equal((await publish(src.id, fourth)).json().updated, false);
 });
 
 test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill mode', async t => {
@@ -663,6 +746,126 @@ test('distilling two replies with W1 retains both web sources on the saved card'
   const card = await call(path + '/knowledge-cards', { text: result.note, provenance: result.provenance });
   assert.equal(card.statusCode, 200, card.body);
   assert.deepEqual(card.json<{ reading: Reading }>().reading.insights[0]?.provenance?.citations.map(c => c.url), urls);
+});
+
+test('organizes selected PDF materials into a protected draft and publishes a native Notion image', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-organizer-'));
+  const token = randomUUID();
+  const parentId = randomUUID();
+  const pages: { children: Array<{ type: string; image?: { file_upload?: { id: string } } }> }[] = [];
+  const trashedPages = new Set<string>();
+  let sentImage: Uint8Array | undefined;
+  let lostVerification = true;
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/pages/' + parentId) return Response.json({ id: parentId, properties: {
+      title: { type: 'title', title: [{ plain_text: 'Pellucid Notes' }] },
+    } });
+    if (path.startsWith('/v1/pages/page-')) {
+      const id = path.split('/').at(-1)!;
+      return Response.json({ id, archived: trashedPages.has(id), parent: { page_id: parentId } });
+    }
+    if (path.endsWith('/file_uploads')) return Response.json({ id: 'upload-1' });
+    if (path.endsWith('/upload-1/send')) {
+      assert.ok(init?.body instanceof FormData);
+      const file = init.body.get('file');
+      assert.ok(file instanceof Blob);
+      sentImage = new Uint8Array(await file.arrayBuffer());
+      return Response.json({ status: 'uploaded' });
+    }
+    if (path.endsWith('/pages') && init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body));
+      pages.push(payload);
+      return Response.json({ id: 'page-' + pages.length });
+    }
+    if (path.endsWith('/children')) {
+      if (lostVerification) { lostVerification = false; throw new Error('timeout'); }
+      return Response.json({ results: pages[Number(path.match(/page-(\d+)/)?.[1]) - 1]?.children });
+    }
+    assert.fail(`Unexpected Notion request ${path}`);
+  };
+  let receivedImages: string[] | undefined;
+  const hub = createHub({ token, dataDir, notion: { token: 'test', parentId, fetchImpl },
+    async *answer(_input, context, _signal, images) {
+      assert.match(context.citations[0]!.text, /双编码器/);
+      assert.equal(context.citations.some(c => c.text.includes('不采纳的素材')), false);
+      receivedImages = images;
+      yield '这段说明提出了独立编码的设计 [E1]。';
+    } });
+  t.after(async () => { await hub.close(); await rm(dataDir, { recursive: true, force: true }); });
+  const call = (url: string, payload?: Record<string, unknown>, method = payload ? 'POST' : 'GET') => hub.inject({
+    method, url, payload, headers: { host: new URL(HUB_URL).host, authorization: 'Bearer ' + token },
+  });
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n').toString('base64');
+  const { source } = (await call('/v1/local/pdf', { base64: pdf, title: '精读示例' })).json<{ source: Source }>();
+  const path = '/v1/sources/' + source.id;
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const dataUrl = 'data:image/png;base64,' + png;
+  const { asset } = (await call('/v1/assets', { dataUrl })).json<{ asset: string }>();
+  const baseAnchor = { ...selection, page: 1 };
+  const annotation = { id: randomUUID(), anchor: { ...baseAnchor, exact: '双编码器结构' }, comment: '我不确定它能否用于静态场景。' };
+  assert.equal((await call(path + '/annotations', annotation)).statusCode, 200);
+  assert.equal((await call(path + '/organizer/purpose', { purpose: '判断适用性' }, 'PUT')).statusCode, 200);
+  const items = [
+    { kind: 'annotation', annotationId: annotation.id },
+    { kind: 'selection', anchor: { ...baseAnchor, exact: '架构截图', imageAsset: asset } },
+    { kind: 'thought', text: '不采纳的素材' },
+  ];
+  for (const item of [...items, items[0]!]) assert.equal((await call(path + '/organizer/materials', item)).statusCode, 200);
+  const organizer = (await call(path + '/organizer')).json<{ purpose: string; materials: { id: string }[] }>();
+  assert.equal(organizer.purpose, '判断适用性');
+  assert.equal(organizer.materials.length, 3);
+  const materialIds = organizer.materials.slice(0, 2).map(item => item.id);
+  const initial = '我的手写判断。\n末尾空格  ';
+  const save = async (body: string, baseRevision: number) => {
+    const res = await call(path + '/note', { body, baseRevision }, 'PUT');
+    assert.equal(res.statusCode, 200, res.body);
+    return res.json<NoteSaveResult>().note.revision;
+  };
+  const generate = async (baseRevision: number) => {
+    const input = { id: randomUUID(), question: organizer.purpose, mode: 'synthesize', organizer: { materialIds, baseRevision } };
+    const preview = (await call(path + '/context', input)).json<ContextPreview>();
+    const res = await call(path + '/synthesize', { ...input, contextHash: preview.hash });
+    assert.match(res.body, /"type":"done"/);
+    assert.deepEqual(receivedImages, [dataUrl]);
+    return input.id;
+  };
+  const revision1 = await save(initial, 0);
+  const stale = await generate(revision1);
+  const edited = initial + '\n我的补充。';
+  const revision2 = await save(edited, revision1);
+  assert.equal((await call(path + '/organizer/apply', { proposalId: stale })).statusCode, 409);
+  const proposalId = await generate(revision2);
+  const applied = await call(path + '/organizer/apply', { proposalId });
+  assert.equal(applied.statusCode, 200, applied.body);
+  const { note } = applied.json<NoteSaveResult>();
+  assert.ok(note.body.startsWith(edited + '\n\n'));
+  assert.match(note.body, /我不确定它能否用于静态场景。/);
+  assert.ok(note.body.includes(`![阅读截图](assets/${asset})`));
+  assert.equal((await call(path + '/organizer/apply', { proposalId })).statusCode, 409);
+  const target = (await call(path + '/export/notion/target?revision=' + note.revision)).json<{ target: NotionExportTarget }>().target;
+  assert.equal(target.imageSnapshot, true);
+  assert.equal(target.destinationTitle, 'Pellucid Notes');
+  assert.equal(target.noteTitle, `精读示例 · v${note.revision}`);
+  const publish = () => call(path + '/export/notion', { revision: note.revision, confirmation: target.confirmation });
+  assert.equal((await publish()).statusCode, 502);
+  assert.equal((await publish()).json().pageId, 'page-1');
+  assert.equal((await publish()).json().updated, false);
+  assert.equal(pages.length, 1);
+  assert.deepEqual(sentImage, new Uint8Array(Buffer.from(png, 'base64')));
+  assert.equal(pages[0]!.children.find(block => block.type === 'image')?.image?.file_upload?.id, 'upload-1');
+  assert.match(JSON.stringify(pages[0]), /我不确定它能否用于静态场景。/);
+  const firstPage = JSON.stringify(pages[0]);
+  const updatedRevision = await save(note.body + '\n\n后续讨论', note.revision);
+  const updatedTarget = (await call(path + '/export/notion/target?revision=' + updatedRevision)).json<{ target: NotionExportTarget }>().target;
+  const publishedUpdate = await call(path + '/export/notion', { revision: updatedRevision, confirmation: updatedTarget.confirmation });
+  assert.equal(publishedUpdate.json().pageId, 'page-2', publishedUpdate.body);
+  assert.equal(JSON.stringify(pages[0]), firstPage);
+  trashedPages.add('page-2');
+  const recreated = await call(path + '/export/notion', { revision: updatedRevision, confirmation: updatedTarget.confirmation });
+  assert.equal(recreated.statusCode, 200, recreated.body);
+  assert.equal(recreated.json().pageId, 'page-3');
+  assert.ok(pages[2]!.children.some(block => block.type === 'image'));
 });
 
 test('model keys stay bound to their endpoint and unpersisted settings stay inactive', async t => {
@@ -1258,6 +1461,73 @@ test('one document can keep independent conversations and clear only the selecte
   assert.deepEqual(removed.json<{ reading: Reading }>().reading.chatSessionIds, [second]);
   const cleared = await call(path + '/turns?sessionId=original', undefined, 'DELETE');
   assert.deepEqual(cleared.json<{ reading: Reading }>().reading.turns.map(turn => turn.sessionId), [second]);
+});
+
+test('lists conversations by document project and keeps custom titles over automatic suggestions', async t => {
+  const titleRequests: Array<{ kind: string; text: string }> = [];
+  let releaseTitle: (() => void) | undefined;
+  let startedTitle: (() => void) | undefined;
+  const pausedTitle = new Promise<void>(resolve => { releaseTitle = resolve; });
+  const titleStarted = new Promise<void>(resolve => { startedTitle = resolve; });
+  const { capture, call } = await fixture(t, async function* (input, context, _signal, images, _tools, kind) {
+    if (kind) {
+      assert.equal(context.citations.length, 0);
+      assert.equal(images, undefined);
+      titleRequests.push({ kind, text: input.question });
+      if (input.question === '并行生成标题') {
+        startedTitle?.();
+        await pausedTitle;
+      }
+      yield kind === 'project' ? '## 双编码器实验' : '「模型对齐条件」';
+      return;
+    }
+    yield '答复';
+  });
+  const web = await capture('页面资料正文');
+  const md = (await call('/v1/local/markdown', { title: 'Alignment.md', markdown: '# 对齐\n\n双编码器使用独立输入。' })).json<{ source: Source }>().source;
+  const path = `/v1/sources/${md.id}`;
+  const sessionId = (await call(path + '/chat-sessions', {})).json<{ sessionId: string }>().sessionId;
+  const send = async (sourceId: string, question: string, sessionId?: string) => {
+    const url = '/v1/sources/' + sourceId;
+    const payload = { id: randomUUID(), question, sessionId };
+    const preview = (await call(url + '/context', payload)).json<ContextPreview>();
+    assert.match((await call(url + '/ask', { ...payload, contextHash: preview.hash })).body, /"type":"done"/);
+    return { kind: 'conversation', sessionId, automaticFor: payload.id, deliveryKey: preview.delivery?.key };
+  };
+  await send(web.id, '原页面的方法是什么？');
+  const automatic = await send(md.id, '并行生成标题', sessionId);
+  const catalog = async () => (await call('/v1/chat-projects')).json<{ projects: Array<{
+    sourceId: string; title: string; sourceTitle: string; conversations: { id?: string; title: string }[];
+  }> }>().projects;
+  const initial = await catalog();
+  assert.equal(initial.length, 2);
+  assert.equal(initial.find(project => project.sourceId === web.id)?.conversations[0]?.title, '原页面的方法是什么');
+  assert.equal(initial.find(project => project.sourceId === md.id)?.title, md.title);
+  assert.deepEqual((await call(path + '/chat-title', { ...automatic, deliveryKey: '0'.repeat(64) })).json(), {});
+  const work = call(path + '/chat-title', automatic);
+  await titleStarted;
+  try {
+    assert.equal((await call(path + '/chat-sessions/' + sessionId + '/title', { title: '手动对齐笔记' }, 'PUT')).statusCode, 200);
+  } finally {
+    releaseTitle?.();
+  }
+  await work;
+  const projectTitle = (await call(path + '/chat-title', { kind: 'project' })).json<{ title: string }>().title;
+  assert.equal(projectTitle, '双编码器实验');
+  assert.deepEqual(titleRequests.map(request => request.kind), ['conversation', 'project']);
+  assert.match(titleRequests[1]!.text, /独立输入/);
+  assert.equal((await call(path + '/chat-project/title', { title: projectTitle }, 'PUT')).statusCode, 200);
+  const renamed = (await catalog()).find(project => project.sourceId === md.id);
+  assert.equal(renamed?.sourceTitle, md.title);
+  assert.equal(renamed?.title, '双编码器实验');
+  assert.equal(renamed?.conversations[0]?.title, '手动对齐笔记');
+  assert.equal((await call(path + '/chat-sessions/' + sessionId + '/title', { title: '' }, 'PUT')).statusCode, 200);
+  assert.equal((await call(path + '/chat-title', automatic)).json().title, '模型对齐条件');
+  assert.equal((await catalog()).find(project => project.sourceId === md.id)?.conversations[0]?.title, '模型对齐条件');
+  assert.deepEqual((await call(path + '/chat-title', { ...automatic, kind: 'project' })).json(), {});
+  assert.equal((await call(path + '/chat-project/title', { title: '' }, 'PUT')).statusCode, 200);
+  assert.equal((await call(path + '/chat-title', { ...automatic, kind: 'project' })).json().title, '双编码器实验');
+  assert.equal(titleRequests.at(-1)?.text, md.title);
 });
 
 test('in-place turn editing, revision preservation, scoped history, and revision switching', async t => {

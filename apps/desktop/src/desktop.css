@@ -225,7 +225,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
-  transition: background-color 160ms var(--ease);
+  transition: background-color var(--dur-base) var(--ease);
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(120, 130, 145, 0.52); background-clip: content-box; }
 :root[data-theme='dark'] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); background-clip: content-box; }
@@ -299,7 +299,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 }
 .pane-resizer::after {
   content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px;
-  background: transparent; transition: background-color 140ms var(--ease);
+  background: transparent; transition: background-color var(--dur-fast) var(--ease);
 }
 .pane-resizer:hover::after, .pane-resizer.dragging::after { background: var(--sky); }
 
@@ -324,7 +324,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   width: 100%; min-height: 30px; height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: 8px;
   background: transparent; color: var(--ink-secondary); display: flex; align-items: center; gap: 8px;
   font-size: 0.9286rem; font-weight: 500; text-align: left;
-  transition: background-color 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .lib-nav-row:hover { background: var(--hover); color: var(--ink); }
 .lib-nav-row.active { background: var(--active-row); color: var(--ink); }
@@ -343,7 +343,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .lib-section-toggle:hover { background: var(--hover); color: var(--ink); }
 .lib-col-item { position: relative; display: flex; align-items: center; gap: 2px; }
 .lib-col-item .lib-nav-row { flex: 1; min-width: 0; }
-.lib-col-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0; flex-shrink: 0; transition: opacity 120ms var(--ease); }
+.lib-col-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0; flex-shrink: 0; transition: opacity var(--dur-fast) var(--ease); }
 .lib-col-item:hover .lib-col-actions, .lib-col-item:focus-within .lib-col-actions { opacity: 1; }
 .lib-col-inline-form { display: flex; align-items: center; gap: 4px; padding: 2px 4px; }
 .lib-col-inline-form input { height: 28px; padding: 0 8px; font-size: 0.8929rem; }
@@ -351,7 +351,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .source-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .source-item {
   padding: 8px 10px; border-radius: 8px; cursor: pointer; display: grid; gap: 4px;
-  transition: background-color 120ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .source-item:hover { background: var(--hover); }
 .source-item.active { background: var(--active-row); }
@@ -369,6 +369,8 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   color: var(--ink-muted); font-size: 0.8929rem; line-height: 1.4; padding-left: 22px;
 }
 .meta-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-activity { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; color: var(--ink-secondary); }
+.source-activity > span { display: inline-flex; }
 .small-del { opacity: 0; }
 .source-item:hover .small-del { opacity: 1; }
 
@@ -512,7 +514,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .pdf-page .textLayerHost { position: absolute; inset: 0; z-index: 3; }
 .pdf-page .textLayer { z-index: 3; }
 
-.pdf-mark { position: absolute; border-radius: 2px; mix-blend-mode: multiply; transition: box-shadow 140ms var(--ease); }
+.pdf-mark { position: absolute; border-radius: 2px; mix-blend-mode: multiply; transition: box-shadow var(--dur-fast) var(--ease); }
 .pdf-mark.mark-amber { background: rgba(245, 192, 66, 0.42); }
 .pdf-mark.mark-sage { background: rgba(52, 186, 126, 0.36); }
 .pdf-mark.mark-sky { background: rgba(66, 152, 245, 0.36); }
@@ -587,7 +589,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
     inset 0 1px 0 rgba(255, 255, 255, 0.92),
     inset 0 -1px 1px rgba(15, 23, 42, 0.06);
   color: #161c24;
-  animation: glassPopIn 150ms var(--ease);
+  animation: glassPopIn var(--dur-fast) var(--ease);
 }
 .glass-toolbar::after {
   content: ''; position: absolute; left: 10px; right: 10px; top: 1px; height: 42%; border-radius: 999px; pointer-events: none;
@@ -599,7 +601,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
   background: var(--dot);
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 1px 2px rgba(15, 23, 42, 0.18);
-  transition: transform 150ms var(--ease), box-shadow 150ms var(--ease);
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .glass-swatch:hover:not(:disabled) {
   background: var(--dot);
@@ -614,7 +616,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; min-height: 30px; padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: inherit; cursor: pointer;
-  transition: background-color 150ms var(--ease), color 150ms var(--ease), box-shadow 150ms var(--ease), transform 150ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .glass-action.comment:hover:not(:disabled) {
   transform: scale(1.12); background: rgba(240, 180, 41, 0.20); color: #9a5b00;
@@ -684,17 +686,17 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .tab-pill {
   position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3);
   border-radius: 6px; background: var(--pill-active); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  transition: transform 220ms var(--ease); pointer-events: none;
+  transition: transform var(--dur-slow) var(--ease); pointer-events: none;
 }
 .tabs button {
   position: relative; z-index: 1; min-height: 32px; border: 0; background: transparent;
   color: var(--ink-muted); font-size: 0.9286rem; font-weight: 500; gap: 6px; padding: 0 8px;
 }
 .tabs button[aria-pressed='true'] { color: var(--ink); }
-.tab-count { font-size: 0.8571rem; color: var(--ink-muted); font-weight: 400; }
 .inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 .inspector-body.chat-mode { overflow: hidden; padding: 8px 0 0; gap: 0; }
 .inspector-body.chat-mode .inspector-banner { margin: 0 12px 8px; }
+.inspector-body.organizer-mode { overflow: hidden; padding: 8px; gap: 8px; }
 
 /* Empty State & Modals */
 .empty-workspace {
@@ -716,6 +718,30 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
 }
 .modal-card h2 { font-size: 1.1429rem; font-weight: 600; }
+.notion-publish-dialog {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  color: var(--ink);
+}
+.notion-publish-dialog[open] { display: grid; gap: 14px; }
+.notion-publish-dialog::backdrop { background: rgb(0 0 0 / 38%); }
+.notion-publish-dialog h2, .notion-publish-dialog p { margin: 0; }
+.notion-publish-dialog .actions { justify-content: flex-end; }
+.notion-publish-dialog .actions:empty { display: none; }
+.notion-publish-target, .notion-publish-status {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--track);
+}
+.notion-publish-target { display: grid; gap: 5px; overflow-wrap: anywhere; }
+.notion-publish-target strong { font-weight: 600; }
+.notion-publish-target small { color: var(--ink-secondary); }
+.notion-publish-status { display: flex; align-items: center; gap: 8px; color: var(--ink-secondary); }
+.notion-publish-status svg { flex-shrink: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .notion-publish-status .spin { animation: none; }
+}
 .import-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .import-tile {
   display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 4px;
@@ -739,7 +765,7 @@ button {
   min-height: 32px; padding: 0 12px; border-radius: 8px;
   border: 1px solid var(--divider); background: var(--card-bg); color: var(--ink);
   font-size: 0.9286rem; font-weight: 500; cursor: pointer; white-space: nowrap;
-  transition: background-color 140ms var(--ease), transform 140ms var(--ease), border-color 140ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 button:hover:not(:disabled) { background: var(--hover); }
 button:active:not(:disabled) { transform: scale(0.975); }
@@ -874,12 +900,12 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   position: absolute; top: 2px; bottom: 2px; left: 2px;
   border-radius: 6px; background: var(--pill-active);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
-  transition: transform 240ms var(--ease); pointer-events: none;
+  transition: transform var(--dur-slow) var(--ease); pointer-events: none;
 }
 .anim-seg-btn {
   position: relative; z-index: 1; min-height: 28px; padding: 0 12px; border: 0;
   background: transparent; color: var(--ink-muted); font-size: 0.8929rem; font-weight: 600;
-  transition: color 180ms var(--ease);
+  transition: color var(--dur-base) var(--ease);
 }
 .anim-seg-btn:hover:not(:disabled) { background: transparent; color: var(--ink); }
 .anim-seg-btn[aria-pressed='true'] { color: var(--ink); }
@@ -910,7 +936,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
     0 6px 18px rgba(15, 23, 42, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.92);
   background-clip: padding-box;
-  animation: modalPopIn 220ms var(--ease);
+  animation: modalPopIn var(--dur-slow) var(--ease);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .glass-modal {
@@ -960,7 +986,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   justify-content: flex-start; gap: 12px; border: 0; border-radius: 6px;
   font-weight: 500;
   background: transparent; color: var(--ink-secondary); text-align: left;
-  transition: color 160ms var(--ease), background-color 160ms var(--ease);
+  transition: color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease);
 }
 .settings-nav-item:hover:not(.active) { background: var(--hover); color: var(--ink); }
 .settings-nav-item.active { background: var(--track); color: var(--ink); font-weight: 600; }
@@ -984,7 +1010,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .settings-banners .error, .settings-banners .notice { display: flex; align-items: center; gap: 7px; }
 
 .settings-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 22px 24px; }
-.settings-pane { animation: paneSlideIn 220ms var(--ease); }
+.settings-pane { animation: paneSlideIn var(--dur-slow) var(--ease); }
 .settings-stack { display: grid; gap: 12px; min-width: 0; }
 .settings-card {
   padding: 14px 16px; border-radius: 12px;
@@ -1000,7 +1026,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .settings-shell select {
   height: 36px; padding: 0 11px; border-radius: 8px; font-size: 0.9643rem;
   border: 1px solid var(--divider); background: var(--input-bg); color: var(--ink);
-  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .settings-shell input:not([type='range']):not([type='checkbox']):focus,
 .settings-shell select:focus {
@@ -1011,7 +1037,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 button.toggle-switch {
   position: relative; width: 40px; height: 22px; min-height: 22px; padding: 0; border-radius: 999px;
   border: 1px solid var(--divider); background: var(--track); flex-shrink: 0; cursor: pointer;
-  transition: background-color 180ms var(--ease), border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+  transition: background-color var(--dur-base) var(--ease), border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 button.toggle-switch:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ink) 14%, var(--track));
@@ -1032,7 +1058,7 @@ button.toggle-switch:focus-visible {
 .toggle-knob {
   position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
   background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform 180ms var(--ease);
+  transition: transform var(--dur-base) var(--ease);
 }
 button.toggle-switch[aria-checked='true'] .toggle-knob {
   transform: translateX(18px);
@@ -1046,7 +1072,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   color: var(--ink-muted);
   cursor: help;
   border-radius: 50%;
-  transition: color 140ms var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
 .info-tip:hover,
 .info-tip:focus-visible {
@@ -1098,7 +1124,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   height: auto; padding: 9px 10px; border-radius: 10px;
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left;
   border: 1px solid var(--divider); background: var(--input-bg);
-  transition: border-color 160ms var(--ease), background-color 160ms var(--ease), transform 140ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .protocol-chip:hover { border-color: var(--sky); background: var(--hover); }
 .protocol-chip.active {
@@ -1133,7 +1159,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 
 .model-picker {
   border: 1px solid var(--divider); border-radius: 12px; background: var(--input-bg);
-  overflow: hidden; animation: paneSlideIn 180ms var(--ease);
+  overflow: hidden; animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .model-picker-head {
   display: flex; align-items: center; gap: 6px; padding: 8px 10px;
@@ -1143,7 +1169,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   flex: 1; height: 34px; display: flex; align-items: center; gap: 8px;
   padding: 0 10px; border-radius: 8px;
   background: var(--input-bg); border: 1px solid var(--divider); color: var(--ink-muted);
-  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .model-search-box:focus-within {
   border-color: var(--sky);
@@ -1161,7 +1187,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .model-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 8px 12px; border-bottom: 1px solid var(--divider);
-  transition: background-color 140ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .model-row:last-child { border-bottom: 0; }
 .model-row:hover { background: var(--hover); }
@@ -1185,7 +1211,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .model-vision-btn {
   width: 26px; height: 26px; min-height: 26px; padding: 0; border-radius: 7px;
   border: 1px solid transparent; background: transparent; color: var(--ink-muted);
-  opacity: 0; transition: opacity 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
+  opacity: 0; transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 .model-row:hover .model-vision-btn, .model-vision-btn.active { opacity: 1; }
 .model-vision-btn:hover { background: var(--hover); color: var(--ink); border-color: var(--divider); }
@@ -1196,7 +1222,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 24px; height: 24px; padding: 0 5px; border-radius: 6px;
   border: 1px solid var(--divider); background: var(--sidebar-bg); color: var(--ink-secondary);
-  transition: border-color 140ms var(--ease), color 140ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .model-cap-group:hover .cap-badge { border-color: rgba(43, 136, 235, 0.45); color: var(--ink); }
 .cap-badge.cap-more { font-size: 0.7857rem; font-weight: 600; color: var(--ink-muted); }
@@ -1209,7 +1235,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   border: 1px solid var(--divider);
   box-shadow: 0 16px 40px rgba(15, 23, 42, 0.22);
   display: grid; gap: 4px; pointer-events: none;
-  animation: glassPopIn 140ms var(--ease);
+  animation: glassPopIn var(--dur-fast) var(--ease);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .cap-popover {
@@ -1239,7 +1265,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .local-provider-card {
   padding: 13px 15px; border-radius: 12px; display: grid; gap: 8px;
   border: 1px solid var(--divider); background: rgba(255, 255, 255, 0.56);
-  transition: border-color 160ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .local-provider-card { background: rgba(255, 255, 255, 0.035); }
@@ -1259,7 +1285,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 
 /* Reading conversation */
 .chat-shell {
-  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; container-type: inline-size;
 }
 .chat-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1285,7 +1311,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   justify-content: space-between; text-align: left; white-space: normal; line-height: 1.45;
   font-size: 0.93rem; font-weight: 400; color: var(--ink-secondary);
   background: transparent; border: 0;
-  transition: color 150ms var(--ease), background-color 150ms var(--ease);
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 .chat-starter-chip + .chat-starter-chip { border-top: 1px solid var(--divider); }
 .chat-starter-chip:hover:not(:disabled) { color: var(--ink); background: var(--hover); }
@@ -1316,7 +1342,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .chat-refs-list {
   display: grid; gap: 6px; padding: 8px 10px; border-radius: 10px;
   background: var(--card-bg); border: 1px solid var(--divider);
-  animation: paneSlideIn 160ms var(--ease);
+  animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .chat-ref-item { display: grid; gap: 3px; padding-bottom: 6px; border-bottom: 1px solid var(--divider); }
 .chat-ref-item:last-child { padding-bottom: 0; border-bottom: 0; }
@@ -1335,7 +1361,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .chat-inline-card {
   padding: 11px 12px; border-radius: 11px; display: grid; gap: 8px;
   background: var(--card-bg); border: 1px solid var(--divider);
-  animation: paneSlideIn 180ms var(--ease);
+  animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .chat-inline-card.distill-card { border-color: rgba(43, 136, 235, 0.35); }
 .evidence-text {
@@ -1363,7 +1389,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
   display: flex; flex-direction: column; gap: 8px;
   padding: 12px; border-radius: 12px;
   background: var(--card-bg); border: 1px solid var(--divider);
-  transition: border-color 160ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease);
 }
 .chat-composer:focus-within { border-color: var(--ink-muted); }
 .composer-attachment {
@@ -1394,7 +1420,7 @@ button.toggle-switch[aria-checked='true'] .toggle-knob {
 .composer-send {
   width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 8px; border: 0;
   background: var(--primary); color: var(--primary-ink);
-  transition: background-color 140ms var(--ease), opacity 140ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 .composer-send:hover:not(:disabled) { background: var(--primary-hover); }
 .composer-send.stop { background: var(--track); color: var(--ink); }
@@ -1479,7 +1505,7 @@ button.reference.active, span.reference.active {
 .saved-card {
   padding: 12px 13px; border-radius: 12px; display: grid; gap: 8px;
   background: var(--card-bg); border: 1px solid var(--divider);
-  animation: paneSlideIn 180ms var(--ease);
+  animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .saved-card.is-knowledge-card { border-color: rgba(43, 136, 235, 0.35); }
 .saved-card-badge {
@@ -1502,7 +1528,7 @@ button.reference.active, span.reference.active {
   height: auto; padding: 9px 8px; border-radius: 10px;
   display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left;
   border: 1px solid var(--divider); background: var(--input-bg);
-  transition: border-color 160ms var(--ease), background-color 160ms var(--ease), transform 140ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .palette-card:hover { border-color: var(--sky); background: var(--hover); }
 .palette-card.active {
@@ -1528,7 +1554,7 @@ button.reference.active, span.reference.active {
 .fav-model-chip {
   display: inline-flex; align-items: center; border-radius: 999px;
   border: 1px solid var(--divider); background: var(--input-bg); overflow: hidden;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 .fav-model-chip.active { border-color: var(--sky); background: var(--active-row); }
 .fav-chip-select {
@@ -1552,7 +1578,7 @@ button.reference.active, span.reference.active {
   max-width: 152px; padding: 0 8px; border-radius: 6px;
   border: 0; background: transparent; color: var(--ink-secondary);
   font-size: 0.8rem; font-weight: 500;
-  transition: border-color 150ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .composer-model-btn:hover, .composer-model-btn.open { border-color: var(--sky); color: var(--ink); background: var(--hover); }
 .composer-model-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1605,7 +1631,7 @@ button.reference.active, span.reference.active {
   padding: 0 9px; border-radius: 999px;
   border: 1px solid var(--divider); background: var(--sidebar-bg); color: var(--ink-secondary);
   font-size: 0.8571rem; font-weight: 500;
-  transition: border-color 160ms var(--ease), background-color 160ms var(--ease), color 160ms var(--ease), box-shadow 200ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease), color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .effort-trigger:hover, .effort-trigger.open { border-color: var(--sky); color: var(--ink); background: var(--hover); }
 .effort-trigger.level-low { color: #3b82f6; border-color: rgba(59, 130, 246, 0.34); }
@@ -1630,7 +1656,7 @@ button.reference.active, span.reference.active {
   -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: maxShimmer 2.6s linear infinite;
 }
-.effort-chevron { opacity: 0.7; transition: transform 180ms var(--ease); }
+.effort-chevron { opacity: 0.7; transition: transform var(--dur-base) var(--ease); }
 .effort-trigger.open .effort-chevron { transform: rotate(180deg); }
 
 .effort-popover {
@@ -1639,7 +1665,7 @@ button.reference.active, span.reference.active {
   border: 1px solid var(--divider); background: var(--card-bg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
   display: flex; flex-direction: column; gap: 10px;
-  animation: glassPopIn 150ms var(--ease);
+  animation: glassPopIn var(--dur-fast) var(--ease);
 }
 .effort-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .effort-pop-title { font-size: 0.8929rem; font-weight: 600; color: var(--ink); }
@@ -1665,7 +1691,7 @@ button.reference.active, span.reference.active {
 .effort-fill {
   position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px;
   background: var(--sky); opacity: 0.85;
-  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background 220ms var(--ease);
+  transition: width var(--dur-slow) var(--ease), background var(--dur-slow) var(--ease);
 }
 .effort-popover.level-auto .effort-fill, .effort-popover.level-off .effort-fill { background: var(--ink-muted); opacity: 0.45; }
 .effort-popover.level-low .effort-fill { background: #3b82f6; }
@@ -1681,7 +1707,7 @@ button.reference.active, span.reference.active {
   transform: translate(-50%, -50%);
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
-  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms var(--ease), box-shadow 180ms var(--ease);
+  transition: left var(--dur-slow) var(--ease), transform var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .effort-popover.level-xhigh .effort-knob, .effort-popover.level-max .effort-knob {
   animation: maxHalo 1.9s ease-in-out infinite;
@@ -1691,7 +1717,7 @@ button.reference.active, span.reference.active {
 .effort-tick {
   height: 24px; min-height: 24px; padding: 0 6px; border: 0; border-radius: 6px;
   background: transparent; color: var(--ink-muted); font-size: 0.8571rem; font-weight: 500;
-  transition: color 140ms var(--ease), background-color 140ms var(--ease);
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 .effort-tick:hover { color: var(--ink); background: var(--hover); }
 .effort-tick.active { color: var(--ink); font-weight: 600; }
@@ -1729,7 +1755,7 @@ button.reference.active, span.reference.active {
   border: 1px solid var(--divider); background: var(--card-bg);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
   display: flex; flex-direction: column; gap: 2px;
-  animation: glassPopIn 150ms var(--ease);
+  animation: glassPopIn var(--dur-fast) var(--ease);
 }
 .layout-popover-title { padding: 4px 8px 6px; font-size: 0.8571rem; font-weight: 500; color: var(--ink-muted); }
 .layout-option {
@@ -1760,7 +1786,7 @@ button.reference.active, span.reference.active {
   padding: 2px 4px 2px 9px; border-radius: 999px;
   background: var(--track); border: 1px solid transparent;
   color: var(--ink-secondary);
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), max-width 180ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), max-width var(--dur-base) var(--ease);
 }
 .web-url-bar.editing {
   max-width: 100%; background: var(--input-bg); border-color: var(--sky);
@@ -1774,7 +1800,7 @@ button.reference.active, span.reference.active {
 .source-item-actions {
   display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
 }
-.source-item-actions .icon-btn { opacity: 0; transition: opacity 130ms var(--ease); }
+.source-item-actions .icon-btn { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
 .source-item:hover .source-item-actions .icon-btn,
 .source-item.active .source-item-actions .icon-btn,
 .source-item.expanded .source-item-actions .icon-btn { opacity: 1; }
@@ -1851,7 +1877,6 @@ button.reference.active, span.reference.active {
 .url-quick-bar input { height: 30px; padding: 0 8px; font-size: 0.9286rem; }
 .url-quick-bar button { min-height: 30px; padding: 0 10px; font-size: 0.9286rem; }
 .sidebar-inline-err { font-size: 0.8929rem; padding: 6px 8px; }
-.meta-counts { flex-shrink: 0; color: var(--ink-secondary); }
 
 /* Right Studio Subtabs (摘记 -> 批注 | 收录) & Chat Toolbar */
 .study-subtabs {
@@ -1866,53 +1891,135 @@ button.reference.active, span.reference.active {
 .study-subtab-btn[aria-pressed='true'] {
   background: var(--pill-active); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
-.chat-header-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.chat-header-group { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat-header-group > button:not(.chat-history-trigger), .chat-header-actions, .chat-history-trigger > svg { flex: none; }
+.chat-header .chat-history-trigger { min-width: 0; }
 .chat-header-session-title { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-width: 400px) {
+  .chat-header .chat-command-text { display: none; }
+}
+.chat-catalog {
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(660px, calc(100dvh - 56px));
+  padding: 16px;
+  color: var(--ink);
+  background: var(--card-bg);
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 24%);
+}
+.chat-catalog[open] { display: flex; flex-direction: column; gap: 12px; }
+.chat-catalog::backdrop { background: rgb(0 0 0 / 38%); }
+.chat-catalog-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-catalog-header h2 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+.chat-catalog-search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--divider); border-radius: 8px; padding: 0 12px; color: var(--ink-muted); background: var(--input-bg); }
+.chat-catalog-search:focus-within { border-color: var(--sky); box-shadow: var(--focus-ring); }
+.chat-catalog-search input { flex: 1; min-width: 0; padding: 8px 0; border: 0; background: transparent; box-shadow: none; }
+.chat-catalog-search input:focus { outline: none; box-shadow: none; }
+.chat-catalog-list { overflow-y: auto; scrollbar-gutter: stable; min-height: 0; }
+.chat-catalog-status, .chat-catalog-list > p { margin: 0; padding: 4px; }
+.chat-project-group { min-width: 0; padding: 4px 0; border-top: 1px solid var(--divider); }
+.chat-project-group:first-child { border-top: 0; }
+.chat-project-head, .chat-project-conversation, .chat-catalog-rename { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat-project-head { padding-inline-end: 4px; }
+.chat-project-head > .icon-btn, .chat-project-conversation > .icon-btn, .chat-catalog-rename > .icon-btn { flex: none; }
+.chat-project-toggle, .chat-project-open {
+  flex: 1; min-width: 0; display: flex; justify-content: flex-start; gap: 8px; text-align: left;
+  border: 0; background: transparent; border-radius: 8px; padding: 8px; min-height: 36px;
+}
+.chat-project-toggle { font-weight: 600; }
+.chat-project-toggle > svg, .chat-project-open > svg { flex: none; color: var(--ink-muted); }
+.chat-project-toggle > span, .chat-project-open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-project-toggle[aria-expanded='true'] .chat-project-chevron { transform: rotate(90deg); }
+.chat-project-conversations { display: grid; gap: 4px; margin: 0 4px 4px 24px; padding-left: 8px; border-left: 1px solid var(--divider); }
+.chat-project-conversation { border-radius: 8px; }
+.chat-project-conversation.is-current { background: var(--active-row); }
+.chat-project-conversation.is-current .chat-project-open > svg { color: var(--sky); }
+.chat-catalog-rename { width: 100%; padding: 4px 0; }
+.chat-catalog-rename input { flex: 1; min-width: 0; }
 
-/* Chat History Drawer */
-.chat-history-drawer {
-  margin: 8px 12px 0; padding: 12px; border-radius: 12px;
-  background: var(--card-bg); border: 1px solid var(--divider);
-  display: grid; gap: 10px; max-height: 320px; overflow-y: auto; flex-shrink: 0;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  animation: paneSlideIn 160ms var(--ease);
+.organizer-workbench {
+  flex: 1; display: grid; grid-template-rows: minmax(0, min(38%, 272px)) minmax(0, 1fr);
+  gap: 8px; min-width: 0; min-height: 0;
 }
-.history-group { display: grid; gap: 4px; }
-.history-group-label { font-size: 0.8929rem; font-weight: 500; color: var(--ink-muted); }
-.history-list { display: grid; gap: 4px; }
-.history-empty { font-size: 0.9286rem; padding: 4px 2px; color: var(--ink-secondary); }
-.history-turn-jump {
-  width: 100%; height: auto; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 8px;
-  background: transparent; justify-content: flex-start; gap: 8px; text-align: left;
-  font-size: 0.9286rem; font-weight: 500; color: var(--ink);
+.organizer-workbench.is-materials-collapsed { grid-template-rows: auto minmax(0, 1fr); }
+.organizer-materials, .organizer-draft {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  overflow: hidden; border: 1px solid var(--divider); border-radius: 8px; background: var(--card-bg);
 }
-.history-turn-jump:hover { background: var(--hover); }
-.history-turn-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-session-item {
-  display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 8px;
-  transition: background-color 120ms var(--ease);
+.organizer-header, .organizer-material-top, .organizer-thought {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
-.chat-session-item:hover { background: var(--hover); }
-.chat-session-item.active { background: var(--active-row); }
-.chat-session-main {
-  flex: 1; min-width: 0; height: auto; min-height: 36px; padding: 4px 6px; border: 0;
-  background: transparent; display: flex; align-items: center; gap: 8px; text-align: left;
+.organizer-header {
+  flex: none; min-height: 44px; padding: 8px 12px; border-bottom: 1px solid var(--divider);
 }
-.chat-session-main:hover { background: transparent; }
-.chat-session-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.chat-session-title {
-  font-size: 0.9643rem; font-weight: 500; line-height: 1.4; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.organizer-header h2 { margin: 0; font-size: 1rem; font-weight: 600; }
+.organizer-header .tool-btn { min-height: 28px; padding: 0 8px; }
+.organizer-header .actions { flex-wrap: nowrap; }
+.organizer-material-toggle { min-height: 28px; margin-inline-start: -4px; padding: 0 4px; color: var(--ink); font-size: inherit; font-weight: inherit; }
+.organizer-material-toggle svg { color: var(--ink-secondary); }
+.organizer-material-body {
+  flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
 }
-.chat-session-last {
-  font-size: 0.8929rem; line-height: 1.45; color: var(--ink-secondary);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.organizer-material-body[hidden] { display: none; }
+.is-materials-collapsed .organizer-materials .organizer-header { border-bottom: 0; }
+.organizer-material-scroll, .organizer-draft-scroll, .organizer-context .context-preview-content {
+  flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain;
 }
+.organizer-material-scroll { display: grid; align-content: start; gap: 8px; padding: 8px 12px 12px; }
+.organizer-material-scroll:focus-visible, .organizer-draft-scroll:focus-visible, .organizer-context .context-preview-content:focus-visible {
+  outline: 1px solid var(--sky); outline-offset: -1px;
+}
+.organizer-field { display: grid; gap: 4px; font-size: 0.9rem; font-weight: 500; }
+.organizer-field textarea, .organizer-thought textarea { width: 100%; font-weight: 400; }
+.organizer-thought { align-items: center; }
+.organizer-thought textarea { flex: 1; min-width: 0; }
+.organizer-material-list { display: grid; gap: 8px; }
+.organizer-material { min-width: 0; padding: 8px; border: 1px solid var(--divider); border-radius: 8px; }
+.organizer-material-top label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: .9rem; font-weight: 500; }
+.organizer-material-top .actions { flex-shrink: 0; }
+.organizer-material input[type='checkbox'] { width: auto; flex: none; margin: 0; accent-color: var(--sky); }
+.organizer-material p { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin: 4px 0 0; }
+.organizer-material img { max-height: 112px; width: auto; object-fit: contain; margin-top: 8px; }
+.organizer-context { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.organizer-context .context-preview-content { padding: 8px 12px; }
+.organizer-context h2 { margin: 0; font-size: 1rem; }
+.organizer-context > .actions { flex: none; padding: 8px 12px; border-top: 1px solid var(--divider); }
+.organizer-draft-switch { display: flex; align-items: center; gap: 4px; }
+.organizer-draft-switch .study-subtab-btn { padding: 0 8px; }
+.organizer-draft-switch .study-subtab-btn[aria-pressed='true'] { background: var(--track); box-shadow: none; }
+.organizer-paper.prose { width: 100%; max-width: 72ch; min-width: 0; margin: 0 auto; padding: 16px; overflow-wrap: anywhere; }
+.organizer-draft-scroll.is-writing:not(.has-conflict) { display: flex; overflow: hidden; }
+.organizer-draft-scroll .note-paper {
+  flex: 1; min-height: 0; display: block; resize: none; border: 0; border-radius: 0;
+  box-shadow: none; background: transparent; padding: 12px 16px;
+}
+.organizer-draft-scroll .note-paper:focus { box-shadow: inset 0 0 0 1px var(--sky); }
+.organizer-draft-scroll.has-conflict .note-paper { min-height: 144px; resize: vertical; }
+.organizer-draft-conflict { padding: 12px; border-top: 1px solid var(--divider); }
+.organizer-draft-footer {
+  flex: none; display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px; border-top: 1px solid var(--divider);
+}
+.organizer-draft-footer .actions { justify-content: flex-end; gap: 4px; }
+.organizer-draft-footer button { min-height: 28px; padding: 0 8px; }
+.organizer-save { display: flex; align-items: center; gap: 4px; margin-inline-end: auto; }
+.organizer-save .note-status { margin: 0; padding: 0; background: none; box-shadow: none; }
+.organizer-save-error { width: 100%; margin: 0; }
+.organizer-draft-banner { margin: 8px 12px 0; }
+.organizer-workbench.is-expanded {
+  position: fixed; z-index: 75; inset: 56px 16px 16px;
+  grid-template-rows: minmax(0, 1fr);
+  padding: 12px max(12px, calc((100vw - 920px) / 2)); border: 1px solid var(--divider);
+  border-radius: 12px; background: var(--sidebar-bg); box-shadow: 0 12px 48px rgb(0 0 0 / 18%);
+}
+.organizer-workbench.is-expanded > .organizer-materials { display: none; }
+.organizer-workbench.is-expanded .organizer-draft-scroll .note-paper { max-width: 76ch; margin: 0 auto; }
 
 /* Settings Primary / Vision Model Target Highlight */
 .model-target-field {
   padding: 8px 10px; border-radius: 10px; border: 1px solid transparent;
-  background: transparent; transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+  background: transparent; transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
 .model-target-field.active-target {
   border-color: rgba(43, 136, 235, 0.42);
@@ -2012,7 +2119,7 @@ button.reference.active, span.reference.active {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
   border-radius: 8px; border: 1px solid var(--divider); background: var(--input-bg); color: var(--ink);
   font-size: 0.9286rem; font-weight: 500; text-align: left;
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .custom-select-trigger.size-md { height: 34px; min-height: 34px; padding: 0 10px 0 12px; }
 .custom-select-trigger.size-sm { height: 28px; min-height: 28px; padding: 0 8px 0 10px; font-size: 0.8929rem; }
@@ -2023,7 +2130,7 @@ button.reference.active, span.reference.active {
 .custom-select-trigger:hover:not(:disabled),
 .custom-select-trigger.open { border-color: var(--sky); background: var(--card-bg); color: var(--ink); }
 .custom-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-.custom-select-chevron { flex-shrink: 0; color: var(--ink-muted); transition: transform 150ms var(--ease); }
+.custom-select-chevron { flex-shrink: 0; color: var(--ink-muted); transition: transform var(--dur-fast) var(--ease); }
 .custom-select-trigger.open .custom-select-chevron { transform: rotate(180deg); color: var(--sky); }
 
 .custom-select-menu {
@@ -2031,7 +2138,7 @@ button.reference.active, span.reference.active {
   background: var(--card-bg); border: 1px solid var(--divider);
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
   display: grid; gap: 2px; max-height: 260px; overflow-y: auto;
-  animation: tooltipIn 140ms var(--ease);
+  animation: tooltipIn var(--dur-fast) var(--ease);
 }
 :root[data-theme='dark'] .custom-select-menu {
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.54);
@@ -2136,7 +2243,7 @@ button.reference.active, span.reference.active {
 }
 .catalog-row {
   min-height: 54px; padding-block: 8px; border-bottom: 1px solid var(--divider);
-  cursor: pointer; transition: background-color 120ms var(--ease);
+  cursor: pointer; transition: background-color var(--dur-fast) var(--ease);
 }
 .catalog-row:last-child { border-bottom: 0; }
 .catalog-row:hover, .catalog-row:focus-visible { background: var(--hover); outline: none; }
@@ -2174,7 +2281,7 @@ button.reference.active, span.reference.active {
   background: var(--card-bg); color: var(--ink); border: 1px solid var(--divider);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
   font-size: 0.8929rem; font-weight: 500; line-height: 1.4; white-space: pre-line;
-  animation: tooltipIn 140ms var(--ease);
+  animation: tooltipIn var(--dur-fast) var(--ease);
 }
 :root[data-theme='dark'] .app-tooltip {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
@@ -2193,7 +2300,6 @@ button.reference.active, span.reference.active {
   letter-spacing: 0.01em;
 }
 .tabs button[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
-.tab-count { font-weight: 500; }
 .study-subtab-btn { font-weight: 600; color: var(--ink-secondary); }
 .lib-nav-row {
   color: var(--ink-secondary);
@@ -2228,117 +2334,6 @@ button.reference.active, span.reference.active {
   flex-direction: column;
   overflow: hidden;
 }
-.chat-stream.has-rail { padding-right: 28px; }
-.chat-turn-rail {
-  position: absolute;
-  top: 16px;
-  bottom: 16px;
-  right: 4px;
-  width: 24px;
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: flex-end;
-}
-.chat-turn-ticks {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  max-height: 100%;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: 6px 0;
-}
-.chat-turn-tick {
-  width: 24px;
-  height: 12px;
-  min-height: 12px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  cursor: pointer;
-}
-.chat-turn-bar {
-  display: block;
-  width: 8px;
-  height: 2.5px;
-  border-radius: 999px;
-  background: var(--ink-muted);
-  opacity: 0.36;
-  transition: width 160ms var(--ease), height 160ms var(--ease), background-color 160ms var(--ease), opacity 160ms var(--ease);
-}
-.chat-turn-tick.near .chat-turn-bar { width: 12px; opacity: 0.65; background: var(--ink-secondary); }
-.chat-turn-tick.active .chat-turn-bar { width: 14px; height: 3px; opacity: 1; background: var(--sky); }
-.chat-turn-tick.live .chat-turn-bar { width: 14px; height: 3px; opacity: 0.95; background: var(--positive); }
-.chat-turn-tick.hovered .chat-turn-bar { width: 19px; height: 3px; opacity: 1; background: var(--ink); }
-.chat-turn-tick.active.hovered .chat-turn-bar { background: var(--sky); }
-.chat-turn-tick.live.hovered .chat-turn-bar { background: var(--positive); }
-
-.chat-turn-tooltip {
-  position: absolute;
-  right: 28px;
-  transform: translateY(-50%);
-  width: 272px;
-  max-width: min(272px, calc(100vw - 120px));
-  padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid var(--divider);
-  background: color-mix(in srgb, var(--card-bg) 94%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: top 110ms var(--ease), opacity 140ms var(--ease);
-  animation: railTipIn 140ms var(--ease);
-}
-:root[data-theme='dark'] .chat-turn-tooltip { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56); }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .chat-turn-tooltip { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.56); }
-}
-@keyframes railTipIn {
-  from { opacity: 0; transform: translateY(-50%) translateX(6px); }
-  to { opacity: 1; transform: translateY(-50%) translateX(0); }
-}
-.chat-turn-tooltip-title {
-  font-size: 0.9286rem;
-  font-weight: 600;
-  line-height: 1.42;
-  color: var(--ink);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-}
-.chat-turn-tooltip-excerpt {
-  font-size: 0.8214rem;
-  line-height: 1.48;
-  color: var(--ink-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-}
-.chat-turn-tooltip-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 2px;
-  font-size: 0.7857rem;
-  line-height: 1.3;
-  color: var(--ink-muted);
-}
-.chat-turn-tooltip.live .chat-turn-tooltip-time { color: var(--positive); }
-
 .chat-user-edit-box {
   width: min(100%, 340px);
   display: flex;
@@ -2451,7 +2446,7 @@ button.chat-scroll-bottom-btn:hover:not(:disabled) {
   justify-content: flex-end;
   gap: 4px;
   opacity: 0.45;
-  transition: opacity 140ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
 .chat-user-row:hover .chat-user-toolbar,
 .chat-user-row:focus-within .chat-user-toolbar {
@@ -2537,11 +2532,11 @@ button.composer-send,
 button.composer-queue-btn,
 button.home-status-link {
   transition:
-    background-color 160ms var(--ease),
-    border-color 160ms var(--ease),
-    color 160ms var(--ease),
-    box-shadow 180ms var(--ease),
-    transform 170ms var(--spring);
+    background-color var(--dur-base) var(--ease),
+    border-color var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    transform var(--dur-base) var(--spring);
 }
 button.primary:active:not(:disabled),
 button.tool-btn:active:not(:disabled),
@@ -2570,10 +2565,10 @@ select:focus-visible {
 
 /* High-frequency motion: Chat turns & Sidebar items */
 .chat-turn {
-  animation: chatTurnIn 220ms var(--ease);
+  animation: chatTurnIn var(--dur-slow) var(--ease);
 }
 .source-item {
-  transition: background-color 150ms var(--ease), border-color 150ms var(--ease), transform 160ms var(--spring);
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-base) var(--spring);
 }
 .source-item:active {
   transform: scale(0.99);
@@ -2601,7 +2596,7 @@ select:focus-visible {
   padding: 14px 16px;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-sm), var(--inset-highlight);
-  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .home-capture-card:focus-within {
   border-color: color-mix(in srgb, var(--sky) 50%, var(--divider));
@@ -2613,7 +2608,7 @@ select:focus-visible {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
-  animation: paneSlideIn 200ms var(--ease);
+  animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .catalog-card {
   display: flex;
@@ -2627,9 +2622,9 @@ select:focus-visible {
   box-shadow: var(--shadow-xs), var(--inset-highlight);
   cursor: pointer;
   transition:
-    transform 200ms var(--spring),
-    border-color 180ms var(--ease),
-    box-shadow 200ms var(--ease);
+    transform var(--dur-base) var(--spring),
+    border-color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
 }
 .catalog-card:hover,
 .catalog-card:focus-visible {
@@ -2714,14 +2709,14 @@ select:focus-visible {
 .home-catalog-table {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-sm), var(--inset-highlight);
-  animation: paneSlideIn 200ms var(--ease);
+  animation: paneSlideIn var(--dur-base) var(--ease);
 }
 .catalog-head {
   font-size: 0.8214rem;
   letter-spacing: 0.01em;
 }
 .catalog-row {
-  transition: background-color 140ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease);
 }
 .catalog-cell-stats,
 .catalog-cell-date,
@@ -2757,13 +2752,13 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: color 160ms var(--ease);
+  transition: color var(--dur-base) var(--ease);
 }
 .home-mode-switch > button,
 .home-view-tabs > button {
   position: relative;
   z-index: 1;
-  transition: color 160ms var(--ease);
+  transition: color var(--dur-base) var(--ease);
 }
 .home-mode-switch > button[aria-pressed='true'],
 .home-view-tabs > button.active,
@@ -2787,9 +2782,9 @@ select:focus-visible {
   background: var(--pill-active);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
   transition:
-    transform 250ms var(--spring),
-    width 250ms var(--spring),
-    opacity 140ms var(--ease);
+    transform var(--dur-slow) var(--spring),
+    width var(--dur-slow) var(--spring),
+    opacity var(--dur-fast) var(--ease);
   pointer-events: none;
   z-index: 0;
 }
@@ -2811,7 +2806,7 @@ select:focus-visible {
   border-radius: var(--radius-control);
   background: var(--pill-active);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
-  transition: transform 250ms var(--spring);
+  transition: transform var(--dur-slow) var(--spring);
   pointer-events: none;
   z-index: 0;
 }
@@ -2829,7 +2824,7 @@ select:focus-visible {
   box-shadow: var(--shadow-xs), var(--inset-highlight);
 }
 .anim-seg-pill {
-  transition: transform 250ms var(--spring);
+  transition: transform var(--dur-slow) var(--spring);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
 }
 
@@ -2843,7 +2838,7 @@ select:focus-visible {
 .composer-model-popover,
 .effort-popover {
   box-shadow: var(--shadow-md);
-  animation: subtlePopIn 160ms var(--spring);
+  animation: subtlePopIn var(--dur-base) var(--spring);
 }
 
 /* HeroUI Pro + beUI Pro: Polished Prompt Composer & Soft Flowing Stream Glow */
@@ -2851,7 +2846,7 @@ select:focus-visible {
   position: relative;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-sm), var(--inset-highlight);
-  transition: border-color 180ms var(--ease), box-shadow 200ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .chat-composer:focus-within {
   border-color: color-mix(in srgb, var(--sky) 46%, var(--divider));
@@ -2925,7 +2920,7 @@ select:focus-visible {
   background: var(--sky);
   animation: aiDotWave 1.35s ease-in-out infinite;
 }
-.ai-pulse-dots i:nth-child(2) { animation-delay: 160ms; }
+.ai-pulse-dots i:nth-child(2) { animation-delay: var(--dur-base); }
 .ai-pulse-dots i:nth-child(3) { animation-delay: 320ms; }
 
 .thinking-live-row {
@@ -2987,7 +2982,7 @@ select:focus-visible {
   opacity: 0;
   transform: translateY(-2px);
   pointer-events: none;
-  transition: opacity 150ms var(--ease), transform 170ms var(--spring), background-color 140ms var(--ease);
+  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-base) var(--spring), background-color var(--dur-fast) var(--ease);
 }
 .md-img-wrap:hover .md-img-ask-btn,
 .md-img-wrap:focus-within .md-img-ask-btn {
@@ -3096,14 +3091,14 @@ select:focus-visible {
   border: 1px solid var(--divider);
   box-shadow: var(--shadow-xs);
 }
-.tab-pill { box-shadow: var(--shadow-xs), var(--inset-highlight); transition: transform 260ms var(--spring); }
+.tab-pill { box-shadow: var(--shadow-xs), var(--inset-highlight); transition: transform var(--dur-slow) var(--spring); }
 .study-subtabs { border: 1px solid var(--divider); }
-.study-subtab-btn { transition: color 160ms var(--ease), background-color 160ms var(--ease), box-shadow 180ms var(--ease); }
+.study-subtab-btn { transition: color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease); }
 .study-subtab-btn[aria-pressed='true'] { box-shadow: var(--shadow-xs), var(--inset-highlight); }
 
 /* ---- Chat: header, stream, bubbles ---- */
 .chat-header { background: transparent; }
-.chat-stream { scroll-behavior: smooth; gap: 26px; }
+.chat-stream { gap: 26px; }
 
 .chat-user-bubble {
   padding: 9px 14px;
@@ -3126,18 +3121,18 @@ select:focus-visible {
 
 .chat-ai-toolbar {
   opacity: 0.55;
-  transition: opacity 160ms var(--ease);
+  transition: opacity var(--dur-base) var(--ease);
 }
 .chat-ai-row:hover .chat-ai-toolbar,
 .chat-ai-row:focus-within .chat-ai-toolbar { opacity: 1; }
 .chat-action-btn {
   border-radius: 7px;
-  transition: background-color 140ms var(--ease), color 140ms var(--ease), transform 160ms var(--spring);
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-base) var(--spring);
 }
 .chat-action-btn:active:not(:disabled) { transform: scale(0.95); }
 
 .chat-refs-list { border-radius: var(--radius-card); box-shadow: var(--shadow-xs); }
-.chat-ref-item { border-radius: 8px; transition: background-color 140ms var(--ease); }
+.chat-ref-item { border-radius: 8px; transition: background-color var(--dur-fast) var(--ease); }
 .chat-ref-item:hover { background: var(--hover); }
 
 /* Empty state: Watermelon-style suggestion cards */
@@ -3158,7 +3153,7 @@ select:focus-visible {
   border: 1px solid var(--divider);
   background: var(--card-bg);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
-  transition: transform 200ms var(--spring), border-color 160ms var(--ease), box-shadow 200ms var(--ease), background-color 160ms var(--ease);
+  transition: transform var(--dur-base) var(--spring), border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease);
 }
 .chat-starter-chip + .chat-starter-chip { border-top: 1px solid var(--divider); }
 .chat-starter-chip:hover:not(:disabled) {
@@ -3168,7 +3163,7 @@ select:focus-visible {
   box-shadow: var(--shadow-sm), var(--inset-highlight);
 }
 .chat-starter-chip:hover:not(:disabled) .starter-arrow { color: var(--sky); transform: translate(2px, -2px); }
-.starter-arrow { transition: transform 200ms var(--spring), color 160ms var(--ease); }
+.starter-arrow { transition: transform var(--dur-base) var(--spring), color var(--dur-base) var(--ease); }
 
 /* Composer polish */
 .chat-composer { padding: 12px 14px; }
@@ -3181,7 +3176,7 @@ select:focus-visible {
 .inspector .card {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
-  transition: border-color 160ms var(--ease), box-shadow 200ms var(--ease), transform 200ms var(--spring);
+  transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease), transform var(--dur-base) var(--spring);
 }
 .inspector .card:hover { border-color: color-mix(in srgb, var(--ink-muted) 28%, var(--divider)); box-shadow: var(--shadow-sm), var(--inset-highlight); }
 .inspector .card blockquote {
@@ -3196,7 +3191,7 @@ select:focus-visible {
   width: 100%; resize: vertical; min-height: 54px; padding: 8px 10px;
   border-radius: var(--radius-control); border: 1px solid var(--divider);
   background: var(--input-bg); font-size: 0.9286rem; line-height: 1.55;
-  transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .inspector .card textarea:focus { outline: none; border-color: var(--sky); box-shadow: var(--focus-ring); }
 
@@ -3204,7 +3199,7 @@ select:focus-visible {
   position: relative; overflow: hidden;
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-xs), var(--inset-highlight);
-  transition: border-color 160ms var(--ease), box-shadow 200ms var(--ease), transform 200ms var(--spring);
+  transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease), transform var(--dur-base) var(--spring);
 }
 .saved-card:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm), var(--inset-highlight); }
 .saved-card.is-knowledge-card {
@@ -3214,7 +3209,7 @@ select:focus-visible {
   content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
   background: linear-gradient(180deg, var(--sky), color-mix(in srgb, var(--sky) 20%, transparent));
 }
-.saved-filter-pill { border-radius: 999px; transition: all 160ms var(--ease); }
+.saved-filter-pill { border-radius: 999px; transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--spring); }
 .saved-filter-pill:active { transform: scale(0.96); }
 
 /* ---- Notes: paper-like editor ---- */
@@ -3231,7 +3226,7 @@ select:focus-visible {
   font-family: var(--ui-font-en), var(--ui-font-zh), system-ui, sans-serif;
   font-size: 0.9857rem; line-height: 1.85;
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: border-color 160ms var(--ease), box-shadow 180ms var(--ease);
+  transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .note-paper:focus { outline: none; border-color: color-mix(in srgb, var(--sky) 55%, var(--divider)); box-shadow: var(--focus-ring); }
 .note-paper:disabled { opacity: 0.6; }
@@ -3242,7 +3237,7 @@ select:focus-visible {
   background: var(--track); color: var(--ink-secondary);
   font-size: 0.8214rem; font-weight: 500;
 }
-.note-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); transition: background-color 200ms var(--ease); }
+.note-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); transition: background-color var(--dur-base) var(--ease); }
 .note-status.is-saved .note-status-dot { background: var(--positive); }
 .note-status.is-editing .note-status-dot,
 .note-status.is-saving .note-status-dot { background: var(--amber); animation: aiLivePulse 1.4s ease-in-out infinite; }
@@ -3257,7 +3252,7 @@ select:focus-visible {
 
 /* ---- Library sidebar ---- */
 .sidebar { background: color-mix(in srgb, var(--sidebar-bg) 82%, var(--bg)); }
-.search-field { transition: border-color 150ms var(--ease), box-shadow 160ms var(--ease); }
+.search-field { transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-base) var(--ease); }
 .search-field:focus-within { border-color: color-mix(in srgb, var(--sky) 50%, var(--divider)); box-shadow: var(--focus-ring); }
 
 .lib-nav-row { position: relative; border-radius: var(--radius-control); }
@@ -3277,7 +3272,7 @@ select:focus-visible {
   position: relative;
   padding: 9px 11px; border-radius: var(--radius-control);
   border: 1px solid transparent;
-  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 180ms var(--spring), box-shadow 180ms var(--ease);
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-base) var(--spring), box-shadow var(--dur-base) var(--ease);
 }
 .source-item:hover { background: var(--card-bg); border-color: var(--divider); box-shadow: var(--shadow-xs); }
 .source-item.active {
@@ -3319,7 +3314,7 @@ select:focus-visible {
 .catalog-card::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
   background: radial-gradient(260px 120px at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--sky) 9%, transparent), transparent 70%);
-  transition: opacity 220ms var(--ease);
+  transition: opacity var(--dur-slow) var(--ease);
 }
 .catalog-card:hover::after { opacity: 1; }
 .catalog-card.is-pinned::before {
@@ -3331,12 +3326,158 @@ select:focus-visible {
 /* ---- Reader chrome ---- */
 .reader-subbar { box-shadow: 0 1px 0 var(--divider); }
 .seg-group { border-radius: 8px; }
-.seg-btn { transition: background-color 150ms var(--ease), color 150ms var(--ease), box-shadow 180ms var(--ease); }
+.seg-btn { transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-base) var(--ease); }
 .prose img, .prose .asset-thumb { border-radius: var(--radius-control); box-shadow: var(--shadow-sm); }
 
 /* ---- Modals ---- */
-.modal-card { border-radius: var(--radius-shell); box-shadow: var(--shadow-md); animation: subtlePopIn 180ms var(--spring); }
+.modal-card { border-radius: var(--radius-shell); box-shadow: var(--shadow-md); animation: subtlePopIn var(--dur-base) var(--spring); }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-starter-chip, .saved-card, .source-item, .catalog-card, .modal-card { transition: none; animation: none; }
+}
+
+
+/* ============================================================================
+   Motion System — one language for every state change
+   Tokens:   fast 140ms (hover / press / small toggles)
+             base 200ms (surfaces appear, tabs, content swaps)
+             slow 280ms (sliding indicators, view changes)
+   Curves:   --ease    decelerate-out (default for everything entering / moving)
+             --ease-in accelerate-in  (exits: leave quicker than they arrived)
+             --spring  gentle overshoot (press release, indicators, lifts)
+   Rules:    animate transform + opacity only; exits are shorter than entrances;
+             drags are never eased (no transition on dragged values).
+   ============================================================================ */
+:root {
+  --dur-fast: 140ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* One family of entrance keyframes (distance + scale are identical everywhere) */
+@keyframes glassPopIn   { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes subtlePopIn  { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes tooltipIn    { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes modalPopIn   { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes paneSlideIn  { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes chatTurnIn   { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes fadeIn       { from { opacity: 0; } to { opacity: 1; } }
+@keyframes presenceOut  { to { opacity: 0; transform: translateY(2px) scale(0.985); } }
+@keyframes fadeOut      { to { opacity: 0; } }
+@keyframes bannerIn     { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes scrollBtnIn  { from { opacity: 0; transform: translateX(-50%) translateY(6px); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes scrollBtnOut { to { opacity: 0; transform: translateX(-50%) translateY(4px); } }
+@keyframes iconSwap     { from { opacity: 0; transform: scale(0.6) rotate(-14deg); } to { opacity: 1; transform: none; } }
+@keyframes numUp        { from { opacity: 0; transform: translateY(45%); } to { opacity: 1; transform: none; } }
+@keyframes numDown      { from { opacity: 0; transform: translateY(-45%); } to { opacity: 1; transform: none; } }
+@keyframes aiBreathe    { 0%, 100% { opacity: 0.18; } 50% { opacity: 1; } }
+
+/* Exits: every Presence-wrapped surface leaves with the same quick fade */
+.presence[data-state='closed'] > *,
+.custom-select-menu[data-state='closed'],
+.glass-toolbar[data-state='closed'] {
+  animation: presenceOut var(--dur-fast) var(--ease-in) both;
+  pointer-events: none;
+}
+.presence[data-state='closed'] > .modal-backdrop { animation: fadeOut var(--dur-base) var(--ease-in) both; }
+.presence[data-state='closed'] > .chat-scroll-bottom-btn { animation: scrollBtnOut var(--dur-fast) var(--ease-in) both; }
+.presence[data-state='closed'] > .trash-undo-banner,
+.presence[data-state='closed'] > .inspector-banner { animation: fadeOut var(--dur-fast) var(--ease-in) both; }
+
+/* Entrances for surfaces that had none */
+.modal-backdrop { animation: fadeIn var(--dur-base) var(--ease); }
+.inspector-banner, .trash-undo-banner, .layout-popover { animation: bannerIn var(--dur-base) var(--ease); }
+.chat-scroll-bottom-btn { animation: scrollBtnIn var(--dur-base) var(--ease); }
+.chat-refs-list { animation: paneSlideIn var(--dur-base) var(--ease); }
+
+/* Origin-aware popovers: grow from the thing that opened them */
+.composer-model-popover, .effort-popover { transform-origin: bottom left; }
+.layout-popover { transform-origin: top right; }
+.custom-select-menu { transform-origin: top left; }
+.glass-toolbar { transform-origin: bottom center; }
+
+/* Collapsible content (thinking process etc.): height eases, never snaps */
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--dur-base) var(--ease), opacity var(--dur-base) var(--ease);
+}
+.collapse[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
+.collapse-inner { overflow: hidden; min-height: 0; }
+
+/* Counts tick into place (never on first paint, only when the value changes) */
+.num-tick { display: inline-block; }
+.num-tick[data-tick='on'][data-dir='up'] { animation: numUp var(--dur-base) var(--ease); }
+.num-tick[data-tick='on'][data-dir='down'] { animation: numDown var(--dur-base) var(--ease); }
+
+/* Icon swaps (copy → check, save → saved, …) pop instead of cutting */
+.chat-action-btn > svg, .code-copy-btn > svg { animation: iconSwap var(--dur-base) var(--spring); }
+
+/* View changes: opacity only (a transform here would trap fixed-position portals) */
+.home-workspace, .md-shell, .web-live-shell, .chat-shell, .empty-workspace { animation: fadeIn var(--dur-base) var(--ease); }
+.sidebar, .inspector { animation: fadeIn var(--dur-base) var(--ease); }
+.inspector-body > section.stack { animation: paneSlideIn var(--dur-base) var(--ease); }
+
+/* Long conversations: only the newest turns animate in */
+.chat-turn { animation: none; }
+.chat-stream > .chat-turn:nth-last-child(-n + 2) { animation: chatTurnIn var(--dur-base) var(--ease); }
+/* Auto-follow while streaming must be instant; smooth scrolling lags behind new tokens */
+.chat-stream, .prose-scroller, .pdf-scroller { scroll-behavior: auto; }
+
+/* Streaming glow: compositor-only (opacity on a static shadow) instead of repainting a moving gradient */
+.chat-composer.is-streaming {
+  animation: none;
+  background: var(--card-bg);
+  border: 1px solid color-mix(in srgb, var(--sky) 55%, var(--divider));
+  box-shadow: var(--shadow-sm), var(--inset-highlight);
+}
+.chat-composer.is-streaming::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sky) 60%, transparent), 0 4px 22px color-mix(in srgb, var(--sky) 24%, transparent);
+  animation: aiBreathe 2.4s ease-in-out infinite;
+}
+
+/* One press language: every pressable control dips on press and springs back on release */
+.tabs button, .seg-btn, .settings-nav-item, .composer-toggle, .palette-card, .protocol-chip,
+.layout-option, .popover-model-item, .custom-select-option, .effort-tick, .lib-nav-row,
+.lib-section-toggle, .home-view-tabs > button, .home-mode-switch > button, .home-layout-switch > button,
+.study-subtab-btn, .chat-starter-chip, .catalog-card, .saved-card, .source-item, .composer-model-btn,
+.effort-trigger, .custom-select-trigger, .composer-queue-btn, .fav-chip-select {
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    transform var(--dur-fast) var(--spring);
+}
+.tabs button:active:not(:disabled), .seg-btn:active:not(:disabled), .settings-nav-item:active:not(:disabled),
+.composer-toggle:active:not(:disabled), .palette-card:active:not(:disabled), .protocol-chip:active:not(:disabled),
+.layout-option:active:not(:disabled), .popover-model-item:active:not(:disabled), .custom-select-option:active:not(:disabled),
+.effort-tick:active:not(:disabled), .lib-section-toggle:active:not(:disabled), .home-view-tabs > button:active:not(:disabled),
+.home-mode-switch > button:active:not(:disabled), .home-layout-switch > button:active:not(:disabled),
+.study-subtab-btn:active:not(:disabled), .composer-model-btn:active:not(:disabled), .effort-trigger:active:not(:disabled),
+.custom-select-trigger:active:not(:disabled), .composer-queue-btn:active:not(:disabled), .fav-chip-select:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.chat-starter-chip:active:not(:disabled), .catalog-card:active, .saved-card:active { transform: scale(0.985); }
+
+/* Dragged values follow the pointer 1:1 — never ease them */
+.pane-resizer.dragging, .pane-resizer.dragging * { transition: none !important; }
+
+/* Respect the system "reduce motion" setting everywhere (fades are kept short, movement is removed) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }
