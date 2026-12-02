@@ -1,151 +1,78 @@
 <div align="center">
-  <img src="./shared/brand/pellucid-emblem.svg" alt="Pellucid Logo" width="72" height="72" />
+  <img src="shared/brand/pellucid-emblem.svg" width="72" alt="Pellucid" />
   <h1>Pellucid</h1>
-  <p><strong>本地优先的个人精读、批注与 AI 知识提炼工作台</strong></p>
-  <p>
-    <img alt="Node.js 24" src="https://img.shields.io/badge/Node.js-24_LTS-339933?style=flat-square&logo=node.js&logoColor=white" />
-    <img alt="Electron" src="https://img.shields.io/badge/Electron-Desktop-47848F?style=flat-square&logo=electron&logoColor=white" />
-    <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
-    <img alt="Chrome MV3" src="https://img.shields.io/badge/Chrome-Extension_MV3-4285F4?style=flat-square&logo=googlechrome&logoColor=white" />
-    <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-FTS5-003B57?style=flat-square&logo=sqlite&logoColor=white" />
-  </p>
+  <p><strong>本地优先的精读、批注与 AI 笔记工作台</strong></p>
+  <p><a href="https://github.com/Seth-Worange/Pellucid/releases/latest">下载 Windows 版</a> · <a href="README.en.md">English</a></p>
 </div>
 
-**Pellucid** 将桌面精读、浏览器原页标注与可溯源 AI 对话整合在同一套本地核心（Local Hub）之上。你可以在 Chrome 原网页中划词高亮与追问，也可以在桌面端统一阅读 **PDF、Markdown 与网页快照**；所有来源、批注、对话与知识卡片均保存在本地 SQLite 与文件系统中，并支持将整理后的笔记增量同步至 **Obsidian** 或 **Notion**。
+在桌面上精读 PDF、Markdown 和网页，也可以用 Chrome 扩展直接在原网页划词批注。遇到难懂的段落、图表或公式时，带着原文问 AI，再把值得保留的内容整理成自己的笔记，存入 Notion、Obsidian 或 Typora。
 
----
+![Pellucid 浅色阅读工作台，左侧是资料库，主区域展示继续阅读和资料卡片](docs/images/reading-desk-zh.webp)
 
-## 核心特性
+## 从阅读到笔记
 
-### 1. 多源统一阅读工作台
-- **阅读工作台（Reading Desk）**：统一管理网页、PDF 与 Markdown 资料，支持合集分类、星标置顶、活跃度/时间/标题排序与回收站撤销恢复。
-- **PDF 深度阅读**：基于 PDF.js 实现连续滚动、高倍率缩放、文本层划词高亮、目录导航与**区域截图多模态提问**。
-- **Markdown 阅读与排版**：支持代码高亮、表格、KaTeX 数学公式与本地文件同步。
-- **双模式网页阅读**：支持「在线直读」与「存到本地」离线快照归档（Mozilla Readability 正文净化 + Turndown Markdown 转换）。
+![四步阅读流程：打开资料、划词批注、提问与收录、整理发布](docs/images/workflow-zh.png)
 
-### 2. 上下文锚定的 AI 精读对话
-- **精准上下文组装**：自动优先注入当前选区、邻近段落、相关批注与 FTS5 全文检索片段；可在设置中自由调节**单次文档注入预算**，并按需开启「每次发送前审阅」检查发送给模型的完整上下文。
-- **可溯源引用跳转**：AI 回答中的每一条证据均带引用编号，点击即可定位至对应 PDF 页码、Markdown 段落或网页高亮；支持按需开启联网检索补充外部资料。
-- **流畅的多轮对话管理**：
-  - 支持对历史提问**原地编辑并重新生成**，保留多版本记录并通过 `< X / Y >` 切换；
-  - 展示深度推理过程折叠卡、柔和文字扫光与流式步骤提示；
-  - 每轮对话记录本地时间戳，配合极简右侧索引条快速预览与定位；
-  - 支持将整条回答或划选片段一键收录为知识卡片，并在「AI 整理」中合成为结构化笔记。
-- **多协议模型接入**：内置适配 OpenAI（Chat Completions / Responses）、Anthropic、Gemini、本地模型（Ollama / LM Studio 等回环地址）以及 Codex CLI / Claude CLI，并支持单独指定多模态视觉模型与思考强度（Reasoning Effort）。
+| 阅读时 | Pellucid 可以做什么 |
+| --- | --- |
+| 打开和管理资料 | 多标签阅读 PDF、Markdown 和网页。网页可在线阅读或保存为离线快照，也可从 Zotero 的合集打开本地 PDF。 |
+| 标记重点 | 用四色高亮、批注或矩形和圆形标记留住线索。选中文字时可以显示翻译；框选 PDF 区域可以截图提问。 |
+| 深入追问 | 围绕选区、截图或文档内容提问。同一份资料可开启多个会话，回答中的资料引用可以跳回原文。 |
+| 整理和导出 | 收录回答或提炼知识卡，结合正文和批注生成一份可编辑的阅读笔记。你可以检查改动、补写自己的判断，再同步到选定的笔记应用。 |
 
-### 3. 批注、摘记与安全增量导出
-- **4 色高亮与液态玻璃工具栏**：在网页、PDF 与 Markdown 中使用四色高亮和行内批注，原页重开自动恢复锚点定位。
-- **Obsidian / Markdown 增量导出**：以稳定 ID 绑定文件，仅更新管理区标记内的内容，保留你在 Obsidian 中手写的其余笔记；发生并发改动时自动提示对比。
-- **Notion 同步**：通过官方 API 定向更新页面管理区，保留区外手工编辑内容。
+![深色阅读界面，右栏展开了知识卡与它依据的原始问答](docs/images/knowledge-card-zh.webp)
 
-### 4. 本地优先与精致桌面体验
-- **本地数据主权**：配对令牌、SQLite 数据库（`node:sqlite` + FTS5）、归档正文与截图全部保存在本地 `.pellucid/`（打包版位于系统应用数据目录）；本地通信严格限定 `127.0.0.1` 并校验配对令牌。
-- **视觉与交互**：提供多套主题配色（浅色 / 深色 / 跟随系统）、液态玻璃磨砂与透明度调节、中英文界面切换、平滑滑动指示器与物理弹簧微交互，并遵循 [AGENTS.md](./AGENTS.md) 中的极简无冗余界面规范。
+展开知识卡可以查看它依据的原始回答。发布笔记时，Pellucid 增量更新自己管理的内容区域，保留目标笔记中该区域之外的手写内容。
 
----
+## 开始使用
 
-## 目录结构
+1. 从 [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 下载 `Pellucid-win32-x64.zip`，解压整个文件夹，双击 `Pellucid.exe`。
+2. 首次打开时，可以在主页通过 **阅读入门** 跟着示例练习标注、提问和收录，无需配置模型。
+3. 导入自己的资料。需要 AI 问答或整理时，在 **设置 → 模型接入** 配置模型。模型支持图片时，可以直接发送图片。
+4. 在 **设置 → 导出** 选择笔记应用。Notion 使用连接令牌和已授权的页面或数据库，Obsidian 选择笔记库，Typora 选择 Markdown 导出目录。
 
-```text
-Pellucid/
-├── apps/
-│   ├── desktop/      # Electron + React 19 + Vite 8 桌面端工作台
-│   ├── extension/    # WXT + React Chrome MV3 侧边栏与原页标注扩展
-│   └── hub/          # Node.js 24 + Fastify + SQLite FTS5 本地核心服务
-├── shared/
-│   ├── protocol.ts   # 跨端共享的数据模型、API 协议与设置定义
-│   └── brand/        # 品牌图标与资源
-└── AGENTS.md         # 项目级 UI 极简与文案设计规范
-```
+<details>
+<summary>预览交互式入门教程</summary>
 
----
+![深色主页中的阅读入门教程，展示打开示例资料和光线折射示意图](docs/images/reading-guide-zh.webp)
 
-## 快速开始
+</details>
 
-### 环境要求
-- **Node.js** `24.x`（内置 `node:sqlite` 与 FTS5）
-- **pnpm** `11.x`（推荐使用 `corepack pnpm`）
-- **Chrome** `116+`（如需使用浏览器侧边栏扩展）
+## 数据保存在哪里
 
-### 1. 安装依赖
+桌面端与 Chrome 扩展共用本机的 Local Hub。资料、离线归档、批注、对话和知识卡保存在本机的 SQLite 数据库和文件系统中。扩展通过配对令牌连接同一台电脑上的 Hub。
+
+使用在线模型、联网检索、在线翻译或 Notion 同步时，相应内容会发送给配置的服务。本地模型可用于在本机完成模型推理。
+
+## 从源码运行
+
+使用 Node.js 24 和 Corepack（项目锁定 pnpm 版本）。以下命令在仓库根目录运行。
 
 ```powershell
 corepack pnpm install --frozen-lockfile
-```
-
-### 2. 启动桌面端（开发 / 预览）
-
-```powershell
-# 启动本地 Hub（支持热重载）
-corepack pnpm dev:hub
-
-# 在另一个终端构建并启动 Electron 桌面端
 corepack pnpm desktop
 ```
 
-> 桌面端内置本地 Hub 托管与图形化设置弹窗，无需手动编辑配置文件即可在「设置 → 模型接入」中完成 API Key 或本地模型配置。
+Electron 会管理本地 Hub。如需单独运行 Hub，可用 `corepack pnpm dev:hub`。独立运行的配置见 [`.env.example`](.env.example)。
 
-### 3. 加载 Chrome 扩展
+<details>
+<summary>构建并连接 Chrome 扩展（Chrome 116+）</summary>
 
 ```powershell
 corepack pnpm --filter @pellucid/extension build
 ```
 
-1. 打开 `chrome://extensions`，开启右上角**开发者模式**。
-2. 点击**加载已解压的扩展程序**，选择 `apps/extension/.output/chrome-mv3`。
-3. 在任意网页点击工具栏中的 Pellucid 图标打开侧边栏，粘贴本地服务生成的 `pairing-token` 完成配对。
-4. 点击「在此网站启用」并授予站点权限，即可在原网页划词高亮、批注或直接向 AI 提问。
+1. 在 `chrome://extensions` 开启开发者模式，通过 **加载已解压的扩展程序** 选择 `apps/extension/.output/chrome-mv3`。
+2. 保持桌面端运行，在 **设置 → 连接** 的 **Chrome 扩展配对** 中复制配对令牌，粘贴到扩展侧栏。
+3. 在目标网页启用 Pellucid 并授予该站点权限，即可划词标注、提问或归档。
 
-### 4. 打包 Windows 独立桌面版
+</details>
 
-```powershell
-corepack pnpm package:win
-```
+| 命令 | 用途 |
+| --- | --- |
+| `corepack pnpm typecheck` | 检查桌面端、扩展和 Hub 的类型 |
+| `corepack pnpm test` | 运行 Hub 测试 |
+| `corepack pnpm build` | 构建桌面端和扩展 |
+| `corepack pnpm package:win` | 在 Windows 上生成 `release/Pellucid-win32-x64.zip` |
 
-打包完成后，独立可执行程序位于：
-
-```text
-release/Pellucid-win32-x64/Pellucid.exe
-```
-
-> 打包脚本会自动复用本地 Electron 缓存目录（`%LOCALAPPDATA%\electron\Cache`），避免重复下载。重新打包前请先关闭正在运行的 `Pellucid.exe`。
-
----
-
-## 配置说明
-
-绝大多数配置（模型接入、常用模型收藏、视觉模型、单次文档注入预算、发送前审阅开关、主题外观、Obsidian Vault 路径、Notion Token 等）均可直接在桌面端 **设置** 面板中图形化修改并持久化。
-
-如果仅通过命令行运行本地 Hub，也可复制环境变量模板：
-
-```powershell
-Copy-Item .env.example .env
-```
-
-- `PELLUCID_AI_MODEL` / `PELLUCID_AI_BASE_URL` / `PELLUCID_AI_KEY`：默认模型接入配置（本地模型允许 `http://localhost` 或回环地址）。
-- `PELLUCID_VAULT`：Obsidian Vault 根目录（留空时导出至 `.pellucid/exports/`）。
-
-> `.env`、`.pellucid/` 与本地数据库均已加入 `.gitignore`，不会被提交到版本库。
-
----
-
-## 开发与校验命令
-
-```powershell
-# 全仓库 TypeScript 类型检查（Hub + Extension + Desktop）
-corepack pnpm typecheck
-
-# 运行本地 Hub 单元测试（检索、网页导入、服务端 API 与多版本对话）
-corepack pnpm test
-
-# 构建桌面端与 Chrome 扩展
-corepack pnpm build
-```
-
----
-
-## 架构与开源致谢
-
-- **本地核心**：[Node.js SQLite](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html) · [SQLite FTS5](https://www.sqlite.org/fts5.html) · [Fastify](https://github.com/fastify/fastify)
-- **阅读与解析**：[PDF.js](https://github.com/mozilla/pdf.js) · [KaTeX](https://katex.org/) · [Mozilla Readability](https://github.com/mozilla/readability) · [Turndown](https://github.com/mixmark-io/turndown)
-- **客户端框架**：[Electron](https://www.electronjs.org/) · [React](https://react.dev/) · [Vite](https://vite.dev/) · [WXT](https://wxt.dev/) · [Lucide Icons](https://lucide.dev/)
+[桌面端](apps/desktop) 使用 Electron、React 和 PDF.js，[Chrome 扩展](apps/extension) 使用 WXT，[Local Hub](apps/hub) 使用 Fastify、SQLite 和 FTS5。
