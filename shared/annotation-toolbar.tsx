@@ -8,6 +8,7 @@ export type ToolbarBounds = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
 const colorNames = { amber: ['琥珀黄', 'Amber'], sage: ['苔藓绿', 'Sage'], sky: ['晴空蓝', 'Sky'], rose: ['珊瑚红', 'Rose'] };
 
 interface Props {
+  translation?: React.ReactNode;
   rect: ToolbarBounds;
   en: boolean;
   busy?: boolean;
@@ -26,7 +27,7 @@ interface Props {
 }
 
 export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHighlight, onComment, commentLabel,
-  onAsk, onCollect, onInsert, insertLabel, onDelete, onClose, dismissOnScroll }: Props) {
+  onAsk, onCollect, onInsert, insertLabel, onDelete, onClose, dismissOnScroll, translation }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: -9999, top: -9999 });
   useLayoutEffect(() => {
@@ -66,7 +67,7 @@ export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHigh
     return click && <button type="button" className={'glass-action ' + style} disabled={busy || closing}
       title={label} aria-label={label} onClick={click}><Icon size={16} strokeWidth={1.8} /></button>;
   }
-  return createPortal(<div ref={ref} className="glass-toolbar" role="toolbar" aria-label={en ? 'Highlight and annotation toolbar' : '高亮与批注工具栏'}
+  return createPortal(<div ref={ref} className={'glass-toolbar' + (translation ? ' has-translation' : '')} role="toolbar" aria-label={en ? 'Highlight and annotation toolbar' : '高亮与批注工具栏'}
     data-state={closing ? 'closed' : 'open'} style={pos}
     onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }} onMouseUp={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
     {onHighlight && <><div className="glass-swatches">{HIGHLIGHT_COLORS.map(color => {
@@ -81,5 +82,6 @@ export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHigh
     {action(en ? 'Ask AI' : '向 AI 提问', Sparkle, onAsk, 'ai')}
     {action(insertLabel ?? (en ? 'Add to note' : '加入笔记'), NotebookPen, onInsert)}
     {action(en ? 'Delete annotation' : '删除标注', Trash2, onDelete, 'danger')}
+    {translation && <div className="selection-translation" role="status">{translation}</div>}
   </div>, document.body);
 }

@@ -1,4 +1,4 @@
-import { MAX_QUOTE_CHARS, type Anchor } from '../../../shared/protocol.ts';
+import { anchorPageHash, MAX_QUOTE_CHARS, type Anchor } from '../../../shared/protocol.ts';
 
 const exclude = 'script, style, noscript, template, textarea, input, select, [hidden], [aria-hidden="true"], [contenteditable="true"]';
 const blocks = 'article, section, div, p, li, td, th, pre, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, figcaption';
@@ -44,12 +44,6 @@ export function textIndex() {
   return { text: pieces.join(''), segments };
 }
 
-function signature(text: string) {
-  let value = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 0x01000193);
-  return (value >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
-}
-
 type TextIndex = ReturnType<typeof textIndex>;
 
 export function anchorFor(range: Range, { text, segments }: TextIndex): Anchor | null {
@@ -71,7 +65,7 @@ export function anchorFor(range: Range, { text, segments }: TextIndex): Anchor |
   if (!exact || exact.length > MAX_QUOTE_CHARS) return null;
   const start = first + selected.length - selected.trimStart().length;
   const end = start + exact.length;
-  return { exact, start, prefix: text.slice(Math.max(0, start - CONTEXT), start), suffix: text.slice(end, end + CONTEXT), pageHash: signature(text) };
+  return { exact, start, prefix: text.slice(Math.max(0, start - CONTEXT), start), suffix: text.slice(end, end + CONTEXT), pageHash: anchorPageHash(text) };
 }
 
 function overlap(a: string, b: string, reverse: boolean) {
@@ -81,7 +75,7 @@ function overlap(a: string, b: string, reverse: boolean) {
 }
 
 export function locator({ text, segments }: TextIndex) {
-  const pageHash = signature(text);
+  const pageHash = anchorPageHash(text);
 
   return (anchor: Anchor): Range | null => {
     const { exact, start, prefix, suffix } = anchor;

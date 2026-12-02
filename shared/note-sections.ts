@@ -1,5 +1,25 @@
 import type { NoteChange } from './protocol.ts';
 
+export function splitNoteTitle(body: string) {
+  const match = /^(?:[ \t]*\r?\n)* {0,3}#[ \t]+([^\r\n]+)(?:\r?\n(?:[ \t]*\r?\n)*)?/.exec(body);
+  const title = match?.[1]?.replace(/[ \t]+#+[ \t]*$/, '').trim();
+  return match && title ? { title, prefix: match[0], content: body.slice(match[0].length) }
+    : { title: '', prefix: '', content: body };
+}
+
+// Additional headings in generated prose are sections of the same note.
+export function noteSectionHeadings(body: string) {
+  let fence = '';
+  return body.replace(/^ {0,3}(?:(\x60{3,}|~{3,})([^\r\n]*)|#(?=[ \t]))/gm, (line, marker?: string, suffix?: string) => {
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !suffix?.trim()) fence = '';
+      return line;
+    }
+    return fence ? line : line + '#';
+  });
+}
+
 // Strip generated evidence markers while retaining Markdown links, code and image placeholders.
 export function cleanNoteReferences(text: string, known?: ReadonlySet<string>) {
   return text.replace(/(`{3,}[^]*?`{3,}|~~~[^]*?~~~|`[^`\n]*`)|[ \t]*\[(?:[EW]\d+)(?:\s*[,，、]\s*[EW]\d+)*\](?![(:\[])/g,
@@ -85,9 +105,10 @@ export function noteChanges(body: string, generated: string, owned: string[], co
 }
 
 export function mergeNoteChanges(body: string, changes: NoteChange[], owned: string[], approved: string[] = []) {
-  let applied = 0;
+  const appliedHeadings = new Set<string>();
   for (const { heading, before, after, insertBefore, protected: protectedText } of changes) {
-    const matches = sections(body).filter(s => s.heading === heading);
+    const current = sections(body);
+    const matches = current.filter(s => s.heading === heading);
     if (!after && !approved.includes(heading)) continue;
     if (before) {
       const match = matches[0];
@@ -97,14 +118,14 @@ export function mergeNoteChanges(body: string, changes: NoteChange[], owned: str
       owned = owned.filter(text => text !== before);
     } else {
       if (matches.length || owned.some(text => sections(text)[0]?.heading === heading)) continue;
-      const following = insertBefore !== undefined ? sections(body).find(s => s.heading === insertBefore) : undefined;
+      const following = insertBefore !== undefined ? current.find(s => s.heading === insertBefore) : undefined;
       if (following) body = body.slice(0, following.start) + after + '\n\n' + body.slice(following.start);
       else body += (body ? '\n\n' : '') + after;
     }
     if (after && !protectedText) owned = [...owned, after];
-    applied++;
+    appliedHeadings.add(heading);
   }
-  return { body, owned, applied };
+  return { body, owned, applied: appliedHeadings.size, appliedHeadings };
 }
 
 // Used only when someone has edited the published page. Match intact sections exactly.

@@ -1,12 +1,12 @@
 import { noteFlowPattern } from '../../shared/note-flow.ts';
-import { cleanNoteReferences, mergeNoteChanges } from '../../shared/note-sections.ts';
+import { cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
-  Annotation, Capture, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
+  Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
 } from '../../shared/protocol.ts';
 import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
@@ -26,6 +26,8 @@ export class HttpError extends Error {
 }
 
 export const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+export const cardRevisionKey = (turn: TurnRevision) => hash(JSON.stringify([turn.question, turn.answer, turn.createdAt, turn.citations]));
 
 export function cleanChatTitle(text: string) {
   return Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
@@ -275,12 +277,34 @@ export function openStore(directory: string) {
   ensureColumn(db, 'sources', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sources', 'collection', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'sources', 'deleted_at', 'TEXT');
+  ensureColumn(db, 'sources', 'pdf_metadata_title', 'TEXT');
+  ensureColumn(db, 'sources', 'pdf_title_manual', 'INTEGER');
   db.exec("UPDATE sources SET parse_status = 'failed' WHERE parse_status = 'parsing'");
   ensureColumn(db, 'annotations', 'color', "TEXT NOT NULL DEFAULT 'amber'");
   ensureColumn(db, 'turns', 'thinking', 'TEXT');
+  ensureColumn(db, 'turns', 'selection', 'TEXT');
   ensureColumn(db, 'turns', 'revisions', 'TEXT');
   ensureColumn(db, 'turns', 'active_revision', 'INTEGER');
   ensureColumn(db, 'turns', 'created_at', 'TEXT');
+  ensureColumn(db, 'insights', 'answer_snapshot', 'TEXT');
+  ensureColumn(db, 'knowledge_cards', 'evidence', 'TEXT');
+  const legacyInsights = db.prepare(`SELECT i.id, i.text, t.question, t.answer, t.citations, t.created_at, t.revisions
+    FROM insights i JOIN turns t ON i.turnId = t.id WHERE i.answer_snapshot IS NULL`).all();
+  if (legacyInsights.length) {
+    const saveSnapshot = db.prepare('UPDATE insights SET answer_snapshot = ? WHERE id = ?');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of legacyInsights) {
+        const revisions = parseRevisions(row.revisions);
+        const matches = revisions?.filter(r => r.answer.includes(String(row.text)));
+        const version = matches ? (matches.length === 1 ? matches[0] : undefined)
+          : { question: String(row.question), citations: JSON.parse(String(row.citations)), createdAt: row.created_at };
+        // Ambiguous old excerpts retain their text without borrowing a later question or citation.
+        saveSnapshot.run(JSON.stringify(version ? { question: version.question, citations: version.citations, createdAt: version.createdAt ?? undefined } : null), row.id!);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
   ensureColumn(db, 'turns', 'session_id', 'TEXT REFERENCES chat_sessions(id)');
   ensureColumn(db, 'sources', 'chat_project_title', 'TEXT');
   ensureColumn(db, 'sources', 'chat_project_auto_title', 'TEXT');
@@ -365,7 +389,7 @@ export function openStore(directory: string) {
   }
 
   function source(id: string): Source {
-    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pinned, collection FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
+    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pdf_metadata_title AS pdfMetadataTitle, pinned, collection FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!row) throw new HttpError(404, '找不到此来源');
     return {
       ...(row as unknown as Omit<Source, 'pinned' | 'collection'>),
@@ -396,19 +420,20 @@ export function openStore(directory: string) {
     }
     const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : (current.pinned ? 1 : 0);
     const nextCollection = patch.collection !== undefined ? patch.collection.trim().slice(0, 60) : (current.collection ?? '');
-    db.prepare('UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-      .run(nextTitle, nextUrl, nextPinned, nextCollection, id);
+    db.prepare(`UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?,
+      pdf_title_manual = CASE WHEN kind = 'pdf' AND ? THEN 1 ELSE pdf_title_manual END,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, Number(patch.title !== undefined), id);
     return source(id);
   }
 
-  function listSources(query?: string, kind?: string): SourceSummary[] {
+  function listSources(query?: string, kind?: string, fullLibrary = false): SourceSummary[] {
     const term = query?.trim();
     const where: string[] = ['s.deleted_at IS NULL'];
     const params: string[] = [];
     if (term) { where.push('(s.title LIKE ? OR s.url LIKE ?)'); params.push(`%${term}%`, `%${term}%`); }
     if (kind && ['web', 'pdf', 'markdown'].includes(kind)) { where.push('s.kind = ?'); params.push(kind); }
     const sql = `
-      SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pinned, s.collection, s.updated_at AS updatedAt,
+      SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pdf_metadata_title AS pdfMetadataTitle, s.pinned, s.collection, s.updated_at AS updatedAt,
         (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id) AS annotationCount,
         ((SELECT COUNT(*) FROM insights i JOIN turns t ON t.id = i.turnId WHERE t.source_id = s.id)
           + (SELECT COUNT(*) FROM knowledge_cards k WHERE k.source_id = s.id)) AS insightCount,
@@ -416,13 +441,34 @@ export function openStore(directory: string) {
         (SELECT t.question FROM turns t WHERE t.source_id = s.id ORDER BY t.rowid DESC LIMIT 1) AS lastQuestion
       FROM sources s
       WHERE ${where.join(' AND ')}
-      ORDER BY s.pinned DESC, s.updated_at DESC, s.rowid DESC LIMIT 200
+      ORDER BY s.pinned DESC, s.updated_at DESC, s.rowid DESC LIMIT ?
     `;
-    return (db.prepare(sql).all(...params) as Array<Record<string, unknown>>).map(row => ({
+    return (db.prepare(sql).all(...params, fullLibrary ? -1 : 200) as Array<Record<string, unknown>>).map(row => ({
       ...(row as unknown as Omit<SourceSummary, 'pinned' | 'collection'>),
       pinned: Boolean(row.pinned),
       collection: String(row.collection || ''),
     }));
+  }
+
+  function moveToCollection(ids: string[], collection: string) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const updated = db.prepare(`UPDATE sources SET collection = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`).run(collection, JSON.stringify(ids));
+      if (Number(updated.changes) !== ids.length) throw new HttpError(409, '部分资料已移至回收站或被删除，请重新选择');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function localPdfActivity() {
+    const rows = db.prepare(`SELECT s.url,
+      (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id) AS annotationCount,
+      (SELECT COUNT(*) FROM turns t WHERE t.source_id = s.id) AS turnCount
+      FROM sources s WHERE s.deleted_at IS NULL AND s.kind = 'pdf' AND s.url LIKE 'file:%'`).all();
+    return new Map(rows.map(row => [String(row.url), { annotationCount: Number(row.annotationCount), turnCount: Number(row.turnCount) }]));
   }
 
   function listTrash(): SourceSummary[] {
@@ -461,8 +507,9 @@ export function openStore(directory: string) {
     }
   }
 
-  function turns(id: string): Turn[] {
-    const rows = db.prepare('SELECT id, session_id, question, answer, thinking, citations, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ? ORDER BY rowid').all(id);
+  function turns(id: string, turnIds?: string[]): Turn[] {
+    const filter = turnIds ? ` AND id IN (${turnIds.map(() => '?').join(',')})` : '';
+    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid`).all(id, ...(turnIds ?? []));
     return rows.map(row => {
       const revisions = parseRevisions(row.revisions);
       const hasMulti = revisions && revisions.length > 1;
@@ -474,6 +521,7 @@ export function openStore(directory: string) {
         ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
         question: String(row.question),
         answer: String(row.answer),
+        ...(row.selection ? { selection: JSON.parse(String(row.selection)) } : {}),
         ...(row.thinking ? { thinking: String(row.thinking) } : {}),
         citations: JSON.parse(String(row.citations)),
         ...(row.createdAt ? { createdAt: String(row.createdAt) } : {}),
@@ -484,8 +532,11 @@ export function openStore(directory: string) {
 
   function reading(id: string): Reading {
     const draft = noteVersion(id);
-    const insights = db.prepare(`SELECT insights.id, turnId, text FROM insights JOIN turns ON turnId = turns.id
-      WHERE turns.source_id = ? ORDER BY insights.rowid`).all(id) as unknown as Insight[];
+    const insights: Insight[] = db.prepare(`SELECT insights.id, turnId, text, answer_snapshot FROM insights JOIN turns ON turnId = turns.id
+      WHERE turns.source_id = ? ORDER BY insights.rowid`).all(id).map(row => ({
+        id: String(row.id), turnId: String(row.turnId), text: String(row.text),
+        answerSnapshot: JSON.parse(String(row.answer_snapshot ?? 'null')) ?? undefined,
+      }));
     const cards = db.prepare('SELECT id, text, provenance FROM knowledge_cards WHERE source_id = ? ORDER BY rowid').all(id)
       .map(row => ({ id: String(row.id), text: String(row.text), provenance: JSON.parse(String(row.provenance)) as CardProvenance }));
     return {
@@ -703,8 +754,13 @@ export function openStore(directory: string) {
       const ext = extname(resolved).toLowerCase();
       if (ext !== '.pdf') throw new HttpError(400, '仅支持导入 .pdf 文件');
       if (!existsSync(resolved) || !lstatSync(resolved).isFile()) throw new HttpError(404, '找不到该本地 PDF 文件');
-      const head = readFileSync(resolved).subarray(0, 5).toString('ascii');
-      if (!head.startsWith('%PDF-')) throw new HttpError(400, '该文件不是有效的 PDF 文档');
+      const file = openSync(resolved, 'r');
+      try {
+        const header = Buffer.alloc(5);
+        if (readSync(file, header) !== header.length || header.toString('ascii') !== '%PDF-') {
+          throw new HttpError(400, '该文件不是有效的 PDF 文档');
+        }
+      } finally { closeSync(file); }
       url = pathToFileURL(resolved).href;
       title = (input.title?.trim() || basename(resolved, ext) || '未命名 PDF').slice(0, 400);
     } else if (input.base64?.trim()) {
@@ -725,15 +781,31 @@ export function openStore(directory: string) {
     try {
       const existing = db.prepare('SELECT id, versionId FROM sources WHERE url = ?').get(url) as { id: string; versionId: string } | undefined;
       const id = existing?.id ?? randomUUID();
-      db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title) VALUES (?, ?, ?, ?)').run(id, 'pdf', url, title);
+      db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title, pdf_title_manual) VALUES (?, ?, ?, ?, 0)').run(id, 'pdf', url, title);
       const versionId = existing?.versionId || upsertVersion(id, PDF_PENDING_ARCHIVE);
-      db.prepare('UPDATE sources SET versionId = ?, title = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, title, id);
+      db.prepare('UPDATE sources SET versionId = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, id);
       db.exec('COMMIT');
-      return { id, kind: 'pdf', url, title, versionId };
+      return source(id);
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  function recordPdfTitle(id: string, metadataTitle: string, automatic: boolean) {
+    const current = source(id);
+    if (current.kind !== 'pdf') throw new HttpError(400, '此资料不是 PDF');
+    const flag = db.prepare('SELECT pdf_title_manual FROM sources WHERE id = ?').get(id)!.pdf_title_manual;
+    // Older uploads have no original filename on record. Keep their display title until the user chooses one.
+    const legacyFilename = current.url.startsWith('file://') ? basename(fileURLToPath(current.url)).replace(/\.pdf$/i, '') : '本地 PDF';
+    const manual = flag === null ? current.title !== legacyFilename : Boolean(flag);
+    const title = automatic && !manual && metadataTitle ? metadataTitle : current.title;
+    const changed = current.pdfMetadataTitle !== metadataTitle || current.title !== title;
+    if (changed || flag === null) {
+      db.prepare('UPDATE sources SET pdf_metadata_title = ?, pdf_title_manual = ?, title = ? WHERE id = ?')
+        .run(metadataTitle, Number(manual), title, id);
+    }
+    return { source: changed ? source(id) : current, changed };
   }
 
   function readPdfBinary(id: string): Buffer {
@@ -965,15 +1037,17 @@ export function openStore(directory: string) {
       }
       turn = { ...turn, createdAt };
       if (turn.sessionId) requireChatSession(id, turn.sessionId);
-      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null);
+      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at, session_id, selection) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null, JSON.stringify(turn.selection ?? null));
       if (addition) {
         const current = noteVersion(id);
         const row = db.prepare('SELECT note_citations, owned_sections FROM reading_organizers WHERE source_id = ?').get(id);
         const prior = String(row?.note_citations ?? '[]');
         const markdown = cleanNoteReferences(addition.markdown).trim();
         if (!markdown) throw new HttpError(400, '没有可加入笔记的内容');
-        const body = current.body + (current.body ? '\n\n' : '') + markdown;
+        const draft = splitNoteTitle(markdown);
+        const body = current.body ? current.body + '\n\n' + noteSectionHeadings(markdown)
+          : '# ' + (draft.title || source(id).title.replace(/\s+/g, ' ').trim() || '阅读笔记') + '\n\n' + noteSectionHeadings(draft.content);
         if (body.length > MAX_NOTE_CHARS) throw new HttpError(409, '笔记已达到长度上限');
         const saved = writeNote(id, body, current.revision).note;
         const undo = JSON.stringify({ revision: saved.revision, body: current.body, owned: row?.owned_sections ?? '[]', citations: prior });
@@ -992,7 +1066,7 @@ export function openStore(directory: string) {
   function reviseTurn(sourceId: string, turnId: string, next: TurnRevision, livePage?: Question['livePage']): Turn {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare('SELECT session_id, question, answer, thinking, citations, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
+      const row = db.prepare('SELECT session_id, question, answer, thinking, citations, selection, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
       if (!row) throw new HttpError(404, '找不到要更新的问答记录');
       const createdAt = next.createdAt ?? new Date().toISOString();
       let effectiveNext: TurnRevision = { ...next, createdAt };
@@ -1006,6 +1080,7 @@ export function openStore(directory: string) {
         };
       }
       const existingRevisions = parseRevisions(row.revisions) ?? [{
+        ...(row.selection ? { selection: JSON.parse(String(row.selection)) } : {}),
         question: String(row.question),
         answer: String(row.answer),
         ...(row.thinking ? { thinking: String(row.thinking) } : {}),
@@ -1014,7 +1089,7 @@ export function openStore(directory: string) {
       }];
       const nextRevisions = [...existingRevisions, effectiveNext].slice(-20);
       const activeRevision = nextRevisions.length - 1;
-      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, revisions = ?, active_revision = ?, created_at = ? WHERE source_id = ? AND id = ?')
+      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, revisions = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
         .run(
           effectiveNext.question,
           effectiveNext.answer,
@@ -1023,6 +1098,7 @@ export function openStore(directory: string) {
           JSON.stringify(nextRevisions),
           activeRevision,
           createdAt,
+          JSON.stringify(effectiveNext.selection ?? null),
           sourceId,
           turnId,
         );
@@ -1031,11 +1107,7 @@ export function openStore(directory: string) {
       return {
         id: turnId,
         ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
-        question: effectiveNext.question,
-        answer: effectiveNext.answer,
-        ...(effectiveNext.thinking ? { thinking: effectiveNext.thinking } : {}),
-        citations: effectiveNext.citations,
-        createdAt,
+        ...effectiveNext,
         revisions: nextRevisions,
         activeRevision,
       };
@@ -1056,7 +1128,7 @@ export function openStore(directory: string) {
       }
       const target = revisions[index]!;
       const createdAt = target.createdAt ?? (row.createdAt ? String(row.createdAt) : null);
-      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, active_revision = ?, created_at = ? WHERE source_id = ? AND id = ?')
+      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
         .run(
           target.question,
           target.answer,
@@ -1064,6 +1136,7 @@ export function openStore(directory: string) {
           JSON.stringify(target.citations),
           index,
           createdAt,
+          target.selection === undefined ? null : JSON.stringify(target.selection),
           sourceId,
           turnId,
         );
@@ -1158,6 +1231,7 @@ export function openStore(directory: string) {
       db.prepare(`DELETE FROM insights WHERE turnId IN (SELECT id FROM turns WHERE ${filter})`).run(...params);
       db.prepare(`DELETE FROM turns WHERE ${filter}`).run(...params);
       if (deleteSession && sessionId) db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(sessionId);
+      else if (deleteSession && sessionId === null) db.prepare('UPDATE sources SET original_chat_title = NULL, original_chat_auto_title = NULL WHERE id = ?').run(sourceId);
       else resetAutomaticChatTitle(sourceId, sessionId ?? null);
       if (sessionId === undefined) db.prepare('UPDATE chat_sessions SET auto_title = NULL WHERE source_id = ?').run(sourceId);
       touch(sourceId);
@@ -1173,10 +1247,12 @@ export function openStore(directory: string) {
     return Boolean(db.prepare('SELECT id FROM turns WHERE id = ?').get(id));
   }
 
-  function insight(sourceId: string, turnId: string, text: string) {
-    const exists = db.prepare('SELECT id FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
-    if (!exists) throw new HttpError(404, '找不到关联的问答');
-    db.prepare('INSERT OR IGNORE INTO insights (id, turnId, text) VALUES (?, ?, ?)').run(randomUUID(), turnId, text);
+  function insight(sourceId: string, turnId: string, text: string, createdAt?: string) {
+    const row = db.prepare('SELECT question, citations, created_at FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
+    if (!row) throw new HttpError(404, '找不到关联的问答');
+    if (createdAt && row.created_at !== createdAt) throw new HttpError(409, '回答版本已改变，请重新选择要收录的回答');
+    const snapshot = { question: row.question, citations: JSON.parse(String(row.citations)), createdAt: row.created_at ?? undefined };
+    db.prepare('INSERT OR IGNORE INTO insights (id, turnId, text, answer_snapshot) VALUES (?, ?, ?, ?)').run(randomUUID(), turnId, text, JSON.stringify(snapshot));
     touch(sourceId);
     return reading(sourceId);
   }
@@ -1190,17 +1266,42 @@ export function openStore(directory: string) {
     return reading(sourceId);
   }
 
+  function resolveCardEvidence(provenance: CardProvenance, history: Turn[]): CardEvidence[] {
+    return provenance.turnIds.map((turnId, index) => {
+      const turn = history.find(item => item.id === turnId);
+      const question = provenance.questions?.[index];
+      const key = provenance.revisionKeys?.[index];
+      const versions = (turn?.revisions ?? (turn ? [turn] : [])).filter(revision =>
+        (question === undefined || revision.question === question) && (!key || cardRevisionKey(revision) === key));
+      const original = key !== undefined || versions.length === 1 ? versions[0] : undefined;
+      const knownQuestion = question ?? (versions.every(v => v.question === versions[0]?.question) ? versions[0]?.question : undefined);
+      return { turnId, question: knownQuestion, answer: original?.answer, citations: original?.citations ?? [] };
+    });
+  }
+
+  function knowledgeCardEvidence(sourceId: string, cardId: string): CardEvidence[] {
+    const row = db.prepare('SELECT evidence, provenance FROM knowledge_cards WHERE source_id = ? AND id = ?').get(sourceId, cardId);
+    if (!row) throw new HttpError(404, '找不到这张知识卡');
+    if (row.evidence) return JSON.parse(String(row.evidence));
+    const provenance: CardProvenance = JSON.parse(String(row.provenance));
+    return resolveCardEvidence(provenance, turns(sourceId, provenance.turnIds));
+  }
+
   function saveKnowledgeCard(sourceId: string, text: string, provenance: CardProvenance) {
     source(sourceId);
-    const hasTurn = db.prepare('SELECT 1 FROM turns WHERE source_id = ? AND id = ?');
+    const history = turns(sourceId, provenance.turnIds);
     const hasVersion = db.prepare('SELECT 1 FROM versions WHERE source_id = ? AND id = ?');
-    if (new Set(provenance.turnIds).size !== provenance.turnIds.length ||
-        provenance.turnIds.some(id => !hasTurn.get(sourceId, id)) ||
+    if ((provenance.questions && provenance.questions.length !== provenance.turnIds.length) ||
+        history.length !== provenance.turnIds.length ||
         provenance.citations.some(citation => !hasVersion.get(sourceId, citation.versionId))) {
       throw new HttpError(409, '知识卡的引用来源已改变');
     }
-    db.prepare('INSERT OR IGNORE INTO knowledge_cards (id, source_id, text, provenance) VALUES (?, ?, ?, ?)')
-      .run(randomUUID(), sourceId, text, JSON.stringify(provenance));
+    const evidence = resolveCardEvidence(provenance, history);
+    if (provenance.revisionKeys && (provenance.revisionKeys.length !== evidence.length || evidence.some(item => item.answer === undefined))) {
+      throw new HttpError(409, '知识卡的回答版本已不可用');
+    }
+    db.prepare('INSERT OR IGNORE INTO knowledge_cards (id, source_id, text, provenance, evidence) VALUES (?, ?, ?, ?, ?)')
+      .run(randomUUID(), sourceId, text, JSON.stringify(provenance), JSON.stringify(evidence));
     touch(sourceId);
     return reading(sourceId);
   }
@@ -1251,9 +1352,17 @@ export function openStore(directory: string) {
             return steps.trim().split(/\r?\n/).map((line, i) => (i + 1) + '. ' + line.trim()).join('\n');
           }),
         }));
-        const merged = mergeNoteChanges(current.body, changes, JSON.parse(String(row!.owned_sections)), selected);
-        if (changes.length && !merged.applied) throw new HttpError(409, '这部分笔记已修改，请重新查看更新');
-        body = merged.body;
+        const title = proposal.noteTitle ? splitNoteTitle(current.body) : undefined;
+        const bodyChanges = changes.filter(change => !change.isTitle);
+        const merged = mergeNoteChanges(title?.content ?? current.body, bodyChanges, JSON.parse(String(row!.owned_sections)), selected);
+        const skipped = bodyChanges.filter(change => !merged.appliedHeadings.has(change.heading));
+        if (!changes.length) throw new HttpError(409, '请先选择要采纳的章节');
+        if (skipped.length) {
+          const names = skipped.map(change => change.heading || '开篇').join('、');
+          throw new HttpError(409, '「' + names + '」需要重新核对。请取消勾选这些章节，或重新生成更新。');
+        }
+        const prefix = title?.prefix || (proposal.noteTitle ? '# ' + proposal.noteTitle : '');
+        body = prefix ? prefix + (prefix.endsWith('\n') || !merged.body ? '' : '\n\n') + merged.body : merged.body;
         const citations = [...JSON.parse(String(row!.note_citations)), ...(proposal.citations ?? [])] as Citation[];
         const refs = new Map(citations.filter(c => body.includes('[' + c.id + ']')).map(c => [c.id, c]));
         db.prepare('UPDATE reading_organizers SET owned_sections = ?, note_citations = ? WHERE source_id = ?')
@@ -1383,13 +1492,13 @@ export function openStore(directory: string) {
   }
 
   return {
-    db, source, setParseStatus, updateSource, listSources, listTrash, searchAll, reading, annotations, idForUrl, capture, importMarkdown, importPdf,
-    readPdfBinary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
+    db, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, importMarkdown, importPdf,
+    readPdfBinary, localPdfActivity, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
-    addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings,
+    addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
-    insight, deleteInsight, saveKnowledgeCard, noteVersion, saveNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
+    insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
   };
 }
 

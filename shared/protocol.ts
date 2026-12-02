@@ -11,6 +11,7 @@ export type SourceKind = 'web' | 'pdf' | 'markdown';
 export type ParseStatus = 'native' | 'parsing' | 'parsed' | 'failed';
 
 export interface AppearanceSettings {
+  translateSelection?: boolean;
   opacity: number;
   blur: number;
 }
@@ -55,11 +56,14 @@ export interface ChatLocation {
   version: string;
 }
 
-export function chatVersion(content: string) {
+function textChecksum(content: string) {
   let h = 0x811c9dc5;
   for (let i = 0; i < content.length; i++) h = Math.imul(h ^ content.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(16) + '-' + content.length;
+  return (h >>> 0).toString(16);
 }
+
+export const chatVersion = (content: string) => textChecksum(content) + '-' + content.length;
+export const anchorPageHash = (text: string) => textChecksum(text).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
 
 export interface Anchor {
   chat?: ChatLocation;
@@ -111,6 +115,7 @@ export interface Source {
   url: string;
   title: string;
   parseStatus?: ParseStatus;
+  pdfMetadataTitle?: string | null;
   pinned?: boolean;
   collection?: string;
 }
@@ -187,6 +192,8 @@ export interface Citation {
 }
 
 export interface TurnRevision {
+  // null records a question sent without a selection. Older turns did not record this field.
+  selection?: Anchor | null;
   question: string;
   answer: string;
   thinking?: string;
@@ -194,14 +201,9 @@ export interface TurnRevision {
   createdAt?: string;
 }
 
-export interface Turn {
+export interface Turn extends TurnRevision {
   id: string;
   sessionId?: string;
-  question: string;
-  answer: string;
-  thinking?: string;
-  citations: Citation[];
-  createdAt?: string;
   revisions?: TurnRevision[];
   activeRevision?: number;
 }
@@ -211,22 +213,35 @@ export interface Insight {
   turnId?: string;
   text: string;
   provenance?: CardProvenance;
+  answerSnapshot?: Pick<TurnRevision, 'question' | 'citations' | 'createdAt'>;
 }
 
 export interface CardProvenance {
   turnIds: string[];
+  questions?: string[];
+  revisionKeys?: string[];
   citations: Citation[];
+}
+
+export interface CardEvidence {
+  turnId: string;
+  question?: string;
+  answer?: string;
+  citations: Citation[];
+}
+
+export function cardQuestions(card: CardProvenance, turns: Turn[]) {
+  return card.questions ?? card.turnIds.flatMap(id => {
+    const turn = turns.find(t => t.id === id);
+    return turn && !turn.revisions?.some(r => r.question !== turn.question) ? [turn.question] : [];
+  });
 }
 
 export function insightMarkdown(item: Insight, turns: Turn[]) {
   if (!item.provenance) {
-    const turn = turns.find(value => value.id === item.turnId);
-    return turn ? '**' + turn.question + '**\n\n' + item.text : item.text;
+    return item.answerSnapshot ? '**' + item.answerSnapshot.question + '**\n\n' + item.text : item.text;
   }
-  const questions = item.provenance.turnIds.flatMap(id => {
-    const turn = turns.find(value => value.id === id);
-    return turn ? ['- ' + turn.question.replace(/\r?\n/g, ' ')] : [];
-  });
+  const questions = cardQuestions(item.provenance, turns).map(q => '- ' + q.replace(/\r?\n/g, ' '));
   const citations = item.provenance.citations.map(citation => {
     const location = citation.anchor?.page ? ' · 第 ' + citation.anchor.page + ' 页' : '';
     const excerpt = citation.text.length > 500 ? citation.text.slice(0, 500) + '…' : citation.text;
@@ -294,11 +309,12 @@ export interface ReadingOrganizer {
   preparedKey?: string;
   purpose: string;
   materials: ReadingMaterial[];
-  proposal?: { id: string; body: string; baseRevision: number; changes?: NoteChange[]; citations?: Citation[] };
+  proposal?: { id: string; body: string; baseRevision: number; noteTitle?: string; changes?: NoteChange[]; citations?: Citation[] };
   citations?: Citation[];
 }
 
 export interface NoteChange {
+  isTitle?: boolean;
   insertBefore?: string;
   protected?: boolean;
   heading: string;
@@ -435,6 +451,7 @@ export const NOTE_DESTINATIONS = ['local', 'obsidian', 'typora', 'notion'] as co
 export type NoteDestination = typeof NOTE_DESTINATIONS[number];
 
 export interface HubStatus {
+  zoteroEnabled?: boolean;
   aiEnabled: boolean;
   ocrEnabled: boolean;
   notionEnabled: boolean;
@@ -450,7 +467,31 @@ export interface HubStatus {
 
 export type WebSearchProvider = 'auto' | 'tavily' | 'brave';
 
+export const WEB_TRANSLATORS = ['google-web', 'cnki', 'haici', 'youdao', 'iciba', 'bing', 'volcengine', 'transmart'] as const;
+export type WebTranslator = typeof WEB_TRANSLATORS[number];
+export const TRANSLATORS = [...WEB_TRANSLATORS, 'mymemory', 'microsoft', 'deepl', 'google', 'tencent'] as const;
+export type TranslatorProvider = typeof TRANSLATORS[number];
+export function isWebTranslator(provider: TranslatorProvider): provider is WebTranslator {
+  return WEB_TRANSLATORS.some(candidate => candidate === provider);
+}
+export function translatorNeedsKey(provider: TranslatorProvider) {
+  return provider !== 'mymemory' && !isWebTranslator(provider);
+}
+export type TranslationIssue = 'limited' | 'timeout' | 'unavailable' | 'no-entry' | 'verification';
+export type TranslationResult = { translation: string } | { lookup: WebTranslator; reason?: TranslationIssue };
+
+export interface ZoteroCatalog {
+  collections: { id: number; parent: number | null; name: string }[];
+  items: { id: number; title: string; collections: number[]; files: { name: string; path: string; activity?: Pick<SourceSummary, 'annotationCount' | 'turnCount'> }[] }[];
+}
+
 export interface HubSettingsView {
+  translator: TranslatorProvider;
+  translatorKeys: Partial<Record<TranslatorProvider, boolean>>;
+  microsoftRegion: string;
+  tencentId: string;
+  zoteroDirectory: string;
+  suggestedZoteroDirectory?: string;
   aiProtocol: AiProtocol;
   aiBaseUrl: string;
   aiModel: string;
@@ -471,6 +512,11 @@ export interface HubSettingsView {
 }
 
 export interface HubSettingsPatch {
+  translator?: TranslatorProvider;
+  translatorKey?: string;
+  microsoftRegion?: string;
+  tencentId?: string;
+  zoteroDirectory?: string;
   aiProtocol?: AiProtocol;
   aiBaseUrl?: string;
   aiModel?: string;
@@ -535,6 +581,7 @@ export type ReaderRequest =
   | { type: 'reader:appearance'; appearance: AppearanceSettings };
 
 export type BackgroundRequest =
+  | { type: 'page:translate'; text: string }
   | { type: 'page:annotations' }
   | { type: 'page:appearance' }
   | { type: 'page:capture'; capture: Capture; selection?: Anchor; open?: 'comment' | 'ask' }

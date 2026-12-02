@@ -16,7 +16,7 @@ interface Props {
   onOpen: (sourceId: string, sessionId?: string) => void;
   onRename: (target: ChatTitleTarget, title: string) => Promise<void>;
   onSuggest: (target: ChatTitleTarget) => Promise<string>;
-  onDelete: (sourceId: string, sessionId: string) => Promise<void>;
+  onDelete: (sourceId: string, sessionId?: string) => Promise<void>;
 }
 
 export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId, error, aiEnabled, onClose, onOpen, onRename, onSuggest, onDelete }: Props) {
@@ -31,6 +31,20 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
   const [editing, setEditing] = useState<{ target: ChatTitleTarget; original: string; value: string }>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [removing, setRemoving] = useState<{ sourceId: string; sessionId?: string; title: string }>();
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!removing) return;
+    const element = confirmation.current;
+    element?.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, [removing]);
+  function cancelRemoval() {
+    confirmation.current?.close();
+    setRemoving(undefined);
+    setFeedback('');
+  }
   const term = query.trim().toLocaleLowerCase();
   const conversationName = (conversation: ChatConversation) => conversation.title || (conversation.id
     ? L(locale, '新会话', 'New chat') : L(locale, '原始会话', 'Original chat'));
@@ -90,12 +104,12 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
     </header>
     <label className="chat-catalog-search">
       <Search size={16} aria-hidden="true" />
-      <input type="search" autoFocus aria-label={L(locale, '搜索项目或会话', 'Search projects or conversations')}
+      <input ref={search} type="search" autoFocus aria-label={L(locale, '搜索项目或会话', 'Search projects or conversations')}
         placeholder={L(locale, '搜索项目或会话', 'Search projects or conversations')}
         value={query} onChange={event => { setQuery(event.target.value); setEditing(undefined); setFeedback(''); }} />
     </label>
-    {(error || feedback) && <p className="error" role="alert">{feedback || error}</p>}
-    {busy && <p className="chat-catalog-status muted" role="status">{L(locale, '处理中…', 'Working…')}</p>}
+    {!removing && (error || feedback) && <p className="error" role="alert">{feedback || error}</p>}
+    {busy && !removing && <p className="chat-catalog-status muted" role="status">{L(locale, '处理中…', 'Working…')}</p>}
     <div className="chat-catalog-list">
       {!projects && !error && <p className="muted" role="status">{L(locale, '正在加载会话…', 'Loading conversations…')}</p>}
       {projects && !visible.length && <p className="muted">{term ? L(locale, '没有匹配的会话', 'No matches') : L(locale, '还没有历史会话', 'No conversations yet')}</p>}
@@ -129,13 +143,9 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
                   <button type="button" className="icon-btn xs" disabled={busy} title={L(locale, '修改会话标题', 'Rename conversation')}
                     aria-label={L(locale, `修改会话标题 ${title}`, `Rename conversation ${title}`)}
                     onClick={() => editTitle(session, conversation.title)}><Pencil size={13} /></button>
-                  {conversation.id && <button type="button" className="icon-btn xs danger" disabled={busy}
+                  <button type="button" className="icon-btn xs danger" disabled={busy}
                     title={L(locale, '删除会话', 'Delete conversation')} aria-label={L(locale, `删除会话 ${title}`, `Delete conversation ${title}`)}
-                    onClick={() => {
-                      if (window.confirm(L(locale, '永久删除此会话、问答及其收录的回答？', 'Permanently delete this conversation, its messages, and saved replies?'))) {
-                        void act(() => onDelete(project.sourceId, conversation.id!));
-                      }
-                    }}><Trash2 size={13} /></button>}
+                    onClick={() => { setFeedback(''); setRemoving({ sourceId: project.sourceId, sessionId: conversation.id, title }); }}><Trash2 size={13} /></button>
                 </>}
               </div>;
             })}
@@ -143,5 +153,22 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
         </section>;
       })}
     </div>
+    {removing && <dialog ref={confirmation} className="modal-card chat-delete-dialog" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-body"
+      onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) cancelRemoval(); }}>
+      <h2 id="chat-delete-title">{L(locale, '删除会话？', 'Delete conversation?')}</h2>
+      <p id="chat-delete-body">{L(locale,
+        `「${removing.title}」中的问答和收录的回答将永久删除。`,
+        `The messages and saved replies in “${removing.title}” will be permanently deleted.`)}</p>
+      {feedback && <p className="error" role="alert">{feedback}</p>}
+      <div className="actions">
+        <button type="button" autoFocus disabled={busy} onClick={cancelRemoval}>{L(locale, '取消', 'Cancel')}</button>
+        <button type="button" className="danger chat-delete-confirm" disabled={busy} onClick={() => void act(async () => {
+          await onDelete(removing.sourceId, removing.sessionId);
+          confirmation.current?.close();
+          setRemoving(undefined);
+          search.current?.focus();
+        })}>{busy ? L(locale, '正在删除…', 'Deleting…') : L(locale, '删除会话', 'Delete conversation')}</button>
+      </div>
+    </dialog>}
   </dialog>;
 }

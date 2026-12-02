@@ -10,6 +10,7 @@ export interface NoteView {
 interface Recovery {
   body: string;
   baseRevision: number;
+  conflict?: boolean;
 }
 
 export function createNoteEditor(
@@ -50,7 +51,7 @@ export function createNoteEditor(
         if (value.body === remote.body) {
           if (recoveryStorage.getItem(entry) === encoded) recoveryStorage.removeItem(entry);
         } else if (!newest || value.updated > newest.updated) {
-          newest = { key: entry, encoded, body: value.body, baseRevision: value.baseRevision, updated: value.updated };
+          newest = { key: entry, encoded, body: value.body, baseRevision: value.baseRevision, updated: value.updated, conflict: value.conflict === true };
         }
       }
       if (newest) {
@@ -64,7 +65,7 @@ export function createNoteEditor(
 
   function retain(baseRevision: number) {
     try {
-      const encoded = JSON.stringify({ body: view.body, baseRevision, updated: Date.now() });
+      const encoded = JSON.stringify({ body: view.body, baseRevision, updated: Date.now(), ...(view.conflict && { conflict: true }) });
       recoveryStorage.setItem(key, encoded);
       ownedRecovery.set(key, encoded);
       for (const [other, previous] of ownedRecovery) {
@@ -108,7 +109,7 @@ export function createNoteEditor(
       saved = remote;
       const recovered = readRecovery(remote);
       if (recovered && recovered.body !== remote.body) {
-        update(recovered.baseRevision === remote.revision
+        update(!recovered.conflict && recovered.baseRevision === remote.revision
           ? { body: recovered.body, status: 'editing' }
           : { body: recovered.body, status: 'conflict', conflict: remote });
         queueSave();

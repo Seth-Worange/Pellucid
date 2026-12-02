@@ -1,33 +1,37 @@
-import { buildTextIndex, makeAnchor, locateInReader } from '../../../shared/text-anchor.ts';
+import { buildTextIndex, createReaderLocator, makeAnchor, locateInReader } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
 import { cleanNoteReferences, noteDiff } from '../../../shared/note-sections.ts';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, Crop, ExternalLink, Eye,
   FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
-  Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
+  Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
-  Anchor, Annotation, AnswerEvent, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
+  Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
   NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
+import { CollectionPicker } from './CollectionPicker.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { HomeView } from './HomeView.tsx';
+import { SourceActivity } from './SourceActivity.tsx';
+import { ZoteroLibrary } from './ZoteroLibrary.tsx';
+import type { ZoteroCatalog } from '../../../shared/protocol.ts';
 import { DocumentMarkdown, RichText } from './MarkdownView.tsx';
 import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
 import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
 import { NotionPublishDialog } from './NotionPublishDialog.tsx';
 import { TooltipLayer } from './TooltipLayer.tsx';
-import { AnimatedNumber, Presence } from './motion.tsx';
+import { Presence } from './motion.tsx';
 import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 import {
@@ -45,12 +49,29 @@ import './desktop.css';
 
 type Section = 'annotations' | 'questions' | 'note';
 type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
-type ChatRemoval = { sourceId: string; sessionId: string; reading: Reading };
+type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
 type ChatComposerDraft = { question: string; selection?: Anchor; queue: QueuedQuestion[] };
 type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
 type FilterKind = 'all' | 'pinned' | 'active' | 'unfiled' | 'trash';
 type SourceSort = 'recent' | 'activity' | 'title';
 type ThemeMode = 'system' | 'light' | 'dark';
+
+const MIN_LIBRARY_WIDTH = 152;
+const MIN_INSPECTOR_WIDTH = 224;
+const MIN_READER_WIDTH = 640;
+
+function paneWidths(width: number, leftRatio: number, rightRatio: number, left: boolean, right: boolean, reading: boolean) {
+  const minLeft = left ? MIN_LIBRARY_WIDTH : 0;
+  const minRight = right ? MIN_INSPECTOR_WIDTH : 0;
+  const available = Math.max(minLeft + minRight, width - (reading ? MIN_READER_WIDTH : 320));
+  const leftExtra = left ? Math.max(0, Math.round(width * leftRatio) - minLeft) : 0;
+  const rightExtra = right ? Math.max(0, Math.round(width * rightRatio) - minRight) : 0;
+  const spare = available - minLeft - minRight;
+  const scale = Math.min(1, spare / Math.max(1, leftExtra + rightExtra));
+  const leftWidth = minLeft + Math.round(leftExtra * scale);
+  const rightWidth = Math.min(available - leftWidth, minRight + Math.round(rightExtra * scale));
+  return { leftWidth, rightWidth, leftMax: available - rightWidth, rightMax: available - leftWidth };
+}
 
 interface DesktopBridge {
   copyToken: () => Promise<boolean>;
@@ -287,28 +308,6 @@ function Brand() {
   </div>;
 }
 
-function SourceActivity({ item, locale }: { item: SourceSummary; locale: Locale }) {
-  const hasAnnotations = item.annotationCount > 0;
-  const hasChat = (item.turnCount ?? 0) > 0;
-  if (!hasAnnotations && !hasChat) return null;
-
-  const annotations = L(locale, '有批注', 'Has annotations');
-  const chat = L(locale, '有问答', 'Has chat history');
-  return (
-    <span className="source-activity">
-      {hasAnnotations && (
-        <span role="img" aria-label={annotations} title={annotations}>
-          <Highlighter size={13} strokeWidth={1.7} aria-hidden="true" />
-        </span>
-      )}
-      {hasChat && (
-        <span role="img" aria-label={chat} title={chat}>
-          <MessageSquare size={13} strokeWidth={1.7} aria-hidden="true" />
-        </span>
-      )}
-    </span>
-  );
-}
 
 function App() {
   const [token, setToken] = useState(() => desktopBridge ? 'desktop' : localStorage.getItem('pellucid-token') || '');
@@ -323,11 +322,11 @@ function App() {
   const [winWidth, setWinWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1440));
   const [leftRatio, setLeftRatio] = useState(() => {
     const saved = Number(localStorage.getItem('pellucid-left-ratio'));
-    return saved >= 0.12 && saved <= 0.32 ? saved : 0.18;
+    return saved > 0 && saved < 1 ? saved : 0.18;
   });
   const [rightRatio, setRightRatio] = useState(() => {
     const saved = Number(localStorage.getItem('pellucid-right-ratio'));
-    return saved >= 0.18 && saved <= 0.48 ? saved : 0.28;
+    return saved > 0 && saved < 1 ? saved : 0.28;
   });
 
   useEffect(() => {
@@ -336,29 +335,11 @@ function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Compute responsive pane widths proportionally with center-pane protection
-  const { leftWidth, rightWidth, leftMax, rightMax } = (() => {
-    const minCenter = 380;
-    const minL = 180;
-    const minR = 260;
-    const maxL = Math.min(420, Math.max(minL, Math.round(winWidth * 0.32)));
-    const maxR = Math.min(680, Math.max(minR, Math.round(winWidth * 0.48)));
-    let l = showLeft ? Math.round(Math.max(minL, Math.min(maxL, winWidth * leftRatio))) : 0;
-    let r = showRight ? Math.round(Math.max(minR, Math.min(maxR, winWidth * rightRatio))) : 0;
-    const avail = Math.max(0, winWidth - minCenter);
-    if (l + r > avail && l + r > 0) {
-      const k = avail / (l + r);
-      if (showLeft) l = Math.max(160, Math.round(l * k));
-      if (showRight) r = Math.max(240, Math.round(r * k));
-    }
-    return {
-      leftWidth: l || 240,
-      rightWidth: r || 360,
-      leftMax: Math.max(minL, Math.min(maxL, winWidth - minCenter - (showRight ? r : 0))),
-      rightMax: Math.max(minR, Math.min(maxR, winWidth - minCenter - (showLeft ? l : 0))),
-    };
-  })();
+  const [autoPdfTitle, setAutoPdfTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
+  const [translateSelection, setTranslateSelection] = useState(() => localStorage.getItem('pellucid-translate-selection') === '1');
   const [showSettings, setShowSettings] = useState(false);
+  const [showZotero, setShowZotero] = useState(false);
+  const loadZotero = useCallback(() => api<ZoteroCatalog>('/v1/zotero', token), [token]);
   const [showImport, setShowImport] = useState(false);
 
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem('pellucid-locale') === 'en' ? 'en' : 'zh'));
@@ -466,6 +447,7 @@ function App() {
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<FilterKind>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
+  const [showSourceInfo, setShowSourceInfo] = useState(false);
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
   const [customCollections, setCustomCollections] = useState<string[]>(() => {
     try {
@@ -475,11 +457,24 @@ function App() {
   });
   const [collectionsOpen, setCollectionsOpen] = useState(true);
   const [creatingCollection, setCreatingCollection] = useState(false);
+  const [addingToCollection, setAddingToCollection] = useState<string>();
   const [newCollectionInput, setNewCollectionInput] = useState('');
   const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
   const [renameCollectionDraft, setRenameCollectionDraft] = useState('');
   const [dragTargetKey, setDragTargetKey] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
+  const { leftWidth, rightWidth, leftMax, rightMax } = paneWidths(winWidth, leftRatio, rightRatio, showLeft, showRight && Boolean(selectedId), Boolean(selectedId));
+  function resizePane(side: 'left' | 'right', width: number) {
+    const save = (pane: 'left' | 'right', pixels: number) => {
+      const ratio = pixels / winWidth;
+      (pane === 'left' ? setLeftRatio : setRightRatio)(ratio);
+      localStorage.setItem(`pellucid-${pane}-ratio`, String(ratio));
+    };
+    // Anchor the opposite divider if shrinking the window previously compressed both panes.
+    if (side === 'left' && rightWidth && Math.round(winWidth * rightRatio) > rightWidth) save('right', rightWidth);
+    if (side === 'right' && leftWidth && Math.round(winWidth * leftRatio) > leftWidth) save('left', leftWidth);
+    save(side, width);
+  }
   const [openTabs, setOpenTabs] = useState<string[]>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem('pellucid-open-tabs') || '[]');
@@ -490,7 +485,7 @@ function App() {
   const initializedTabs = useRef(false);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
-  const [editSourceTitle, setEditSourceTitle] = useState('');
+  const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
   const [editSourceUrl, setEditSourceUrl] = useState('');
   const [editSourceCollection, setEditSourceCollection] = useState('');
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
@@ -510,7 +505,7 @@ function App() {
   const [showQuickUrl, setShowQuickUrl] = useState(false);
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'appearance' | 'model' | 'local' | 'export' | 'connection'>('appearance');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection'>('general');
   const importBackdropDownRef = useRef(false);
 
   // Track any drag initiated inside this window so in-page image/text drags never trigger global file import.
@@ -644,12 +639,10 @@ function App() {
 
   const loadSources = useCallback(async () => {
     if (!connected || !token) return;
-    const params = new URLSearchParams();
-    if (query.trim()) params.set('q', query.trim());
-    const qs = params.toString() ? `?${params.toString()}` : '';
+    const qs = query.trim() ? '&' + new URLSearchParams({ q: query.trim() }).toString() : '';
     const [data, allData, trashData, hitData] = await Promise.all([
-      api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token),
-      (qs ? api<{ sources: SourceSummary[] }>('/v1/sources', token) : Promise.resolve(null)),
+      api<{ sources: SourceSummary[] }>(`/v1/sources?full=1${qs}`, token),
+      (qs ? api<{ sources: SourceSummary[] }>('/v1/sources?full=1', token) : Promise.resolve(null)),
       api<{ sources: SourceSummary[] }>('/v1/trash', token).catch(() => ({ sources: [] })),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
@@ -772,7 +765,7 @@ function App() {
     setSourceMetaErr('');
     try {
       await updateSourceMeta(id, {
-        title: editSourceTitle.trim(),
+        ...(editSourceTitle !== null ? { title: editSourceTitle.trim() } : {}),
         collection: editSourceCollection.trim(),
         ...(editSourceUrl.trim() ? { url: editSourceUrl.trim() } : {}),
       });
@@ -803,7 +796,8 @@ function App() {
       setExpandedSourceId(null);
     } else {
       setExpandedSourceId(item.id);
-      setEditSourceTitle(item.title);
+      setEditSourceTitle(null);
+      if (item.kind === 'pdf' && item.pdfMetadataTitle == null) setSelectedId(item.id);
       setEditSourceCollection(item.collection ?? '');
       setEditSourceUrl(item.kind === 'web' ? item.url : '');
     }
@@ -957,9 +951,11 @@ function App() {
     return title;
   }
 
-  async function removeCatalogSession(sourceId: string, sessionId: string) {
-    const { reading } = await api<{ reading: Reading }>(`/v1/sources/${sourceId}/chat-sessions/${sessionId}`, token, undefined, 'DELETE');
+  async function removeCatalogSession(sourceId: string, sessionId?: string) {
+    const { reading } = await api<{ reading: Reading }>(`/v1/sources/${sourceId}/chat-sessions/${sessionId ?? 'original'}`, token, undefined, 'DELETE');
     setChatRemoval({ sourceId, sessionId, reading });
+    setCatalog(current => current?.sourceId === sourceId && current.sessionId === sessionId
+      ? { sourceId, sessionId: reading.chatSessionIds?.[0] } : current);
     await Promise.all([refreshChatProjects(), loadSources()]);
   }
 
@@ -968,31 +964,27 @@ function App() {
     [allSources, customCollections],
   );
 
-  const libraryCounts = useMemo(() => {
-    const byCol = new Map<string, number>();
-    let pinned = 0;
-    let active = 0;
-    let unfiled = 0;
-    for (const s of allSources) {
-      if (s.pinned) pinned++;
-      if (s.annotationCount > 0 || (s.turnCount ?? 0) > 0) active++;
-      const col = (s.collection || '').trim();
-      if (!col) unfiled++;
-      else byCol.set(col, (byCol.get(col) ?? 0) + 1);
-    }
-    return { all: allSources.length, pinned, active, unfiled, byCol };
-  }, [allSources]);
+  function selectLibraryView(kind: FilterKind, collection = 'all') {
+    setKindFilter(kind);
+    setCollectionFilter(collection);
+    setShowSourceInfo(false);
+  }
 
+  function selectLibrarySource(id: string) {
+    setSelectedId(id);
+    setShowSourceInfo(true);
+  }
+
+  const inLibraryView = useCallback((item: SourceSummary) => {
+    const col = (item.collection || '').trim();
+    if (collectionFilter !== 'all') return col === collectionFilter;
+    if (kindFilter === 'pinned' && !item.pinned) return false;
+    if (kindFilter === 'active' && item.annotationCount === 0 && (item.turnCount ?? 0) === 0) return false;
+    if (kindFilter === 'unfiled' && col !== '') return false;
+    return true;
+  }, [collectionFilter, kindFilter]);
   const displayedSources = useMemo(() => {
-    const filtered = sources.filter(item => {
-      const col = (item.collection || '').trim();
-      if (collectionFilter !== 'all') return col === collectionFilter;
-      if (kindFilter === 'pinned' && !item.pinned) return false;
-      if (kindFilter === 'active' && item.annotationCount === 0 && (item.turnCount ?? 0) === 0) return false;
-      if (kindFilter === 'unfiled' && col !== '') return false;
-      return true;
-    });
-    const list = [...filtered];
+    const list = sources.filter(inLibraryView);
     list.sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
       if (sourceSort === 'activity') {
@@ -1005,7 +997,26 @@ function App() {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
     return list;
-  }, [collectionFilter, kindFilter, locale, sourceSort, sources]);
+  }, [inLibraryView, locale, sourceSort, sources]);
+
+  const visibleHits = useMemo(() => {
+    if (!query.trim() || !searchHits.length) return [];
+    if (collectionFilter === 'all' && kindFilter === 'all') return searchHits;
+    const ids = new Set(allSources.filter(inLibraryView).map(item => item.id));
+    return searchHits.filter(hit => ids.has(hit.sourceId));
+  }, [query, searchHits, collectionFilter, kindFilter, allSources, inLibraryView]);
+  const trashQuery = query.trim().toLowerCase();
+  const visibleTrash = trashQuery ? trashedSources.filter(item =>
+    item.title.toLowerCase().includes(trashQuery) || item.url.toLowerCase().includes(trashQuery)) : trashedSources;
+  const statusSource = showSourceInfo && kindFilter !== 'trash' ? allSources.find(item => item.id === selectedId) : undefined;
+  const statusTitle = statusSource?.title ?? (collectionFilter === 'all' ? t(locale, 'filter.' + kindFilter) : collectionFilter);
+  const viewCount = kindFilter === 'trash' ? visibleTrash.length : visibleHits.length
+    ? new Set([...displayedSources.map(item => item.id), ...visibleHits.map(hit => hit.sourceId)]).size : displayedSources.length;
+  const turnCount = statusSource?.turnCount ?? 0;
+  const statusDetail = statusSource
+    ? L(locale, `${statusSource.annotationCount} 条批注 · ${turnCount} 条问答`,
+      `${statusSource.annotationCount} annotation${statusSource.annotationCount === 1 ? '' : 's'} · ${turnCount} Q&A`)
+    : L(locale, `${viewCount} 份资料`, `${viewCount} source${viewCount === 1 ? '' : 's'}`);
 
   function openSourceInChat(id: string, sessionId?: string) {
     setCatalog(undefined);
@@ -1134,7 +1145,7 @@ function App() {
         <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
         </button>
-        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} onClick={() => { setSettingsTab('appearance'); setShowSettings(true); }}>
+        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
           <Settings2 size={16} strokeWidth={1.8} />
         </button>
       </div>
@@ -1167,12 +1178,13 @@ function App() {
 
     <div className="app-body">
       {showLeft && <>
-        <aside className="sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库', 'Library')}>
+        <aside className="library-sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库', 'Library')}>
             <div className="sidebar-controls">
               <div className="sidebar-search-row">
                 <div className="search-field">
                   <Search size={14} strokeWidth={1.7} />
-                  <input type="search" placeholder={t(locale, 'sidebar.search')} value={query} onChange={e => setQuery(e.target.value)} />
+                  <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={t(locale, 'sidebar.search')} value={query}
+                    onChange={e => { setShowSourceInfo(false); setQuery(e.target.value); }} />
                 </div>
                 <button
                   type="button"
@@ -1237,16 +1249,17 @@ function App() {
               <button
                 type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'all' ? ' active' : ''}`}
-                onClick={() => { setCollectionFilter('all'); setKindFilter('all'); }}
+                aria-current={collectionFilter === 'all' && kindFilter === 'all' ? 'true' : undefined}
+                onClick={() => selectLibraryView('all')}
               >
                 <BookOpen size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.all')}</span>
-                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.all} /></span>
               </button>
               <button
                 type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}${dragTargetKey === '__pin__' ? ' drop-target' : ''}`}
-                onClick={() => { setCollectionFilter('all'); setKindFilter('pinned'); }}
+                aria-current={collectionFilter === 'all' && kindFilter === 'pinned' ? 'true' : undefined}
+                onClick={() => selectLibraryView('pinned')}
                 onDragOver={e => {
                   if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
                   e.preventDefault();
@@ -1261,21 +1274,21 @@ function App() {
               >
                 <Star size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.pinned')}</span>
-                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.pinned} /></span>
               </button>
               <button
                 type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'active' ? ' active' : ''}`}
-                onClick={() => { setCollectionFilter('all'); setKindFilter('active'); }}
+                aria-current={collectionFilter === 'all' && kindFilter === 'active' ? 'true' : undefined}
+                onClick={() => selectLibraryView('active')}
               >
                 <Highlighter size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.active')}</span>
-                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.active} /></span>
               </button>
               <button
                 type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}${dragTargetKey === '__unfiled__' ? ' drop-target' : ''}`}
-                onClick={() => { setCollectionFilter('all'); setKindFilter('unfiled'); }}
+                aria-current={collectionFilter === 'all' && kindFilter === 'unfiled' ? 'true' : undefined}
+                onClick={() => selectLibraryView('unfiled')}
                 onDragOver={e => {
                   if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
                   e.preventDefault();
@@ -1290,11 +1303,13 @@ function App() {
               >
                 <Inbox size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.unfiled')}</span>
-                <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.unfiled} /></span>
               </button>
 
+              {hubStatus.zoteroEnabled && desktopBridge && <button className="lib-nav-row" aria-haspopup="dialog" onClick={()=>setShowZotero(true)}>
+                <Folder size={14} strokeWidth={1.7}/><span className="lib-nav-label">Zotero</span><ChevronRight size={14} aria-hidden="true"/>
+              </button>}
               <div className="lib-section-head">
-                <button type="button" className="lib-section-toggle" onClick={() => setCollectionsOpen(v => !v)}>
+                <button type="button" className="lib-section-toggle" aria-expanded={collectionsOpen} onClick={() => setCollectionsOpen(v => !v)}>
                   {collectionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   <span>{L(locale, '合集分类', 'Collections')}</span>
                 </button>
@@ -1317,8 +1332,7 @@ function App() {
                     if (!newCollectionInput.trim()) return;
                     const created = newCollectionInput.trim();
                     createCollection(created);
-                    setCollectionFilter(created);
-                    setKindFilter('all');
+                    selectLibraryView('all', created);
                     setNewCollectionInput('');
                     setCreatingCollection(false);
                   }}
@@ -1327,6 +1341,7 @@ function App() {
                     type="text"
                     autoFocus
                     placeholder={L(locale, '输入合集名称', 'Collection name')}
+                    maxLength={60}
                     value={newCollectionInput}
                     onChange={e => setNewCollectionInput(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Escape') { setCreatingCollection(false); setNewCollectionInput(''); } }}
@@ -1348,6 +1363,7 @@ function App() {
                       type="text"
                       autoFocus
                       value={renameCollectionDraft}
+                      maxLength={60}
                       onChange={e => setRenameCollectionDraft(e.target.value)}
                       onKeyDown={e => { if (e.key === 'Escape') setRenamingCollection(null); }}
                     />
@@ -1358,7 +1374,8 @@ function App() {
                     <button
                       type="button"
                       className={`lib-nav-row${collectionFilter === col ? ' active' : ''}${dragTargetKey === col ? ' drop-target' : ''}`}
-                      onClick={() => { setKindFilter('all'); setCollectionFilter(cur => (cur === col ? 'all' : col)); }}
+                      aria-current={collectionFilter === col ? 'true' : undefined}
+                      onClick={() => selectLibraryView('all', collectionFilter === col ? 'all' : col)}
                       onDragOver={e => {
                         if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
                         e.preventDefault();
@@ -1373,9 +1390,11 @@ function App() {
                     >
                       <Folder size={14} strokeWidth={1.7} />
                       <span className="lib-nav-label">{col}</span>
-                      <span className="lib-nav-count mono tabular"><AnimatedNumber value={libraryCounts.byCol.get(col) ?? 0} /></span>
                     </button>
                     <div className="lib-col-actions">
+                      <button type="button" className="icon-btn xs" title={L(locale, '添加资料', 'Add sources')}
+                        aria-label={L(locale, `添加资料到「${col}」`, `Add sources to ${col}`)}
+                        onClick={() => setAddingToCollection(col)}><Plus size={14} /></button>
                       <button
                         type="button"
                         className="icon-btn xs"
@@ -1403,7 +1422,8 @@ function App() {
               <button
                 type="button"
                 className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}${dragTargetKey === '__trash__' ? ' drop-target' : ''}`}
-                onClick={() => { setCollectionFilter('all'); setKindFilter('trash'); setConfirmEmptyTrash(false); }}
+                aria-current={collectionFilter === 'all' && kindFilter === 'trash' ? 'true' : undefined}
+                onClick={() => { selectLibraryView('trash'); setConfirmEmptyTrash(false); }}
                 onDragOver={e => {
                   if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
                   e.preventDefault();
@@ -1418,7 +1438,6 @@ function App() {
               >
                 <Trash2 size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.trash')}</span>
-                <span className="lib-nav-count mono tabular"><AnimatedNumber value={trashedSources.length} /></span>
               </button>
             </nav>
 
@@ -1443,9 +1462,7 @@ function App() {
               )}</Presence>
               {kindFilter === 'trash' ? (
                 <>
-                  <div className="trash-bar">
-                    <span>{L(locale, `回收站共 ${trashedSources.length} 项`, `${trashedSources.length} items in Trash`)}</span>
-                    {trashedSources.length > 0 && (
+                  {trashedSources.length > 0 && <div className="trash-bar">
                       <button
                         type="button"
                         className="chat-action-btn danger"
@@ -1460,23 +1477,17 @@ function App() {
                       >
                         <Trash2 size={12} /> {confirmEmptyTrash ? L(locale, '确认清空？', 'Empty Now?') : L(locale, '清空回收站', 'Empty Trash')}
                       </button>
-                    )}
-                  </div>
-                  {trashedSources.length === 0 ? (
+                  </div>}
+                  {visibleTrash.length === 0 ? (
                     <div className="empty-pad stack">
-                      <p className="muted">{L(locale, '回收站是空的', 'Trash is empty')}</p>
+                      <p className="muted">{trashedSources.length ? L(locale, '没有匹配的资料', 'No matching sources') : L(locale, '回收站是空的', 'Trash is empty')}</p>
                     </div>
                   ) : (
-                    trashedSources
-                      .filter(item => {
-                        const q = query.trim().toLowerCase();
-                        return !q || item.title.toLowerCase().includes(q) || item.url.toLowerCase().includes(q);
-                      })
-                      .map(item => (
+                    visibleTrash.map(item => (
                         <div key={item.id} className="source-item is-trashed">
                           <div className="source-item-head">
                             <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                            <span className="source-item-title">{item.title}</span>
+                            <span className="source-item-title" title={item.title}>{item.title}</span>
                             <div className="source-item-actions">
                               <button
                                 type="button"
@@ -1507,17 +1518,22 @@ function App() {
                   )}
                 </>
               ) : <>
-              {displayedSources.length === 0 && !searchHits.length && (
+              {displayedSources.length === 0 && !visibleHits.length && (
                 <div className="empty-pad stack">
                   <p className="muted">
-                    {allSources.length === 0 ? t(locale, 'sidebar.empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
+                    {allSources.length === 0 ? t(locale, 'sidebar.empty') : collectionFilter !== 'all' && !query.trim()
+                      ? L(locale, '合集里还没有资料', 'This collection is empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
                   </p>
                   {allSources.length === 0 ? (
                     <button className="tool-btn" onClick={() => setShowImport(true)}>
                       <Upload size={14} /> {L(locale, '导入文件 / 网页链接', 'Import File or URL')}
                     </button>
+                  ) : collectionFilter !== 'all' && !query.trim() ? (
+                    <button className="tool-btn" onClick={() => setAddingToCollection(collectionFilter)}>
+                      <Plus size={14} /> {L(locale, '添加资料', 'Add sources')}
+                    </button>
                   ) : (
-                    <button className="tool-btn" onClick={() => { setKindFilter('all'); setCollectionFilter('all'); }}>
+                    <button className="tool-btn" onClick={() => { setQuery(''); selectLibraryView('all'); }}>
                       {L(locale, '查看全部资料', 'Show All')}
                     </button>
                   )}
@@ -1525,11 +1541,7 @@ function App() {
               )}
               {displayedSources.map(item => {
                 const isExpanded = expandedSourceId === item.id;
-                const subtitle = item.kind === 'web'
-                  ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })()
-                  : item.url.startsWith('file://')
-                    ? decodeURIComponent(item.url.split('/').pop() || item.kind)
-                    : (item.kind === 'pdf' ? L(locale, '本地 PDF', 'Local PDF') : L(locale, '本地 Markdown', 'Local Markdown'));
+                const actionsId = 'source-actions-' + item.id;
                 return <div
                   key={item.id}
                   draggable={!isExpanded}
@@ -1538,60 +1550,56 @@ function App() {
                     e.dataTransfer.effectAllowed = 'move';
                   }}
                   className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => selectLibrarySource(item.id)}
                 >
                   <div className="source-item-head">
                     <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                    <span className="source-item-title">{item.title}</span>
-                    <div className="source-item-actions" onClick={e => e.stopPropagation()}>
+                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[item.title, item.collection, item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{item.title}</button>
+                    {item.pinned && <Star className="source-pin" size={12} fill="currentColor" aria-label={L(locale,'已置顶','Pinned')}/>}
+                    <SourceActivity item={item} locale={locale} />
+                    <button type="button" className="icon-btn xs source-more" popoverTarget={actionsId}
+                      aria-label={L(locale,'资料操作','Source actions')} onClick={e => e.stopPropagation()}><Ellipsis size={16}/></button>
+                    <div id={actionsId} popover="auto" className="source-action-menu" onClick={e => {
+                      e.stopPropagation();
+                      if ((e.target as Element).closest('button')) e.currentTarget.hidePopover();
+                    }}>
                       <button
                         type="button"
-                        className={`icon-btn xs pin-btn${item.pinned ? ' active' : ''}`}
+                        className={item.pinned ? 'source-pin' : undefined}
                         title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
                         aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
                         onClick={() => void togglePinSource(item)}
                       >
                         <Star size={12} fill={item.pinned ? 'currentColor' : 'none'} />
+                        {item.pinned ? L(locale,'取消置顶','Unpin') : L(locale,'置顶','Pin')}
                       </button>
                       {item.kind === 'web' && (
                         <button
                           type="button"
-                          className="icon-btn xs"
                           title={copiedSourceId === item.id ? L(locale, '已复制链接', 'Copied URL') : L(locale, '复制网页链接', 'Copy URL')}
                           aria-label={L(locale, '复制网页链接', 'Copy URL')}
                           onClick={() => copySourceUrl(item.id, item.url)}
                         >
                           {copiedSourceId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                          {L(locale,'复制链接','Copy link')}
                         </button>
                       )}
                       <button
                         type="button"
-                        className="icon-btn xs"
                         aria-pressed={isExpanded}
                         title={item.kind === 'web' ? L(locale, '展开编辑标题、合集与链接', 'Edit title, group & URL') : L(locale, '编辑标题与合集', 'Edit title & collection')}
                         aria-label={L(locale, '编辑资料信息', 'Edit source details')}
                         onClick={() => toggleExpandSource(item)}
                       >
                         <Pencil size={12} />
+                        {L(locale,'编辑资料','Edit details')}
                       </button>
-                      <button className="icon-btn xs danger small-del" title={L(locale, '移至回收站', 'Move to Trash')} aria-label={L(locale, '移至回收站', 'Move to Trash')}
+                      <button className="danger" title={L(locale, '移至回收站', 'Move to Trash')} aria-label={L(locale, '移至回收站', 'Move to Trash')}
                         onClick={() => void removeSource(item.id)}>
                         <Trash2 size={13} strokeWidth={1.8} />
+                        {L(locale,'移至回收站','Move to Trash')}
                       </button>
                     </div>
-                  </div>
-                  <div className="source-item-meta">
-                    <span className="meta-left">
-                      {item.collection && <span className="collection-chip">{item.collection}</span>}
-                      <span
-                        className={`meta-sub${item.kind === 'web' ? ' clickable' : ''}`}
-                        title={item.kind === 'web' ? `${item.url}\n${L(locale, '点击展开完整链接', 'Click to expand full URL')}` : item.url}
-                        onClick={item.kind === 'web' ? e => { e.stopPropagation(); toggleExpandSource(item); } : undefined}
-                      >
-                        {subtitle}
-                      </span>
-                    </span>
-                    <SourceActivity item={item} locale={locale} />
                   </div>
                   {isExpanded && (
                     <form
@@ -1601,11 +1609,17 @@ function App() {
                     >
                       <input
                         type="text"
-                        value={editSourceTitle}
+                        value={editSourceTitle ?? item.title}
+                        aria-label={L(locale, '资料标题', 'Title')}
                         placeholder={L(locale, '资料标题', 'Title')}
                         disabled={savingSourceMeta}
                         onChange={e => setEditSourceTitle(e.target.value)}
                       />
+                      {item.kind === 'pdf' && item.pdfMetadataTitle && item.pdfMetadataTitle !== (editSourceTitle ?? item.title) &&
+                        <button type="button" className="tool-btn" disabled={savingSourceMeta} title={item.pdfMetadataTitle}
+                          onClick={() => setEditSourceTitle(item.pdfMetadataTitle!)}>
+                          <BookOpen size={13} />{L(locale, '使用论文标题', 'Use paper title')}
+                        </button>}
                       <input
                         type="text"
                         list="pellucid-collections"
@@ -1633,7 +1647,7 @@ function App() {
                           </button>
                         )}
                         <button type="button" onClick={() => setExpandedSourceId(null)}>{L(locale, '取消', 'Cancel')}</button>
-                        <button type="submit" className="primary" disabled={savingSourceMeta || !editSourceTitle.trim()}>
+                        <button type="submit" className="primary" disabled={savingSourceMeta || !(editSourceTitle ?? item.title).trim()}>
                           {L(locale, '保存', 'Save')}
                         </button>
                       </div>
@@ -1641,10 +1655,10 @@ function App() {
                   )}
                 </div>;
               })}
-              {searchHits.length > 0 && <div className="search-hits">
-                <div className="search-hits-title muted">{L(locale, `全文与批注命中 · ${searchHits.length}`, `Matches · ${searchHits.length}`)}</div>
-                {searchHits.map((hit, idx) => (
-                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => setSelectedId(hit.sourceId)}>
+              {visibleHits.length > 0 && <div className="search-hits">
+                <div className="search-hits-title muted">{L(locale, '全文与批注命中', 'Text and annotation matches')}</div>
+                {visibleHits.map((hit, idx) => (
+                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => selectLibrarySource(hit.sourceId)}>
                     <div className="search-hit-head">
                       <span className="search-hit-title">{hit.title}</span>
                       <span className="muted">
@@ -1657,19 +1671,19 @@ function App() {
               </div>}
               </>}
             </div>
+            <footer className="library-status" role="status" aria-atomic="true">
+              <span className="library-status-title" title={statusTitle}>{statusTitle}</span>
+              <span className="library-status-detail">{statusDetail}</span>
+            </footer>
         </aside>
         <PaneResizer
           locale={locale}
           side="left"
           value={leftWidth}
-          min={180}
+          min={MIN_LIBRARY_WIDTH}
           max={leftMax}
           defaultValue={Math.round(winWidth * 0.18)}
-          onChange={w => {
-            const ratio = Math.max(0.12, Math.min(0.32, w / Math.max(1, winWidth)));
-            setLeftRatio(ratio);
-            localStorage.setItem('pellucid-left-ratio', ratio.toFixed(4));
-          }}
+          onChange={w => resizePane('left', w)}
         />
       </>}
 
@@ -1677,6 +1691,9 @@ function App() {
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`} hidden={id !== selectedId}>
         <DocumentWorkspace
           sourceId={id}
+          libraryTitle={allSources.find(item => item.id === id)?.title}
+          autoPdfTitle={autoPdfTitle}
+          translateSelection={translateSelection}
           active={id === selectedId}
           token={token}
           locale={locale}
@@ -1689,18 +1706,14 @@ function App() {
           rightWidth={rightWidth}
           rightMax={rightMax}
           rightDefault={Math.round(winWidth * 0.28)}
-          onRightWidthChange={w => {
-            const ratio = Math.max(0.18, Math.min(0.48, w / Math.max(1, winWidth)));
-            setRightRatio(ratio);
-            localStorage.setItem('pellucid-right-ratio', ratio.toFixed(4));
-          }}
+          onRightWidthChange={w => resizePane('right', w)}
           onOpenRight={() => setShowRight(true)}
           onOpenHistory={sessionId => openChatCatalog(id, sessionId)}
           onChatProjectsChanged={refreshChatProjects}
           onImportWebUrl={url => void importByUrl(url)}
           onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
           onStatusChange={setHubStatus}
-          onChanged={() => void loadSources()}
+          onChanged={loadSources}
         />
         </div>
       ))}
@@ -1708,6 +1721,7 @@ function App() {
         <HomeView
           locale={locale}
           sources={allSources}
+          newLibrary={initializedTabs.current && !allSources.length && !trashedSources.length}
           collections={collections}
           hubStatus={hubStatus}
           hasDesktopBridge={Boolean(desktopBridge)}
@@ -1725,6 +1739,7 @@ function App() {
           onSelectSource={id => setSelectedId(id)}
           onUpdateSource={(id, patch) => updateSourceMeta(id, patch)}
           onCreateCollection={createCollection}
+          onAddToCollection={setAddingToCollection}
         />
       )}
     </div>
@@ -1818,12 +1833,32 @@ function App() {
       </div>
     )}</Presence>
 
+    {addingToCollection && <CollectionPicker locale={locale} collection={addingToCollection} sources={allSources}
+      close={() => setAddingToCollection(undefined)} move={async ids => {
+        await api('/v1/collections/sources', token, { ids, collection: addingToCollection }, 'PUT');
+        await loadSources();
+      }} />}
     {catalog && <ChatCatalog locale={locale} projects={chatProjects} error={chatProjectsError}
       activeSourceId={catalog.sourceId} activeSessionId={catalog.sessionId} aiEnabled={hubStatus.aiEnabled}
       onClose={() => setCatalog(undefined)} onOpen={openSourceInChat}
       onRename={renameChatTitle} onSuggest={suggestChatTitle} onDelete={removeCatalogSession} />}
+    {showZotero && <ZoteroLibrary locale={locale} load={loadZotero} close={()=>setShowZotero(false)} open={async (path, title)=>{
+      const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { path, title: title.slice(0,400) });
+      await loadSources();
+      setSelectedId(source.id);
+    }}/>}
     <Presence show={showSettings}>{showSettings && (
       <SettingsModal
+        translateSelection={translateSelection}
+        setTranslateSelection={value => {
+          setTranslateSelection(value);
+          localStorage.setItem('pellucid-translate-selection', value ? '1' : '0');
+        }}
+        autoPdfTitle={autoPdfTitle}
+        setAutoPdfTitle={value => {
+          setAutoPdfTitle(value);
+          localStorage.setItem('pellucid-auto-pdf-title', value ? '1' : '0');
+        }}
         token={token}
         tokenInput={tokenInput}
         setTokenInput={setTokenInput}
@@ -1866,7 +1901,10 @@ function App() {
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+  translateSelection: boolean;
+  libraryTitle?: string;
+  autoPdfTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
@@ -2188,9 +2226,10 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       CSS.highlights.set(`pellucid-${color}`, set);
       sets.set(color, set);
     }
+    const locate = createReaderLocator(root);
     for (const ann of reading.annotations) {
       if (ann.anchor.chat) continue;
-      const range = locateInReader(ann.anchor, root);
+      const range = locate(ann.anchor);
       if (range) sets.get(ann.color || 'amber')?.add(range);
     }
     return () => {
@@ -2248,9 +2287,11 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     // 1. Clean click: hit-test existing Markdown highlights to open Edit/Delete Liquid Glass toolbar!
     if (!range || event.detail >= 2) {
       const { clientX, clientY } = event;
+      const root = articleRef.current;
+      const locate = createReaderLocator(root);
       for (const ann of reading.annotations) {
         if (ann.anchor.chat) continue;
-        const located = locateInReader(ann.anchor, articleRef.current);
+        const located = locate(ann.anchor);
         if (!located) continue;
         const hit = Array.from(located.getClientRects()).some(
           r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
@@ -2521,8 +2562,9 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               if (t.id !== targetId) return t;
               const prevRevs = t.revisions?.length
                 ? t.revisions
-                : [{ question: t.question, answer: t.answer, ...(t.thinking ? { thinking: t.thinking } : {}), citations: t.citations, ...(t.createdAt ? { createdAt: t.createdAt } : {}) }];
+                : [{ question: t.question, answer: t.answer, selection: t.selection, thinking: t.thinking, citations: t.citations, createdAt: t.createdAt }];
               const nextRev = {
+                selection: doneTurn.selection,
                 question: doneTurn.question,
                 answer: doneTurn.answer,
                 ...(doneTurn.thinking ? { thinking: doneTurn.thinking } : {}),
@@ -2685,9 +2727,12 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     const { sessionId, reading: current } = chatRemoval;
     if (sessionId === chatSessionId) {
       if (ephemeralMode) {
-        setChatSessionId(undefined);
-        localStorage.removeItem(chatPreferenceKey);
-      } else switchChatSession(current.chatSessionIds?.[0]);
+        const nextId = current.chatSessionIds?.[0];
+        setChatSessionId(nextId);
+        if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
+        else localStorage.removeItem(chatPreferenceKey);
+      } else if (sessionId === undefined && !current.chatSessionIds?.length) loadChatComposer(undefined);
+      else switchChatSession(current.chatSessionIds?.[0]);
     }
     chatDrafts.current.delete(sessionId);
     setReading(previous => previous && {
@@ -2729,7 +2774,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     else void sendQuestionNow(item);
   }
 
-  function buildAskInput(questionText: string, replaceTurnId?: string): Question {
+  function buildAskInput(questionText: string, turn: Turn): Question {
     return {
       id: crypto.randomUUID(),
       question: questionText,
@@ -2738,19 +2783,20 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
       ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
       reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
       ...(ephemeralMode ? { ephemeral: true } : {}),
-      ...(replaceTurnId ? { replaceTurnId } : {}),
+      replaceTurnId: turn.id,
+      selection: turn.selection ?? undefined,
     };
   }
 
   async function editTurn(turn: Turn, nextQuestion: string) {
     const clean = nextQuestion.trim();
     if (!clean || busy || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(clean, turn.id) });
+    void sendQuestionNow({ input: buildAskInput(clean, turn) });
   }
 
   async function regenerateTurn(turn: Turn) {
     if (busy || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(turn.question, turn.id) });
+    void sendQuestionNow({ input: buildAskInput(turn.question, turn) });
   }
 
   async function switchTurnRevision(turnId: string, index: number) {
@@ -2762,6 +2808,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
         return {
           ...t,
           question: rev.question,
+          selection: rev.selection,
           answer: rev.answer,
           thinking: rev.thinking,
           citations: rev.citations,
@@ -2934,6 +2981,14 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
   }
 
   const isLocalFile = Boolean(reading?.source.kind === 'markdown' && reading.source.url.startsWith('file://'));
+  const notifyLibraryChanged = useEffectEvent(() => onChanged());
+  const recordPdfTitle = useCallback(async (title: string) => {
+    const result = await api<{ source: Source; changed: boolean }>(`${path}/pdf-title`, token, { title, automatic: autoPdfTitle }, 'PUT');
+    if (result.changed) {
+      setReading(current => current && { ...current, source: { ...current.source, title: result.source.title, pdfMetadataTitle: title } });
+      notifyLibraryChanged();
+    }
+  }, [autoPdfTitle, path, token]);
   const indexPdf = useCallback(async (text: string) => {
     if (!archiveVersion) return;
     const { source } = await api<{ source: Source }>(`${path}/archive`, token, { markdown: text, baseVersion: archiveVersion }, 'PUT');
@@ -2955,6 +3010,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
           toolbarOpen={Boolean(toolbar)}
           locateTarget={pdfLocate}
           citeFlash={pdfCiteFlash}
+          onOpenExternal={openExternalHref}
           onToolbar={setToolbar}
           onOpenAnnotation={openAnnotation}
           onDrawingsSaved={annotations => {
@@ -2962,6 +3018,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
             onChanged();
           }}
           onIndexed={indexPdf}
+          onMetadataTitle={recordPdfTitle}
           onNotice={setNotice}
           onError={setError}
         />
@@ -3167,6 +3224,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
     </main>
 
     <FloatingToolbar
+      onOpenExternal={openExternalHref}
+      translationToken={translateSelection && active ? token : undefined}
       locale={locale}
       state={toolbar}
       busy={busy}
@@ -3183,7 +3242,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
         locale={locale}
         side={swapInspector ? 'left' : 'right'}
         value={rightWidth}
-        min={260}
+        min={MIN_INSPECTOR_WIDTH}
         max={rightMax}
         defaultValue={rightDefault}
         onChange={onRightWidthChange}
@@ -3268,6 +3327,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                       key={key}
                       type="button"
                       className={`saved-filter-pill${savedFilter === key ? ' active' : ''}`}
+                      aria-pressed={savedFilter === key}
                       onClick={() => setSavedFilter(key)}
                     >
                       {label}
@@ -3301,6 +3361,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
                       item={item}
                       turns={reading.turns}
                       busy={busy}
+                      readEvidence={() => api<CardEvidence[]>(`${path}/knowledge-cards/${item.id}/evidence`, token)}
                       onCite={handleSelectCitation}
                       onInsert={() => {
                         if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
@@ -3348,7 +3409,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
             <ChatPanel
               key={chatSessionId ?? 'original'}
               locale={locale}
-              sourceTitle={reading.source.title}
+              sourceTitle={libraryTitle ?? reading.source.title}
               sourceKind={reading.source.kind}
               hasAnnotations={reading.annotations.length > 0}
               turns={ephemeralMode ? ephemeralTurns : reading.turns.filter(turn => turn.sessionId === chatSessionId)}
@@ -3442,8 +3503,8 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               onClearSelection={() => setSelection(undefined)}
               onSubmitQuestion={submitQuestion}
               onStopStream={() => pendingStream.current?.abort()}
-              onSaveInsight={(turnId, text) => void perform(async () => {
-                setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId, text })).reading);
+              onSaveInsight={(turn, text) => void perform(async () => {
+                setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId: turn.id, text, createdAt: turn.createdAt })).reading);
                 onChanged();
                 setNotice(L(locale, '已收录至「摘记 · 收录」', 'Saved to Clippings · Saved'));
               })}
@@ -3527,7 +3588,7 @@ function DocumentWorkspace({ sourceId, active, token, locale, hubStatus, chatPro
               {visibleProposal || !writingDraft ? <div key={visibleProposal?.id ?? 'draft'} className="organizer-draft-scroll" tabIndex={0}
                 role="region" aria-label={visibleProposal ? L(locale, '更新预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
                 {visibleProposal?.changes ? <div className="note-updates">{visibleProposal.changes.map(change => <article key={change.heading}>
-                  <label><input type="checkbox" checked={!omittedSections.has(change.heading)} onChange={event => {
+                  <label><input type="checkbox" disabled={change.isTitle} checked={!omittedSections.has(change.heading)} onChange={event => {
                     const next = new Set(omittedSections); if (event.target.checked) next.delete(change.heading); else next.add(change.heading);
                     setOmittedSections(next);
                   }} />{change.heading || L(locale, '开篇', 'Opening')}<small>{!change.after ? L(locale, '移除此节', 'Remove section') : change.protected ? L(locale, '涉及手写内容', 'Includes your writing') : change.before ? L(locale, '修订', 'Revised') : L(locale, '新增', 'New')}</small></label>
@@ -3613,14 +3674,26 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
   onChange: (next: number) => void;
 }) {
   const [dragging, setDragging] = useState(false);
+  const clamp = (width: number) => Math.max(min, Math.min(max, width));
   return (
     <div
       role="separator"
+      tabIndex={0}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
       aria-orientation="vertical"
       aria-label={side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)')}
       title={L(locale, '拖动调整宽度，双击恢复默认', 'Drag to resize, double-click to reset')}
       className={`pane-resizer${dragging ? ' dragging' : ''}`}
-      onDoubleClick={() => onChange(defaultValue)}
+      onDoubleClick={() => onChange(clamp(defaultValue))}
+      onKeyDown={e => {
+        const direction = side === 'left' ? 1 : -1;
+        const widths: Record<string, number> = { ArrowLeft: value - direction * 16, ArrowRight: value + direction * 16, Home: min, End: max };
+        if (!(e.key in widths)) return;
+        e.preventDefault();
+        onChange(clamp(widths[e.key]!));
+      }}
       onPointerDown={e => {
         e.preventDefault();
         const startX = e.clientX;
@@ -3632,7 +3705,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
         document.body.style.userSelect = 'none';
         const onMove = (ev: PointerEvent) => {
           const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
-          onChange(Math.max(min, Math.min(max, Math.round(startW + delta))));
+          onChange(clamp(Math.round(startW + delta)));
         };
         const onUp = () => {
           setDragging(false);

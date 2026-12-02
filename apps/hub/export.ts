@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { splitNoteTitle } from '../../shared/note-sections.ts';
 import { join, resolve } from 'node:path';
 import { hash, HttpError, replaceFile, type Store } from './store.ts';
 import type { NoteVersion, Source } from '../../shared/protocol.ts';
@@ -6,6 +7,22 @@ import type { NoteVersion, Source } from '../../shared/protocol.ts';
 const START = '<!-- PELLUCID:START -->';
 const END = '<!-- PELLUCID:END -->';
 const ASSET_REF = /assets\/([a-f0-9]{64}\.(?:png|jpg|webp))/g;
+
+function linkedAssets(body: string) {
+  const names = new Set<string>();
+  let fence = '';
+  for (const line of body.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker && !fence) { fence = marker[1]!; continue; }
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]?.trim()) fence = '';
+      continue;
+    }
+    const prose = line.replace(/(`+)(.*?)\1/g, '');
+    for (const match of prose.matchAll(/(?:\]\(\s*<?|\[\[|^ {0,3}\[[^\]]+\]:\s*<?|\b(?:src|href)\s*=\s*["'])(?:\.\/)?assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?=[\s)\]|>"']|$)/gi)) names.add(match[1]!);
+  }
+  return names;
+}
 
 function conflict(message: string): never {
   throw new HttpError(409, `${message}。草稿已保存在 Pellucid。`);
@@ -23,7 +40,7 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
   if (realpathSync(directory) !== resolve(directory)) throw new HttpError(409, '导出目录指向其他位置');
 
   const db = store.db;
-  const name = source.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
+  const name = (splitNoteTitle(body).title || source.title).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
   db.prepare('INSERT OR IGNORE INTO exports (source_id, directory, filename) VALUES (?, ?, ?)')
     .run(source.id, directory, `${name}-${source.id}.md`);
   const record = db.prepare('SELECT filename, hash, pending_hash FROM exports WHERE source_id = ? AND directory = ?')
@@ -53,13 +70,21 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
 
   const refs = [...new Set([...body.matchAll(ASSET_REF)].map(m => m[1]!))];
   if (refs.length) {
+    let required: Set<string> | undefined;
     const targetAssets = join(directory, 'assets');
     mkdirSync(targetAssets, { recursive: true });
     if (realpathSync(targetAssets) !== targetAssets) conflict('图片目录指向其他位置');
     for (const name of refs) {
       const src = join(dataDir, 'assets', name);
       const dest = join(targetAssets, name);
-      if (existsSync(src) && !existsSync(dest)) copyFileSync(src, dest);
+      if (existsSync(dest)) {
+        if (!lstatSync(dest).isFile()) conflict('图片目标不是普通文件');
+        if (!existsSync(src) && hash(readFileSync(dest)) !== name.slice(0, 64)) conflict('原图缺失，导出目录中的副本也已改变');
+      } else if (existsSync(src)) {
+        copyFileSync(src, dest);
+      } else if ((required ??= linkedAssets(body)).has(name)) {
+        throw new HttpError(409, '笔记中的图片缺失，请恢复图片或移除引用后再导出：' + name);
+      }
     }
   }
   if (output !== existing) {

@@ -5,15 +5,16 @@ import {
   Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
-  AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
+  TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
+import { REASONING_LABELS, WEB_TRANSLATORS, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
+import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood';
-type SettingsTab = 'appearance' | 'model' | 'local' | 'export' | 'connection';
+type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection';
 
 export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
   { id: 'codex', label: '墨石', labelEn: 'Graphite', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
@@ -24,6 +25,10 @@ export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: 
 ];
 
 interface Props {
+  autoPdfTitle: boolean;
+  translateSelection: boolean;
+  setTranslateSelection: (value: boolean) => void;
+  setAutoPdfTitle: (automatic: boolean) => void;
   token: string;
   tokenInput: string;
   setTokenInput: (v: string) => void;
@@ -63,6 +68,7 @@ interface Props {
 }
 
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: typeof Palette }> = [
+  { id: 'general', label: '常规', labelEn: 'General', icon: Globe },
   { id: 'appearance', label: '外观', labelEn: 'Appearance', icon: Paintbrush },
   { id: 'model', label: '模型接入', labelEn: 'Models', icon: Layers },
   { id: 'local', label: '本机服务', labelEn: 'Local AI', icon: Monitor },
@@ -154,12 +160,13 @@ function AnimatedSegment<T extends string>({
 }
 
 export function SettingsModal({
+  autoPdfTitle, setAutoPdfTitle, translateSelection, setTranslateSelection,
   token, tokenInput, setTokenInput, authError, status,
   locale, setLocale, theme, setTheme, palette, setPalette,
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
   toolbarGlassAlpha, setToolbarGlassAlpha, toolbarGlassBlur, setToolbarGlassBlur, onResetToolbarGlass,
   fontEn, setFontEn, fontZh, setFontZh, uiFontSize, setUiFontSize, onResetFontSize,
-  hasDesktopBridge, initialTab = 'appearance', onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
+  hasDesktopBridge, initialTab = 'general', onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -213,7 +220,22 @@ export function SettingsModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const [provider, setProvider] = useState<TranslatorProvider>('google-web');
+  const [translatorKey, setTranslatorKey] = useState('');
+  const [knownKeys, setKnownKeys] = useState<HubSettingsView['translatorKeys']>({});
+  const [microsoftRegion, setMicrosoftRegion] = useState('');
+  const [tencentId, setTencentId] = useState('');
+  const [zoteroDir, setZoteroDir] = useState('');
+  const [connectedZotero, setConnectedZotero] = useState('');
+
   const applyView = useCallback((settings: HubSettingsView) => {
+    setProvider(settings.translator ?? 'google-web');
+    setKnownKeys(settings.translatorKeys ?? {});
+    setTranslatorKey('');
+    setMicrosoftRegion(settings.microsoftRegion ?? '');
+    setTencentId(settings.tencentId ?? '');
+    setConnectedZotero(settings.zoteroDirectory ?? '');
+    setZoteroDir(settings.zoteroDirectory || settings.suggestedZoteroDirectory || '');
     setAiProtocol(settings.aiProtocol || 'openai');
     setAiBaseUrl(settings.aiBaseUrl);
     setSavedBaseUrl(settings.aiBaseUrl);
@@ -408,9 +430,8 @@ export function SettingsModal({
 
           <div className="settings-scroll">
             <div key={tab} className="settings-pane">
-              {tab === 'appearance' && (
-                <div className="settings-stack">
-                  <div className="settings-card settings-stack">
+              {tab === 'general' && <div className="settings-stack">
+                  <div className="settings-card">
                     <div className="setting-row">
                       <div className="field-title">{t(locale, 'settings.lang')}</div>
                       <div className="seg-fixed">
@@ -424,7 +445,58 @@ export function SettingsModal({
                         />
                       </div>
                     </div>
+                  </div>
+                  <div className="settings-card setting-row" role="group" aria-label={L(locale, 'PDF 资料标题', 'PDF library titles')}>
+                    <span className="field-title">{L(locale, 'PDF 资料标题', 'PDF library titles')}</span>
+                    <div className="seg-fixed">
+                      <AnimatedSegment
+                        value={autoPdfTitle ? 'auto' : 'manual'}
+                        onChange={value => setAutoPdfTitle(value === 'auto')}
+                        options={[
+                          { value: 'auto', label: L(locale, '自动识别', 'Automatic') },
+                          { value: 'manual', label: L(locale, '手动设置', 'Manual') },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className="settings-card setting-row">
+                    <span className="field-title-row">
+                      <label className="field-title" htmlFor="translate-selection">{L(locale, '划词翻译 · 中英互译', 'Selection translation · EN ↔ ZH')}</label>
+                      <InfoTip text={L(locale, '仅将选中文字发送给所选翻译服务。', 'Sends only the selected text to your chosen translation provider.')} />
+                    </span>
+                    <button id="translate-selection" type="button" role="switch" className="toggle-switch" aria-checked={translateSelection} onClick={() => setTranslateSelection(!translateSelection)}><span className="toggle-knob" /></button>
+                  </div>
 
+
+                  {hasDesktopBridge && <>
+                    <form className="settings-card settings-stack" onSubmit={e => {
+                      e.preventDefault();
+                      void savePatch({ translator: provider, ...(translatorKey ? { translatorKey } : {}), microsoftRegion, tencentId });
+                    }}>
+                      <label className="field-block">{L(locale, '翻译服务商', 'Translation provider')}
+                        <CustomSelect ariaLabel={L(locale, '翻译服务商', 'Translation provider')} value={provider}
+                          options={[...WEB_TRANSLATORS.map(value => ({ value, label: WEB_TRANSLATOR_NAMES[value][locale === 'en' ? 1 : 0] })),
+                            {value:'mymemory', label:'MyMemory'}, {value:'microsoft', label:'Microsoft Azure Translator'}, {value:'deepl',label:'DeepL API'}, {value:'google',label:'Google Cloud Translation'}, {value:'tencent',label:L(locale,'腾讯云机器翻译','Tencent Cloud Translation')}]}
+                          onChange={value => { setProvider(value as TranslatorProvider); setTranslatorKey(''); }} />
+                      </label>
+                      {provider === 'tencent' && <label className="field-block">SecretId<input value={tencentId} onChange={e=>setTencentId(e.target.value)} required /></label>}
+                      {translatorNeedsKey(provider) && <label className="field-block">{provider === 'tencent' ? 'SecretKey' : 'API Key'}<input type="password" autoComplete="new-password" value={translatorKey} onChange={e=>setTranslatorKey(e.target.value)} required={!knownKeys[provider]} placeholder={knownKeys[provider] ? L(locale,'已保存','Saved') : undefined} /></label>}
+                      {provider === 'microsoft' && <label className="field-block">{L(locale,'资源区域（如 eastasia）','Resource region (e.g. eastasia)')}<input value={microsoftRegion} onChange={e=>setMicrosoftRegion(e.target.value)} /></label>}
+                      <div><button className="primary" disabled={saving}>{L(locale,'保存服务商','Save provider')}</button></div>
+                    </form>
+                    <form className="settings-card settings-stack" onSubmit={e=>{ e.preventDefault(); void savePatch({ zoteroDirectory: zoteroDir }); }}>
+                      <label className="field-block">{L(locale,'Zotero 数据目录','Zotero data directory')}<input value={zoteroDir} onChange={e=>setZoteroDir(e.target.value)} required /></label>
+                      <div className="subbar-group">
+                        {onPickDirectory && <button type="button" onClick={async()=>{ const path=await onPickDirectory(); if (path) setZoteroDir(path); }}>{L(locale,'选择目录','Browse')}</button>}
+                        <button className="primary" disabled={saving || !zoteroDir.trim() || zoteroDir===connectedZotero}>{connectedZotero===zoteroDir && connectedZotero ? L(locale,'已连接','Connected') : L(locale,'连接','Connect')}</button>
+                        {connectedZotero && <button type="button" disabled={saving} onClick={()=>void savePatch({ zoteroDirectory:'' })}>{L(locale,'断开','Disconnect')}</button>}
+                      </div>
+                    </form>
+                  </>}
+                </div>}
+              {tab === 'appearance' && (
+                <div className="settings-stack">
+                  <div className="settings-card settings-stack">
                     <div className="setting-row">
                       <div className="field-title">{t(locale, 'settings.themeMode')}</div>
                       <div className="seg-fixed">

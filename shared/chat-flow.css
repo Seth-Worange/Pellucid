@@ -1,0 +1,19 @@
+.chat-flow {
+  margin: .8em 0; padding: 10px 13px 13px; min-width: 0; border: 1px solid var(--divider);
+  border-radius: 10px; background: var(--card-bg); color: var(--ink); overflow-wrap: anywhere;
+}
+.chat-flow figcaption { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--ink-secondary); font-size: .8rem; }
+.chat-flow figcaption > span { margin-inline-end: auto; }
+.chat-flow figcaption button { display: grid; place-items: center; width: 26px; height: 26px; min-height: 0; padding: 0; background: transparent; border: 0; color: inherit; }
+.chat-flow figcaption button:is(:hover, [aria-pressed=true]) { color: var(--ink); background: var(--hover); }
+.chat-flow .flow-stages, .chat-flow .flow-branches { display: grid; list-style: none; margin: 0; padding: 0; }
+.chat-flow .flow-stages li { margin: 0; padding: 0; }
+.chat-flow .flow-stages > li > .flow-step { border-inline-start: 2px solid var(--sky); padding: 7px 10px; background: color-mix(in srgb, var(--sky) 5%, transparent); }
+.flow-step { line-height: 1.5; font-size: .92rem; }
+.flow-step strong { font-weight: 600; }
+.flow-detail { display: block; white-space: pre-line; font-size: .85rem; color: var(--ink-secondary); }
+.chat-flow .flow-branches { margin: 5px 0 0 3px; padding-inline-start: 11px; border-inline-start: 1px solid var(--divider); gap: 6px; }
+.flow-branches > li { position: relative; }
+.flow-branches > li::before { content: ''; position: absolute; left: -11px; top: .7em; width: 7px; border-top: 1px solid var(--divider); }
+.flow-connector { display: block; margin: 3px 0 3px 10px; color: var(--ink-secondary); }
+.chat-flow pre { max-width: 100%; overflow: auto; }

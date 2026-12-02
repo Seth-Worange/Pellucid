@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnnotationToolbar, type ToolbarBounds } from './annotation-toolbar.tsx';
 import { chatVersion, type Anchor, type Annotation, type ChatLocation, type HighlightColor, type Turn } from './protocol.ts';
-import { locateInReader, makeAnchor } from './text-anchor.ts';
+import { createReaderLocator, locateInReader, makeAnchor } from './text-anchor.ts';
 import './chat-passage.css';
 
 type ChatAnnotationChange =
@@ -55,10 +55,11 @@ export function ChatPassage({ turn, part, children, className }: {
     if (!annotations || !el) return;
     const painted: (() => void)[] = [];
     marks.current = [];
+    const locate = createReaderLocator(el);
     for (const annotation of annotations) {
       const chat = annotation.anchor.chat;
       if (chat?.turnId !== turn.id || chat.part !== part || chat.version !== version) continue;
-      const range = locateInReader(annotation.anchor, el);
+      const range = locate(annotation.anchor);
       if (!range) continue;
       marks.current.push({ annotation, range });
       if (!('highlights' in CSS)) continue;

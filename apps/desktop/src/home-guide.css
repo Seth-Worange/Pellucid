@@ -1,0 +1,80 @@
+.home-header-status, .guide-byline, .guide-navigation, .guide-sheet-type {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.home-header-status { flex-wrap: wrap; }
+.home-guide-trigger { background: var(--card-bg); color: var(--ink-secondary); }
+.home-guide-trigger[aria-expanded='true'] { color: var(--desk-ink); border-color: var(--desk-rule); }
+.home-guide {
+  display: grid;
+  grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+  align-items: stretch;
+  gap: clamp(16px, 4cqw, 48px);
+  padding: clamp(18px, 3cqw, 36px);
+  border: 1px solid var(--desk-rule);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--card-bg) 94%, var(--desk-ink));
+}
+.guide-instructions { align-self: center; min-width: 0; }
+.guide-byline, .guide-sheet-type { color: var(--desk-ink); font-size: .86rem; font-weight: 600; }
+.guide-instructions h2 { margin: 12px 0 8px; color: var(--ink); font-size: clamp(1.35rem, 2.4cqw, 1.85rem); line-height: 1.25; }
+.guide-instructions h2:focus { outline: none; }
+.guide-instructions p, .guide-sheet p { margin: 0; line-height: 1.7; color: var(--ink-secondary); }
+.guide-instructions p { max-width: 32em; }
+.guide-navigation { margin-top: 24px; font-size: .85rem; color: var(--ink-muted); flex-wrap: wrap; }
+.guide-progress { display: flex; gap: 4px; }
+.guide-progress i { width: 12px; height: 3px; border-radius: 2px; background: var(--divider); }
+.guide-progress i[data-reached='true'] { background: var(--desk-ink); }
+.guide-sheet {
+  display: grid; align-content: center; justify-items: start; gap: 12px; min-width: 0;
+  min-height: 204px; padding: 20px 24px; border-radius: 5px 12px 12px 5px;
+  background: var(--card-bg); border: 1px solid var(--divider); border-inline-start: 3px solid var(--desk-ink);
+  box-shadow: 0 3px 0 -1px var(--card-bg), 0 4px 0 -1px var(--desk-rule);
+}
+.guide-sheet h3 { font: 600 1.5rem/1.3 Georgia, 'Songti SC', SimSun, serif; color: var(--ink); margin: 0; }
+.guide-sheet h4 { font-size: 1rem; color: var(--ink); margin: 0; }
+.guide-optics {
+  position: relative; width: 100%; max-width: 380px; height: 86px; overflow: hidden;
+  display: grid; grid-template-rows: 1fr 1fr; align-items: center; padding-inline: 12px;
+  background: linear-gradient(to bottom, transparent 49%, var(--desk-rule) 49% 50%, color-mix(in srgb, var(--desk-ink) 10%, transparent) 50%);
+  color: var(--ink-muted); font-size: .8rem;
+}
+.guide-optics::before {
+  content: ''; position: absolute; top: 4px; bottom: 4px; left: 50%; border-left: 1px dashed var(--desk-rule);
+}
+.guide-optics i {
+  position: absolute; inset: 0;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--amber) 60%, var(--ink)) 50%, var(--desk-ink) 50%);
+  clip-path: polygon(19% 6%, 20% 6%, 50.3% 49.5%, 63.5% 94%, 62.7% 94%, 49.7% 50.5%);
+}
+.guide-optics small { position: absolute; top: 2px; left: calc(50% + 5px); font-size: .75rem; }
+.guide-optics::after {
+  content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px;
+  transform: translate(-50%, -50%); border-radius: 50%; background: var(--desk-ink);
+}
+.guide-sheet .guide-mark, .guide-sheet .guide-question {
+  display: flex; align-items: baseline; text-align: start; white-space: normal; padding: 6px 8px;
+  min-width: 0; font-size: 1rem; line-height: 1.65;
+}
+.guide-sheet .guide-mark {
+  border: 0; border-radius: 4px; background: var(--sidebar-bg); color: var(--ink);
+  user-select: text; text-decoration: underline dotted var(--desk-ink); text-underline-offset: 4px;
+}
+.guide-sheet button svg { flex: none; align-self: center; }
+.guide-sheet mark { color: var(--ink); background: color-mix(in srgb, var(--amber) 34%, transparent); padding: 0 .15em; }
+.guide-action, .guide-question {
+  color: var(--ink); border: 1px solid var(--desk-rule); background: var(--card-bg);
+}
+.guide-sheet .guide-action {
+  gap: 8px; border-radius: 6px; border-color: transparent; color: var(--primary-ink);
+  background: color-mix(in srgb, var(--primary) 84%, var(--desk-ink));
+}
+.guide-sheet .guide-action:hover:not(:disabled) { background: var(--primary-hover); }
+.guide-question:hover:not(:disabled) { background: var(--hover); border-color: var(--desk-ink); }
+.guide-note-points { margin: 0; padding-inline-start: 1.3em; color: var(--ink-secondary); line-height: 1.7; }
+@container reading-desk (max-width: 620px) {
+  .home-guide { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .guide-navigation { margin-top: 8px; }
+  .guide-sheet { min-height: 0; padding: 16px; }
+}

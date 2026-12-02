@@ -1,22 +1,26 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight, BookOpen, CheckCircle2, FileText, FolderPlus, Globe,
+  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
   Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 import { AnimatedNumber } from './motion.tsx';
+import { HomeGuide } from './HomeGuide.tsx';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
 type CatalogSort = 'recent' | 'activity' | 'title';
 type CatalogLayout = 'grid' | 'list';
 
 const HOME_LAYOUT_KEY = 'pellucid-home-layout';
+const HOME_GUIDE_KEY = 'pellucid-reading-guide-v1';
+type GuideState = number | 'closed' | null;
 
 interface HomeViewProps {
   locale: Locale;
   sources: SourceSummary[];
+  newLibrary: boolean;
   collections: string[];
   hubStatus: HubStatus;
   hasDesktopBridge: boolean;
@@ -34,6 +38,7 @@ interface HomeViewProps {
   onSelectSource: (id: string) => void;
   onUpdateSource: (id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }) => Promise<void>;
   onCreateCollection: (name: string) => void;
+  onAddToCollection: (name: string) => void;
 }
 
 function formatShortDate(iso: string, locale: Locale): string {
@@ -59,7 +64,7 @@ function sourceSubtitle(item: SourceSummary, locale: Locale): string {
   if (item.url.startsWith('file://')) {
     return decodeURIComponent(item.url.split('/').pop() || item.kind);
   }
-  return item.kind === 'pdf' ? L(locale, '本地 PDF', 'Local PDF') : L(locale, '本地 Markdown', 'Local Markdown');
+  return item.kind === 'pdf' ? '' : L(locale, '本地 Markdown', 'Local Markdown');
 }
 
 function useSlidingPill(activeKey: string, depsKey?: string) {
@@ -87,10 +92,10 @@ function useSlidingPill(activeKey: string, depsKey?: string) {
 }
 
 export function HomeView({
-  locale, sources, collections, hubStatus, hasDesktopBridge,
+  locale, sources, newLibrary, collections, hubStatus, hasDesktopBridge,
   importUrl, setImportUrl, webImportMode, setWebImportMode, importingUrl, importError,
   onImportUrl, onPickPdf, onPickMarkdown, onOpenImportModal, onOpenSettings, onSelectSource,
-  onUpdateSource, onCreateCollection,
+  onUpdateSource, onCreateCollection, onAddToCollection,
 }: HomeViewProps) {
   const [view, setView] = useState<CatalogView>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
@@ -104,6 +109,22 @@ export function HomeView({
   });
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const guideTrigger = useRef<HTMLButtonElement>(null);
+  const [guide, setGuide] = useState<GuideState>(() => {
+    try {
+      const saved = localStorage.getItem(HOME_GUIDE_KEY);
+      if (saved === 'closed') return saved;
+      if (saved && /^[0-4]$/.test(saved)) return Number(saved);
+    } catch {}
+    return null;
+  });
+  const guideStep = guide === 'closed' ? null : guide ?? (newLibrary ? 0 : null);
+  const showCatalog = sources.length > 0 || guideStep === null;
+  function updateGuide(next: number | 'closed') {
+    setGuide(next);
+    try { localStorage.setItem(HOME_GUIDE_KEY, String(next)); } catch {}
+    if (next === 'closed') guideTrigger.current?.focus({ preventScroll: true });
+  }
 
   const updateLayout = (next: CatalogLayout) => {
     setLayout(next);
@@ -111,8 +132,8 @@ export function HomeView({
   };
 
   const modePill = useSlidingPill(webImportMode, locale);
-  const viewPill = useSlidingPill(view, `${locale}:${sources.length}`);
-  const layoutPill = useSlidingPill(layout, locale);
+  const viewPill = useSlidingPill(view, `${locale}:${sources.length}:${showCatalog}`);
+  const layoutPill = useSlidingPill(layout, `${locale}:${showCatalog}`);
 
   const counts = useMemo(() => ({
     all: sources.length,
@@ -163,6 +184,10 @@ export function HomeView({
             <h1>{L(locale, '阅读工作台', 'Reading Desk')}</h1>
           </div>
           <div className="home-header-status">
+            <button type="button" ref={guideTrigger} className="home-guide-trigger" aria-expanded={guideStep !== null}
+              onClick={() => updateGuide(guideStep === null ? 0 : 'closed')}>
+              <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
+            </button>
             {hubStatus.aiEnabled ? (
               <button type="button" className="home-status-link" onClick={() => onOpenSettings('model')}>
                 <CheckCircle2 size={14} className="step-done" />
@@ -242,7 +267,10 @@ export function HomeView({
           </div>
         </section>
 
-        <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
+        {guideStep !== null && <HomeGuide locale={locale} step={guideStep} onStep={updateGuide}
+          onClose={() => updateGuide('closed')} onImport={() => { updateGuide('closed'); onOpenImportModal(); }} />}
+
+        {showCatalog && <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
           <div className="home-catalog-toolbar">
             <div ref={viewPill.containerRef} className="home-view-tabs" role="tablist">
               <div
@@ -297,6 +325,9 @@ export function HomeView({
                 onChange={val => setSortBy(val as CatalogSort)}
               />
 
+              {collections.includes(collectionFilter) && <button type="button" className="tool-btn" onClick={() => onAddToCollection(collectionFilter)}>
+                <FolderPlus size={14} /> {L(locale, '添加资料', 'Add sources')}
+              </button>}
               {newGroupOpen ? (
                 <form
                   className="home-new-col-form"
@@ -310,6 +341,7 @@ export function HomeView({
                     autoFocus
                     value={newGroupName}
                     placeholder={L(locale, '新合集名称', 'Collection name')}
+                    maxLength={60}
                     onChange={e => setNewGroupName(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Escape') { setNewGroupOpen(false); setNewGroupName(''); } }}
                   />
@@ -378,20 +410,7 @@ export function HomeView({
                     key={item.id}
                     role="listitem"
                     className={`catalog-card${item.pinned ? ' is-pinned' : ''}`}
-                    onPointerMove={e => {
-                      const r = e.currentTarget.getBoundingClientRect();
-                      e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
-                      e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
-                    }}
-                    tabIndex={0}
                     onClick={() => onSelectSource(item.id)}
-                    onKeyDown={e => {
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectSource(item.id);
-                      }
-                    }}
                   >
                     <div className="catalog-card-top">
                       <span className={`catalog-kind-badge kind-${item.kind}`}>
@@ -413,8 +432,10 @@ export function HomeView({
                     </div>
 
                     <div className="catalog-card-body">
-                      <h3 className="catalog-card-title">{item.title}</h3>
-                      <span className="catalog-card-sub">{sub}</span>
+                      <h3 className="catalog-card-title"><button type="button" className="catalog-open"
+                        onClick={e => { e.stopPropagation(); onSelectSource(item.id); }}>{item.title}</button></h3>
+                      <ArrowUpRight className="catalog-open-hint" size={15} aria-hidden="true" />
+                      {sub && <span className="catalog-card-sub">{sub}</span>}
                     </div>
 
                     <div className="catalog-card-foot" onClick={e => e.stopPropagation()}>
@@ -490,7 +511,7 @@ export function HomeView({
                       </span>
                       <div className="catalog-title-stack">
                         <span className="catalog-title">{item.title}</span>
-                        <span className="catalog-sub">{sub}</span>
+                        {sub && <span className="catalog-sub">{sub}</span>}
                       </div>
                     </div>
 
@@ -534,7 +555,7 @@ export function HomeView({
               })}
             </div>
           )}
-        </section>
+        </section>}
       </div>
     </main>
   );

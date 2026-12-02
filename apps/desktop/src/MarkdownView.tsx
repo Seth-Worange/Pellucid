@@ -1,3 +1,5 @@
+import { parseChatFlow } from '../../../shared/chat-flow.ts';
+import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import katex from 'katex';
@@ -337,10 +339,12 @@ function renderBlocks(
       const code: string[] = [];
       i++;
       while (i < lines.length && !lines[i]!.trim().startsWith('```')) { code.push(lines[i]!); i++; }
+      const closed = i < lines.length;
       i++;
       const joined = code.join('\n');
+      const flow = closed && options.copyableCode && !options.headingIds && parseChatFlow(lang, joined);
       blocks.push(
-        options.copyableCode
+        flow ? <ChatFlowView key={'flow-' + i} stages={flow} code={joined} en={locale === 'en'} /> : options.copyableCode
           ? <CodeBlock key={`code-${i}`} lang={lang} code={joined} locale={locale} />
           : <pre key={`code-${i}`}>{joined}</pre>,
       );

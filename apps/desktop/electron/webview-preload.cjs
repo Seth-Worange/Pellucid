@@ -50,15 +50,12 @@ function buildTextIndex(root) {
     text += data;
     segments.push({ node, start, end: text.length });
   }
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  const pageHash = (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
-  return { text, segments, pageHash };
+  return { text, segments };
 }
 
 function makeAnchor(range) {
   if (!document.body) return null;
-  const { text, segments, pageHash } = buildTextIndex(document.body);
+  const { text, segments } = buildTextIndex(document.body);
   let start = -1;
   let end = -1;
   for (const seg of segments) {
@@ -70,6 +67,9 @@ function makeAnchor(range) {
   const exact = raw.trim();
   if (!exact || exact.length > MAX_QUOTE_CHARS) return null;
   const trimStart = start + raw.length - raw.trimStart().length;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  const pageHash = (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
   return {
     exact,
     start: trimStart,
@@ -166,9 +166,9 @@ function rangeFromCompactSpan(segments, map, startIdx, endIdx) {
   return range;
 }
 
-function locateInPage(anchor, fallbackText) {
+function locateInPage(anchor, fallbackText, batch = {}) {
   if (!document.body) return null;
-  const { text, segments } = buildTextIndex(document.body);
+  const { text, segments } = batch.index ??= buildTextIndex(document.body);
   // 1. Exact annotation anchor fast-path
   if (anchor && anchor.exact) {
     let pos = -1;
@@ -193,7 +193,7 @@ function locateInPage(anchor, fallbackText) {
   const needle = normalizeMatchText(cleaned);
   if (needle.length < 4) return null;
 
-  const { compact, map } = buildCompactIndex(segments);
+  const { compact, map } = batch.compact ??= buildCompactIndex(segments);
   const fullPos = compact.indexOf(needle);
   if (fullPos >= 0) return rangeFromCompactSpan(segments, map, fullPos, fullPos + needle.length);
 
@@ -288,9 +288,10 @@ function paintHighlights() {
     CSS.highlights.set(`pellucid-${color}`, set);
     sets.set(color, set);
   }
+  const batch = {};
   for (const ann of currentAnnotations) {
     if (!matchesCurrentPage(ann, currentRootUrl)) continue;
-    const range = locateInPage(ann.anchor);
+    const range = locateInPage(ann.anchor, undefined, batch);
     if (range) {
       const target = sets.get(ann.color || 'amber');
       if (target) target.add(range);
@@ -431,9 +432,10 @@ window.addEventListener('mouseup', event => {
       }
     }
     const { clientX, clientY } = event;
+    const batch = {};
     for (const ann of currentAnnotations) {
       if (!matchesCurrentPage(ann, currentRootUrl)) continue;
-      const located = locateInPage(ann.anchor);
+      const located = locateInPage(ann.anchor, undefined, batch);
       if (!located) continue;
       const hit = Array.from(located.getClientRects()).some(
         r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,

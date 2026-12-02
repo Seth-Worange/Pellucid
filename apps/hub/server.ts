@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
@@ -13,9 +13,11 @@ import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { createRuntimeConfig } from './settings.ts';
-import { cleanChatTitle, hash, HttpError, openStore } from './store.ts';
+import { cardRevisionKey, cleanChatTitle, hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
 import { searchWeb } from './web-search.ts';
+import { readZotero } from './zotero.ts';
+import { createSelectionTranslator } from './translation.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const hub = new URL(HUB_URL);
@@ -89,7 +91,22 @@ function resolveQuestion<T extends Question>(input: T): T {
   }
   throw new HttpError(400, '请输入问题或附带图片');
 }
-const question = questionFields.transform(resolveQuestion);
+const askRequest = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
+function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T {
+  if (!input.replaceTurnId || input.selection || input.ephemeral) return input;
+  const turns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
+  const turn = turns.find(t => t.id === input.replaceTurnId);
+  if (!turn) return input;
+  if (turn.selection === null) return input;
+  if (turn.selection) return { ...input, selection: turn.selection };
+  // Only the first turn in an older conversation cannot have inherited selection citations.
+  const legacy = turns[0] === turn ? turn.citations.filter(c => c.kind === 'selection' && c.anchor) : [];
+  if (legacy.length === 1) return { ...input, selection: legacy[0]!.anchor };
+  if (['请解读这张图片的内容。', 'Explain this image.'].includes(turn.question)) {
+    throw new HttpError(409, '这条旧问答没有保存原图，请重新附图提问');
+  }
+  return input;
+}
 const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) }).transform(resolveQuestion);
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
 const drawingCoord = z.number().min(-100).max(100);
@@ -122,6 +139,11 @@ const modelOptionSchema = z.object({
   }).optional(),
 });
 const settingsPatch = z.object({
+  translator: z.enum(TRANSLATORS).optional(),
+  translatorKey: z.string().trim().max(512).optional(),
+  microsoftRegion: z.string().regex(/^[a-z0-9-]{0,64}$/).optional(),
+  tencentId: z.string().trim().max(128).optional(),
+  zoteroDirectory: z.string().trim().max(2048).optional(),
   aiProtocol: aiProtocol.optional(),
   aiBaseUrl: z.string().max(512).optional(),
   aiModel: z.string().max(160).optional(),
@@ -153,6 +175,8 @@ const card = z.object({
   text: z.string().trim().min(1).max(MAX_REPLY_CHARS),
   provenance: z.object({
     turnIds: z.array(uuid).min(1).max(6),
+    questions: z.array(z.string().max(4_000)).max(6).optional(),
+    revisionKeys: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(6).optional(),
     citations: z.array(z.object({
       id: z.string().regex(/^[EW][1-9]\d*$/), versionId: uuid,
       kind: z.enum(['selection', 'document', 'annotation', 'insight', 'web']),
@@ -206,6 +230,7 @@ export function createHub(options: HubOptions) {
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const store = openStore(options.dataDir);
   const runtime = createRuntimeConfig(options);
+  const translate = createSelectionTranslator(options.aiFetch);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
   const parsing = new Set<string>();
@@ -363,7 +388,23 @@ export function createHub(options: HubOptions) {
         throw new HttpError(403, '请在已连接的 Pellucid 桌面应用中执行此设置操作');
       }
     };
+    api.get('/zotero', request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      if (!runtime.zoteroDirectory) throw new HttpError(400, '请先连接 Zotero 数据目录');
+      return readZotero(runtime.zoteroDirectory, store.localPdfActivity());
+    });
     api.get('/status', () => runtime.status());
+    api.post('/translate', async (request, reply) => {
+      const { text } = z.object({ text: z.string().trim().min(1).max(MAX_QUOTE_CHARS) }).parse(request.body);
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      reply.raw.once('close', disconnect);
+      try {
+        const config = runtime.translation;
+        const timeout = AbortSignal.timeout(isWebTranslator(config.provider) ? 25_000 : 20_000);
+        return await translate(text, AbortSignal.any([controller.signal, timeout]), config);
+      } finally { reply.raw.off('close', disconnect); }
+    });
     api.get('/settings', () => ({ settings: runtime.view() }));
     api.put('/settings', request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
@@ -395,10 +436,15 @@ export function createHub(options: HubOptions) {
       return { text: normalizeMathDelimiters(text) };
     });
     api.get('/sources', request => {
-      const { q, kind } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional() }).parse(request.query);
-      return { sources: store.listSources(q, kind) };
+      const { q, kind, full } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional(), full: z.literal('1').optional() }).parse(request.query);
+      return { sources: store.listSources(q, kind, full === '1') };
     });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
+    api.put('/collections/sources', request => {
+      const { ids, collection } = z.object({ ids: z.array(uuid).min(1), collection: z.string().trim().min(1).max(60) }).parse(request.body);
+      store.moveToCollection([...new Set(ids)], collection);
+      return { ok: true };
+    });
     api.get('/trash', () => ({ sources: store.listTrash() }));
     api.post('/trash/:id/restore', request => {
       const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
@@ -547,6 +593,10 @@ export function createHub(options: HubOptions) {
         return { source: store.updateSource(id(request), patch) };
       });
       api.get('/pdf', (request, reply) => reply.type('application/pdf').send(store.readPdfBinary(id(request))));
+      api.put('/pdf-title', request => {
+        const { title, automatic } = z.object({ title: z.string().trim().max(400), automatic: z.boolean() }).parse(request.body);
+        return store.recordPdfTitle(id(request), title, automatic);
+      });
       api.get('/pdf-drawings', request => ({ drawings: store.pdfDrawings(id(request)) }));
       api.put('/pdf-drawings', request => {
         const sourceId = id(request);
@@ -592,12 +642,16 @@ export function createHub(options: HubOptions) {
         return { annotations: store.deleteAnnotation(id(request), annotationId) };
       });
       api.post('/insights', request => {
-        const { turnId, text } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(MAX_REPLY_CHARS) }).parse(request.body);
-        return { reading: store.insight(id(request), turnId, text) };
+        const { turnId, text, createdAt } = z.object({ turnId: uuid, text: z.string().trim().min(1).max(MAX_REPLY_CHARS), createdAt: z.string().max(40).optional() }).parse(request.body);
+        return { reading: store.insight(id(request), turnId, text, createdAt) };
       });
       api.post('/knowledge-cards', request => {
         const { text, provenance } = card.parse(request.body);
         return { reading: store.saveKnowledgeCard(id(request), text, provenance) };
+      });
+      api.get('/knowledge-cards/:cardId/evidence', request => {
+        const { cardId } = z.object({ cardId: uuid }).parse(request.params);
+        return store.knowledgeCardEvidence(id(request), cardId);
       });
       api.delete('/insights/:insightId', request => {
         const { insightId } = z.object({ insightId: uuid }).parse(request.params);
@@ -688,9 +742,9 @@ export function createHub(options: HubOptions) {
       });
       api.delete('/chat-sessions/:sessionId', request => {
         const sourceId = id(request);
-        const { sessionId } = z.object({ sessionId: uuid }).parse(request.params);
+        const { sessionId } = z.object({ sessionId: z.union([uuid, z.literal('original')]) }).parse(request.params);
         if (running.has(sourceId)) throw new HttpError(409, '请等待当前问答完成');
-        return { reading: store.clearTurns(sourceId, sessionId, true) };
+        return { reading: store.clearTurns(sourceId, sessionId === 'original' ? null : sessionId, true) };
       });
       api.delete('/turns', request => {
         const sourceId = id(request);
@@ -762,7 +816,7 @@ export function createHub(options: HubOptions) {
         if (!notion) throw new HttpError(503, '请先配置 Notion 发布目标');
         const source = store.source(id(request));
         const { revision } = z.object({ revision: z.coerce.number().int().positive().optional() }).parse(request.query);
-        const note = revision === undefined ? undefined : store.noteForPublication(source.id, revision);
+        const note = revision === undefined ? store.noteVersion(source.id) : store.noteForPublication(source.id, revision);
         return { target: await previewNotionTarget(store, source, notion, note) };
       });
       api.post('/export/notion', async request => {
@@ -783,15 +837,15 @@ export function createHub(options: HubOptions) {
         if (!runtime.answer) throw new HttpError(503, '请先在设置中配置模型');
         const sourceId = id(request);
         const reading = store.reading(sourceId);
-        const parsed = question.parse(request.body);
-        return aiContext(reading, parsed);
+        return aiContext(reading, resolveQuestion(restoreTurnSelection(questionFields.parse(request.body), reading)));
       });
       api.post('/ask', (request, reply) => {
         const answer = runtime.answer;
         if (!answer) throw new HttpError(503, '请先在设置中配置模型');
-        const input = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() }).transform(resolveQuestion).parse(request.body);
+        const parsed = askRequest.parse(request.body);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
+        const input = resolveQuestion(restoreTurnSelection(parsed, reading));
         if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
         const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
         const existing = sessionTurns.find(turn => turn.id === input.id);
@@ -896,6 +950,7 @@ export function createHub(options: HubOptions) {
           const createdAt = new Date().toISOString();
           if (input.replaceTurnId) {
             const nextRevision = {
+              selection: input.selection ?? null,
               question: input.question,
               answer: normalized,
               ...(nextThinking ? { thinking: nextThinking } : {}),
@@ -908,6 +963,7 @@ export function createHub(options: HubOptions) {
             return { type: 'done', turn: revisedTurn };
           }
           const turn: Turn = {
+            selection: input.selection ?? null,
             ...(input.sessionId ? { sessionId: input.sessionId } : {}),
             id: input.id, question: input.question, answer: normalized,
             ...(nextThinking ? { thinking: nextThinking } : {}),
@@ -963,8 +1019,11 @@ export function createHub(options: HubOptions) {
             const proposal = saveOrganizerProposal(store, reading, input, selected, text);
             return { type: 'done', note: proposal.body, proposal };
           }
-          const provenance = context.turnIds ? {
-            turnIds: context.turnIds,
+          const sourceTurns = context.turnIds?.map(id => reading.turns.find(turn => turn.id === id)!);
+          const provenance = sourceTurns ? {
+            turnIds: sourceTurns.map(turn => turn.id),
+            questions: sourceTurns.map(turn => turn.question),
+            revisionKeys: sourceTurns.map(cardRevisionKey),
             citations: context.citations.filter(citation => text.includes('[' + citation.id + ']')),
           } : undefined;
           return { type: 'done', note: text, provenance };

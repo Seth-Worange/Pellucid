@@ -270,7 +270,7 @@ function extractBalancedTag(html: string, tagRegex: RegExp): string | null {
   return html.slice(start);
 }
 
-function stripTags(html: string): string {
+export function stripTags(html: string): string {
   return decodeHtmlEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 }
 

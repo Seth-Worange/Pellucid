@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
 
@@ -16,6 +17,8 @@ await build({
   entryPoints: [join(repoRoot, 'apps/hub/main.ts')],
   outfile: hubOut,
   bundle: true,
+  minifyWhitespace: true,
+  minifySyntax: true,
   platform: 'node',
   target: 'node24',
   format: 'esm',
@@ -71,3 +74,6 @@ const appPaths = await packager({
 });
 
 console.log('已打包独立桌面应用：', appPaths[0]);
+if (process.platform === 'win32') {
+  execFileSync('tar.exe', ['-a', '-cf', join(releaseDir, 'Pellucid-win32-x64.zip'), '-C', releaseDir, 'Pellucid-win32-x64']);
+}

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Crop, Eraser, Hand, ListTree,
   Maximize2, Minimize2, MousePointer2, MoveUpRight, PenTool, Redo2, RotateCw, Search,
@@ -11,13 +11,33 @@ import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, annotationDrawing } from '../../../shared/protocol.ts';
+import { MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, PageDrawing, PdfRect } from '../../../shared/protocol.ts';
+import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
+import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+async function readPdfTitle(doc: PDFDocumentProxy) {
+  const { info, metadata } = await doc.getMetadata();
+  let xmp = metadata?.get('dc:title');
+  // PDF.js flattens localized XMP alternatives into one string.
+  if (xmp && metadata.getRaw()) {
+    const xml = new DOMParser().parseFromString(metadata.getRaw(), 'application/xml');
+    const title = xml.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'title')[0];
+    const alternatives = Array.from(title?.getElementsByTagNameNS('http://www.w3.org/1999/02/22-rdf-syntax-ns#', 'li') ?? []);
+    xmp = (alternatives.find(node => node.getAttribute('xml:lang') === 'x-default') ?? alternatives[0])?.textContent ?? xmp;
+  }
+  for (const value of [xmp, (info as { Title?: unknown }).Title]) {
+    if (typeof value !== 'string') continue;
+    const title = value.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+    if (title && title.length <= 400 && !/^(?:untitled(?: document)?|unknown|无标题|未命名(?:文档)?|Microsoft Word|\S+\.(?:docx?|tex|dvi|pdf))$/i.test(title)) return title;
+  }
+  return '';
+}
 
 const assetUrlCache = new Map<string, string>();
 
@@ -51,14 +71,10 @@ export function AssetImage({ asset, token, locale = 'zh', alt, onLoad }: {
   return <img className="asset-thumb" src={src} alt={alt || L(locale, 'PDF 区域截图', 'PDF region snapshot')} onLoad={onLoad} onError={() => setFailed(true)} />;
 }
 
-function quickHash(text: string) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
-}
-
-function extractContinuousRects(range: Range, root: HTMLElement, box: DOMRect) {
+function extractContinuousRects(range: Range, root: HTMLElement, box: DOMRect, rotation: number) {
   const raw: Array<{ left: number; top: number; right: number; bottom: number }> = [];
+  const pageWidth = rotation % 180 ? box.height : box.width;
+  const pageHeight = rotation % 180 ? box.width : box.height;
   const pushFromNode = (node: Text, start: number, end: number) => {
     if (end <= start || !node.data.slice(start, end).trim()) return;
     const sub = document.createRange();
@@ -66,7 +82,12 @@ function extractContinuousRects(range: Range, root: HTMLElement, box: DOMRect) {
     sub.setEnd(node, end);
     for (const r of Array.from(sub.getClientRects())) {
       if (r.width < 1.5 || r.height < 1.5) continue;
-      raw.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      const rect = rotatePdfRect({
+        x: (r.left - box.left) / box.width, y: (r.top - box.top) / box.height,
+        w: r.width / box.width, h: r.height / box.height,
+      }, -rotation);
+      raw.push({ left: rect.x * pageWidth, top: rect.y * pageHeight,
+        right: (rect.x + rect.w) * pageWidth, bottom: (rect.y + rect.h) * pageHeight });
     }
   };
 
@@ -112,21 +133,13 @@ function extractContinuousRects(range: Range, root: HTMLElement, box: DOMRect) {
     }
   }
 
-  let minL = Infinity; let minT = Infinity; let maxR = -Infinity; let maxB = -Infinity;
-  const rects: PdfRect[] = [];
-  for (const r of merged) {
-    minL = Math.min(minL, r.left);
-    minT = Math.min(minT, r.top);
-    maxR = Math.max(maxR, r.right);
-    maxB = Math.max(maxB, r.bottom);
-    rects.push({
-      x: Math.max(0, Math.min(1, (r.left - box.left) / box.width)),
-      y: Math.max(0, Math.min(1, (r.top - box.top) / box.height)),
-      w: Math.max(0, Math.min(1, (r.right - r.left) / box.width)),
-      h: Math.max(0, Math.min(1, (r.bottom - r.top) / box.height)),
-    });
-  }
-  return { rects: rects.slice(0, 120), bounds: { left: minL, right: maxR, top: minT, bottom: maxB } };
+  const rects = merged.slice(0, 120).map(r => ({
+    x: Math.max(0, Math.min(1, r.left / pageWidth)),
+    y: Math.max(0, Math.min(1, r.top / pageHeight)),
+    w: Math.max(0, Math.min(1, (r.right - r.left) / pageWidth)),
+    h: Math.max(0, Math.min(1, (r.bottom - r.top) / pageHeight)),
+  }));
+  return { rects, bounds: normToScreenRect(box, rects, rotation) };
 }
 
 function rectsNormBounds(rects: PdfRect[]) {
@@ -140,8 +153,8 @@ function rectsNormBounds(rects: PdfRect[]) {
   return { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
-function normToScreenRect(box: DOMRect, rects: PdfRect[]) {
-  const b = rectsNormBounds(rects);
+function normToScreenRect(box: DOMRect, rects: PdfRect[], rotation = 0) {
+  const b = rectsNormBounds(rotation ? rects.map(r => rotatePdfRect(r, rotation)) : rects);
   return {
     left: box.left + b.minX * box.width,
     right: box.left + b.maxX * box.width,
@@ -171,20 +184,19 @@ export interface PdfCiteFlash {
   seq: number;
 }
 
-const ZOOM_STOPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8, 12, 16, 24, 32, 48, 64] as const;
-
-function stepZoom(current: number, dir: 1 | -1): number {
-  if (dir > 0) {
-    const next = ZOOM_STOPS.find(s => s > current + 0.005);
-    return next ?? ZOOM_STOPS[ZOOM_STOPS.length - 1]!;
-  }
-  for (let i = ZOOM_STOPS.length - 1; i >= 0; i--) {
-    if (ZOOM_STOPS[i]! < current - 0.005) return ZOOM_STOPS[i]!;
-  }
-  return ZOOM_STOPS[0]!;
-}
-
 type PdfTool = 'pan' | 'text' | 'underline' | 'strike' | 'rect' | 'ellipse' | 'arrow' | 'draw' | 'note' | 'eraser' | 'area';
+const MARKUP_TOOLS = [
+  { id: 'underline', icon: Underline, label: ['下划线', 'Underline'], hint: ['下划线 (U)', 'Underline (U)'] },
+  { id: 'strike', icon: Strikethrough, label: ['删除线', 'Strikethrough'] },
+  { id: 'rect', icon: SquareIcon, label: ['矩形', 'Rectangle'], hint: ['矩形画框', 'Rectangle'] },
+  { id: 'ellipse', icon: Circle, label: ['椭圆', 'Ellipse'] },
+  { id: 'arrow', icon: MoveUpRight, label: ['箭头', 'Arrow'] },
+  { id: 'draw', icon: PenTool, label: ['画笔', 'Freehand'] },
+  { id: 'note', icon: TypeIcon, label: ['文字', 'Text note'], hint: ['点击页面添加文字标注', 'Click the page to add a text note'] },
+  { id: 'eraser', icon: Eraser, label: ['橡皮擦', 'Eraser'], hint: ['橡皮擦 (E) · 点击或划过标注即可擦除', 'Eraser (E) · Click or drag over markup to remove it'] },
+  { id: 'area', icon: Crop, label: ['截图', 'Snapshot'], hint: ['截图到剪贴板（Alt + 拖选）', 'Copy region to clipboard (Alt + drag)'] },
+] as const;
+
 const DRAW_COLORS = ['#f0b429', '#e45c70', '#2b88eb', '#28a96e', '#8b5cf6'] as const;
 const STROKE_WIDTHS = [1.5, 2.5, 4.5] as const;
 type DrawingHistory = { before: PageDrawing[]; after: PageDrawing[] };
@@ -260,18 +272,21 @@ interface PdfViewerProps {
   onOpenAnnotation: (id: string) => void;
   onDrawingsSaved: (annotations: Annotation[]) => void;
   onIndexed: (markdown: string) => Promise<void>;
+  onOpenExternal: (url: string) => void;
+  onMetadataTitle: (title: string) => Promise<void>;
   onNotice?: (message: string) => void;
   onError: (message: string) => void;
 }
 
 export function PdfViewer({
   locale, active = true, sourceId, token, annotations, needsIndex,
-  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexed, onDrawingsSaved, onNotice, onError,
+  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexed, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({ width: 612, height: 792 });
   const [scale, setScale] = useState(1);
+  const [zoomDraft, setZoomDraft] = useState<string | null>(null);
   const [rotation, setRotation] = useState(0);
   const [tool, setTool] = useState<PdfTool>('pan');
   const [drawColor, setDrawColor] = useState<string>(DRAW_COLORS[1]);
@@ -283,10 +298,20 @@ export function PdfViewer({
   const [armedTextPage, setArmedTextPage] = useState<number>();
   const { drawings, current: drawingsRef, replace: replaceDrawings } = usePdfDrawings(sourceId, token, onError, onDrawingsSaved);
   const pendingShape = useRef<{ id: string; rect: FloatingToolbarState['rect'] } | null>(null);
-  const visibleDrawings = useMemo(() => [
-    ...drawings.filter(d => !d.rect || (d.kind !== 'rect' && d.kind !== 'ellipse')),
-    ...annotations.flatMap(a => annotationDrawing(a) ?? []),
-  ], [drawings, annotations]);
+  const drawingsByPage = useMemo(() => {
+    const pages = new Map<number, PageDrawing[]>();
+    function add(item: PageDrawing) {
+      const page = pages.get(item.page);
+      if (page) page.push(item);
+      else pages.set(item.page, [item]);
+    }
+    for (const d of drawings) if (!d.rect || (d.kind !== 'rect' && d.kind !== 'ellipse')) add(d);
+    for (const ann of annotations) {
+      const shape = annotationDrawing(ann);
+      if (shape) add(shape);
+    }
+    return pages;
+  }, [drawings, annotations]);
   useEffect(() => {
     const cancel = () => { pendingShape.current = null; };
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
@@ -306,7 +331,6 @@ export function PdfViewer({
   const didPanRef = useRef(false);
   const currentPageRef = useRef(1);
   const handledCiteSeqRef = useRef(0);
-  const [viewWidth, setViewWidth] = useState(0);
 
   useEffect(() => {
     setHistoryPast([]);
@@ -381,28 +405,6 @@ export function PdfViewer({
     setHistoryFuture(fut => fut.slice(1));
   }, [drawingsRef, historyFuture, replaceDrawings, showToolbar]);
 
-  // Keep PDF horizontally centered when window resizes
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    let prevW = el.clientWidth;
-    setViewWidth(prevW);
-    const ro = new ResizeObserver(() => {
-      const nextW = el.clientWidth;
-      setViewWidth(nextW);
-      if (nextW > 0 && prevW > 0 && nextW !== prevW) {
-        if (el.scrollWidth <= nextW + 4) {
-          el.scrollLeft = 0;
-        } else {
-          const centerRatio = (el.scrollLeft + prevW / 2) / Math.max(1, el.scrollWidth);
-          el.scrollLeft = Math.max(0, centerRatio * el.scrollWidth - nextW / 2);
-        }
-      }
-      prevW = nextW;
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [doc]);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState('1');
   const [outline, setOutline] = useState<OutlineItem[]>([]);
@@ -420,12 +422,29 @@ export function PdfViewer({
 
   const indexedRef = useRef(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const markupMenuId = useId();
+  const markupTrigger = useRef<HTMLButtonElement>(null);
+  const markupMenu = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const [linkTarget, setLinkTarget] = useState<{ page: number; x: number; y: number; seq: number }>();
+  const linkSeq = useRef(0);
   const restoredPageRef = useRef(false);
-  const zoomAnchorRef = useRef<{ page: number; nx: number; ny: number; viewX: number; viewY: number } | null>(null);
+  const zoomAnchorRef = useRef<{ scale: number; page: number; nx: number; ny: number; viewX: number; viewY: number } | null>(null);
   const suppressScrollRef = useRef(false);
   const suppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const trigger = markupTrigger.current;
+    if (!trigger) return;
+    const observer = new ResizeObserver(() => {
+      if (!trigger.getClientRects().length && markupMenu.current?.matches(':popover-open')) {
+        markupMenu.current.hidePopover();
+      }
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, []);
 
   // Sync draftSelection cleanup when FloatingToolbar closes externally (highlight created/deleted/clicked away)
   useEffect(() => {
@@ -435,7 +454,10 @@ export function PdfViewer({
   useEffect(() => {
     let cancelled = false;
     let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+    linkSeq.current++;
+    setLinkTarget(undefined);
     setLoading(true);
+    zoomAnchorRef.current = null;
     setDoc(null);
     setOutline([]);
     setPageTexts([]);
@@ -481,8 +503,8 @@ export function PdfViewer({
                 let page = 1;
                 try {
                   const dest = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
-                  if (Array.isArray(dest) && dest[0]) {
-                    page = (await pdf.getPageIndex(dest[0])) + 1;
+                  if (Array.isArray(dest) && dest[0] != null) {
+                    page = (Number.isInteger(dest[0]) ? dest[0] : await pdf.getPageIndex(dest[0])) + 1;
                   }
                 } catch { /* ignore unresolvable outline destination */ }
                 flat.push({ title: item.title.trim() || L(locale, '未命名章节', 'Untitled section'), page, level });
@@ -503,9 +525,22 @@ export function PdfViewer({
 
     return () => {
       cancelled = true;
+      linkSeq.current++;
+      if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
+      suppressScrollRef.current = false;
+      scrollerRef.current?.style.removeProperty('overflow-anchor');
       void loadingTask?.destroy();
     };
   }, [onError, sourceId, token]);
+
+  useEffect(() => {
+    if (!doc) return;
+    let cancelled = false;
+    void readPdfTitle(doc).then(title => {
+      if (!cancelled) return onMetadataTitle(title);
+    }).catch(() => { /* Optional metadata must not prevent reading. Retry on next open. */ });
+    return () => { cancelled = true; };
+  }, [doc, onMetadataTitle]);
 
   useEffect(() => {
     if (!doc) return;
@@ -549,84 +584,77 @@ export function PdfViewer({
     return () => { cancelled = true; };
   }, [doc, needsIndex, onIndexed]);
 
-  // Capture zoom focus point (priority: active draft selection -> pointer -> viewport center)
-  // When zooming in on a selection, gradually pull it toward viewport center for comfortable reading.
-  const captureZoomAnchor = useCallback((clientPoint?: { x: number; y: number }, zoomingIn = false) => {
+  const captureZoomAnchor = useCallback((pointer?: { x: number; y: number }) => {
     const scroller = scrollerRef.current;
     if (!scroller) return null;
-    const sRect = scroller.getBoundingClientRect();
-
-    // 1. Focus on selected text/area if present
-    if (draftSelection && draftSelection.rects.length > 0) {
-      const pageEl = pageRefs.current.get(draftSelection.page);
-      if (pageEl) {
-        const pRect = pageEl.getBoundingClientRect();
-        const b = rectsNormBounds(draftSelection.rects);
-        const selScreenX = pRect.left + b.cx * pRect.width;
-        const selScreenY = pRect.top + b.cy * pRect.height;
-        const inView = selScreenY >= sRect.top + 20 && selScreenY <= sRect.bottom - 20
-          && selScreenX >= sRect.left + 20 && selScreenX <= sRect.right - 20;
-        const curViewX = selScreenX - sRect.left;
-        const curViewY = selScreenY - sRect.top;
-        const centerX = scroller.clientWidth / 2;
-        const centerY = scroller.clientHeight * 0.46;
-        const pull = zoomingIn ? 0.45 : 0;
-        return {
-          page: draftSelection.page,
-          nx: b.cx,
-          ny: b.cy,
-          viewX: inView ? curViewX + (centerX - curViewX) * pull : centerX,
-          viewY: inView ? curViewY + (centerY - curViewY) * pull : centerY,
-        };
+    const view = scroller.getBoundingClientRect();
+    if (!pointer && draftSelection?.rects.length) {
+      const page = pageRefs.current.get(draftSelection.page);
+      if (page) {
+        const box = page.getBoundingClientRect();
+        const bounds = rectsNormBounds(draftSelection.rects.map(r => rotatePdfRect(r, Number(page.dataset.pdfRotation))));
+        const viewX = box.left + bounds.cx * box.width - view.left;
+        const viewY = box.top + bounds.cy * box.height - view.top;
+        if (viewX >= 0 && viewX <= scroller.clientWidth && viewY >= 0 && viewY <= scroller.clientHeight) {
+          return { page: draftSelection.page, nx: bounds.cx, ny: bounds.cy, viewX, viewY };
+        }
       }
     }
-
-    // 2. Focus on pointer (Ctrl+Wheel) or viewport center
-    const targetX = clientPoint ? clientPoint.x : sRect.left + sRect.width / 2;
-    const targetY = clientPoint ? clientPoint.y : sRect.top + sRect.height / 2;
-    let chosenPage = currentPage;
-    let chosenEl = pageRefs.current.get(currentPage);
-    let bestDist = Infinity;
-    for (const [p, el] of pageRefs.current) {
-      const r = el.getBoundingClientRect();
-      if (targetY >= r.top && targetY <= r.bottom) {
-        chosenPage = p;
-        chosenEl = el;
-        break;
-      }
-      const dist = Math.abs((r.top + r.bottom) / 2 - targetY);
-      if (dist < bestDist) { bestDist = dist; chosenPage = p; chosenEl = el; }
+    const x = pointer?.x ?? view.left + scroller.clientWidth / 2;
+    const y = pointer?.y ?? view.top + scroller.clientHeight / 2;
+    let anchor = null;
+    let closest = Infinity;
+    for (const [page, el] of pageRefs.current) {
+      const box = el.getBoundingClientRect();
+      if (!box.width || !box.height) continue;
+      const px = Math.max(box.left, Math.min(box.right, x));
+      const py = Math.max(box.top, Math.min(box.bottom, y));
+      const distance = Math.abs(py - y);
+      if (distance >= closest) continue;
+      closest = distance;
+      anchor = { page, nx: (px - box.left) / box.width, ny: (py - box.top) / box.height,
+        viewX: px - view.left, viewY: py - view.top };
+      if (!distance) break;
     }
-    if (!chosenEl) return null;
-    const pRect = chosenEl.getBoundingClientRect();
-    if (pRect.width <= 0 || pRect.height <= 0) return null;
-    return {
-      page: chosenPage,
-      nx: Math.max(0, Math.min(1, (targetX - pRect.left) / pRect.width)),
-      ny: Math.max(0, Math.min(1, (targetY - pRect.top) / pRect.height)),
-      viewX: targetX - sRect.left,
-      viewY: targetY - sRect.top,
-    };
-  }, [currentPage, draftSelection]);
+    return anchor;
+  }, [draftSelection]);
 
-  const zoomTo = useCallback((nextScale: number | ((prev: number) => number), clientPoint?: { x: number; y: number }) => {
+  const zoomTo = useCallback((nextScale: number | ((prev: number) => number), pointer?: { x: number; y: number }) => {
+    setZoomDraft(null);
+    const prev = zoomAnchorRef.current?.scale ?? scale;
+    const raw = typeof nextScale === 'function' ? nextScale(prev) : nextScale;
+    const next = Math.max(0.25, Math.min(64, +raw.toFixed(2)));
+    if (next === prev) return;
+    const anchor = captureZoomAnchor(pointer);
+    zoomAnchorRef.current = anchor && next !== scale ? { ...anchor, scale: next } : null;
+    const scroller = scrollerRef.current;
+    scroller?.style.setProperty('overflow-anchor', 'none');
     suppressScrollRef.current = true;
     if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
-    setScale(prev => {
-      const raw = typeof nextScale === 'function' ? nextScale(prev) : nextScale;
-      const clamped = Math.max(0.25, Math.min(64, +raw.toFixed(2)));
-      const anchor = captureZoomAnchor(clientPoint, clamped > prev);
-      if (anchor) zoomAnchorRef.current = anchor;
-      return clamped;
-    });
-    suppressTimerRef.current = setTimeout(() => { suppressScrollRef.current = false; }, 160);
-  }, [captureZoomAnchor]);
+    setScale(next);
+    suppressTimerRef.current = setTimeout(() => {
+      suppressScrollRef.current = false;
+      scroller?.style.removeProperty('overflow-anchor');
+    }, 160);
+  }, [captureZoomAnchor, scale]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !active) return;
+    const wheel = (event: WheelEvent) => {
+      if ((!event.ctrlKey && !event.metaKey) || event.deltaY === 0) return;
+      event.preventDefault();
+      zoomTo(s => stepZoom(s, event.deltaY < 0 ? 1 : -1), { x: event.clientX, y: event.clientY });
+    };
+    scroller.addEventListener('wheel', wheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', wheel);
+  }, [active, zoomTo]);
 
   // Restore scroll focus synchronously after layout updates with new scale
   useLayoutEffect(() => {
     const anchor = zoomAnchorRef.current;
     const scroller = scrollerRef.current;
-    if (!anchor || !scroller) return;
+    if (!anchor || anchor.scale !== scale || !scroller) return;
     zoomAnchorRef.current = null;
     const pageEl = pageRefs.current.get(anchor.page);
     if (!pageEl) return;
@@ -644,7 +672,7 @@ export function PdfViewer({
       requestAnimationFrame(() => {
         const el = pageRefs.current.get(draftSelection.page);
         if (!el) return;
-        const rect = normToScreenRect(el.getBoundingClientRect(), draftSelection.rects);
+        const rect = normToScreenRect(el.getBoundingClientRect(), draftSelection.rects, Number(el.dataset.pdfRotation));
         if (draftSelection.mode === 'create' && draftSelection.anchor) {
           onToolbar({ mode: 'create', rect, anchor: draftSelection.anchor });
         } else if (draftSelection.mode === 'edit' && draftSelection.annotation) {
@@ -661,6 +689,21 @@ export function PdfViewer({
     setPageInput(String(clamped));
     pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start' });
   }, [numPages]);
+
+  async function followLink(link: PdfLink) {
+    const seq = ++linkSeq.current;
+    if (link.url) { onOpenExternal(link.url); return; }
+    if (!doc || !link.dest) return;
+    try {
+      const target = await resolvePdfDestination(doc, link.dest);
+      if (seq !== linkSeq.current) return;
+      if (!target) throw new Error('destination');
+      jumpToPage(target.page, false);
+      setLinkTarget({ ...target, seq });
+    } catch {
+      if (seq === linkSeq.current) onNotice?.(L(locale, '无法找到这个链接指向的位置', 'The link destination could not be found'));
+    }
+  }
 
   useEffect(() => {
     if (!numPages || restoredPageRef.current) return;
@@ -705,12 +748,6 @@ export function PdfViewer({
     const clamped = Math.max(1, Math.min(numPages, targetPage));
     setActiveCite({ page: clamped, rects: citeFlash.rects, text: cleanText, seq: citeFlash.seq });
     jumpToPage(clamped, false);
-    const first = citeFlash.rects?.[0], page = pageRefs.current.get(clamped), scroller = scrollerRef.current;
-    if (first && page && scroller) {
-      const p = page.getBoundingClientRect(), s = scroller.getBoundingClientRect();
-      scroller.scrollBy({ top: p.top + (first.y + first.h / 2) * p.height - s.top - s.height / 2,
-        left: p.left + (first.x + first.w / 2) * p.width - s.left - s.width / 2, behavior: 'instant' });
-    }
     const timer = setTimeout(() => {
       setActiveCite(cur => (cur?.seq === citeFlash.seq ? null : cur));
     }, 4500);
@@ -747,6 +784,7 @@ export function PdfViewer({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (markupMenu.current?.matches(':popover-open') || (e.code === 'Space' && target?.closest('button'))) return;
       const inInput = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
       if (e.key === 'Shift' && !inInput) setShiftSelect(true);
       if (e.code === 'Space' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -868,11 +906,13 @@ export function PdfViewer({
     onToolbar(state);
   }, [onToolbar]);
 
+  const registerPage = useCallback((page: number, el: HTMLDivElement | null) => {
+    if (el) pageRefs.current.set(page, el);
+    else pageRefs.current.delete(page);
+  }, []);
+
   const estWidth = Math.round((rotation % 180 === 0 ? baseSize.width : baseSize.height) * scale);
   const estHeight = Math.round((rotation % 180 === 0 ? baseSize.height : baseSize.width) * scale);
-  const viewW = viewWidth || scrollerRef.current?.clientWidth || 0;
-  // Only add horizontal overscroll padding when page actually exceeds viewport width so narrow pages stay dead-center
-  const padX = viewW > 0 && estWidth > viewW ? Math.round(viewW * 0.32) : 24;
   const panActive = (tool === 'pan' && !shiftSelect) || spacePan;
 
   const switchTool = (next: PdfTool) => {
@@ -939,62 +979,54 @@ export function PdfViewer({
     }
   };
 
+  const activeMarkup = MARKUP_TOOLS.find(item => item.id === tool);
+  const MarkupIcon = activeMarkup?.icon ?? PenTool;
+  function markupButtons(inMenu: boolean) {
+    return MARKUP_TOOLS.map(item => {
+      const Icon = item.icon;
+      const label = L(locale, item.label[0], item.label[1]);
+      const hint = 'hint' in item ? L(locale, item.hint[0], item.hint[1]) : label;
+      return <button key={item.id} type="button" className="seg-btn" title={hint} aria-label={label} aria-pressed={tool === item.id}
+        onClick={() => {
+          switchTool(item.id);
+          if (inMenu) {
+            markupMenu.current?.hidePopover();
+            markupTrigger.current?.focus({ preventScroll: true });
+          }
+        }}>
+        <Icon size={15.5} strokeWidth={1.85} />{inMenu && <span>{label}</span>}
+      </button>;
+    });
+  }
+
   return <div className="pdf-shell">
     <div className="reader-subbar">
       <div className="subbar-group">
         {outline.length > 0 && (
-          <button className="tool-btn" aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
-            <ListTree size={14} strokeWidth={1.8} /> {t(locale, 'pdf.outline')}
+          <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
+            <ListTree size={14} strokeWidth={1.8} /><span>{t(locale, 'pdf.outline')}</span>
           </button>
         )}
         <div className="seg-group" role="group" aria-label={L(locale, 'PDF 工具', 'PDF tools')}>
-          <button className="seg-btn" aria-pressed={tool === 'pan'} title={L(locale, '拖曳平移 (H) · 双击文字切换为划词光标', 'Pan (H) · Double-click text to switch to Select')}
+          <button className="seg-btn pdf-mode-btn" aria-label={t(locale, 'pdf.pan')} aria-pressed={tool === 'pan'} title={L(locale, '拖曳平移 (H) · 双击文字切换为划词光标', 'Pan (H) · Double-click text to switch to Select')}
             onClick={() => switchTool('pan')}>
-            <Hand size={14.5} strokeWidth={1.85} /> {t(locale, 'pdf.pan')}
+            <Hand size={14.5} strokeWidth={1.85} /><span>{t(locale, 'pdf.pan')}</span>
           </button>
-          <button className="seg-btn" aria-pressed={tool === 'text'} title={L(locale, '划词高亮与批注 (S) · 按住空格可临时拖曳', 'Select & highlight text (S) · Hold Space to pan')}
+          <button className="seg-btn pdf-mode-btn" aria-label={t(locale, 'pdf.text')} aria-pressed={tool === 'text'} title={L(locale, '划词高亮与批注 (S) · 按住空格可临时拖曳', 'Select & highlight text (S) · Hold Space to pan')}
             onClick={() => switchTool('text')}>
-            <MousePointer2 size={14.5} strokeWidth={1.85} /> {t(locale, 'pdf.text')}
+            <MousePointer2 size={14.5} strokeWidth={1.85} /><span>{t(locale, 'pdf.text')}</span>
           </button>
         </div>
 
         <div className="seg-group pdf-edit-tools" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
-          <button className="seg-btn" aria-pressed={tool === 'underline'} title={L(locale, '下划线 (U)', 'Underline (U)')}
-            onClick={() => switchTool('underline')}>
-            <Underline size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'strike'} title={L(locale, '删除线', 'Strikethrough')}
-            onClick={() => switchTool('strike')}>
-            <Strikethrough size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'rect'} title={L(locale, '矩形画框', 'Rectangle')}
-            onClick={() => switchTool('rect')}>
-            <SquareIcon size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'ellipse'} title={L(locale, '椭圆画圈', 'Ellipse')}
-            onClick={() => switchTool('ellipse')}>
-            <Circle size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'arrow'} title={L(locale, '指向箭头', 'Arrow')}
-            onClick={() => switchTool('arrow')}>
-            <MoveUpRight size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'draw'} title={L(locale, '自由手写画笔', 'Freehand ink')}
-            onClick={() => switchTool('draw')}>
-            <PenTool size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'note'} title={L(locale, '点击页面添加自由文字标注', 'Click page to add text note')}
-            onClick={() => switchTool('note')}>
-            <TypeIcon size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'eraser'} title={L(locale, '橡皮擦 (E) · 点击或划过任意标注即可擦除', 'Eraser (E) · Click or drag over any markup to remove')}
-            onClick={() => switchTool('eraser')}>
-            <Eraser size={15.5} strokeWidth={1.85} />
-          </button>
-          <button className="seg-btn" aria-pressed={tool === 'area'} title={L(locale, '截图到剪贴板（Alt + 拖选）', 'Copy region to clipboard (Alt + drag)')}
-            onClick={() => switchTool('area')}>
-            <Crop size={15.5} strokeWidth={1.85} />
-          </button>
+          {markupButtons(false)}
+        </div>
+        <button type="button" ref={markupTrigger} popoverTarget={markupMenuId} className="tool-btn pdf-markup-trigger"
+          data-active={Boolean(activeMarkup)} aria-label={activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')} title={L(locale, '选择标注工具', 'Choose annotation tool')}>
+          <MarkupIcon size={15} /><span>{activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')}</span><ChevronDown size={12} />
+        </button>
+        <div ref={markupMenu} id={markupMenuId} popover="auto" className="pdf-markup-menu" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
+          {markupButtons(true)}
         </div>
 
         <button className="icon-btn sm" disabled={historyPast.length === 0} title={L(locale, '撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')} onClick={undoDrawing}>
@@ -1005,48 +1037,76 @@ export function PdfViewer({
         </button>
       </div>
 
-      <div className="subbar-group page-nav">
-        <button className="icon-btn sm" disabled={currentPage <= 1} title={L(locale, '上一页', 'Previous page')} onClick={() => jumpToPage(currentPage - 1)}>
-          <ChevronLeft size={15} strokeWidth={1.8} />
-        </button>
-        <form className="page-jump" onSubmit={e => { e.preventDefault(); const n = Number(pageInput); if (n) jumpToPage(n); }}>
-          <input
-            aria-label={L(locale, '当前页码', 'Current page')}
-            className="page-input mono tabular"
-            value={pageInput}
-            onChange={e => setPageInput(e.target.value.replace(/[^\d]/g, ''))}
-            onBlur={() => setPageInput(String(currentPage))}
-          />
-          <span className="mono muted tabular">/ {numPages || '–'}</span>
-        </form>
-        <button className="icon-btn sm" disabled={!numPages || currentPage >= numPages} title={L(locale, '下一页', 'Next page')} onClick={() => jumpToPage(currentPage + 1)}>
-          <ChevronRight size={15} strokeWidth={1.8} />
-        </button>
-      </div>
+      <div className="pdf-view-controls">
+        <div className="subbar-group page-nav">
+          <button className="icon-btn sm" disabled={currentPage <= 1} title={L(locale, '上一页', 'Previous page')} onClick={() => jumpToPage(currentPage - 1)}>
+            <ChevronLeft size={15} strokeWidth={1.8} />
+          </button>
+          <form className="page-jump" onSubmit={e => { e.preventDefault(); const n = Number(pageInput); if (n) jumpToPage(n); }}>
+            <input
+              aria-label={L(locale, '当前页码', 'Current page')}
+              className="page-input mono tabular"
+              value={pageInput}
+              onChange={e => setPageInput(e.target.value.replace(/[^\d]/g, ''))}
+              onBlur={() => setPageInput(String(currentPage))}
+            />
+            <span className="mono muted tabular">/ {numPages || '–'}</span>
+          </form>
+          <button className="icon-btn sm" disabled={!numPages || currentPage >= numPages} title={L(locale, '下一页', 'Next page')} onClick={() => jumpToPage(currentPage + 1)}>
+            <ChevronRight size={15} strokeWidth={1.8} />
+          </button>
+        </div>
 
-      <div className="subbar-group" data-keep-selection="true" onMouseDown={e => e.preventDefault()}>
-        <button className="icon-btn sm" title={L(locale, '缩小 (Ctrl+-)', 'Zoom out (Ctrl+-)')} onClick={() => zoomTo(s => stepZoom(s, -1))}>
-          <ZoomOut size={15} strokeWidth={1.8} />
-        </button>
-        <button className="tool-btn mono tabular zoom-readout" title={L(locale, '重置为 100%', 'Reset to 100%')} onClick={() => zoomTo(1)}>
-          {Math.round(scale * 100)}%
-        </button>
-        <button className="icon-btn sm" title={L(locale, '放大 (Ctrl++)', 'Zoom in (Ctrl++)')} onClick={() => zoomTo(s => stepZoom(s, 1))}>
-          <ZoomIn size={15} strokeWidth={1.8} />
-        </button>
-        <button className="icon-btn sm" title={L(locale, '适应宽度 (Ctrl+0)', 'Fit width (Ctrl+0)')} onClick={fitWidth}>
-          <Maximize2 size={14} strokeWidth={1.8} />
-        </button>
-        <button className="icon-btn sm" title={L(locale, '适应整页', 'Fit page')} onClick={fitPage}>
-          <Minimize2 size={14} strokeWidth={1.8} />
-        </button>
-        <button className="icon-btn sm" title={L(locale, '旋转 90°', 'Rotate 90°')} onClick={() => setRotation(r => (r + 90) % 360)}>
-          <RotateCw size={14} strokeWidth={1.8} />
-        </button>
-        <button className="icon-btn sm" aria-pressed={showFind} title={L(locale, '文档内搜索 (Ctrl+F)', 'Find in PDF (Ctrl+F)')}
-          onClick={() => { setShowFind(v => !v); requestAnimationFrame(() => findInputRef.current?.focus()); }}>
-          <Search size={14} strokeWidth={1.8} />
-        </button>
+        <div className="subbar-group pdf-scale-controls" data-keep-selection="true" onMouseDown={e => {
+          if (!(e.target instanceof HTMLInputElement) && !e.currentTarget.matches(':focus-within')) e.preventDefault();
+        }}>
+          <button className="icon-btn sm" title={L(locale, '缩小 (Ctrl+-)', 'Zoom out (Ctrl+-)')} disabled={!doc || scale <= 0.25} onClick={() => zoomTo(s => stepZoom(s, -1))}>
+            <ZoomOut size={15} strokeWidth={1.8} />
+          </button>
+          <input className="mono tabular zoom-readout" inputMode="numeric" disabled={!doc}
+            aria-label={L(locale, '缩放百分比', 'Zoom percentage')} title={L(locale, '输入缩放比例（25%–6400%）', 'Enter zoom (25%–6400%)')}
+            value={zoomDraft ?? Math.round(scale * 100) + '%'}
+            onMouseDown={e => {
+              if (e.button === 0 && document.activeElement !== e.currentTarget) {
+                e.preventDefault();
+                e.currentTarget.focus();
+                e.currentTarget.select();
+              }
+            }}
+            onFocus={e => e.currentTarget.select()}
+            onChange={e => setZoomDraft(e.target.value)}
+            onBlur={e => {
+              const value = e.currentTarget.value.trim().replace(/[%％]$/, '').trim();
+              setZoomDraft(null);
+              if (/^\d+$/.test(value)) zoomTo(Number(value) / 100);
+            }}
+            onKeyDown={e => {
+              if (e.key !== 'Enter' && e.key !== 'Escape') return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.key === 'Escape') e.currentTarget.value = String(Math.round(scale * 100));
+              e.currentTarget.blur();
+            }}
+          />
+          <button className="icon-btn sm" title={L(locale, '放大 (Ctrl++)', 'Zoom in (Ctrl++)')} disabled={!doc || scale >= 64} onClick={() => zoomTo(s => stepZoom(s, 1))}>
+            <ZoomIn size={15} strokeWidth={1.8} />
+          </button>
+        </div>
+        <div className="subbar-group pdf-view-tools" data-keep-selection="true" onMouseDown={e => e.preventDefault()}>
+          <button className="icon-btn sm" title={L(locale, '适应宽度 (Ctrl+0)', 'Fit width (Ctrl+0)')} onClick={fitWidth}>
+            <Maximize2 size={14} strokeWidth={1.8} />
+          </button>
+          <button className="icon-btn sm" title={L(locale, '适应整页', 'Fit page')} onClick={fitPage}>
+            <Minimize2 size={14} strokeWidth={1.8} />
+          </button>
+          <button className="icon-btn sm" title={L(locale, '旋转 90°', 'Rotate 90°')} onClick={() => setRotation(r => (r + 90) % 360)}>
+            <RotateCw size={14} strokeWidth={1.8} />
+          </button>
+          <button className="icon-btn sm" aria-pressed={showFind} title={L(locale, '文档内搜索 (Ctrl+F)', 'Find in PDF (Ctrl+F)')}
+            onClick={() => { setShowFind(v => !v); requestAnimationFrame(() => findInputRef.current?.focus()); }}>
+            <Search size={14} strokeWidth={1.8} />
+          </button>
+        </div>
       </div>
     </div>
 
@@ -1152,7 +1212,6 @@ export function PdfViewer({
         <div
           ref={scrollerRef}
           className={`pdf-pages${panActive ? ' pan-mode' : ''}${isPanning ? ' panning' : ''}`}
-          style={{ paddingLeft: padX, paddingRight: padX }}
           onScroll={handleScroll}
           onPointerDown={beginPan}
           onMouseDownCapture={event => { if (panOriginRef.current) event.preventDefault(); }}
@@ -1160,12 +1219,6 @@ export function PdfViewer({
           onPointerUp={endPan}
           onPointerCancel={endPan}
           onPointerLeave={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) endPan(event); }}
-          onWheel={e => {
-            if (e.ctrlKey || e.metaKey) {
-              e.preventDefault();
-              zoomTo(s => stepZoom(s, e.deltaY < 0 ? 1 : -1), { x: e.clientX, y: e.clientY });
-            }
-          }}
         >
           {loading && <div className="empty-pad muted">{L(locale, '正在打开 PDF 文档…', 'Opening PDF document…')}</div>}
           {doc && Array.from({ length: numPages }, (_, i) => i + 1).map(pageNum => (
@@ -1189,13 +1242,15 @@ export function PdfViewer({
               scrollerRef={scrollerRef}
               token={token}
               annotations={byPage.get(pageNum) ?? []}
-              drawings={visibleDrawings.filter(d => d.page === pageNum)}
+              drawings={drawingsByPage.get(pageNum) ?? []}
               onAddDrawings={addDrawings}
               activeAnnotationId={activeAnnotationId}
               draftRects={draftSelection?.mode === 'create' && draftSelection.page === pageNum ? draftSelection.rects : undefined}
               citeHighlight={activeCite?.page === pageNum ? activeCite : null}
               isSearchHit={matches.includes(pageNum)}
-              registerRef={el => { if (el) pageRefs.current.set(pageNum, el); else pageRefs.current.delete(pageNum); }}
+              linkTarget={linkTarget?.page === pageNum ? linkTarget : undefined}
+              onLink={followLink}
+              registerRef={registerPage}
               onShapeStarted={(id, rect) => { pendingShape.current = { id, rect }; }}
               onSelect={handlePageSelect}
               onOpenAnnotation={onOpenAnnotation}
@@ -1360,10 +1415,24 @@ function findTextRangeInLayer(root: HTMLElement, query: string): Range | null {
   return null;
 }
 
+type PdfViewport = ReturnType<PDFPageProxy['getViewport']>;
+
+function renderPdfRegion(page: PDFPageProxy, viewport: PdfViewport, rect: PdfRect) {
+  const w = rect.w * viewport.width, h = rect.h * viewport.height;
+  const dpr = Math.min(Math.max(2, window.devicePixelRatio), 4096 / Math.max(1, w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(4096, Math.max(1, Math.ceil(w * dpr)));
+  canvas.height = Math.min(4096, Math.max(1, Math.ceil(h * dpr)));
+  const sx = canvas.width / w, sy = canvas.height / h;
+  const task = page.render({ canvas, viewport,
+    transform: [sx, 0, 0, sy, -rect.x * viewport.width * sx, -rect.y * viewport.height * sy] });
+  return { canvas, task };
+}
+
 function PdfPageView({
-  locale, doc, pageNum, scale, rotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
+  locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
   selectedDrawingId, onSelectDrawing, onDeleteDrawing, didPanRef, scrollerRef, token,
-  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
+  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
   locale: Locale;
   doc: PDFDocumentProxy;
@@ -1389,7 +1458,9 @@ function PdfPageView({
   draftRects?: PdfRect[];
   citeHighlight?: { page: number; rects?: PdfRect[]; text?: string; seq: number } | null;
   isSearchHit: boolean;
-  registerRef: (el: HTMLDivElement | null) => void;
+  linkTarget?: { x: number; y: number; seq: number };
+  onLink: (link: PdfLink) => void;
+  registerRef: (page: number, el: HTMLDivElement | null) => void;
   onOpenAnnotation: (id: string) => void;
   onShapeStarted: (id: string, rect: FloatingToolbarState['rect']) => void;
   onSelect: (state: FloatingToolbarState | null, draft: DraftSelection | null) => void;
@@ -1400,12 +1471,13 @@ function PdfPageView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tileCanvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
-  const hasRenderedOnceRef = useRef(false);
+  const lastPreview = useRef<{ page: PDFPageProxy; rotation: number; scale: number } | null>(null);
+  const [links, setLinks] = useState<PdfLink[]>([]);
+  const linkPress = useRef<{ x: number; y: number } | null>(null);
+  const followedSeq = useRef(0);
   const scrolledCiteSeqRef = useRef(0);
-  const activeTaskRef = useRef<ReturnType<PDFPageProxy['render']> | null>(null);
-  const renderedTileRef = useRef<{ scale: number; rotation: number; left: number; top: number; right: number; bottom: number } | null>(null);
   const erasingRef = useRef(false);
-  const [unitSize, setUnitSize] = useState<{ width: number; height: number } | null>(null);
+  const [pdfPage, setPdfPage] = useState<PDFPageProxy | null>(null);
   const [visible, setVisible] = useState(pageNum <= 3);
   const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
@@ -1413,204 +1485,165 @@ function PdfPageView({
   const [liveStroke, setLiveStroke] = useState<Array<{ x: number; y: number }> | null>(null);
   const [noteDraft, setNoteDraft] = useState<{ x: number; y: number; text: string } | null>(null);
 
-  const width = unitSize ? Math.round((rotation % 180 === 0 ? unitSize.width : unitSize.height) * scale) : estWidth;
-  const height = unitSize ? Math.round((rotation % 180 === 0 ? unitSize.height : unitSize.width) * scale) : estHeight;
+  const rotation = ((pdfPage?.rotate ?? 0) + viewRotation) % 360;
+  const unit = useMemo(() => pdfPage?.getViewport({ scale: 1, rotation }), [pdfPage, rotation]);
+  const viewport = useMemo(() => unit?.clone({ scale }), [unit, scale]);
+  const width = viewport ? Math.round(viewport.width) : estWidth;
+  const height = viewport ? Math.round(viewport.height) : estHeight;
+  const { tiled, previewScale } = pdfRasterPlan(Math.max(unit?.width ?? 0, unit?.height ?? 0), scale, window.devicePixelRatio);
+
+  const renderError = useCallback((error: unknown) => {
+    if (error instanceof Error && error.name !== 'RenderingCancelledException') {
+      onError(L(locale, '第 ' + pageNum + ' 页渲染失败', 'Failed to render page ' + pageNum) + ' · ' + error.message);
+    }
+  }, [locale, onError, pageNum]);
 
   useEffect(() => {
     const el = wrapRef.current;
-    registerRef(el);
+    registerRef(pageNum, el);
     if (!el) return;
     const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting)) setVisible(true);
-      },
-      { rootMargin: '600px 0px' },
+      entries => setVisible(entries[entries.length - 1]!.isIntersecting),
+      { root: scrollerRef.current, rootMargin: '600px 0px' },
     );
     observer.observe(el);
-    return () => { observer.disconnect(); registerRef(null); };
-  }, [registerRef]);
+    return () => { observer.disconnect(); registerRef(pageNum, null); };
+  }, [registerRef, pageNum, scrollerRef]);
 
-  // Unified, race-free renderer: serialized base preview + atomic synchronous viewport vector tile up to 6400%
   useEffect(() => {
-    if (!visible) return;
-    let cancelled = false;
-    let textBuilder: TextLayerBuilder | null = null;
-    let tileTimer: ReturnType<typeof setTimeout> | null = null;
-    const ac = new AbortController();
+    if (!visible || pdfPage) return;
+    let active = true;
+    doc.getPage(pageNum).then(page => { if (active) setPdfPage(page); })
+      .catch(error => { if (active) renderError(error); });
+    return () => { active = false; };
+  }, [doc, pageNum, visible, pdfPage, renderError]);
+
+  useEffect(() => {
+    if (!pdfPage) return;
+    let active = true;
+    pageLinks(pdfPage).then(items => { if (active) setLinks(items); })
+      .catch(() => { if (active) setLinks([]); });
+    return () => { active = false; };
+  }, [pdfPage]);
+
+  useLayoutEffect(() => {
+    if (!linkTarget || !pdfPage || followedSeq.current === linkTarget.seq) return;
     const scroller = scrollerRef.current;
+    const box = wrapRef.current?.getBoundingClientRect();
+    if (!scroller || !box) return;
+    followedSeq.current = linkTarget.seq;
+    const view = scroller.getBoundingClientRect();
+    const point = rotatePdfPoint(linkTarget, rotation);
+    const left = box.left + box.width * point.x - view.left;
+    const top = box.top + box.height * point.y - view.top;
+    scroller.scrollTop += top - 16;
+    if (left < 0 || left > scroller.clientWidth - 20) scroller.scrollLeft += left - 16;
+  }, [linkTarget, pdfPage, rotation, scrollerRef]);
 
-    const renderTileNow = async (page: PDFPageProxy, viewport: ReturnType<PDFPageProxy['getViewport']>, force = false) => {
-      if (cancelled) return;
-      const wrap = wrapRef.current;
-      const dst = tileCanvasRef.current;
-      if (!scroller || !wrap || !dst) return;
+  // PDF.js positions text with --total-scale-factor. Keep the same DOM ranges across zoom steps.
+  useEffect(() => {
+    const host = textLayerRef.current;
+    if (!pdfPage || !unit || !host) return;
+    const controller = new AbortController();
+    const builder = new TextLayerBuilder({ pdfPage, abortSignal: controller.signal });
+    host.replaceChildren(builder.div);
+    builder.render({ viewport: unit, images: null as never }).then(() => {
+      if (!controller.signal.aborted) setTextLayerSeq(n => n + 1);
+    }).catch(error => { if (!controller.signal.aborted) renderError(error); });
+    return () => { controller.abort(); builder.cancel(); };
+  }, [pdfPage, unit, renderError]);
 
-      const sRect = scroller.getBoundingClientRect();
-      const pRect = wrap.getBoundingClientRect();
-      const pageW = pRect.width || viewport.width;
-      const pageH = pRect.height || viewport.height;
-      const visL = Math.max(0, sRect.left - pRect.left);
-      const visT = Math.max(0, sRect.top - pRect.top);
-      const visR = Math.min(pageW, sRect.right - pRect.left);
-      const visB = Math.min(pageH, sRect.bottom - pRect.top);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!pdfPage || !unit || !visible || !canvas) return;
+    const hideTileIfReady = () => {
+      if (!tiled && tileCanvasRef.current) tileCanvasRef.current.style.display = 'none';
+    };
+    const previous = lastPreview.current;
+    if (previous?.page === pdfPage && previous.rotation === rotation && previous.scale === previewScale) {
+      hideTileIfReady();
+      return;
+    }
+    let cancelled = false;
+    let task: ReturnType<PDFPageProxy['render']> | undefined;
+    const timer = window.setTimeout(async () => {
+      try {
+        const preview = unit.clone({ scale: previewScale });
+        const buffer = document.createElement('canvas');
+        buffer.width = Math.max(1, Math.round(preview.width));
+        buffer.height = Math.max(1, Math.round(preview.height));
+        task = pdfPage.render({ canvas: buffer, viewport: preview });
+        await task.promise;
+        if (cancelled) return;
+        canvas.width = buffer.width;
+        canvas.height = buffer.height;
+        canvas.getContext('2d')?.drawImage(buffer, 0, 0);
+        lastPreview.current = { page: pdfPage, rotation, scale: previewScale };
+        hideTileIfReady();
+      } catch (error) { if (!cancelled) renderError(error); }
+    }, previous ? 65 : 0);
+    return () => { cancelled = true; clearTimeout(timer); task?.cancel(); };
+  }, [pdfPage, unit, rotation, visible, tiled, previewScale, renderError]);
 
-      if (visR - visL < 2 || visB - visT < 2) {
-        dst.style.display = 'none';
-        renderedTileRef.current = null;
-        return;
-      }
-
-      const prev = renderedTileRef.current;
-      if (!force && prev && prev.scale === scale && prev.rotation === rotation
-        && visL >= prev.left + 12 && visT >= prev.top + 12
-        && visR <= prev.right - 12 && visB <= prev.bottom - 12) {
-        return;
-      }
-
+  useEffect(() => {
+    const tile = tileCanvasRef.current, wrap = wrapRef.current, scroller = scrollerRef.current;
+    if (!tile || !wrap || !scroller || !pdfPage || !viewport) return;
+    if (!visible) {
+      tile.style.display = 'none';
+      if (tile.width || tile.height) tile.width = tile.height = 0;
+      return;
+    }
+    if (!tiled) return;
+    let cancelled = false;
+    let task: ReturnType<PDFPageProxy['render']> | undefined;
+    let coverage: { left: number; top: number; right: number; bottom: number } | undefined;
+    let timer: number | undefined;
+    const paint = async () => {
+      timer = undefined;
+      const view = scroller.getBoundingClientRect(), box = wrap.getBoundingClientRect();
+      const left = Math.max(0, view.left - box.left), top = Math.max(0, view.top - box.top);
+      const right = Math.min(box.width, view.left + scroller.clientWidth - box.left);
+      const bottom = Math.min(box.height, view.top + scroller.clientHeight - box.top);
+      if (right - left < 1 || bottom - top < 1) return;
+      if (coverage && left >= coverage.left && top >= coverage.top && right <= coverage.right && bottom <= coverage.bottom) return;
+      task?.cancel();
       const pad = 180;
-      const tileL = Math.max(0, Math.floor(visL - pad));
-      const tileT = Math.max(0, Math.floor(visT - pad));
-      const tileR = Math.min(Math.ceil(pageW), Math.ceil(visR + pad));
-      const tileB = Math.min(Math.ceil(pageH), Math.ceil(visB + pad));
-      const tileW = Math.max(1, tileR - tileL);
-      const tileH = Math.max(1, tileB - tileT);
-
-      const targetDpr = Math.max(window.devicePixelRatio || 1, 2);
-      const tileDpr = Math.min(targetDpr, 4096 / Math.max(1, tileW, tileH));
-      const pxW = Math.max(1, Math.floor(tileW * tileDpr));
-      const pxH = Math.max(1, Math.floor(tileH * tileDpr));
-
-      const buffer = document.createElement('canvas');
-      buffer.width = pxW;
-      buffer.height = pxH;
-      const bCtx = buffer.getContext('2d');
-      if (!bCtx) return;
-
-      activeTaskRef.current?.cancel();
-      const task = page.render({
-        canvas: buffer,
-        canvasContext: bCtx,
-        viewport,
-        transform: [tileDpr, 0, 0, tileDpr, -tileL * tileDpr, -tileT * tileDpr],
-      });
-      activeTaskRef.current = task;
-      await task.promise;
-      if (cancelled || activeTaskRef.current !== task) return;
-
-      // Atomic DOM swap: position + dimensions + pixels update in one synchronous tick (zero blur/flash)
-      dst.style.display = 'block';
-      dst.style.left = `${tileL}px`;
-      dst.style.top = `${tileT}px`;
-      dst.style.width = `${tileW}px`;
-      dst.style.height = `${tileH}px`;
-      dst.width = pxW;
-      dst.height = pxH;
-      dst.getContext('2d')?.drawImage(buffer, 0, 0);
-      renderedTileRef.current = { scale, rotation, left: tileL, top: tileT, right: tileR, bottom: tileB };
+      const bounds = { left: Math.max(0, left - pad), top: Math.max(0, top - pad),
+        right: Math.min(box.width, right + pad), bottom: Math.min(box.height, bottom + pad) };
+      coverage = bounds;
+      const rect = { x: bounds.left / box.width, y: bounds.top / box.height,
+        w: (bounds.right - bounds.left) / box.width, h: (bounds.bottom - bounds.top) / box.height };
+      try {
+        const region = renderPdfRegion(pdfPage, viewport, rect);
+        task = region.task;
+        await task.promise;
+        if (cancelled || task !== region.task) return;
+        tile.width = region.canvas.width;
+        tile.height = region.canvas.height;
+        tile.getContext('2d')?.drawImage(region.canvas, 0, 0);
+        Object.assign(tile.style, pdfRectStyle(rect), { display: 'block' });
+      } catch (error) {
+        if (!cancelled && coverage === bounds) { coverage = undefined; renderError(error); }
+      }
     };
-
-    let cachedPage: PDFPageProxy | null = null;
-    let cachedViewport: ReturnType<PDFPageProxy['getViewport']> | null = null;
-    let tileMode = false;
-
-    const delay = hasRenderedOnceRef.current ? 75 : 0;
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const page = await doc.getPage(pageNum);
-          if (cancelled) return;
-          const unitVp = page.getViewport({ scale: 1 });
-          setUnitSize(prev => (prev && prev.width === unitVp.width && prev.height === unitVp.height ? prev : { width: unitVp.width, height: unitVp.height }));
-          const viewport = page.getViewport({ scale, rotation });
-          cachedPage = page;
-          cachedViewport = viewport;
-
-          const canvas = canvasRef.current;
-          if (!canvas) return;
-
-          const fullDpr = scale <= 1.25 ? Math.max(window.devicePixelRatio || 1, 2.5) : Math.max(window.devicePixelRatio || 1, 2);
-          tileMode = Math.max(viewport.width, viewport.height) * fullDpr > 3600;
-
-          if (!tileMode && tileCanvasRef.current) {
-            tileCanvasRef.current.style.display = 'none';
-            renderedTileRef.current = null;
-          }
-
-          // Base whole-page canvas: full crisp DPR below threshold; fast preview above threshold (tile covers viewport at native 2x DPR)
-          const baseMaxDim = tileMode ? 1600 : 3600;
-          const baseDpr = Math.max(0.15, Math.min(fullDpr, baseMaxDim / Math.max(1, viewport.width, viewport.height)));
-          const targetW = Math.max(1, Math.floor(viewport.width * baseDpr));
-          const targetH = Math.max(1, Math.floor(viewport.height * baseDpr));
-
-          const buffer = document.createElement('canvas');
-          buffer.width = targetW;
-          buffer.height = targetH;
-          const bCtx = buffer.getContext('2d');
-          if (!bCtx) return;
-          bCtx.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
-
-          activeTaskRef.current?.cancel();
-          const baseTask = page.render({ canvas: buffer, canvasContext: bCtx, viewport });
-          activeTaskRef.current = baseTask;
-          await baseTask.promise;
-          if (cancelled || activeTaskRef.current !== baseTask) return;
-
-          canvas.width = targetW;
-          canvas.height = targetH;
-          canvas.getContext('2d')?.drawImage(buffer, 0, 0);
-          hasRenderedOnceRef.current = true;
-
-          // Immediately render hi-res viewport vector tile in sequence (zero concurrency race!)
-          if (tileMode) {
-            renderedTileRef.current = null;
-            await renderTileNow(page, viewport, true);
-          }
-
-          const hostEl = textLayerRef.current;
-          if (hostEl && !cancelled) {
-            hostEl.replaceChildren();
-            wrapRef.current?.style.setProperty('--total-scale-factor', String(viewport.scale));
-            textBuilder = new TextLayerBuilder({ pdfPage: page, abortSignal: ac.signal });
-            textBuilder.div.style.setProperty('--total-scale-factor', String(viewport.scale));
-            textBuilder.div.style.setProperty('--scale-factor', String(viewport.scale));
-            textBuilder.div.style.width = `${viewport.width}px`;
-            textBuilder.div.style.height = `${viewport.height}px`;
-            hostEl.append(textBuilder.div);
-            await textBuilder.render({ viewport, images: null as never });
-            if (!cancelled) setTextLayerSeq(n => n + 1);
-          }
-        } catch (err) {
-          if (!cancelled && err instanceof Error && err.name !== 'RenderingCancelledException') {
-            onError(L(locale, `第 ${pageNum} 页渲染失败：${err.message}`, `Failed to render page ${pageNum}: ${err.message}`));
-          }
-        }
-      })();
-    }, delay);
-
-    const scheduleTileRefresh = () => {
-      if (cancelled || !tileMode || !cachedPage || !cachedViewport) return;
-      if (tileTimer) clearTimeout(tileTimer);
-      tileTimer = setTimeout(() => {
-        if (cancelled || !cachedPage || !cachedViewport) return;
-        void renderTileNow(cachedPage, cachedViewport, false).catch(() => {});
-      }, 45);
-    };
-
-    scroller?.addEventListener('scroll', scheduleTileRefresh, { passive: true });
-    const ro = scroller ? new ResizeObserver(scheduleTileRefresh) : null;
-    if (scroller && ro) ro.observe(scroller);
-
+    const schedule = () => { timer ??= window.setTimeout(paint, 45); };
+    schedule();
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    const observer = new ResizeObserver(schedule);
+    observer.observe(scroller);
     return () => {
       cancelled = true;
       clearTimeout(timer);
-      if (tileTimer) clearTimeout(tileTimer);
-      ac.abort();
-      activeTaskRef.current?.cancel();
-      textBuilder?.cancel();
-      scroller?.removeEventListener('scroll', scheduleTileRefresh);
-      ro?.disconnect();
+      task?.cancel();
+      scroller.removeEventListener('scroll', schedule);
+      observer.disconnect();
     };
-  }, [doc, locale, onError, pageNum, rotation, scale, scrollerRef, visible]);
+  }, [pdfPage, viewport, visible, tiled, scrollerRef, renderError]);
+
+  function linkAt(box: DOMRect, clientX: number, clientY: number) {
+    const { x, y } = rotatePdfPoint({ x: (clientX - box.left) / box.width, y: (clientY - box.top) / box.height }, -rotation);
+    return links.find(({ rect: r }) => x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h);
+  }
 
   function handleMouseUp(event: React.MouseEvent<HTMLDivElement>) {
     if (!wrapRef.current || didPanRef.current || event.button !== 0 || !['pan', 'text', 'underline', 'strike'].includes(tool) || event.altKey) return;
@@ -1620,7 +1653,13 @@ function PdfPageView({
 
     if (!range) {
       const box = wrapRef.current.getBoundingClientRect();
-      selectAt(box, event.clientX, event.clientY);
+      const press = linkPress.current;
+      linkPress.current = null;
+      if (selectAt(box, event.clientX, event.clientY)) return;
+      if ((tool === 'text' || tool === 'pan') && press && Math.hypot(event.clientX - press.x, event.clientY - press.y) < 4) {
+        const link = linkAt(box, event.clientX, event.clientY);
+        if (link && link === linkAt(box, press.x, press.y)) onLink(link);
+      }
       return;
     }
 
@@ -1631,7 +1670,7 @@ function PdfPageView({
     if (!exact || exact.length > MAX_QUOTE_CHARS) { onSelect(null, null); return; }
 
     const box = wrapRef.current.getBoundingClientRect();
-    const extracted = extractContinuousRects(range, textLayerRef.current, box);
+    const extracted = extractContinuousRects(range, textLayerRef.current, box, rotation);
     if (!extracted) return;
 
     if (tool === 'underline' || tool === 'strike') {
@@ -1653,7 +1692,7 @@ function PdfPageView({
       prefix: '',
       suffix: '',
       start: Math.max(0, pageText.indexOf(exact)),
-      pageHash: quickHash(`pdf-${pageNum}-${pageText.length}`),
+      pageHash: anchorPageHash(`pdf-${pageNum}-${pageText.length}`),
       page: pageNum,
       rects: extracted.rects,
     };
@@ -1663,24 +1702,36 @@ function PdfPageView({
     );
   }
 
-  function selectAt(box: DOMRect, x: number, y: number, open = false) {
-    const nx = (x - box.left) / box.width, ny = (y - box.top) / box.height;
-    const hit = [...annotations].reverse().find(a => a.anchor.rects?.some(r => {
-      if (a.anchor.shape?.kind === 'ellipse') {
-        return Math.hypot((nx - r.x - r.w / 2) / (r.w / 2 + 3 / box.width),
-          (ny - r.y - r.h / 2) / (r.h / 2 + 3 / box.height)) <= 1;
+  function drawingAt(screenX: number, screenY: number, tolerance?: number) {
+    const point = rotatePdfPoint({ x: screenX, y: screenY }, -rotation);
+    return drawings.findLast(d => {
+      if (d.kind === 'note' && d.pos && rotation) {
+        return hitTestDrawing({ ...d, pos: rotatePdfPoint(d.pos, rotation) }, screenX, screenY, tolerance);
       }
-      return nx >= r.x - 3 / box.width && nx <= r.x + r.w + 3 / box.width
-        && ny >= r.y - 3 / box.height && ny <= r.y + r.h + 3 / box.height;
+      return hitTestDrawing(d, point.x, point.y, tolerance);
+    });
+  }
+
+  function selectAt(box: DOMRect, x: number, y: number, open = false) {
+    const screenX = (x - box.left) / box.width, screenY = (y - box.top) / box.height;
+    const point = rotatePdfPoint({ x: screenX, y: screenY }, -rotation);
+    const dx = 3 / (rotation % 180 ? box.height : box.width);
+    const dy = 3 / (rotation % 180 ? box.width : box.height);
+    const hit = annotations.findLast(a => a.anchor.rects?.some(r => {
+      if (a.anchor.shape?.kind === 'ellipse') {
+        return Math.hypot((point.x - r.x - r.w / 2) / (r.w / 2 + dx),
+          (point.y - r.y - r.h / 2) / (r.h / 2 + dy)) <= 1;
+      }
+      return point.x >= r.x - dx && point.x <= r.x + r.w + dx
+        && point.y >= r.y - dy && point.y <= r.y + r.h + dy;
     }));
     if (hit?.anchor.rects) {
       if (open) { onOpenAnnotation(hit.id); return true; }
       onSelectDrawing(null);
-      onSelect({ mode: 'edit', rect: normToScreenRect(box, hit.anchor.rects), annotation: hit },
+      onSelect({ mode: 'edit', rect: normToScreenRect(box, hit.anchor.rects, rotation), annotation: hit },
         { page: pageNum, rects: hit.anchor.rects, mode: 'edit', annotation: hit });
     } else if (!open) {
-      const drawing = [...drawings].reverse().find(d => hitTestDrawing(d, nx, ny));
-      onSelectDrawing(drawing?.id ?? null);
+      onSelectDrawing(drawingAt(screenX, screenY)?.id ?? null);
       onSelect(null, null);
     }
     return !!hit;
@@ -1688,6 +1739,7 @@ function PdfPageView({
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!wrapRef.current || event.button !== 0 || !event.isPrimary) return;
+    linkPress.current = !event.altKey ? { x: event.clientX, y: event.clientY } : null;
     if ((event.target as HTMLElement | null)?.closest('.pdf-note-editor')) return;
     const box = wrapRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(box.width, event.clientX - box.left));
@@ -1700,7 +1752,7 @@ function PdfPageView({
       event.stopPropagation();
       erasingRef.current = true;
       event.currentTarget.setPointerCapture(event.pointerId);
-      const hit = [...drawings].reverse().find(d => hitTestDrawing(d, nx, ny, 0.018));
+      const hit = drawingAt(nx, ny, 0.018);
       if (hit) onDeleteDrawing(hit.id);
       return;
     }
@@ -1734,7 +1786,7 @@ function PdfPageView({
     if (erasingRef.current && tool === 'eraser') {
       const nx = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
       const ny = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height));
-      const hit = [...drawings].reverse().find(d => hitTestDrawing(d, nx, ny, 0.018));
+      const hit = drawingAt(nx, ny, 0.018);
       if (hit) onDeleteDrawing(hit.id);
       return;
     }
@@ -1769,11 +1821,11 @@ function PdfPageView({
       if (stroke.length === 1 && wrapRef.current) {
         selectAt(wrapRef.current.getBoundingClientRect(), event.clientX, event.clientY);
       } else if (stroke.length >= 2) {
-        onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: 'draw', color: drawColor, strokeWidth, points: stroke }]);
+        onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: 'draw', color: drawColor, strokeWidth, points: rotation ? stroke.map(p => rotatePdfPoint(p, -rotation)) : stroke }]);
       }
       return;
     }
-    if (!drag || !wrapRef.current || !canvasRef.current) return;
+    if (!drag || !wrapRef.current || !pdfPage || !viewport) return;
     const box = wrapRef.current.getBoundingClientRect();
     const rawDrag = { ...drag, x1: Math.max(0, Math.min(box.width, event.clientX - box.left)),
       y1: Math.max(0, Math.min(box.height, event.clientY - box.top)) };
@@ -1790,18 +1842,15 @@ function PdfPageView({
     }
     if (drag.kind === 'arrow') {
       if (Math.hypot(rawDrag.x1 - rawDrag.x0, rawDrag.y1 - rawDrag.y0) < 10) return;
+      const from = rotatePdfPoint({ x: rawDrag.x0 / box.width, y: rawDrag.y0 / box.height }, -rotation);
+      const to = rotatePdfPoint({ x: rawDrag.x1 / box.width, y: rawDrag.y1 / box.height }, -rotation);
       onAddDrawings([{
         id: crypto.randomUUID(),
         page: pageNum,
         kind: 'arrow',
         color: drawColor,
         strokeWidth,
-        line: {
-          x0: rawDrag.x0 / box.width,
-          y0: rawDrag.y0 / box.height,
-          x1: rawDrag.x1 / box.width,
-          y1: rawDrag.y1 / box.height,
-        },
+        line: { x0: from.x, y0: from.y, x1: to.x, y1: to.y },
       }]);
       return;
     }
@@ -1816,8 +1865,9 @@ function PdfPageView({
     };
 
     const bounds = normToScreenRect(box, [norm]);
+    const pageRect = rotatePdfRect(norm, -rotation);
     const shape: PageDrawing | undefined = drag.kind === 'rect' || drag.kind === 'ellipse' ? { id: crypto.randomUUID(), page: pageNum,
-      kind: drag.kind, color: drawColor, strokeWidth, rect: norm } : undefined;
+      kind: drag.kind, color: drawColor, strokeWidth, rect: pageRect } : undefined;
     if (shape) {
       onShapeStarted(shape.id, bounds);
       const words: string[] = [];
@@ -1828,17 +1878,9 @@ function PdfPageView({
       shape.text = words.join(' ').trim().slice(0, MAX_QUOTE_CHARS) || undefined;
     }
     try {
-      const src = canvasRef.current;
-      const sx = Math.floor(norm.x * src.width);
-      const sy = Math.floor(norm.y * src.height);
-      const sw = Math.max(1, Math.floor(norm.w * src.width));
-      const sh = Math.max(1, Math.floor(norm.h * src.height));
-      const crop = document.createElement('canvas');
-      crop.width = sw;
-      crop.height = sh;
-      crop.getContext('2d')?.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
-      const png = new Promise<Blob>((resolve, reject) => crop.toBlob(blob =>
-        blob ? resolve(blob) : reject(new Error(L(locale, '无法读取框选区域', 'Could not read the selected region'))), 'image/png'));
+      const { canvas: crop, task } = renderPdfRegion(pdfPage, viewport, norm);
+      const png = task.promise.then(() => new Promise<Blob>((resolve, reject) => crop.toBlob(blob =>
+        blob ? resolve(blob) : reject(new Error(L(locale, '无法读取框选区域', 'Could not read the selected region'))), 'image/png')));
       const upload = async () => uploadImageAsset(await blobToUploadableDataUrl(await png), token);
       if (shape) {
         shape.imageAsset = await upload();
@@ -1846,8 +1888,8 @@ function PdfPageView({
         return;
       }
       const anchor: Anchor = { exact: L(locale, `第 ${pageNum} 页截图`, `Page ${pageNum} snapshot`),
-        prefix: '', suffix: '', start: pageNum, page: pageNum, rects: [norm],
-        pageHash: quickHash(`pdf-area-${pageNum}-${JSON.stringify(norm)}`) };
+        prefix: '', suffix: '', start: pageNum, page: pageNum, rects: [pageRect],
+        pageHash: anchorPageHash(`pdf-area-${pageNum}-${JSON.stringify(pageRect)}`) };
       onSelect({ mode: 'create', rect: bounds, anchor, resolveImage: async () => ({ ...anchor, imageAsset: await upload() }) }, null);
       const bridge = (window as unknown as { pellucidDesktop?: { copyImage?: (url: string) => Promise<boolean> } }).pellucidDesktop;
       if (bridge?.copyImage) {
@@ -1866,6 +1908,14 @@ function PdfPageView({
     if (!citeHighlight) { setMatchedCiteRects([]); return; }
     if (citeHighlight.rects?.length) {
       setMatchedCiteRects(citeHighlight.rects);
+      const page = wrapRef.current, scroller = scrollerRef.current;
+      if (pdfPage && page && scroller && scrolledCiteSeqRef.current !== citeHighlight.seq) {
+        scrolledCiteSeqRef.current = citeHighlight.seq;
+        const rect = normToScreenRect(page.getBoundingClientRect(), [citeHighlight.rects[0]!], rotation);
+        const viewport = scroller.getBoundingClientRect();
+        scroller.scrollBy({ top: (rect.top + rect.bottom - viewport.top - viewport.bottom) / 2,
+          left: (rect.left + rect.right - viewport.left - viewport.right) / 2, behavior: 'instant' });
+      }
       return;
     }
     if (!citeHighlight.text || !textLayerRef.current || !wrapRef.current) {
@@ -1875,7 +1925,7 @@ function PdfPageView({
     const range = findTextRangeInLayer(textLayerRef.current, citeHighlight.text);
     if (!range) { setMatchedCiteRects([]); return; }
     const box = wrapRef.current.getBoundingClientRect();
-    const extracted = extractContinuousRects(range, textLayerRef.current, box);
+    const extracted = extractContinuousRects(range, textLayerRef.current, box, rotation);
     if (extracted?.rects.length) {
       setMatchedCiteRects(extracted.rects);
       if (scrolledCiteSeqRef.current !== citeHighlight.seq) {
@@ -1885,16 +1935,30 @@ function PdfPageView({
     } else {
       setMatchedCiteRects([]);
     }
-  }, [citeHighlight, textLayerSeq]);
+  }, [citeHighlight, textLayerSeq, rotation, pdfPage, scrollerRef]);
 
   const isAreaCursor = tool === 'area' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'draw' || tool === 'note';
-  const noteDrawings = drawings.filter(d => d.kind === 'note' && d.pos && d.text);
+  const noteDrawings = drawings.flatMap(d => d.kind === 'note' && d.pos && d.text
+    ? [{ ...d, pos: rotatePdfPoint(d.pos, rotation) }] : []);
+
+  function commitNote() {
+    if (noteDraft?.text.trim()) {
+      onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: 'note', color: drawColor,
+        pos: rotatePdfPoint({ x: noteDraft.x, y: noteDraft.y }, -rotation), text: noteDraft.text.trim() }]);
+    }
+    setNoteDraft(null);
+  }
+
+  function overlayStyle(rect: PdfRect) {
+    return pdfRectStyle(rotatePdfRect(rect, rotation));
+  }
 
   return <div
     ref={wrapRef}
     data-pdf-page={pageNum}
+    data-pdf-rotation={rotation}
     className={`pdf-page${textArmed ? ' text-armed' : ''}${isAreaCursor ? ' area-mode' : ''}${tool === 'eraser' ? ' eraser-mode' : ''}${isSearchHit ? ' search-hit' : ''}${citeHighlight ? ' cite-hit' : ''}`}
-    style={{ width, height }}
+    style={{ width, height, '--total-scale-factor': scale * (pdfPage?.userUnit ?? 1) } as CSSProperties}
     onMouseUp={handleMouseUp}
     onDoubleClick={e => { if (tool !== 'eraser') selectAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, true); }}
     onPointerDown={handlePointerDown}
@@ -1902,8 +1966,14 @@ function PdfPageView({
     onPointerUp={e => void handlePointerUp(e)}
     onPointerCancel={() => { setDrag(null); setLiveStroke(null); erasingRef.current = false; }}
   >
+    {(tool === 'pan' || tool === 'text') && links.map((link, index) => {
+      const label = link.url || link.label || L(locale, '跳转到文内引用', 'Go to referenced passage');
+      return <a className="pdf-link" key={index} role="link" tabIndex={0} aria-label={label} title={label}
+        href={link.url || '#'} draggable={false} style={overlayStyle(link.rect)}
+        onClick={event => { event.preventDefault(); if (event.detail === 0) onLink(link); }} />;
+    })}
     <canvas ref={canvasRef} className="pdf-base-canvas" />
-    <canvas ref={tileCanvasRef} className="pdf-tile-canvas" style={{ display: 'none' }} />
+    <canvas key={rotation} ref={tileCanvasRef} className="pdf-tile-canvas" style={{ display: 'none' }} />
     {(drawings.length > 0 || liveStroke || (drag && (tool === 'rect' || tool === 'ellipse' || tool === 'arrow'))) && (
       <svg className="pdf-draw-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
         <defs>
@@ -1913,7 +1983,7 @@ function PdfPageView({
             </marker>
           ))}
         </defs>
-        {drawings.map(item => {
+        <g transform={rotation ? `rotate(${rotation} 500 500)` : undefined}>{drawings.map(item => {
           const sw = item.strokeWidth ?? 2.5;
           const isSel = selectedDrawingId === item.id || activeAnnotationId === item.id;
           const dash = isSel ? '6 4' : undefined;
@@ -1966,24 +2036,8 @@ function PdfPageView({
               />
             );
           }
-          if (item.kind === 'underline' && item.rect) {
-            const y = (item.rect.y + item.rect.h) * 1000;
-            return (
-              <line
-                key={item.id}
-                x1={item.rect.x * 1000}
-                y1={y}
-                x2={(item.rect.x + item.rect.w) * 1000}
-                y2={y}
-                stroke={item.color}
-                strokeWidth={isSel ? sw + 1.5 : sw}
-                strokeDasharray={dash}
-                vectorEffect="non-scaling-stroke"
-              />
-            );
-          }
-          if (item.kind === 'strike' && item.rect) {
-            const y = (item.rect.y + item.rect.h * 0.52) * 1000;
+          if ((item.kind === 'underline' || item.kind === 'strike') && item.rect) {
+            const y = (item.rect.y + item.rect.h * (item.kind === 'underline' ? 1 : 0.52)) * 1000;
             return (
               <line
                 key={item.id}
@@ -2014,7 +2068,7 @@ function PdfPageView({
             );
           }
           return null;
-        })}
+        })}</g>
         {drag && drag.kind === 'ellipse' && width > 0 && height > 0 && (
           <ellipse
             cx={((drag.x0 + drag.x1) / 2 / width) * 1000}
@@ -2083,28 +2137,14 @@ function PdfPageView({
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              if (noteDraft.text.trim()) {
-                onAddDrawings([{
-                  id: crypto.randomUUID(), page: pageNum, kind: 'note',
-                  color: drawColor, pos: { x: noteDraft.x, y: noteDraft.y }, text: noteDraft.text.trim(),
-                }]);
-              }
-              setNoteDraft(null);
+              commitNote();
             } else if (e.key === 'Escape') {
               setNoteDraft(null);
             }
           }}
         />
         <div className="actions">
-          <button type="button" className="primary" onClick={() => {
-            if (noteDraft.text.trim()) {
-              onAddDrawings([{
-                id: crypto.randomUUID(), page: pageNum, kind: 'note',
-                color: drawColor, pos: { x: noteDraft.x, y: noteDraft.y }, text: noteDraft.text.trim(),
-              }]);
-            }
-            setNoteDraft(null);
-          }}>{L(locale, '添加', 'Add')}</button>
+          <button type="button" className="primary" onClick={commitNote}>{L(locale, '添加', 'Add')}</button>
           <button type="button" onClick={() => setNoteDraft(null)}>{L(locale, '取消', 'Cancel')}</button>
         </div>
       </div>
@@ -2114,36 +2154,21 @@ function PdfPageView({
         <div
           key={`${ann.id}-${idx}`}
           className={`pdf-mark mark-${ann.color || 'amber'}${ann.anchor.imageAsset ? ' is-area' : ''}${activeAnnotationId === ann.id ? ' active' : ''}`}
-          style={{
-            left: `${rect.x * 100}%`,
-            top: `${rect.y * 100}%`,
-            width: `${rect.w * 100}%`,
-            height: `${rect.h * 100}%`,
-          }}
+          style={overlayStyle(rect)}
         />
       )))}
       {citeHighlight && matchedCiteRects.map((rect, idx) => (
         <div
           key={`cite-${citeHighlight.seq}-${idx}`}
           className="pdf-cite-mark"
-          style={{
-            left: `${rect.x * 100}%`,
-            top: `${rect.y * 100}%`,
-            width: `${rect.w * 100}%`,
-            height: `${rect.h * 100}%`,
-          }}
+          style={overlayStyle(rect)}
         />
       ))}
       {draftRects?.map((rect, idx) => (
         <div
           key={`draft-${idx}`}
           className="pdf-draft-mark"
-          style={{
-            left: `${rect.x * 100}%`,
-            top: `${rect.y * 100}%`,
-            width: `${rect.w * 100}%`,
-            height: `${rect.h * 100}%`,
-          }}
+          style={overlayStyle(rect)}
         />
       ))}
       {drag && (drag.kind === 'area' || drag.kind === 'rect') && <div className="pdf-drag-box" style={{

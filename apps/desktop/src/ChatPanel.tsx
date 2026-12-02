@@ -1,11 +1,11 @@
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
 } from 'lucide-react';
 import type {
-  AiProtocol, Anchor, CardProvenance, Citation, HubStatus, Insight,
+  AiProtocol, Anchor, CardEvidence, CardProvenance, Citation, HubStatus, Insight,
   ModelCapabilities, ModelOption, Question, ReasoningEffort, SourceKind, Turn,
 } from '../../../shared/protocol.ts';
 import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
@@ -288,7 +288,7 @@ interface ChatPanelProps {
   onClearSelection: () => void;
   onSubmitQuestion: (text: string) => void;
   onStopStream: () => void;
-  onSaveInsight: (turnId: string, text: string) => void;
+  onSaveInsight: (turn: Turn, text: string) => void;
   onCollectTurn?: (turn: Turn, excerpt?: string) => void;
   onCollectSelection?: (anchor: Anchor) => void;
   onInsertInsightToNote: (markdown: string) => void;
@@ -325,6 +325,7 @@ export function ChatPanel({
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const pinnedToBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
@@ -332,6 +333,10 @@ export function ChatPanel({
 
   useEffect(() => {
     if (!modelMenuOpen) return;
+    const initial = modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item.active, .popover-model-item:only-child')
+      ?? modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item, .popover-footer-btn');
+    initial?.focus({ preventScroll: true });
+    initial?.scrollIntoView({ block: 'nearest' });
     const onDown = (e: MouseEvent) => {
       if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
@@ -663,7 +668,7 @@ export function ChatPanel({
                   onCite={onSelectCitation}
                   onLocate={onLocateCitation}
                   onOpenWebUrl={onOpenWebCitationUrl}
-                  onSave={text => onSaveInsight(turn.id, text)}
+                  onSave={text => onSaveInsight(turn, text)}
                   onCollect={ephemeralMode || !onCollectTurn ? undefined : excerpt => onCollectTurn(turn, excerpt)}
                   onEdit={nextQ => onEditTurn(turn, nextQ)}
                   onRegenerate={() => onRegenerateTurn(turn)}
@@ -792,10 +797,10 @@ export function ChatPanel({
             type="button"
             className="chat-scroll-bottom-btn"
             onClick={() => scrollToBottom(true)}
+            aria-label={L(locale, '回到底部', 'Jump to bottom')}
             title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
           >
-            <ArrowDown size={13} />
-            <span>{L(locale, '回到底部', 'Latest')}</span>
+            <ArrowDown size={16} aria-hidden="true" />
           </button>
         )}</Presence>
       </div>
@@ -897,9 +902,22 @@ export function ChatPanel({
 
             <div className="composer-bar">
               <div className="composer-left-tools">
-                <div className="composer-model-wrap" ref={modelMenuRef}>
+                <div className="composer-model-wrap" ref={modelMenuRef}
+                  onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setModelMenuOpen(false); }}
+                  onKeyDown={e => {
+                    if (e.key === 'Escape' && modelMenuOpen) {
+                      e.stopPropagation(); setModelMenuOpen(false); modelTriggerRef.current?.focus();
+                    }
+                    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+                    e.preventDefault();
+                    if (!modelMenuOpen) { setModelMenuOpen(true); return; }
+                    const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.popover-model-item')];
+                    const index = rows.indexOf(document.activeElement as HTMLButtonElement);
+                    if (rows.length) rows[(index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();
+                  }}>
                   <button
                     type="button"
+                    ref={modelTriggerRef}
                     className={`composer-model-btn${modelMenuOpen ? ' open' : ''}`}
                     onClick={() => setModelMenuOpen(v => !v)}
                     title={L(locale, '快速切换常用对话模型', 'Switch favorite model')}
@@ -908,54 +926,54 @@ export function ChatPanel({
                     <span className="composer-model-label">{modelLabel}</span>
                     <ChevronDown size={12} />
                   </button>
-                  <Presence show={modelMenuOpen}>{modelMenuOpen && (
+                  {modelMenuOpen && (
                     <div className="composer-model-popover" role="group" aria-label={L(locale, '切换常用模型', 'Switch favorite model')}>
                       <div className="popover-head">
-                        <span>{protoLabel || L(locale, '常用模型', 'Favorites')}</span>
-                        <span className="muted">
-                          {activeCaps.vision
-                            ? L(locale, '视觉：当前模型', 'Vision: Active')
-                            : hubStatus.aiVisionModel
-                              ? L(locale, `视觉：${hubStatus.aiVisionModel}`, `Vision: ${hubStatus.aiVisionModel}`)
-                              : L(locale, '无视觉模型', 'No vision model')}
-                        </span>
+                        <span>{L(locale, '对话模型', 'Chat model')}</span>
+                        {protoLabel && <span className="muted" title={L(locale, '连接方式', 'Connection type')}>{protoLabel}</span>}
                       </div>
                       <div className="popover-list">
                         {favModels.map(m => {
                           const isSel = m.id === (activeModel || hubStatus.aiModel);
+                          const name = m.label || m.id;
+                          const duplicate = name !== m.id && favModels.some(other => other.id !== m.id && (other.label || other.id) === name);
                           return (
                             <button
                               key={m.id}
                               type="button"
                               aria-pressed={isSel}
+                              title={name === m.id ? name : name + '\n' + m.id}
                               className={`popover-model-item${isSel ? ' active' : ''}`}
                               onClick={() => {
                                 onSelectModel(m.id);
                                 setModelMenuOpen(false);
+                                modelTriggerRef.current?.focus();
                               }}
                             >
                               <div className="popover-model-info">
-                                <span className="popover-model-name">{m.label || m.id}</span>
-                                <span className="mono muted popover-model-id">{m.id}</span>
+                                <span className="popover-model-name">{name}</span>
+                                {duplicate && <small className="popover-model-id">{m.id}</small>}
                               </div>
                               <div className="popover-model-badges">
-                                {m.capabilities?.reasoning && <span className="mini-cap" title={L(locale, '支持深度思考', 'Supports reasoning')}><Brain size={11} /></span>}
-                                {m.capabilities?.vision && <span className="mini-cap" title={L(locale, '支持多模态视觉', 'Supports vision')}><ImageIcon size={11} /></span>}
-                                {isSel && <Check size={13} className="popover-check" />}
+                                {m.capabilities?.reasoning && <span className="model-reasoning" role="img" aria-label={L(locale, '支持思考', 'Supports reasoning')} title={L(locale, '支持思考', 'Supports reasoning')}><Brain size={13} /></span>}
+                                {m.capabilities?.vision && <span className="model-vision" role="img" aria-label={L(locale, '支持图片', 'Supports images')} title={L(locale, '支持图片', 'Supports images')}><ImageIcon size={13} /></span>}
                               </div>
+                              {isSel && <Check size={15} className="popover-check" aria-hidden="true" />}
                             </button>
                           );
                         })}
                       </div>
+                      {!activeCaps.vision && hubStatus.aiVisionModel && <p className="popover-vision-route" title={hubStatus.aiVisionModel}>
+                        {L(locale, `图片使用 ${hubStatus.aiVisionModel}`, `Images use ${hubStatus.aiVisionModel}`)}</p>}
                       <button
                         type="button"
                         className="popover-footer-btn"
                         onClick={() => { setModelMenuOpen(false); onOpenModelSettings(); }}
                       >
-                        <Settings2 size={12} /> {L(locale, '在设置中管理常用模型…', 'Manage models in Settings…')}
+                        <Settings2 size={14} /> {L(locale, '管理模型', 'Manage models')}
                       </button>
                     </div>
-                  )}</Presence>
+                  )}
                 </div>
 
                 {effortLevels?.length && (
@@ -1407,8 +1425,20 @@ function ChatTurnItem({
   );
 }
 
+function SavedEvidenceTurn({ locale, entry, index, onCite }: {
+  locale: Locale; entry: CardEvidence; index: number; onCite: (citation: Citation) => void;
+}) {
+  const [open, setOpen] = useState(index === 0);
+  return <details className="saved-evidence-turn" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary><ChevronRight size={13} />{entry.question || L(locale, `第 ${index + 1} 轮问答`, `Question ${index + 1}`)}</summary>
+    {open && (entry.answer !== undefined
+      ? <RichText locale={locale} text={entry.answer} citations={entry.citations} onCite={onCite} />
+      : <p className="muted">{L(locale, '这张旧卡没有保留可核对的回答版本。', 'The original reply is unavailable for this older card.')}</p>)}
+  </details>;
+}
+
 export function SavedInsightCard({
-  locale, item, turns, busy, onCite, onInsert, onDelete,
+  locale, item, turns, busy, onCite, onInsert, onDelete, readEvidence,
 }: {
   locale: Locale;
   item: Insight;
@@ -1417,21 +1447,62 @@ export function SavedInsightCard({
   onCite: (c: Citation) => void;
   onInsert: () => void;
   onDelete: () => void;
+  readEvidence: () => Promise<CardEvidence[]>;
 }) {
   const [copied, setCopied] = useState(false);
-  const isCard = Boolean(item.provenance);
-  const parentTurn = item.turnId ? turns.find(t => t.id === item.turnId) : undefined;
+  const [expanded, setExpanded] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [evidence, setEvidence] = useState<CardEvidence[]>();
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const id = useId();
+  const card = item.provenance;
+  const parentTurn = item.answerSnapshot;
   const citations = item.provenance?.citations ?? parentTurn?.citations ?? [];
+  const heading = card && /^\s*#{1,6}[ \t]+([^\r\n]+)(?:\r?\n|$)/.exec(item.text);
+  const body = heading ? item.text.slice(heading[0].length).trimStart() : item.text;
+
+  async function loadEvidence() {
+    if (loading || evidence) return;
+    setLoading(true);
+    setFailed(false);
+    try { setEvidence(await readEvidence()); }
+    catch { setFailed(true); }
+    finally { setLoading(false); }
+  }
 
   return (
-    <article className={`saved-card${isCard ? ' is-knowledge-card' : ''}`}>
-      <div className="section-head">
-        <span className="saved-card-badge">
-          {isCard
-            ? <><Layers size={12} /> {L(locale, `知识卡 · ${item.provenance!.turnIds.length} 轮提炼`, `Knowledge Card · ${item.provenance!.turnIds.length} turns`)}</>
-            : <><Bookmark size={12} /> {L(locale, '问答收录', 'Saved Reply')}</>}
-        </span>
-        <div className="actions">
+    <article className={`saved-card${card ? ' is-knowledge-card' : ''}`}>
+      {card ? <>
+        <button className="saved-card-overview" type="button" aria-expanded={expanded} aria-controls={id + '-body'} onClick={() => setExpanded(v => !v)}>
+          <span className="saved-card-label"><Layers size={14} />{L(locale, '知识卡', 'Knowledge card')}<ChevronDown size={15} /></span>
+          {heading && <strong>{heading[1]!.replace(/^\*\*(.+)\*\*$/, '$1')}</strong>}
+          {!expanded && body && <span className="saved-card-excerpt">{body.slice(0, 260).replace(/^#{1,6}\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1')}</span>}
+        </button>
+        <div id={id + '-body'} hidden={!expanded}>
+          {expanded && <RichText locale={locale} text={body} citations={citations} onCite={onCite} />}
+        </div>
+        <button type="button" className="saved-evidence-toggle" aria-expanded={sourcesOpen} aria-controls={id + '-evidence'}
+          onClick={() => { setSourcesOpen(!sourcesOpen); if (!sourcesOpen) void loadEvidence(); }}>
+          <ChevronRight size={14} />{L(locale, `查看依据 · ${card.turnIds.length} 轮问答`, `Sources · ${card.turnIds.length} Q&A`)}
+        </button>
+        <div className="saved-evidence" id={id + '-evidence'} hidden={!sourcesOpen} aria-busy={loading}>
+          {loading && <span role="status">{L(locale, '正在读取问答…', 'Loading replies…')}</span>}
+          {failed && <div role="status">{L(locale, '读取问答失败', 'Could not load replies')} <button type="button" onClick={() => void loadEvidence()}>{L(locale, '重试', 'Retry')}</button></div>}
+          {sourcesOpen && evidence?.map((entry, index) => <SavedEvidenceTurn key={entry.turnId} locale={locale} entry={entry} index={index} onCite={onCite} />)}
+        </div>
+      </> : <>
+        <span className="saved-card-badge"><Bookmark size={12} />{L(locale, '问答收录', 'Saved Reply')}</span>
+        {parentTurn && <div className="saved-card-q">{parentTurn.question}</div>}
+        <RichText locale={locale} text={item.text} citations={citations} onCite={onCite} />
+      </>}
+      <div className="saved-card-tools">
+        {removing ? <>
+          <span>{L(locale, '从收录中移除？', 'Remove this saved item?')}</span>
+          <button type="button" className="chat-action-btn" onClick={() => setRemoving(false)}>{L(locale, '取消', 'Cancel')}</button>
+          <button type="button" className="chat-action-btn danger" disabled={busy} onClick={onDelete}>{L(locale, '移除', 'Remove')}</button>
+        </> : <>
           <button
             type="button"
             className="chat-action-btn"
@@ -1447,27 +1518,11 @@ export function SavedInsightCard({
           <button type="button" className="chat-action-btn" disabled={busy} onClick={onInsert}>
             <PenLine size={12} /> {L(locale, '插入笔记', 'Insert to Draft')}
           </button>
-          <button type="button" className="icon-btn xs danger" disabled={busy} aria-label={L(locale, '移除收录', 'Remove saved item')} onClick={onDelete}>
+          <button type="button" className="icon-btn xs danger" disabled={busy} aria-label={L(locale, '移除收录', 'Remove saved item')} onClick={() => setRemoving(true)}>
             <Trash2 size={12} />
           </button>
-        </div>
+        </>}
       </div>
-
-      {parentTurn && <div className="saved-card-q">{parentTurn.question}</div>}
-
-      <RichText locale={locale} text={item.text} citations={citations} onCite={onCite} />
-
-      {item.provenance && item.provenance.turnIds.length > 0 && (
-        <details className="mini-detail">
-          <summary>{L(locale, `查看依据的 ${item.provenance.turnIds.length} 轮问答`, `Source questions (${item.provenance.turnIds.length})`)}</summary>
-          <ul className="saved-turn-list">
-            {item.provenance.turnIds.map(id => {
-              const q = turns.find(t => t.id === id)?.question;
-              return q ? <li key={id}>{q}</li> : null;
-            })}
-          </ul>
-        </details>
-      )}
     </article>
   );
 }

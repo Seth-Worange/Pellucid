@@ -189,7 +189,7 @@ async function serveWorkbench(incoming) {
     try {
       const needsSettingsToken = (incoming.method === 'PUT' && url.pathname === '/v1/settings')
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
-        || (incoming.method === 'GET' && url.pathname === '/v1/ai/local-scan');
+        || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
       const settingsToken = needsSettingsToken && existsSync(settingsTokenPath)
         ? readFileSync(settingsTokenPath, 'utf8').trim()
         : '';

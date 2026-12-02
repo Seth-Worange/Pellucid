@@ -10,12 +10,14 @@ const queuedKey = (capture: Capture) => pendingPrefix + capture.annotation!.id;
 function normalizeAppearance(raw: unknown): AppearanceSettings {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<AppearanceSettings>;
   return {
+    translateSelection: value.translateSelection === true,
     opacity: typeof value.opacity === 'number' ? Math.max(0.28, Math.min(0.92, value.opacity)) : DEFAULT_APPEARANCE.opacity,
     blur: typeof value.blur === 'number' ? Math.max(6, Math.min(28, Math.round(value.blur))) : DEFAULT_APPEARANCE.blur,
   };
 }
 
 export default defineBackground(() => {
+  const translatingTabs = new Map<number, AbortController>();
   const privateStorage = browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   async function loadAppearance() {
     await privateStorage;
@@ -30,8 +32,8 @@ export default defineBackground(() => {
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.appearance) return;
     const appearance = normalizeAppearance(changes.appearance.newValue);
-    void browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-      if (tab?.id !== undefined) void sendToTab(tab.id, { type: 'reader:appearance', appearance }).catch(() => {});
+    void browser.tabs.query({}).then(tabs => {
+      for (const tab of tabs) if (tab.id !== undefined) void sendToTab(tab.id, { type: 'reader:appearance', appearance }).catch(() => {});
     });
   });
 
@@ -68,6 +70,17 @@ export default defineBackground(() => {
     if (message.type === 'panel:sync') return flush(token);
     if (tabId === undefined || !page) throw new Error('无法识别当前网页');
     const url = sourceUrl(page);
+    if (message.type === 'page:translate') {
+      if (!(await loadAppearance()).translateSelection) throw new Error('划词翻译已关闭');
+      translatingTabs.get(tabId)?.abort();
+      const controller = new AbortController();
+      translatingTabs.set(tabId, controller);
+      try {
+        return await api('/v1/translate', token, { text: message.text }, 'POST', AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]));
+      } finally {
+        if (translatingTabs.get(tabId) === controller) translatingTabs.delete(tabId);
+      }
+    }
 
     if (message.type === 'page:annotations') {
       try {
@@ -131,7 +144,7 @@ export default defineBackground(() => {
       if (sender.url !== browser.runtime.getURL('/sidepanel.html')) return;
       return respond(handle(message), sendResponse);
     }
-    if (!['page:annotations', 'page:appearance', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
+    if (!['page:annotations', 'page:appearance', 'page:translate', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const shouldOpen = (message.type === 'page:capture' && Boolean(message.open || message.selection))
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     if (shouldOpen) {
@@ -140,5 +153,8 @@ export default defineBackground(() => {
     return respond(handle(message, sender.tab.id, sender.url), sendResponse);
   });
 
-  browser.tabs.onRemoved.addListener(tabId => { void browser.storage.session.remove([`selection:${tabId}`, `focus:${tabId}`, `page:${tabId}`]); });
+  browser.tabs.onRemoved.addListener(tabId => {
+    translatingTabs.get(tabId)?.abort();
+    void browser.storage.session.remove([`selection:${tabId}`, `focus:${tabId}`, `page:${tabId}`]);
+  });
 });

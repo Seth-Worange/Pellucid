@@ -1,14 +1,21 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  AI_PROTOCOLS, NOTE_DESTINATIONS,
-  type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type NoteDestination, type ReasoningEffort, type WebSearchProvider,
+  AI_PROTOCOLS, NOTE_DESTINATIONS, translatorNeedsKey,
+  type TranslatorProvider, type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type NoteDestination, type ReasoningEffort, type WebSearchProvider,
 } from '../../shared/protocol.ts';
 import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
 import type { NotionConfig } from './notion.ts';
+import { zoteroRoot } from './zotero.ts';
 import { HttpError, replaceFile } from './store.ts';
 
 interface StoredSettings {
+  translator?: TranslatorProvider;
+  translatorKeys?: Partial<Record<TranslatorProvider, string>>;
+  microsoftRegion?: string;
+  tencentId?: string;
+  zoteroDirectory?: string;
   aiProtocol?: AiProtocol;
   aiBaseUrl?: string;
   aiModel?: string;
@@ -237,6 +244,12 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function view(): HubSettingsView {
     const cfg = effective();
     return {
+      translator: stored.translator ?? 'google-web',
+      translatorKeys: Object.fromEntries(Object.entries(stored.translatorKeys ?? {}).map(([name,key]) => [name, Boolean(key)])),
+      microsoftRegion: stored.microsoftRegion ?? '',
+      tencentId: stored.tencentId ?? '',
+      zoteroDirectory: stored.zoteroDirectory ?? '',
+      suggestedZoteroDirectory: existsSync(join(homedir(), 'Zotero', 'zotero.sqlite')) ? join(homedir(), 'Zotero') : undefined,
       aiProtocol: cfg.aiProtocol,
       aiBaseUrl: cfg.aiBaseUrl,
       aiModel: cfg.aiModel,
@@ -259,6 +272,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
 
   function status(): HubStatus {
     return {
+      zoteroEnabled: Boolean(stored.zoteroDirectory),
       aiEnabled: Boolean(active.answer),
       ocrEnabled: Boolean(active.ocr),
       notionEnabled: active.noteDestination === 'notion' && Boolean(active.notion),
@@ -281,6 +295,15 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
 
   function update(patch: HubSettingsPatch) {
     const next: StoredSettings = { ...stored };
+    if (patch.zoteroDirectory !== undefined) next.zoteroDirectory = patch.zoteroDirectory.trim() ? zoteroRoot(patch.zoteroDirectory) : '';
+    if (patch.translator) {
+      next.translator = patch.translator;
+      if (patch.translatorKey !== undefined) next.translatorKeys = { ...next.translatorKeys, [patch.translator]: patch.translatorKey.trim() };
+      if (patch.translator === 'microsoft' && patch.microsoftRegion !== undefined) next.microsoftRegion = patch.microsoftRegion.trim();
+      if (patch.translator === 'tencent' && patch.tencentId !== undefined) next.tencentId = patch.tencentId.trim();
+      if (translatorNeedsKey(patch.translator) && !next.translatorKeys?.[patch.translator]) throw new HttpError(400, '请填写翻译服务密钥');
+      if (patch.translator === 'tencent' && !next.tencentId) throw new HttpError(400, '请填写腾讯云 SecretId');
+    }
     if (patch.aiProtocol !== undefined) next.aiProtocol = parseProtocol(patch.aiProtocol);
     if (patch.aiBaseUrl !== undefined) {
       const val = patch.aiBaseUrl.trim();
@@ -341,6 +364,11 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   }
 
   return {
+    get translation() {
+      const provider = stored.translator ?? 'google-web';
+      return { provider, key: stored.translatorKeys?.[provider] ?? '', region: stored.microsoftRegion, secretId: stored.tencentId };
+    },
+    get zoteroDirectory() { return stored.zoteroDirectory; },
     get answer() { return active.answer; },
     get ocr() { return active.ocr; },
     get notion() { return active.notion; },

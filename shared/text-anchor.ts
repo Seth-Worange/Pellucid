@@ -1,4 +1,4 @@
-import { MAX_QUOTE_CHARS, type Anchor } from './protocol.ts';
+import { anchorPageHash, MAX_QUOTE_CHARS, type Anchor } from './protocol.ts';
 export function buildTextIndex(root: HTMLElement) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const segments: Array<{ node: Text; start: number; end: number }> = [];
@@ -10,15 +10,12 @@ export function buildTextIndex(root: HTMLElement) {
     text += data;
     segments.push({ node, start, end: text.length });
   }
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  const pageHash = (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
-  return { text, segments, pageHash };
+  return { text, segments };
 }
 
 export function makeAnchor(range: Range, root: HTMLElement): Anchor | null {
   if (!range.intersectsNode(root)) return null;
-  const { text, segments, pageHash } = buildTextIndex(root);
+  const { text, segments } = buildTextIndex(root);
   let start = -1;
   let end = -1;
   for (const segment of segments) {
@@ -41,17 +38,31 @@ export function makeAnchor(range: Range, root: HTMLElement): Anchor | null {
     start: trimStart,
     prefix: text.slice(Math.max(0, trimStart - 48), trimStart),
     suffix: text.slice(trimStart + exact.length, trimStart + exact.length + 48),
-    pageHash,
+    pageHash: anchorPageHash(text),
   };
 }
 
-export function locateInReader(anchor: Anchor, root: HTMLElement): Range | null {
-  const { text, segments } = buildTextIndex(root);
-  let pos = text.startsWith(anchor.exact, anchor.start) ? anchor.start : text.indexOf(anchor.exact);
-  if (pos < 0) return null;
+export function createReaderLocator(root: HTMLElement) {
+  let index: ReturnType<typeof buildTextIndex> | undefined;
+  return (anchor: Anchor) => locateInReader(anchor, root, index ??= buildTextIndex(root));
+}
+
+export function locateInReader(anchor: Anchor, root: HTMLElement, index = buildTextIndex(root)): Range | null {
+  const { text, segments } = index;
+  const pos = text.startsWith(anchor.exact, anchor.start) ? anchor.start : text.indexOf(anchor.exact);
+  if (pos < 0 || !anchor.exact) return null;
   const end = pos + anchor.exact.length;
-  const first = segments.find(s => s.end > pos);
-  const last = segments.find(s => s.end >= end);
+  function segmentAt(offset: number) {
+    let low = 0, high = segments.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (segments[mid]!.end <= offset) low = mid + 1;
+      else high = mid;
+    }
+    return segments[low];
+  }
+  const first = segmentAt(pos);
+  const last = segmentAt(end - 1);
   if (!first || !last) return null;
   const range = document.createRange();
   range.setStart(first.node, Math.max(0, pos - first.start));

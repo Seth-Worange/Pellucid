@@ -1,3 +1,5 @@
+import { parseChatFlow } from '../../../../shared/chat-flow.ts';
+import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
 import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
 import { cleanNoteReferences, noteDiff } from '../../../../shared/note-sections.ts';
 import '../../../../shared/note-diff.css';
@@ -169,6 +171,13 @@ function Panel() {
     {!ready && <div className="body"><p className="muted">正在连接本地服务…</p></div>}
 
     {showSettings && <div className="body fade-in">
+      <section className="card stack"><h2>常规</h2>
+        <div className="section-head">
+          <label htmlFor="translate-selection" title="使用桌面端「常规」中选定的翻译服务商">划词翻译 · 中英互译</label>
+          <button id="translate-selection" type="button" role="switch" className="toggle-switch" aria-checked={!!appearance.translateSelection}
+            onClick={() => updateAppearance({ translateSelection: !appearance.translateSelection })}><span className="toggle-knob" /></button>
+        </div>
+      </section>
       <section className="card stack">
         <div className="section-head">
           <h2>外观与显示</h2>
@@ -518,7 +527,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
 
   function saveInsight(turn: Turn, text: string) {
     void perform(async () => {
-      setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId: turn.id, text })).reading);
+      setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId: turn.id, text, createdAt: turn.createdAt })).reading);
       setNotice('已保存到精选问答');
     });
   }
@@ -743,7 +752,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
         {update && <div className="card stack">
           <strong>查看更新</strong>
           {update.changes ? update.changes.map(change => <div key={change.heading}>
-            <label><input type="checkbox" checked={!skipped.includes(change.heading)} onChange={event =>
+            <label><input type="checkbox" disabled={change.isTitle} checked={!skipped.includes(change.heading)} onChange={event =>
               setSkipped(event.target.checked ? skipped.filter(key => key !== change.heading) : [...skipped, change.heading])} />{change.heading || '开篇'}{!change.after ? ' · 移除此节' : change.protected ? ' · 涉及手写内容' : ''}</label>
             <div className="note-diff">{noteDiff(change.before, change.after).map((run, i) =>
                 <div key={i} className={run.kind}><span aria-hidden="true">{run.kind === 'added' ? '+' : run.kind === 'removed' ? '−' : ''}</span>
@@ -858,6 +867,8 @@ function MarkdownText({ text, citations, onCite }: { text: string; citations: Ci
   parts.forEach((segment, segIdx) => {
     if (segment.startsWith('```') && segment.endsWith('```')) {
       const code = segment.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '');
+      const flow = parseChatFlow(segment.slice(3).split(/\s|`/)[0] ?? '', code);
+      if (flow) { blocks.push(<ChatFlowView key={segIdx} stages={flow} code={code} />); return; }
       blocks.push(<pre key={`c-${segIdx}`}>{code}</pre>);
       return;
     }

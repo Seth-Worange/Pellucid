@@ -1,5 +1,4 @@
-import { cleanNoteReferences } from '../../shared/note-sections.ts';
-import { noteChanges } from '../../shared/note-sections.ts';
+import { cleanNoteReferences, noteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext } from './ai.ts';
 import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Anchor, Citation, ContextPreview, Question, Reading, ReadingMaterial, ReadingOrganizer } from '../../shared/protocol.ts';
@@ -134,7 +133,7 @@ export function readingNoteBasis(store: Store, reading: Reading): ReadingOrganiz
   }));
   for (const item of reading.insights) {
     materials.push({ id: hash(item.id), automatic: true, kind: 'answer', text: item.text,
-      references: item.provenance?.citations ?? reading.turns.find(turn => turn.id === item.turnId)?.citations, comment: reading.turns.find(turn => turn.id === item.turnId)?.question });
+      references: item.provenance?.citations ?? item.answerSnapshot?.citations, comment: item.answerSnapshot?.question });
   }
   for (const saved of organizer.materials) {
     const anchor = saved.citation?.anchor;
@@ -206,14 +205,21 @@ function ownedSections(store: Store, sourceId: string): string[] {
 }
 
 export function saveNoteUpdate(store: Store, reading: Reading, input: Question, context: ContextPreview, generated: string) {
-  const body = cleanNoteReferences(generated.trim()).replace(/\{\{image:(E\d+)\}\}/g, (_, id: string) => {
+  const draft = cleanNoteReferences(generated.trim()).replace(/\{\{image:(E\d+)\}\}/g, (_, id: string) => {
     const citation = context.citations.find(c => c.id === id);
     const asset = citation?.anchor?.imageAsset;
     return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
   });
-  if (!body || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
-  const changes = noteChanges(reading.note ?? '', body, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note);
-  const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, changes,
+  const current = splitNoteTitle(reading.note ?? '');
+  const next = splitNoteTitle(draft);
+  const pendingTitle = !current.title && readOrganizer(store, reading.source.id).proposal?.noteTitle;
+  const noteTitle = current.title || pendingTitle || next.title || reading.source.title.replace(/\s+/g, ' ').trim() || '阅读笔记';
+  const content = noteSectionHeadings(next.content);
+  const body = '# ' + noteTitle + '\n\n' + content;
+  if (!next.content.trim() || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
+  const changes = noteChanges(current.content, content, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note);
+  if (!current.title) changes.unshift({ heading: '# ' + noteTitle, before: '', after: '# ' + noteTitle, isTitle: true });
+  const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, noteTitle, changes,
     citations: context.citations.filter(c => body.includes('[' + c.id + ']')) };
   store.db.prepare(`INSERT INTO reading_organizers (source_id, proposal, prepared_key) VALUES (?, ?, ?)
     ON CONFLICT(source_id) DO UPDATE SET proposal = excluded.proposal, prepared_key = excluded.prepared_key`)

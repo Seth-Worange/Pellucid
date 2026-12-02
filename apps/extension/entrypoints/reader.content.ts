@@ -1,6 +1,8 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
-import { HIGHLIGHT_COLORS, sourceUrl } from '../../../shared/protocol.ts';
+import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
+import type { TranslationResult } from '../../../shared/protocol.ts';
+import { HIGHLIGHT_COLORS, MAX_QUOTE_CHARS, sourceUrl } from '../../../shared/protocol.ts';
 import type { Annotation, AppearanceSettings, BackgroundRequest, HighlightColor, ReaderRequest, RequestResult } from '../../../shared/protocol.ts';
 import { anchorFor, locator, textIndex } from '../lib/anchors';
 import { capturePage } from '../lib/capture';
@@ -66,7 +68,11 @@ export default defineContentScript({
     status.className = 'status';
     status.setAttribute('role', 'status');
 
-    toolbar.append(swatches, divider, commentBtn, askBtn, status);
+    const translation = document.createElement('div');
+    translation.className = 'translation';
+    translation.hidden = true;
+    translation.setAttribute('role', 'status');
+    toolbar.append(swatches, divider, commentBtn, askBtn, status, translation);
     shadow.append(toolbar);
     document.body.append(element);
 
@@ -105,6 +111,10 @@ export default defineContentScript({
       }
       .bar > * { position: relative; z-index: 1; }
       .bar[hidden], .action[hidden] { display: none; }
+      .bar:has(.translation:not([hidden])) { box-sizing: border-box; width: min(350px, calc(100vw - 16px)); flex-wrap: wrap; border-radius: 14px; }
+      .bar:has(.translation:not([hidden])) .swatches { margin-inline-end: auto; }
+      .bar:has(.translation:not([hidden])) .divider, .status:empty { display: none; }
+      .translation { flex: 0 0 100%; box-sizing: border-box; padding: 7px 4px 3px; border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); max-height: min(30vh, 12rem); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
 
       .swatches { display: flex; align-items: center; gap: 6px; padding: 0 4px; }
       .swatch {
@@ -207,8 +217,62 @@ export default defineContentScript({
     let busy = false;
     let redrawTimer: number | undefined;
     let statusTimer: number | undefined;
+    let translateSelection = false;
+    let translationText = '';
+    let translationTimer: number | undefined;
+    let translationVersion = 0;
+
+    function updateTranslation(text: string, retry = false) {
+      if (!retry && text === translationText) return;
+      translationText = text;
+      const version = ++translationVersion;
+      clearTimeout(translationTimer);
+      translation.hidden = !text;
+      if (!text) return;
+      if (text.length > MAX_QUOTE_CHARS) { translation.textContent = '请选择不超过 3,000 字的正文'; return; }
+      translation.textContent = '翻译中…';
+      translationTimer = window.setTimeout(async () => {
+        try {
+          const data = await message<TranslationResult>({ type: 'page:translate', text });
+          if (version !== translationVersion) return;
+          if ('translation' in data) translation.textContent = data.translation;
+          else {
+            const lookup = translationLookup(data.lookup, text, false);
+            const link = document.createElement('a');
+            link.href = lookup.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+            link.textContent = lookup.label + ' ↗';
+            link.style.color = 'inherit';
+            link.addEventListener('mousedown', event => event.preventDefault());
+            if (lookup.copy) link.addEventListener('click', async event => {
+              event.preventDefault();
+              try { await navigator.clipboard.writeText(text); }
+              catch { link.textContent = '无法复制 · 打开网页 ↗'; return; }
+              window.open(lookup.url, '_blank', 'noopener,noreferrer');
+            }, { once: true });
+            const actions = document.createElement('div');
+            actions.style.cssText = 'display:flex;align-items:baseline;gap:10px';
+            if (data.reason !== 'no-entry' && data.reason !== 'verification') {
+              const retry = document.createElement('button');
+              retry.type = 'button'; retry.textContent = '重试';
+              retry.style.cssText = 'border:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;padding:0;cursor:pointer';
+              retry.addEventListener('mousedown', e => e.preventDefault());
+              retry.addEventListener('click', e => { if (e.isTrusted) updateTranslation(text,true); });
+              actions.append(retry);
+            }
+            actions.append(link);
+            translation.replaceChildren(lookupMessage(data.reason), actions);
+          }
+        } catch (err) {
+          if (version !== translationVersion) return;
+          translation.textContent = errorMessage(err);
+        }
+        if (selected && !toolbar.hidden) positionAt(selected.getBoundingClientRect());
+      }, 350);
+    }
 
     function applyAppearance(next: AppearanceSettings) {
+      translateSelection = next.translateSelection === true;
+      if (!translateSelection) updateTranslation('');
       element.style.setProperty('--glass-alpha', String(next.opacity));
       element.style.setProperty('--glass-blur', `${next.blur}px`);
     }
@@ -259,12 +323,14 @@ export default defineContentScript({
       toolbar.hidden = false;
       const width = toolbar.offsetWidth || 184;
       const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, innerWidth - width - 8));
-      const top = Math.max(8, rect.top > 56 ? rect.top - 50 : rect.bottom + 8);
+      const above = rect.top - toolbar.offsetHeight - 8;
+      const top = above >= 8 ? above : Math.max(8, Math.min(rect.bottom + 8, innerHeight - toolbar.offsetHeight - 8));
       toolbar.style.left = `${left}px`;
       toolbar.style.top = `${top}px`;
     }
 
     function setMode(entry: Annotation | null) {
+      if (entry) updateTranslation('');
       activeEntry = entry;
       askBtn.hidden = Boolean(entry);
       for (const [color, btn] of colorButtons) {
@@ -278,17 +344,33 @@ export default defineContentScript({
       for (const btn of colorButtons.values()) btn.disabled = disabled;
     }
 
+    let selectingWithPointer = false;
+    ctx.addEventListener(window, 'pointerdown', event => {
+      if (!(event instanceof PointerEvent) || event.button !== 0 || event.composedPath().includes(element)) return;
+      selectingWithPointer = true;
+      updateTranslation('');
+    }, true);
+    const finishSelection = () => {
+      if (!selectingWithPointer) return;
+      selectingWithPointer = false;
+      showSelection();
+    };
+    ctx.addEventListener(window, 'pointerup', finishSelection, true);
+    ctx.addEventListener(window, 'pointercancel', finishSelection, true);
+    ctx.addEventListener(window, 'blur', () => { selectingWithPointer = false; });
     function showSelection() {
       if (busy) return;
       const selection = window.getSelection();
       const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
       if (!range || !range.toString().trim()) {
+        updateTranslation('');
         selected = null;
         if (!activeEntry) toolbar.hidden = true;
         return;
       }
       setMode(null);
       selected = range.cloneRange();
+      updateTranslation(!selectingWithPointer && translateSelection && !document.activeElement?.closest('input, textarea, [contenteditable="true"]') ? range.toString().trim() : '');
       positionAt(range.getBoundingClientRect());
     }
 
@@ -422,6 +504,7 @@ export default defineContentScript({
     };
     browser.runtime.onMessage.addListener(listener);
     ctx.onInvalidated(() => {
+      updateTranslation('');
       browser.runtime.onMessage.removeListener(listener);
       document.removeEventListener('selectionchange', showSelection);
       document.removeEventListener('click', onDocumentClick);

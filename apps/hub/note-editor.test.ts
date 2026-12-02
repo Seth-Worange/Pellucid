@@ -32,7 +32,18 @@ test('recovers an unsaved draft and keeps both sides of a version conflict', asy
   });
   await assert.rejects(restored.publicationRevision(), /请先核对/);
   restored.edit('merged changes');
-  assert.deepEqual(await restored.saveMerged(), { body: 'merged changes', revision: 3 });
+  const reopened = createNoteEditor('paper', storage, async draft => {
+    baseRevision = draft.baseRevision;
+    return { saved: true, note: { body: draft.body, revision: draft.baseRevision + 1 } };
+  });
+  reopened.load({ body: 'other window changes', revision: 2 });
+  assert.equal(reopened.getSnapshot().body, 'merged changes');
+  assert.equal(reopened.getSnapshot().status, 'conflict');
+  const deactivate = reopened.activate();
+  await assert.rejects(reopened.save(), /请先核对/);
+  deactivate();
+  assert.equal(baseRevision, 0);
+  assert.deepEqual(await reopened.saveMerged(), { body: 'merged changes', revision: 3 });
   assert.equal(baseRevision, 2);
   assert.equal(storage.length, 0);
 });

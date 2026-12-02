@@ -103,3 +103,9 @@
 :root[data-theme='dark'] .glass-action.danger:hover:not(:disabled) { background: rgba(244, 102, 122, 0.22); color: #fda4af; }
 .glass-toolbar { max-width: calc(100vw - 12px); box-sizing: border-box; flex-wrap: wrap; }
 .glass-action:hover:not(:disabled) { background-color: color-mix(in srgb, currentColor 9%, transparent); }
+.glass-toolbar.has-translation { width: min(350px, calc(100vw - 12px)); border-radius: 14px; }
+.has-translation .glass-swatches { margin-inline-end: auto; }
+.has-translation .glass-divider { display: none; }
+.selection-translation { flex: 0 0 100%; box-sizing: border-box; border-top: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 15%, transparent); padding: 7px 4px 3px; font: 400 14px/1.55 system-ui, sans-serif; max-height: min(30vh, 12rem); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.selection-translation .translation-lookup { display: inline; padding: 2px 0; height: auto; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.translation-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
