@@ -1945,6 +1945,8 @@ button.chat-delete-confirm:hover:not(:disabled) { border-color: var(--negative);
 }
 .organizer-field { display: grid; gap: 4px; font-size: 0.9rem; font-weight: 500; }
 .organizer-field textarea { width: 100%; font-weight: 400; resize: vertical; max-height: 6em; }
+.organizer-whole-pdf { justify-self: start; }
+.organizer-progress { margin: 0; padding: 6px 12px; color: var(--ink-muted); font-size: 0.85rem; }
 .organizer-context { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .organizer-context .context-preview-content { padding: 8px 12px; }
 .organizer-context h2 { margin: 0; font-size: 1rem; }

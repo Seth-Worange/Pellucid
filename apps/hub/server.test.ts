@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatProject } from '../../shared/protocol.ts';
+import { PDF_INDEX_BATCH, type PdfIndexStatus } from '../../shared/protocol.ts';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { evaluateMathExpression, extractDocumentOutline, modelFromConfig, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
@@ -17,6 +18,119 @@ import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, hash, openStore } from './store.ts';
 import { parseChatFlow } from '../../shared/chat-flow.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
+
+test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-index-'));
+  const token = 'pdf-index-fixture';
+  const hub = createHub({ dataDir: dir, token, answer: async function* (_input, context, _signal, _images, tools) {
+    assert.ok(context.citations.some(c => c.anchor?.page === 600 && c.text.includes('TAILPROBE')));
+    const outline = await tools?.getOutline?.();
+    assert.equal(outline?.totalPages, 600);
+    assert.equal(outline?.indexedPages, 600);
+    assert.equal(outline?.headings.at(-1)?.page, 570);
+    assert.ok((await tools?.searchDocument('TAILPROBE', 570, 600))?.some(hit => hit.page === 600));
+    assert.deepEqual(await tools?.searchDocument('TAILPROBE', 1, 299), []);
+    assert.ok((await tools?.readPageRange(599, 600))?.some(hit => hit.page === 600 && hit.text.includes('TAILPROBE')));
+    const cite = context.citations.find(c => c.anchor?.page === 600 && c.text.includes('TAILPROBE'))!;
+    yield `873 kelvin [${cite.id}]`;
+  } });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) =>
+    hub.inject({ method, url, payload, headers: { host: new URL(HUB_URL).host, authorization: `Bearer ${token}` } });
+  const bytes = Buffer.from('%PDF-1.4\n%%EOF');
+  const uploaded = await call('POST', '/v1/local/pdf', { base64: bytes.toString('base64') });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  let { source } = uploaded.json<{ source: Source }>();
+  const path = '/v1/sources/' + source.id;
+  const old = await call('PUT', path + '/archive', { markdown: '## 第 1 页\n\nOld partial archive.', baseVersion: source.versionId });
+  assert.equal(old.statusCode, 200, old.body);
+  source = old.json<{ source: Source }>().source;
+  assert.equal((await call('GET', path + '/pdf')).headers['x-pellucid-pdf-hash'], hash(bytes));
+  const common = { versionId: source.versionId, digest: hash(bytes), totalPages: 600 };
+  const headings = [{ page: 1, title: 'Chapter 2. Setup', level: 1 }, { page: 570, title: 'Chapter 9. Calibration', level: 1 }];
+  const first = { ...common, startPage: 1, previousDigest: null, pages: ['HEADPROBE calibration is 289 kelvin.', ''], headings };
+  assert.equal((await call('PUT', path + '/pdf-index', { ...first, startPage: 5 })).statusCode, 409);
+  assert.equal((await call('PUT', path + '/pdf-index', { ...first, digest: '0'.repeat(64) })).statusCode, 409);
+  assert.equal((await call('PUT', path + '/pdf-index', first)).json<PdfIndexStatus>().indexedPages, 2);
+  assert.equal((await call('PUT', path + '/pdf-index', first)).json<PdfIndexStatus>().indexedPages, 2);
+  const resumed = (await call('GET', path + '/pdf-index')).json<PdfIndexStatus>();
+  assert.equal(resumed.indexedPages, 2);
+  assert.equal(resumed.textPages, 1);
+  for (let startPage = resumed.indexedPages + 1; startPage <= 600; startPage += PDF_INDEX_BATCH) {
+    const pages = Array.from({ length: Math.min(PDF_INDEX_BATCH, 601 - startPage) }, (_, offset) => {
+      const page = startPage + offset;
+      return page === 600 ? 'TAILPROBE calibration is 873 kelvin.' : `Appendix page ${page}. ` + 'Repeated optical exposure and alignment. '.repeat(38);
+    });
+    const put = await call('PUT', path + '/pdf-index', { ...common, startPage, pages });
+    assert.equal(put.statusCode, 200, put.body);
+  }
+  const indexed = (await call('GET', path + '/pdf-index')).json<PdfIndexStatus>();
+  assert.equal(indexed.indexedPages, 600);
+  assert.equal(indexed.textPages, 599);
+  assert.ok(indexed.textChars > 400_000);
+  const preview = await call('POST', path + '/context', {
+    id: randomUUID(), question: '比较第 2 章和第 9 章的校准温度 HEADPROBE TAILPROBE',
+  });
+  assert.equal(preview.statusCode, 200, preview.body);
+  for (const page of [1, 600]) assert.ok(preview.json<ContextPreview>().citations.some(c => c.anchor?.page === page));
+  const search = await call('GET', '/v1/search?q=TAILPROBE');
+  assert.equal(search.json().hits.find((hit: { hitKind: string }) => hit.hitKind === 'document')?.sourceId, source.id);
+  const asked = await call('POST', path + '/ask', { id: randomUUID(), question: '第600页的 TAILPROBE 温度是多少？' });
+  assert.match(asked.body, /873 kelvin/);
+  assert.match(asked.body, /"page":600/);
+});
+
+test('whole PDF note resumes after a failed section, and leaves handwritten notes for review', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-note-'));
+  const token = 'pdf-note-fixture';
+  let failSecond = true, firstCalls = 0, secondCalls = 0;
+  const hub = createHub({ dataDir: dir, token, answer: async function* (input, context) {
+    if (input.mode === 'qa') {
+      if (context.citations[0]?.text.includes('FIRST-CHAPTER')) {
+        firstCalls++;
+        yield 'The first method relies on inversion.';
+      } else {
+        secondCalls++;
+        if (failSecond) throw new Error('simulated model interruption');
+        yield 'The second method relies on calibration.';
+      }
+      return;
+    }
+    assert.ok(context.citations.some(c => c.text.includes('inversion') && c.text.includes('calibration')));
+    assert.match(context.previousNote ?? '', /手写内容/);
+    yield '# 现有标题\n\n## 方法\n\n合并两节的要点。';
+  } });
+  t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) =>
+    hub.inject({ method, url, payload, headers: { host: new URL(HUB_URL).host, authorization: `Bearer ${token}` } });
+  const bytes = Buffer.from('%PDF-1.4\n%%EOF');
+  const { source } = (await call('POST', '/v1/local/pdf', { base64: bytes.toString('base64') })).json<{ source: Source }>();
+  const path = '/v1/sources/' + source.id;
+  const body = '# 现有标题\n\n## 我的观察\n\n这里是手写内容。';
+  const saved = await call('PUT', path + '/note', { body, baseRevision: 0 });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const input = { id: randomUUID(), question: '对比两种方法', mode: 'synthesize',
+    organizer: { materialIds: [], baseRevision: 1, readingNote: true, wholePdf: true } };
+  assert.equal((await call('POST', path + '/context', input)).statusCode, 409);
+  const stored = await call('PUT', path + '/pdf-index', {
+    versionId: source.versionId, digest: hash(bytes), previousDigest: null, totalPages: 3, startPage: 1,
+    pages: ['FIRST-CHAPTER inversion', '', 'SECOND-CHAPTER calibration'],
+    headings: [{ page: 1, title: 'Chapter 1', level: 1 }, { page: 3, title: 'Chapter 2', level: 1 }],
+  });
+  assert.equal(stored.statusCode, 200, stored.body);
+  const ready = await call('POST', path + '/context', input);
+  assert.equal(ready.statusCode, 200, ready.body);
+  const plan = { ...input, contextHash: ready.json<ContextPreview>().hash };
+  assert.match((await call('POST', path + '/synthesize', plan)).body, /"type":"error"/);
+  failSecond = false;
+  const result = await call('POST', path + '/synthesize', { ...plan, id: randomUUID() });
+  assert.match(result.body, /"type":"status"/);
+  assert.match(result.body, /"type":"done"/);
+  assert.equal(firstCalls, 1);
+  assert.equal(secondCalls, 2);
+  const read = await call('GET', path);
+  assert.equal(read.json<{ reading: Reading }>().reading.note, body);
+});
 
 test('PDF zoom moves by twenty percentage points from any percentage within its bounds', () => {
   for (const [current, next] of [[.25, .45], [.8, 1], [1, 1.2], [1.37, 1.57], [8, 8.2], [63.8, 64]] as const) {

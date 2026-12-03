@@ -7,7 +7,8 @@ type Proposal = NonNullable<ReadingOrganizer['proposal']>;
 
 export async function generateReadingNote(path: string, token: string, input: Question, signal: AbortSignal,
   api: Api, request: (path: string, token: string, init: RequestInit) => Promise<Response>,
-  consume: (response: Response, receive: (event: SynthesizeEvent) => void) => Promise<void>) {
+  consume: (response: Response, receive: (event: SynthesizeEvent) => void) => Promise<void>,
+  onStatus?: (text: string) => void) {
   const context = await api<ContextPreview>(path + '/context', token, input);
   signal.throwIfAborted();
   const response = await request(path + '/synthesize', token, {
@@ -17,6 +18,7 @@ export async function generateReadingNote(path: string, token: string, input: Qu
   await consume(response, event => {
     if (event.type === 'error') throw new Error(event.message);
     if (event.type === 'done') proposal = event.proposal;
+    if (event.type === 'status') onStatus?.(event.text);
   });
   signal.throwIfAborted();
   if (!proposal) throw new Error('笔记生成中断，请重试');

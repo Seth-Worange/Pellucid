@@ -4,6 +4,8 @@ export const PDF_PENDING_ARCHIVE = '[PDF 正在建立全文索引]';
 export const WEB_LIVE_ARCHIVE = '[网页在线精读 · 仅收录链接]';
 export const MAX_NOTE_CHARS = 60_000;
 export const MAX_QUOTE_CHARS = 3_000;
+export const PDF_INDEX_BATCH = 8;
+export const MAX_PDF_INDEX_PAGES = 20_000;
 export const HIGHLIGHT_COLORS = ['amber', 'sage', 'sky', 'rose'] as const;
 
 export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
@@ -118,6 +120,22 @@ export interface Source {
   pdfMetadataTitle?: string | null;
   pinned?: boolean;
   collection?: string;
+}
+
+export interface PdfIndexHeading {
+  page: number;
+  title: string;
+  level: number;
+}
+
+export interface PdfIndexStatus {
+  versionId: string;
+  digest: string | null;
+  totalPages: number;
+  indexedPages: number;
+  textPages: number;
+  textChars: number;
+  headings: PdfIndexHeading[];
 }
 
 export interface SourceSummary extends Source {
@@ -331,7 +349,7 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 export interface Question {
   id: string;
   sessionId?: string;
-  organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
+  organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; wholePdf?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
   question: string;
   selection?: Anchor;
   livePage?: { url: string; title?: string; text: string };
@@ -569,6 +587,7 @@ export type AnswerEvent =
   | { type: 'error'; message: string };
 
 export type SynthesizeEvent =
+  | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'done'; note: string; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
   | { type: 'error'; message: string };

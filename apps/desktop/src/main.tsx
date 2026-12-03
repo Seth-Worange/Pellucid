@@ -12,11 +12,11 @@ import {
   Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
-  NoteSaveResult, NotionExportResult, NotionExportTarget, Question, Reading, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
+  NoteSaveResult, NotionExportResult, NotionExportTarget, PdfIndexStatus, Question, Reading, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
@@ -2026,6 +2026,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
   const citeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [buildingCandidate, setBuildingCandidate] = useState(false);
+  const [noteProgress, setNoteProgress] = useState('');
+  const [pdfIndex, setPdfIndex] = useState<PdfIndexStatus | null>(null);
   const [evidence, setEvidence] = useState<Citation>();
   const [chatError, setChatError] = useState<{ message: string; retryItem?: QueuedQuestion } | null>(null);
   const [error, setError] = useState('');
@@ -2161,7 +2163,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
 
   const load = useCallback(async () => {
     const { reading: r } = await api<{ reading: Reading }>(path, token);
-    const { markdown: md } = await api<{ markdown: string }>(`${path}/archive?version=${r.source.versionId}`, token);
+    const md = r.source.kind === 'pdf' ? '' :
+      (await api<{ markdown: string }>(`${path}/archive?version=${r.source.versionId}`, token)).markdown;
     setReading(r);
     setChatSessionId(current => current && r.chatSessionIds?.includes(current) ? current : undefined);
     setMarkdown(md);
@@ -2878,11 +2881,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setReviewingProposal(false);
   }
 
-  async function generateNote(background = false) {
+  async function generateNote(background = false, wholePdf = false) {
     if (noteGeneration.current || !reading || !organizer) return;
     const controller = new AbortController();
     noteGeneration.current = controller;
     setBuildingCandidate(true);
+    setNoteProgress('');
     if (!background) setError('');
     try {
       if (background) {
@@ -2894,10 +2898,10 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       const snap = inLiveWeb ? await webLiveRef.current?.extractPage() : undefined;
       const input: Question = {
         id: crypto.randomUUID(), mode: 'synthesize', question: purpose.trim() || L(locale, '整理这篇文章的阅读笔记', 'Write my reading note in English'),
-        organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale },
+        organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale, ...(wholePdf ? { wholePdf: true } : {}) },
         ...(snap?.text.trim() ? { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } } : {}),
       };
-      const update = await generateReadingNote(path, token, input, controller.signal, api, hubRequest, consumeSSE);
+      const update = await generateReadingNote(path, token, input, controller.signal, api, hubRequest, consumeSSE, setNoteProgress);
       if (!base.body && !noteEditor.getSnapshot().body && update.changes?.length) {
         await applyUpdate(update);
         setEditDraft(false);
@@ -2915,6 +2919,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     } finally {
       noteGeneration.current = null;
       setBuildingCandidate(false);
+      setNoteProgress('');
     }
   }
   const generateRef = useRef(generateNote);
@@ -2989,13 +2994,6 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       notifyLibraryChanged();
     }
   }, [autoPdfTitle, path, token]);
-  const indexPdf = useCallback(async (text: string) => {
-    if (!archiveVersion) return;
-    const { source } = await api<{ source: Source }>(`${path}/archive`, token, { markdown: text, baseVersion: archiveVersion }, 'PUT');
-    setMarkdown(text);
-    setArchiveVersion(source.versionId);
-  }, [archiveVersion, path, token]);
-
   return <>
     <main className="reader-pane">
       {isPdf && reading ? (
@@ -3005,7 +3003,6 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           sourceId={sourceId}
           token={token}
           annotations={reading.annotations}
-          needsIndex={markdown === PDF_PENDING_ARCHIVE}
           activeAnnotationId={toolbar?.mode === 'edit' ? toolbar.annotation.id : undefined}
           toolbarOpen={Boolean(toolbar)}
           locateTarget={pdfLocate}
@@ -3017,7 +3014,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
             setReading(cur => cur && { ...cur, annotations });
             onChanged();
           }}
-          onIndexed={indexPdf}
+          onIndexStatus={setPdfIndex}
           onMetadataTitle={recordPdfTitle}
           onNotice={setNotice}
           onError={setError}
@@ -3539,10 +3536,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                   {materialsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   {L(locale, '笔记依据', 'Note sources')}
                 </button></h2>
-                {buildingCandidate ? <button className="tool-btn" onClick={() => noteGeneration.current?.abort()}>{L(locale, '正在整理 · 取消', 'Preparing · Cancel')}</button>
+                {buildingCandidate ? <button className="tool-btn" onClick={() => noteGeneration.current?.abort()}>{L(locale, '取消整理', 'Cancel')}</button>
                   : <button type="button" className="tool-btn" disabled={busy || !canEditNote || !organizer || !!noteView.conflict}
                       onClick={() => ai ? void generateNote() : onOpenSettings()}>{!ai ? L(locale, '设置模型', 'Set up model') : note.trim() ? L(locale, '更新笔记', 'Update note') : L(locale, '生成阅读笔记', 'Generate reading note')}</button>}
               </header>
+              {buildingCandidate && <p className="organizer-progress" role="status">
+                {noteProgress || L(locale, '正在整理笔记…', 'Preparing the note…')}
+              </p>}
               <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
                 <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '笔记依据', 'Note sources')}>
                     <div className="note-preparation-row">
@@ -3557,6 +3557,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                         placeholder={L(locale, '希望留下什么？', 'What do you want to keep?')}
                         onBlur={() => { if (!busy) void saveOrganizerPurpose().catch(err => setError(err instanceof Error ? err.message : '保存阅读目的失败')); }} />
                     </label>
+                    {isPdf && pdfIndex && (pdfIndex.totalPages >= 40 || pdfIndex.textChars > 12_000) && pdfIndex.textPages > 0 &&
+                      <button type="button" className="tool-btn organizer-whole-pdf"
+                        disabled={pdfIndex.indexedPages !== pdfIndex.totalPages || busy || buildingCandidate || !organizer || !canEditNote || !!noteView.conflict}
+                        title={L(locale, '按章节整理全文，耗时取决于页数和模型', 'Summarizes the full PDF by section. Time depends on its length and the model.')}
+                        onClick={() => ai ? void generateNote(false, true) : onOpenSettings()}>
+                        {L(locale, '整理整份 PDF', 'Summarize full PDF')}
+                      </button>}
                   </div>
               </div>
             </section>

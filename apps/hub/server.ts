@@ -5,13 +5,14 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
+import { writeWholePdfNote } from './pdf-note.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, cleanChatTitle, hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
@@ -56,6 +57,18 @@ const localPdf = z.object({
   title: z.string().trim().min(1).max(400).optional(),
   base64: z.string().min(1).max(28 * 1024 * 1024).optional(),
 });
+const pdfDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const pdfIndexBatch = z.object({
+  versionId: uuid, digest: pdfDigest, previousDigest: pdfDigest.nullable().optional(),
+  totalPages: z.number().int().min(1).max(MAX_PDF_INDEX_PAGES),
+  startPage: z.number().int().min(1).max(MAX_PDF_INDEX_PAGES),
+  pages: z.array(z.string().trim()).min(1).max(PDF_INDEX_BATCH),
+  headings: z.array(z.object({
+    title: z.string().trim().min(1).max(400),
+    page: z.number().int().min(1).max(MAX_PDF_INDEX_PAGES),
+    level: z.number().int().min(1).max(3),
+  })).max(200).optional(),
+});
 const createAnnotation = z.object({
   id: uuid, anchor, color: color.optional(), comment: z.string().max(8_000).optional(),
 });
@@ -64,7 +77,7 @@ const questionFields = z.object({
   id: uuid, question: z.string().trim().max(4_000).default(''),
   sessionId: uuid.optional(),
   organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100)
-    .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), readingNote: z.boolean().optional(), excludeMaterials: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(), locale: z.enum(['zh', 'en']).optional() }).optional(),
+    .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), readingNote: z.boolean().optional(), wholePdf: z.boolean().optional(), excludeMaterials: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(), locale: z.enum(['zh', 'en']).optional() }).optional(),
   selection: anchor.optional(),
   livePage: z.object({
     url: url.pipe(z.string().max(2_048)),
@@ -240,6 +253,11 @@ export function createHub(options: HubOptions) {
 
   function aiContext(reading: Reading, input: Question) {
     if (input.sessionId) store.requireChatSession(reading.source.id, input.sessionId);
+    const pdf = input.organizer?.wholePdf && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
+    if (input.organizer?.wholePdf && (!input.organizer.readingNote || input.mode !== 'synthesize'
+      || !pdf?.textPages || pdf.indexedPages !== pdf.totalPages)) {
+      throw new HttpError(409, '整份整理需要等待 PDF 索引完成，且至少有一页可检索文字');
+    }
     const protocol = runtime.status().aiProtocol;
     const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
       && !input.excludeCitationIds?.length && protocol !== 'codex-cli' && protocol !== 'claude-cli';
@@ -251,7 +269,7 @@ export function createHub(options: HubOptions) {
     const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
       ...context, delivery: { ...delivery, key: hash(key), livePageKey },
-      hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort])),
+      hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort, pdf?.digest])),
     };
   }
 
@@ -592,7 +610,24 @@ export function createHub(options: HubOptions) {
         }).parse(request.body);
         return { source: store.updateSource(id(request), patch) };
       });
-      api.get('/pdf', (request, reply) => reply.type('application/pdf').send(store.readPdfBinary(id(request))));
+      api.get('/pdf', (request, reply) => {
+        const bytes = store.readPdfBinary(id(request));
+        return reply.header('X-Pellucid-Pdf-Hash', hash(bytes)).type('application/pdf').send(bytes);
+      });
+      api.get('/pdf-index', request => {
+        const source = store.source(id(request));
+        if (source.kind !== 'pdf') throw new HttpError(400, '此资料不是 PDF');
+        return store.pdfIndex(source.versionId);
+      });
+      api.put('/pdf-index', request => {
+        const input = pdfIndexBatch.parse(request.body);
+        const sourceId = id(request);
+        const index = store.pdfIndex(store.source(sourceId).versionId);
+        if (input.digest !== index.digest && hash(store.readPdfBinary(sourceId)) !== input.digest) {
+          throw new HttpError(409, 'PDF 文件已变更，请重新打开资料');
+        }
+        return store.savePdfPages(sourceId, input);
+      });
       api.put('/pdf-title', request => {
         const { title, automatic } = z.object({ title: z.string().trim().max(400), automatic: z.boolean() }).parse(request.body);
         return store.recordPdfTitle(id(request), title, automatic);
@@ -618,7 +653,21 @@ export function createHub(options: HubOptions) {
       api.get('/archive', request => {
         const { version } = z.object({ version: uuid.optional() }).parse(request.query);
         const source = store.source(id(request));
-        return { markdown: store.archive(source.id, version ?? source.versionId) };
+        const versionId = version ?? source.versionId;
+        const markdown = store.archive(source.id, versionId);
+        const index = source.kind === 'pdf' && markdown === PDF_PENDING_ARCHIVE ? store.pdfIndex(versionId) : undefined;
+        if (!index?.textPages) return { markdown };
+        const preview: string[] = [];
+        let size = 0;
+        for (let start = 1; start <= index.indexedPages && size < MAX_ARCHIVE_CHARS; start += 24) {
+          for (const row of store.pdfPages(versionId, start, start + 23)) {
+            if (!row.text || size >= MAX_ARCHIVE_CHARS) continue;
+            const block = `## 第 ${row.page} 页\n\n${row.text}\n\n`;
+            preview.push(block.slice(0, MAX_ARCHIVE_CHARS - size));
+            size += block.length;
+          }
+        }
+        return { markdown: preview.join('').trimEnd() };
       });
       api.put('/archive', request => {
         const { markdown, baseVersion } = z.object({
@@ -627,7 +676,8 @@ export function createHub(options: HubOptions) {
         const source = store.source(id(request));
         if (source.kind === 'pdf' && (
           parsing.has(source.id) || baseVersion !== source.versionId ||
-          source.parseStatus === 'parsed' || store.archive(source.id, source.versionId) !== PDF_PENDING_ARCHIVE
+          source.parseStatus === 'parsed' || store.pdfIndex(source.versionId).indexedPages ||
+          store.archive(source.id, source.versionId) !== PDF_PENDING_ARCHIVE
         )) throw new HttpError(409, 'PDF 索引已经更新或正在深度解析');
         return { source: store.updateArchive(source.id, markdown, baseVersion) };
       });
@@ -868,6 +918,7 @@ export function createHub(options: HubOptions) {
           : '';
         const pageNumbers = [...activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)].map(m => Number(m[1]));
         const maxPage = pageNumbers.length ? Math.max(...pageNumbers) : undefined;
+        const pdfIndex = scope?.document && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
@@ -888,13 +939,24 @@ export function createHub(options: HubOptions) {
           runtimeMeta: {
             kind: reading.source.kind,
             title: reading.source.title,
-            charCount: activeMarkdown.length,
-            ...(maxPage ? { pageCount: maxPage } : {}),
+            charCount: pdfIndex?.digest ? pdfIndex.textChars : activeMarkdown.length,
+            ...(pdfIndex?.digest
+              ? { pageCount: pdfIndex.totalPages, indexedPages: pdfIndex.indexedPages, textPages: pdfIndex.textPages }
+              : maxPage ? { pageCount: maxPage } : {}),
             ...(scope?.notes ? { annotationCount: reading.annotations.length, hasNote: Boolean(reading.note?.trim()) } : {}),
             ...(scope?.library ? { libraryCount: store.listSources().length } : {}),
           },
-          getOutline: async () => extractDocumentOutline(activeMarkdown),
-          searchDocument: async (q, page) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page),
+          getOutline: async () => {
+            const index = pdfIndex?.digest ? store.pdfIndex(reading.source.versionId) : undefined;
+            if (!index) return extractDocumentOutline(activeMarkdown);
+            const headings = index.headings.map(({ title, page, level }) => ({ text: title, page, level }));
+            const samples = [...new Set(headings.length ? headings.map(item => item.page)
+              : [1, Math.ceil(index.totalPages / 4), Math.ceil(index.totalPages / 2), Math.ceil(index.totalPages * 3 / 4), index.totalPages])].slice(0, 24);
+            const pages = samples.flatMap(page => store.pdfPages(reading.source.versionId, page, page)
+              .map(row => ({ page, preview: row.text.slice(0, 80) })));
+            return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
+          },
+          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage),
           readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage),
           getNotesAndAnnotations: async () => ({
             annotations: reading.annotations.slice(0, 30).map(a => ({
@@ -1009,7 +1071,10 @@ export function createHub(options: HubOptions) {
           if (!data) throw new HttpError(409, '找不到所选图片，请重新选择素材');
           return data;
         }) : undefined;
-        return streamAI(reply, input.organizer?.readingNote ? sourceId + ':reading-note' : sourceId, signal => answer(input, context, signal, images), full => {
+        const wholePdf = input.organizer?.wholePdf ? store.pdfIndex(reading.source.versionId) : undefined;
+        return streamAI(reply, input.organizer?.readingNote ? sourceId + ':reading-note' : sourceId, signal => wholePdf
+          ? writeWholePdfNote(store, input, context, wholePdf, runtime.maxContextChars, runtime.modelScope, images, answer, signal)
+          : answer(input, context, signal, images), full => {
           const text = normalizeMathDelimiters(full);
           if (input.organizer?.readingNote) {
             const proposal = saveNoteUpdate(store, reading, input, context, text);

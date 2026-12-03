@@ -11,8 +11,8 @@ import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { MAX_ARCHIVE_CHARS, MAX_QUOTE_CHARS, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
-import type { Anchor, Annotation, PageDrawing, PdfRect } from '../../../shared/protocol.ts';
+import { MAX_QUOTE_CHARS, PDF_INDEX_BATCH, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
+import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '../../../shared/protocol.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
 import { usePdfDrawings } from './pdf-drawings.ts';
@@ -20,6 +20,12 @@ import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+async function pdfPageText(doc: PDFDocumentProxy, pageNumber: number) {
+  const page = await doc.getPage(pageNumber);
+  const content = await page.getTextContent();
+  return content.items.map(item => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ').trim();
+}
 
 async function readPdfTitle(doc: PDFDocumentProxy) {
   const { info, metadata } = await doc.getMetadata();
@@ -263,7 +269,6 @@ interface PdfViewerProps {
   sourceId: string;
   token: string;
   annotations: Annotation[];
-  needsIndex: boolean;
   activeAnnotationId?: string;
   toolbarOpen?: boolean;
   locateTarget?: { page: number; seq: number };
@@ -271,7 +276,7 @@ interface PdfViewerProps {
   onToolbar: (state: FloatingToolbarState | null) => void;
   onOpenAnnotation: (id: string) => void;
   onDrawingsSaved: (annotations: Annotation[]) => void;
-  onIndexed: (markdown: string) => Promise<void>;
+  onIndexStatus: (index: PdfIndexStatus | null) => void;
   onOpenExternal: (url: string) => void;
   onMetadataTitle: (title: string) => Promise<void>;
   onNotice?: (message: string) => void;
@@ -279,8 +284,8 @@ interface PdfViewerProps {
 }
 
 export function PdfViewer({
-  locale, active = true, sourceId, token, annotations, needsIndex,
-  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexed, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
+  locale, active = true, sourceId, token, annotations,
+  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -417,10 +422,13 @@ export function PdfViewer({
 
   const [loading, setLoading] = useState(true);
   const [indexing, setIndexing] = useState(false);
+  const [index, setIndex] = useState<PdfIndexStatus | null>(null);
+  const [indexError, setIndexError] = useState('');
+  const [retryIndex, setRetryIndex] = useState(0);
+  const [indexSource, setIndexSource] = useState<{ doc: PDFDocumentProxy; digest: string; headings: OutlineItem[] } | null>(null);
   const [draftSelection, setDraftSelection] = useState<DraftSelection | null>(null);
   const [activeCite, setActiveCite] = useState<{ page: number; rects?: PdfRect[]; text?: string; seq: number } | null>(null);
 
-  const indexedRef = useRef(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const markupMenuId = useId();
   const markupTrigger = useRef<HTMLButtonElement>(null);
@@ -461,16 +469,22 @@ export function PdfViewer({
     setDoc(null);
     setOutline([]);
     setPageTexts([]);
+    setIndexSource(null);
+    setIndex(null);
+    onIndexStatus(null);
+    setIndexError('');
     setDraftSelection(null);
-    indexedRef.current = false;
     restoredPageRef.current = false;
 
-    fetch(`/v1/sources/${sourceId}/pdf`, { headers: { Authorization: `Bearer ${token}` } })
+    const download = new AbortController();
+    let digest = '';
+    fetch(`/v1/sources/${sourceId}/pdf`, { signal: download.signal, headers: { Authorization: `Bearer ${token}` } })
       .then(async res => {
         if (!res.ok) {
           const err = await res.json().catch(() => null);
           throw new Error(err?.message || L(locale, `无法读取 PDF（HTTP ${res.status}）`, `Unable to load PDF (HTTP ${res.status})`));
         }
+        digest = res.headers.get('X-Pellucid-Pdf-Hash') ?? '';
         return res.arrayBuffer();
       })
       .then(buf => {
@@ -493,13 +507,13 @@ export function PdfViewer({
           setScale(Math.max(0.8, Math.min(1.65, +(avail / vp.width).toFixed(2))));
         }
 
+        const flat: OutlineItem[] = [];
         try {
           const rawOutline = await pdf.getOutline();
           if (rawOutline?.length && !cancelled) {
-            const flat: OutlineItem[] = [];
             const walk = async (items: typeof rawOutline, level: number) => {
               for (const item of items) {
-                if (flat.length >= 200) break;
+                if (cancelled || flat.length >= 200) break;
                 let page = 1;
                 try {
                   const dest = typeof item.dest === 'string' ? await pdf.getDestination(item.dest) : item.dest;
@@ -507,7 +521,7 @@ export function PdfViewer({
                     page = (Number.isInteger(dest[0]) ? dest[0] : await pdf.getPageIndex(dest[0])) + 1;
                   }
                 } catch { /* ignore unresolvable outline destination */ }
-                flat.push({ title: item.title.trim() || L(locale, '未命名章节', 'Untitled section'), page, level });
+                flat.push({ title: item.title.trim().slice(0, 400) || L(locale, '未命名章节', 'Untitled section'), page, level });
                 if (item.items?.length) await walk(item.items, Math.min(level + 1, 3));
               }
             };
@@ -515,6 +529,7 @@ export function PdfViewer({
             if (!cancelled && flat.length) setOutline(flat);
           }
         } catch { /* PDF may not have outline */ }
+        if (!cancelled && digest) setIndexSource({ doc: pdf, digest, headings: flat });
       })
       .catch(err => {
         if (!cancelled) {
@@ -525,13 +540,14 @@ export function PdfViewer({
 
     return () => {
       cancelled = true;
+      download.abort();
       linkSeq.current++;
       if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
       suppressScrollRef.current = false;
       scrollerRef.current?.style.removeProperty('overflow-anchor');
       void loadingTask?.destroy();
     };
-  }, [onError, sourceId, token]);
+  }, [onError, onIndexStatus, sourceId, token]);
 
   useEffect(() => {
     if (!doc) return;
@@ -543,46 +559,73 @@ export function PdfViewer({
   }, [doc, onMetadataTitle]);
 
   useEffect(() => {
-    if (!doc) return;
-    let cancelled = false;
-    const shouldIndexHub = needsIndex && !indexedRef.current;
-    setIndexing(shouldIndexHub);
-    (async () => {
+    if (!indexSource || indexSource.doc !== doc) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { digest, headings } = indexSource;
+    const totalPages = doc.numPages;
+    const path = `/v1/sources/${sourceId}/pdf-index`;
+    const requestIndex = async (body?: object) => {
+      const response = await fetch(path, {
+        signal, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { method: 'PUT', body: JSON.stringify(body) } : {}),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.message ?? `HTTP ${response.status}`);
+      }
+      return await response.json() as PdfIndexStatus;
+    };
+    setIndexError('');
+    void (async () => {
       try {
-        const texts: string[] = [];
-        const parts: string[] = [];
-        let total = 0;
-        for (let p = 1; p <= doc.numPages; p++) {
-          if (cancelled) return;
-          const page = await doc.getPage(p);
-          const content = await page.getTextContent();
-          const text = content.items
-            .map(item => ('str' in item ? item.str : ''))
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          texts.push(text);
-          if (shouldIndexHub && text && total < MAX_ARCHIVE_CHARS) {
-            const block = `## 第 ${p} 页\n\n${text}`;
-            parts.push(block);
-            total += block.length;
+        let status = await requestIndex();
+        signal.throwIfAborted();
+        const previousDigest = status.digest;
+        let done = status.digest === digest ? status.indexedPages : 0;
+        if (status.digest === digest) { setIndex(status); onIndexStatus(status); }
+        setIndexing(done < totalPages);
+        while (done < totalPages) {
+          const startPage = done + 1;
+          const pages: string[] = [];
+          for (let p = startPage; p <= Math.min(totalPages, done + PDF_INDEX_BATCH); p++) {
+            signal.throwIfAborted();
+            pages.push(await pdfPageText(doc, p));
           }
+          signal.throwIfAborted();
+          status = await requestIndex({
+            versionId: status.versionId, digest, totalPages, startPage, pages,
+            ...(startPage === 1 ? { previousDigest, headings: headings.filter(heading => heading.page <= totalPages) } : {}),
+          });
+          signal.throwIfAborted();
+          done = status.indexedPages;
+          setIndex(status);
+          onIndexStatus(status);
         }
-        if (!cancelled) {
-          setPageTexts(texts);
-          if (shouldIndexHub && parts.length) {
-            await onIndexed(parts.join('\n\n').slice(0, MAX_ARCHIVE_CHARS));
-            if (!cancelled) indexedRef.current = true;
-          }
-        }
-      } catch {
-        // scanned image PDFs have no embedded text
+      } catch (error) {
+        if (!signal.aborted) setIndexError(error instanceof Error ? error.message : String(error));
       } finally {
-        if (!cancelled && shouldIndexHub) setIndexing(false);
+        if (!signal.aborted) setIndexing(false);
       }
     })();
+    return () => controller.abort();
+  }, [doc, indexSource, onIndexStatus, retryIndex, sourceId, token]);
+
+  // Local Find still works while indexing or when the Hub index is unavailable.
+  const needsPageTexts = showFind || Boolean(citeFlash?.text && !citeFlash.page);
+  useEffect(() => {
+    if (!doc || !needsPageTexts || pageTexts.length) return;
+    let cancelled = false;
+    void (async () => {
+      const texts: string[] = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        if (cancelled) return;
+        texts.push(await pdfPageText(doc, p).catch(() => ''));
+      }
+      if (!cancelled) setPageTexts(texts);
+    })();
     return () => { cancelled = true; };
-  }, [doc, needsIndex, onIndexed]);
+  }, [doc, needsPageTexts, pageTexts.length]);
 
   const captureZoomAnchor = useCallback((pointer?: { x: number; y: number }) => {
     const scroller = scrollerRef.current;
@@ -723,7 +766,6 @@ export function PdfViewer({
   useEffect(() => {
     if (!citeFlash || !numPages) return;
     if (handledCiteSeqRef.current === citeFlash.seq) return;
-    handledCiteSeqRef.current = citeFlash.seq;
     let targetPage = citeFlash.page;
     const rawText = (citeFlash.text ?? '').trim();
     if (!targetPage && rawText) {
@@ -731,6 +773,8 @@ export function PdfViewer({
       if (m) targetPage = Number(m[1]);
     }
     const cleanText = rawText.replace(/^##\s*第\s*\d+\s*页\s*\n+/, '').replace(/\s+/g, ' ').trim();
+    if (!targetPage && cleanText && !pageTexts.length) return;
+    handledCiteSeqRef.current = citeFlash.seq;
     if (!targetPage && cleanText && pageTexts.length) {
       const compactClean = cleanText.replace(/\s+/g, '').toLowerCase();
       const midStart = Math.max(0, Math.floor(compactClean.length * 0.35));
@@ -1207,7 +1251,15 @@ export function PdfViewer({
           </div>
         )}
 
-        {indexing && <div className="indexing-badge mono">{L(locale, '正在后台建立 PDF 全文索引…', 'Indexing PDF text in background…')}</div>}
+        {indexError
+          ? <button type="button" className="indexing-badge" title={indexError} onClick={() => setRetryIndex(value => value + 1)}>
+              {L(locale, '索引中断 · 重试', 'Indexing interrupted · Retry')}
+            </button>
+          : indexing
+            ? <div className="indexing-badge" role="status">{L(locale, '正在索引', 'Indexing')} <span className="mono tabular">{index?.indexedPages ?? 0} / {numPages}</span></div>
+            : index && !index.textPages && index.indexedPages === index.totalPages
+              ? <div className="indexing-badge" role="status">{L(locale, '无可检索文字，可截图提问', 'No searchable text · Ask with a screenshot')}</div>
+              : null}
 
         <div
           ref={scrollerRef}

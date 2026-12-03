@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
-  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
+  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
 } from '../../shared/protocol.ts';
 import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
@@ -71,6 +71,26 @@ const schema = `
     UNIQUE(source_id, hash)
   );
   CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(version_id UNINDEXED, text, tokenize='trigram');
+  CREATE TABLE IF NOT EXISTS pdf_indexes (
+    version_id TEXT PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, digest TEXT NOT NULL,
+    total_pages INTEGER NOT NULL, indexed_pages INTEGER NOT NULL DEFAULT 0,
+    text_pages INTEGER NOT NULL DEFAULT 0, text_chars INTEGER NOT NULL DEFAULT 0, headings TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS pdf_pages (
+    id INTEGER PRIMARY KEY, version_id TEXT NOT NULL REFERENCES pdf_indexes(version_id) ON DELETE CASCADE,
+    page INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(version_id, page)
+  );
+  CREATE VIRTUAL TABLE IF NOT EXISTS pdf_pages_fts USING fts5(text, content='pdf_pages', content_rowid='id', tokenize='trigram');
+  CREATE TRIGGER IF NOT EXISTS pdf_pages_add AFTER INSERT ON pdf_pages WHEN new.text <> '' BEGIN
+    INSERT INTO pdf_pages_fts(rowid, text) VALUES(new.id, new.text);
+  END;
+  CREATE TRIGGER IF NOT EXISTS pdf_pages_remove AFTER DELETE ON pdf_pages WHEN old.text <> '' BEGIN
+    INSERT INTO pdf_pages_fts(pdf_pages_fts, rowid, text) VALUES('delete', old.id, old.text);
+  END;
+  CREATE TABLE IF NOT EXISTS pdf_note_summaries (
+    version_id TEXT NOT NULL REFERENCES pdf_indexes(version_id) ON DELETE CASCADE,
+    key TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(version_id, key)
+  );
   CREATE TABLE IF NOT EXISTS annotations (
     id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id),
     versionId TEXT NOT NULL REFERENCES versions(id), anchor TEXT NOT NULL,
@@ -991,6 +1011,73 @@ export function openStore(directory: string) {
     return readFileSync(join(archiveDir, `${row.hash}.md`), 'utf8');
   }
 
+  function pdfIndex(versionId: string): PdfIndexStatus {
+    const row = db.prepare(`SELECT digest, total_pages AS totalPages, indexed_pages AS indexedPages,
+      text_pages AS textPages, text_chars AS textChars, headings FROM pdf_indexes WHERE version_id = ?`).get(versionId);
+    if (!row) return { versionId, digest: null, totalPages: 0, indexedPages: 0, textPages: 0, textChars: 0, headings: [] };
+    return { versionId, digest: String(row.digest), totalPages: Number(row.totalPages), indexedPages: Number(row.indexedPages),
+      textPages: Number(row.textPages), textChars: Number(row.textChars), headings: JSON.parse(String(row.headings)) };
+  }
+
+  function savePdfPages(sourceId: string, input: {
+    versionId: string; digest: string; previousDigest?: string | null; totalPages: number;
+    startPage: number; pages: string[]; headings?: PdfIndexHeading[];
+  }) {
+    const { versionId, digest, previousDigest, totalPages, startPage, headings } = input;
+    const current = source(sourceId);
+    if (current.kind !== 'pdf') throw new HttpError(400, '此资料不是 PDF');
+    if (current.versionId !== versionId) throw new HttpError(409, 'PDF 版本已更新，请重试索引');
+    if (startPage + input.pages.length - 1 > totalPages) throw new HttpError(400, '索引页码超出 PDF 范围');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const index = pdfIndex(versionId);
+      if (index.digest !== digest) {
+        if (startPage !== 1 || previousDigest !== index.digest) throw new HttpError(409, 'PDF 文件已变更，请重试索引');
+        db.prepare('DELETE FROM pdf_indexes WHERE version_id = ?').run(versionId);
+        db.prepare('INSERT INTO pdf_indexes (version_id, digest, total_pages, headings) VALUES (?, ?, ?, ?)')
+          .run(versionId, digest, totalPages, JSON.stringify(headings ?? []));
+      } else if (index.totalPages !== totalPages) {
+        throw new HttpError(409, 'PDF 页数已变更，请重试索引');
+      }
+      const indexed = index.digest === digest ? index.indexedPages : 0;
+      if (startPage > indexed + 1) throw new HttpError(409, 'PDF 索引有缺页，请从已完成的页码继续');
+      const skipped = Math.max(0, indexed - startPage + 1);
+      const pages = input.pages.slice(skipped);
+      if (pages.length) {
+        const insert = db.prepare('INSERT INTO pdf_pages (version_id, page, text) VALUES (?, ?, ?)');
+        for (const [offset, text] of pages.entries()) insert.run(versionId, startPage + skipped + offset, text);
+        db.prepare(`UPDATE pdf_indexes SET indexed_pages = indexed_pages + ?, text_pages = text_pages + ?,
+          text_chars = text_chars + ? WHERE version_id = ?`).run(pages.length, pages.filter(Boolean).length,
+          pages.reduce((sum, text) => sum + text.length, 0), versionId);
+      }
+      const result = pdfIndex(versionId);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function pdfPages(versionId: string, start: number, end: number) {
+    return db.prepare('SELECT page, text FROM pdf_pages WHERE version_id = ? AND page BETWEEN ? AND ? ORDER BY page')
+      .all(versionId, start, end) as Array<{ page: number; text: string }>;
+  }
+
+  function findPdfPages(versionId: string, terms: string[], start: number, end: number) {
+    const tokens = [...new Set(terms)].filter(term => [...term].length >= 2);
+    const match = tokens.filter(term => [...term].length >= 3).map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ');
+    const ranked = match ? db.prepare(`SELECT p.page, p.text FROM pdf_pages_fts f JOIN pdf_pages p ON p.id = f.rowid
+      WHERE pdf_pages_fts MATCH ? AND p.version_id = ? AND p.page BETWEEN ? AND ? ORDER BY rank, p.page LIMIT 32`)
+      .all(match, versionId, start, end) as Array<{ page: number; text: string }> : [];
+    const fallback = ranked.length ? tokens.filter(term => [...term].length < 3) : tokens;
+    if (!fallback.length) return ranked;
+    const extra = db.prepare(`SELECT page, text FROM pdf_pages WHERE version_id = ? AND page BETWEEN ? AND ?
+      AND (${fallback.map(() => "instr(lower(text), ?) > 0").join(' OR ')}) ORDER BY page LIMIT 20`)
+      .all(versionId, start, end, ...fallback.map(term => term.toLowerCase())) as Array<{ page: number; text: string }>;
+    return [...new Map([...ranked, ...extra].map(row => [row.page, row])).values()];
+  }
+
   function retrieve(versionId: string, terms: string[], rawQuery = '') {
     const query = terms.filter(term => [...term].length >= 3).map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ');
     const ftsMatches = query ? db.prepare(`SELECT text FROM passages WHERE version_id = ? AND passages MATCH ?
@@ -1467,8 +1554,16 @@ export function openStore(directory: string) {
           WHERE s.deleted_at IS NULL AND p.text LIKE ?
           LIMIT 15
         `).all(like) as Array<{ sourceId: string; title: string; kind: Source['kind']; text: string }>;
+    const pdfRows = [...term].length >= 3
+      ? db.prepare(`SELECT s.id AS sourceId, s.title, s.kind, p.text
+          FROM pdf_pages_fts f JOIN pdf_pages p ON p.id = f.rowid JOIN sources s ON s.versionId = p.version_id
+          WHERE s.deleted_at IS NULL AND pdf_pages_fts MATCH ? ORDER BY rank LIMIT 24`)
+        .all(`"${term.replaceAll('"', '""')}"`)
+      : db.prepare(`SELECT s.id AS sourceId, s.title, s.kind, p.text
+          FROM pdf_pages p JOIN sources s ON s.versionId = p.version_id
+          WHERE s.deleted_at IS NULL AND p.text LIKE ? LIMIT 24`).all(like);
     const seenDoc = new Set<string>();
-    for (const row of docRows) {
+    for (const row of [...pdfRows as typeof docRows, ...docRows]) {
       if (seenDoc.has(row.sourceId)) continue;
       seenDoc.add(row.sourceId);
       hits.push({ sourceId: row.sourceId, title: row.title, kind: row.kind, hitKind: 'document', snippet: excerptAround(row.text, term) });
@@ -1493,7 +1588,7 @@ export function openStore(directory: string) {
 
   return {
     db, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, importMarkdown, importPdf,
-    readPdfBinary, localPdfActivity, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
+    readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, findPdfPages, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,

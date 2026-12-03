@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -8,6 +8,7 @@ import { packager } from '@electron/packager';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const desktopDir = resolve(here, '..');
 const repoRoot = resolve(desktopDir, '../..');
+const { version } = JSON.parse(readFileSync(join(desktopDir, 'package.json'), 'utf8'));
 const hubOut = join(desktopDir, 'dist-hub/hub.mjs');
 const stageDir = join(desktopDir, 'out/stage');
 const releaseDir = join(repoRoot, 'release');
@@ -36,7 +37,7 @@ mkdirSync(stageDir, { recursive: true });
 writeFileSync(join(stageDir, 'package.json'), JSON.stringify({
   name: 'pellucid',
   productName: 'Pellucid',
-  version: '0.1.0',
+  version,
   type: 'module',
   main: 'electron/main.mjs',
 }, null, 2));

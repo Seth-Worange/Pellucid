@@ -15,8 +15,8 @@ import {
 } from 'ai';
 import { z } from 'zod';
 import {
-  anchorPageHash, insightMarkdown, normalizeMathDelimiters, REASONING_EFFORTS, reasoningProfile,
-  type AiProtocol, type Anchor, type Citation, type ContextPreview, type ModelCapabilities, type ModelOption, type Question, type Reading, type ReasoningEffort, type Source,
+  anchorPageHash, insightMarkdown, normalizeMathDelimiters, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningProfile,
+  type AiProtocol, type Anchor, type Citation, type ContextPreview, type ModelCapabilities, type ModelOption, type PdfIndexStatus, type Question, type Reading, type ReasoningEffort, type Source,
 } from '../../shared/protocol.ts';
 import { CLAUDE_CLI_RECOMMENDED_MODELS, CODEX_RECOMMENDED_MODELS, runClaudeCli, runCodexCli } from './local-ai.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
@@ -404,6 +404,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const useLivePage = source.kind === 'web' && Boolean(input.livePage?.text?.trim());
   const markdown = useLivePage ? input.livePage!.text.trim() : store.archive(source.id, source.versionId);
   const livePageUrl = useLivePage ? input.livePage!.url : undefined;
+  const pdfIndex = source.kind === 'pdf' ? store.pdfIndex(source.versionId) : undefined;
   const synthesize = input.mode === 'synthesize';
   const distill = input.mode === 'distill';
   const sessionTurns = input.ephemeral ? [] : turns.filter(turn => turn.sessionId === input.sessionId);
@@ -461,9 +462,13 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   } else {
     if (input.selection) {
-      const position = markdown.indexOf(input.selection.exact);
-      if (position >= 0 && markdown.length > remaining) {
-        const snippet = alignWindowToSentences(markdown, position - 360, position + 640);
+      const selectedPage = input.selection.page;
+      const nearby = pdfIndex?.indexedPages && selectedPage
+        ? store.pdfPages(source.versionId, selectedPage, selectedPage)[0]?.text ?? markdown
+        : markdown;
+      const position = nearby.indexOf(input.selection.exact);
+      if (position >= 0 && (nearby !== markdown || markdown.length > remaining)) {
+        const snippet = alignWindowToSentences(nearby, position - 360, position + 640);
         const page = input.selection.page ?? parsePageNumber(snippet);
         add({ versionId: source.versionId, kind: 'document', text: snippet, anchor: makeDocCiteAnchor(snippet, page, livePageUrl) }, 1_100);
       }
@@ -477,7 +482,38 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   }
 
-  if (markdown.length <= remaining) {
+  if (source.kind === 'pdf' && (input.includeDocument === false || (!pdfIndex?.indexedPages && markdown === PDF_PENDING_ARCHIVE))) {
+    // Selections and annotations above are still available independently of the PDF text.
+  } else if (pdfIndex?.indexedPages) {
+    const requested = !synthesize && !distill ? requestedPdfPages(input.question) : [];
+    const byPage = requested.map(page => {
+      const direct = readDocumentPageRange(store, source, undefined, undefined, page);
+      const matches = searchDocumentPassages(store, source, undefined, undefined, seed, page);
+      return [...new Map([...matches, ...direct].map(hit => [hit.text, hit])).values()].slice(0, 4);
+    });
+    const direct = Array.from({ length: 4 }, (_, offset) => byPage.flatMap(hits => hits[offset] ?? [])).flat();
+    const chapterRanges = !requested.length && !synthesize && !distill ? requestedPdfChapters(input.question, pdfIndex) : [];
+    const byChapter = chapterRanges.map(({ start, end }) => {
+      const matches = searchDocumentPassages(store, source, undefined, undefined, seed, start, end);
+      return matches.length ? matches.slice(0, 3) : readDocumentPageRange(store, source, undefined, undefined, start).slice(0, 2);
+    });
+    const chapters = Array.from({ length: 3 }, (_, offset) => byChapter.flatMap(hits => hits[offset] ?? [])).flat();
+    const readWhole = !input.organizer?.wholePdf && !requested.length && !chapterRanges.length &&
+      pdfIndex.indexedPages === pdfIndex.totalPages && pdfIndex.totalPages <= 60 && pdfIndex.textChars + pdfIndex.totalPages * 20 <= remaining;
+    const full = readWhole ? store.pdfPages(source.versionId, 1, pdfIndex.totalPages).filter(row => row.text)
+      .map(({ page, text }) => ({ text: `## 第 ${page} 页\n\n${text}`, anchor: makeDocCiteAnchor(text, page) })) : [];
+    const hits = requested.length ? direct : chapterRanges.length ? chapters : readWhole ? full : searchDocumentPassages(store, source, undefined, undefined, seed);
+    const sections = !requested.length && !chapterRanges.length && !hits.length && pdfIndex.textPages
+      ? (pdfIndex.headings.some(heading => heading.level === 1)
+          ? [1, ...pdfIndex.headings.filter(heading => heading.level === 1).map(heading => heading.page)]
+          : [1, Math.ceil(pdfIndex.indexedPages / 3), Math.ceil(pdfIndex.indexedPages * 2 / 3), pdfIndex.indexedPages])
+      : [];
+    const overview = [...new Set(sections)].slice(0, 12)
+      .flatMap(page => readDocumentPageRange(store, source, undefined, undefined, page)[0] ?? []);
+    for (const hit of [...hits, ...overview]) {
+      add({ versionId: source.versionId, kind: 'document', text: hit.text, anchor: hit.anchor }, readWhole ? hit.text.length : 1_100);
+    }
+  } else if (markdown.length <= remaining) {
     // Always split full document into granular page/paragraph chunks so [E1]..[En] point to exact passages
     const rawChunks = splitIntoCiteChunks(markdown, 360);
     const maxChunks = 64;
@@ -579,6 +615,8 @@ export interface AgentRuntimeMeta {
   title: string;
   charCount: number;
   pageCount?: number;
+  indexedPages?: number;
+  textPages?: number;
   annotationCount?: number;
   hasNote?: boolean;
   libraryCount?: number;
@@ -592,8 +630,10 @@ export interface AgentTools {
     headings: Array<{ level: number; text: string; page?: number }>;
     pages: Array<{ page: number; heading?: string; preview: string }>;
     totalPages: number;
+    indexedPages?: number;
+    textPages?: number;
   }>;
-  searchDocument: (query: string, page?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
+  searchDocument: (query: string, page?: number, endPage?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
   readPageRange: (startPage: number, endPage?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
   getNotesAndAnnotations: () => Promise<{
     annotations: Array<{ color: string; exact: string; comment: string; page?: number }>;
@@ -629,6 +669,40 @@ function extractQueryTerms(query: string): string[] {
   return [...new Set([...segs, ...ascii])].slice(0, 20);
 }
 
+function requestedPdfPages(question: string) {
+  const pages = new Set<number>();
+  for (const match of question.matchAll(/(?:第\s*(\d{1,5})(?:\s*[-–—到至]\s*(\d{1,5}))?\s*页|\b(?:pages?|pp?\.)\s*(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?\b)/giu)) {
+    const start = Number(match[1] ?? match[3]);
+    const end = Number(match[2] ?? match[4] ?? start);
+    for (let page = start; page <= Math.min(end, start + 2); page++) if (page > 0) pages.add(page);
+  }
+  return [...pages].slice(0, 6);
+}
+
+function requestedPdfChapters(question: string, index: PdfIndexStatus) {
+  const chapterNumber = (value: string) => {
+    if (/^\d+$/.test(value)) return Number(value);
+    const digits = '零一二三四五六七八九';
+    const [tens, ones] = value.split('十');
+    return ones === undefined ? digits.indexOf(tens!) : (tens ? digits.indexOf(tens) : 1) * 10 + (ones ? digits.indexOf(ones) : 0);
+  };
+  const numbers = new Set([...question.matchAll(/第\s*([\d一二三四五六七八九十]+)\s*章|\bchapter\s+(\d+)\b/giu)]
+    .map(match => chapterNumber((match[1] ?? match[2])!)));
+  if (!numbers.size) return [];
+  const chapters = index.headings.filter(heading => heading.level === 1).sort((a, b) => a.page - b.page);
+  return chapters.flatMap(({ title, page }, i) => {
+    const label = /^(?:第\s*([\d一二三四五六七八九十]+)\s*章|(?:chapter\s+)?(\d+)(?:\s|[.、:]|$))/iu.exec(title);
+    if (!label || !numbers.has(chapterNumber((label[1] ?? label[2])!))) return [];
+    return [{ start: page, end: Math.max(page, (chapters[i + 1]?.page ?? index.totalPages + 1) - 1) }];
+  }).slice(0, 6);
+}
+
+function pdfPagePassages(rows: Array<{ page: number; text: string }>) {
+  return rows.flatMap(({ page, text }) => splitIntoCiteChunks(text, 620)
+    .flatMap(chunk => (chunk.text.match(/[\s\S]{1,650}/gu) ?? [])
+      .map(piece => ({ page, text: `## 第 ${page} 页\n\n${piece.trim()}`, anchor: makeDocCiteAnchor(piece, page) }))));
+}
+
 export function searchDocumentPassages(
   store: Store,
   source: Source,
@@ -636,17 +710,29 @@ export function searchDocumentPassages(
   livePageUrl: string | undefined,
   query: string,
   page?: number,
+  endPage?: number,
 ): Array<{ text: string; page?: number; anchor?: Anchor }> {
   const cleanQ = query.trim();
   if (!cleanQ) return [];
   const terms = extractQueryTerms(cleanQ);
+  const pdfIndex = source.kind === 'pdf' ? store.pdfIndex(source.versionId) : undefined;
+  if (pdfIndex?.indexedPages) {
+    const start = page ?? 1;
+    const end = Math.min(pdfIndex.indexedPages, endPage ?? page ?? pdfIndex.indexedPages);
+    const rows = start === end ? store.pdfPages(source.versionId, start, end)
+      : store.findPdfPages(source.versionId, terms, start, end);
+    const candidates = pdfPagePassages(rows);
+    const byText = new Map(candidates.map(hit => [hit.text, hit]));
+    const texts = rankPassagesByRelevance([...byText.keys()], terms, cleanQ, 5);
+    if (texts.length || source.parseStatus !== 'parsed') return texts.map(text => byText.get(text)!);
+  }
   const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
   const markdown = useLive ? liveMarkdown!.trim() : store.archive(source.id, source.versionId);
+  if (source.kind === 'pdf' && markdown === PDF_PENDING_ARCHIVE) return [];
   const allChunks = splitIntoCiteChunks(markdown, 360);
-  const pageChunks = typeof page === 'number' && page > 0
-    ? allChunks.filter(c => c.page === page)
-    : [];
-  const candidateChunks = pageChunks.length > 0 ? pageChunks : allChunks;
+  const candidateChunks = source.kind === 'pdf' && page
+    ? allChunks.filter(c => c.page !== undefined && c.page >= page && c.page <= (endPage ?? page))
+    : allChunks;
   const rankedTexts = rankPassagesByRelevance(candidateChunks.map(c => c.text), terms, cleanQ, 5);
   const byText = new Map(candidateChunks.map(c => [c.text, c]));
   return rankedTexts.map(raw => {
@@ -670,12 +756,18 @@ export function readDocumentPageRange(
 ): Array<{ text: string; page?: number; anchor?: Anchor }> {
   const start = Math.max(1, Math.floor(startPage));
   const end = Math.min(start + 2, Math.max(start, Math.floor(endPage ?? start)));
+  if (source.kind === 'pdf' && store.pdfIndex(source.versionId).indexedPages) {
+    const rows = store.pdfPages(source.versionId, start, end);
+    const hits = rows.flatMap(row => pdfPagePassages([row]).slice(0, 4));
+    if (hits.length || source.parseStatus !== 'parsed') return hits;
+  }
   const stored = store.archive(source.id, source.versionId);
+  if (source.kind === 'pdf' && stored === PDF_PENDING_ARCHIVE) return [];
   const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
   const markdown = useLive ? liveMarkdown!.trim() : stored;
   const allChunks = splitIntoCiteChunks(markdown, 360);
   const hasExplicitPages = allChunks.some(c => typeof c.page === 'number');
-  const selected = hasExplicitPages
+  const selected = hasExplicitPages || source.kind === 'pdf'
     ? allChunks.filter(c => typeof c.page === 'number' && c.page >= start && c.page <= end)
     : allChunks.slice((start - 1) * 4, end * 4);
   return selected.slice(0, 12).map(chunk => ({
@@ -743,6 +835,10 @@ export function readLibrarySourcePassages(
   query?: string,
   startPage?: number,
 ): Array<{ text: string; page?: number }> {
+  if (target.kind === 'pdf' && store.pdfIndex(target.versionId).indexedPages) {
+    return query?.trim() ? searchDocumentPassages(store, target, undefined, undefined, query).slice(0, 4)
+      : readDocumentPageRange(store, target, undefined, undefined, startPage ?? 1).slice(0, 4);
+  }
   const markdown = store.archive(target.id, target.versionId);
   const chunks = splitIntoCiteChunks(markdown, 360);
   if (!chunks.length) return [];
@@ -1001,7 +1097,8 @@ const prompts = {
     '2. 文档与外部事实：涉及当前资料观点、数据或外部最新事实时，以提供的证据、附带截图和工具检索结果为依据。若已有证据不足，可调用本次请求提供的工具：',
     '   - get_document_outline：查看长文档或 PDF 的目录标题与各页概览，先定位章节结构再精读；',
     '   - read_document_page：按页码范围精读 PDF 或长文档（每次最多 3 页）；',
-    '   - search_document：按关键词检索当前文档更多片段（可选限定 page）；',
+    '   - search_document：按关键词检索当前文档更多片段，可限定起止页。中文问题查英文文档时，可用原文术语换一次查询；',
+    '比较章节时分别获取各章证据。问到具体页码时优先按页读取。目录中尚未索引或没有文字的页面不可作为已读证据。',
     '   - get_annotations_and_notes：读取用户的划词高亮、批注评论与手写笔记；',
     '   - search_library / read_library_source：先检索资料库其他文献，再按 sourceId 深入阅读相关文献片段进行交叉对比；',
     '   - web_search / fetch_webpage：联网搜索公开最新信息或读取指定网页全文。',
@@ -1044,6 +1141,7 @@ export function buildRuntimeSystemPrompt(
   if (runtimeMeta) {
     const details = [`[当前资料] 类型：${runtimeMeta.kind}`, `标题：《${runtimeMeta.title}》`];
     if (runtimeMeta.pageCount) details.push(`共 ${runtimeMeta.pageCount} 页`);
+    if (runtimeMeta.indexedPages !== undefined) details.push(`已处理 ${runtimeMeta.indexedPages} 页，其中 ${runtimeMeta.textPages} 页有可检索文字`);
     if (runtimeMeta.charCount) details.push(`正文约 ${runtimeMeta.charCount} 字符`);
     if (runtimeMeta.annotationCount !== undefined) details.push(`划词批注 ${runtimeMeta.annotationCount} 条`, `手写笔记：${runtimeMeta.hasNote ? '有' : '无'}`);
     if (runtimeMeta.libraryCount !== undefined) details.push(`本地资料库共 ${runtimeMeta.libraryCount} 份资料`);
@@ -1180,13 +1278,14 @@ class AgentSession {
         search_document: tool({
           description: 'Search the full text of the current reading document (PDF, Markdown, or webpage) for additional relevant passages when existing excerpts are insufficient.',
           inputSchema: z.object({
-            query: z.string().describe('Keywords or short phrase to search inside the current document.'),
-            page: z.number().int().positive().optional().describe('Optional 1-based page number to narrow search.'),
+            query: z.string().describe('Keywords or short phrase in the language of the source.'),
+            page: z.number().int().positive().optional().describe('Optional first page. Without endPage, only this page is searched.'),
+            endPage: z.number().int().positive().optional().describe('Optional last page for chapter-scoped search.'),
           }),
-          execute: async ({ query, page }) => {
+          execute: async ({ query, page, endPage }) => {
             const clean = query.trim();
             if (!clean) return { error: '缺少检索关键词 query' };
-            const hits = await this.tools.searchDocument(clean, page);
+            const hits = await this.tools.searchDocument(clean, page, endPage);
             return { passages: this.registerDocPassages(hits, pendingCitations) };
           },
         }),
