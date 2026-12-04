@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
@@ -260,7 +260,7 @@ export function createHub(options: HubOptions) {
     }
     const protocol = runtime.status().aiProtocol;
     const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
-      && !input.excludeCitationIds?.length && protocol !== 'codex-cli' && protocol !== 'claude-cli';
+      && !input.excludeCitationIds?.length && !isCliProtocol(protocol);
     const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, 12_000) : runtime.maxContextChars;
     const context = input.mode === 'synthesize' && input.organizer
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)

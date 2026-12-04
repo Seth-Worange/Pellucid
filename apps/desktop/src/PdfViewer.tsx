@@ -300,6 +300,7 @@ export function PdfViewer({
   const [spacePan, setSpacePan] = useState(false);
   const [shiftSelect, setShiftSelect] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [autoScroll, setAutoScroll] = useState<{ x: number; y: number; clientY: number } | null>(null);
   const [armedTextPage, setArmedTextPage] = useState<number>();
   const { drawings, current: drawingsRef, replace: replaceDrawings } = usePdfDrawings(sourceId, token, onError, onDrawingsSaved);
   const pendingShape = useRef<{ id: string; rect: FloatingToolbarState['rect'] } | null>(null);
@@ -430,6 +431,72 @@ export function PdfViewer({
   const [activeCite, setActiveCite] = useState<{ page: number; rects?: PdfRect[]; text?: string; seq: number } | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const autoScrollRegionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { setAutoScroll(null); }, [active, sourceId]);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    const region = autoScrollRegionRef.current;
+    if (!active || !scroller || !region || !autoScroll) return;
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    let velocity = 0;
+    let frame = 0;
+    let lastTime = 0;
+    let remainder = 0;
+
+    const scroll = (now: number) => {
+      frame = 0;
+      const elapsed = Math.min(now - lastTime, 32);
+      const distance = velocity * elapsed + remainder;
+      const pixels = Math.trunc(distance);
+      remainder = distance - pixels;
+      lastTime = now;
+      if (pixels) scroller.scrollTop += pixels;
+      const canContinue = velocity > 0
+        ? scroller.scrollTop < scroller.scrollHeight - scroller.clientHeight - 1
+        : velocity < 0 && scroller.scrollTop > 0;
+      if (canContinue) frame = requestAnimationFrame(scroll);
+    };
+
+    function stop() {
+      cancelAnimationFrame(frame);
+      listeners.abort();
+      setAutoScroll(null);
+    }
+
+    window.addEventListener('pointermove', event => {
+      const offset = event.clientY - autoScroll.clientY;
+      const speed = Math.min(3.2, Math.max(0, Math.abs(offset) - 8) * .018);
+      velocity = Math.sign(offset) * speed;
+      const direction = velocity > 0 ? 'down' : velocity < 0 ? 'up' : 'still';
+      if (region.dataset.direction !== direction) region.dataset.direction = direction;
+      if (velocity && !frame) {
+        lastTime = performance.now();
+        frame = requestAnimationFrame(scroll);
+      }
+    }, { signal, passive: true });
+    window.addEventListener('pointerdown', event => {
+      if (event.target instanceof Element && event.target.closest('.pdf-autoscroll-region')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      stop();
+    }, { signal, capture: true });
+    window.addEventListener('blur', stop, { signal });
+    window.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      stop();
+    }, { signal, capture: true });
+
+    return () => {
+      cancelAnimationFrame(frame);
+      listeners.abort();
+    };
+  }, [active, autoScroll]);
+
   const markupMenuId = useId();
   const markupTrigger = useRef<HTMLButtonElement>(null);
   const markupMenu = useRef<HTMLDivElement>(null);
@@ -974,12 +1041,18 @@ export function PdfViewer({
   const beginPan = (e: ReactPointerEvent<HTMLDivElement>) => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    if ((!panActive && e.button !== 1) || (e.button !== 0 && e.button !== 1)) return;
     const target = e.target as Element;
     if (target.closest('button, input, textarea, .pdf-note-editor')) return;
+    if (e.button === 1 && scroller.parentElement && scroller.scrollHeight > scroller.clientHeight) {
+      const bounds = scroller.parentElement.getBoundingClientRect();
+      e.preventDefault();
+      setAutoScroll({ x: e.clientX - bounds.left, y: e.clientY - bounds.top, clientY: e.clientY });
+      return;
+    }
+    if (!panActive || e.button !== 0) return;
     const span = target.closest('.textLayer span');
     const page = Number(span?.closest('[data-pdf-page]')?.getAttribute('data-pdf-page'));
-    const textPage = e.button === 0 && e.pointerType === 'mouse' && !spacePan && span?.textContent?.trim() && page > 0 ? page : undefined;
+    const textPage = e.pointerType === 'mouse' && !spacePan && span?.textContent?.trim() && page > 0 ? page : undefined;
     didPanRef.current = false;
     if (textPage && textPage === armedTextPage) return;
     if (!textPage) setArmedTextPage(undefined);
@@ -1311,6 +1384,15 @@ export function PdfViewer({
             />
           ))}
         </div>
+        {autoScroll && (
+          <div ref={autoScrollRegionRef} className="pdf-autoscroll-region" aria-hidden="true">
+            <span className="pdf-autoscroll-origin" style={{ left: autoScroll.x, top: autoScroll.y }}>
+              <ChevronUp size={10} strokeWidth={2.2} />
+              <span className="scroll-axis-point" />
+              <ChevronDown size={10} strokeWidth={2.2} />
+            </span>
+          </div>
+        )}
       </div>
     </div>
   </div>;

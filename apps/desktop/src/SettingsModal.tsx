@@ -7,7 +7,7 @@ import {
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { REASONING_LABELS, WEB_TRANSLATORS, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
+import { REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
@@ -103,6 +103,8 @@ const PROTOCOL_OPTIONS: Array<{ id: AiProtocol; label: string; labelEn: string; 
   { id: 'gemini', label: 'Google Gemini', labelEn: 'Google Gemini', badge: 'generateContent', badgeEn: 'generateContent', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta' },
   { id: 'codex-cli', label: '本机 Codex 登录态', labelEn: 'Local Codex Login', badge: '免 Key CLI', badgeEn: 'No-key CLI' },
   { id: 'claude-cli', label: '本机 Claude CLI', labelEn: 'Local Claude CLI', badge: '免 Key CLI', badgeEn: 'No-key CLI' },
+  { id: 'codebuddy-cli', label: 'WorkBuddy Code CLI', labelEn: 'WorkBuddy Code CLI', badge: '本机 CLI', badgeEn: 'Local CLI' },
+  { id: 'doubao-cli', label: '豆包工作 CLI', labelEn: 'Doubao Work CLI', badge: '本机 CLI', badgeEn: 'Local CLI' },
 ];
 
 const REASONING_EN: Record<ReasoningEffort, string> = {
@@ -181,7 +183,6 @@ export function SettingsModal({
   const [aiVisionModel, setAiVisionModel] = useState('');
   const [aiFavoriteModels, setAiFavoriteModels] = useState<ModelOption[]>([]);
   const [aiReasoningEffort, setAiReasoningEffort] = useState<ReasoningEffort>('auto');
-  const effortLevels = reasoningProfile(aiProtocol, aiModel.trim())?.levels;
   const [aiKey, setAiKey] = useState('');
   const [clearAiKey, setClearAiKey] = useState(false);
   const [hasAiKey, setHasAiKey] = useState(false);
@@ -193,6 +194,9 @@ export function SettingsModal({
 
 
   const [models, setModels] = useState<ModelOption[]>([]);
+  const currentCaps = models.find(model => model.id === aiModel.trim())?.capabilities
+    ?? (status.aiProtocol === aiProtocol && status.aiModel === aiModel.trim() ? status.aiModelCapabilities : undefined);
+  const effortLevels = currentCaps?.reasoningEfforts ?? reasoningProfile(aiProtocol, aiModel.trim())?.levels;
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -309,6 +313,7 @@ export function SettingsModal({
 
   async function fetchModels() {
     if (!hasDesktopBridge) return;
+    if (aiProtocol === 'doubao-cli') setModelTarget('primary');
     setLoadingModels(true);
     setErrMsg('');
     setSavedMsg('');
@@ -319,7 +324,7 @@ export function SettingsModal({
         ...(aiKey.trim() ? { aiKey: aiKey.trim() } : {}),
       });
       setModels(res.models);
-      setModelPickerOpen(true);
+      setModelPickerOpen(res.models.length > 0);
       if (res.models.length === 0) {
         setSavedMsg(L(locale, '连接成功，但接口未返回模型列表，可直接手动输入模型 ID', 'Connected, but endpoint returned no models — enter a model ID manually'));
       } else {
@@ -332,7 +337,8 @@ export function SettingsModal({
     }
   }
 
-  const isCliMode = aiProtocol === 'codex-cli' || aiProtocol === 'claude-cli';
+  const isCliMode = isCliProtocol(aiProtocol);
+  const textOnlyCli = aiProtocol === 'codebuddy-cli' || aiProtocol === 'doubao-cli';
   const endpointChanged = !isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
   const navIndex = Math.max(0, NAV_ITEMS.findIndex(n => n.id === tab));
 
@@ -672,7 +678,7 @@ export function SettingsModal({
                   className="settings-stack"
                   onSubmit={e => {
                     e.preventDefault();
-                    const trimmedVision = aiVisionModel.trim();
+                    const trimmedVision = textOnlyCli ? '' : aiVisionModel.trim();
                     if (trimmedVision) {
                       const known = models.find(m => m.id === trimmedVision) ?? aiFavoriteModels.find(m => m.id === trimmedVision);
                       if (known && !known.capabilities?.vision) {
@@ -684,7 +690,7 @@ export function SettingsModal({
                       aiProtocol,
                       ...(!isCliMode ? { aiBaseUrl } : {}),
                       aiModel,
-                      aiVisionModel,
+                      aiVisionModel: trimmedVision,
                       aiFavoriteModels,
                       aiReasoningEffort,
                       aiContextChars,
@@ -700,7 +706,7 @@ export function SettingsModal({
                     <div className="section-head">
                       <div className="field-title">{L(locale, '服务商快速预设', 'Provider Presets')}</div>
                       <button type="button" className="tool-btn" onClick={() => setTab('local')}>
-                        <Cpu size={13} /> {L(locale, '扫描本机 AI / Codex', 'Scan Local AI')}
+                        <Cpu size={13} /> {L(locale, '扫描本机 AI', 'Scan Local AI')}
                       </button>
                     </div>
                     <div className="preset-pills">
@@ -732,6 +738,11 @@ export function SettingsModal({
                             className={`protocol-chip${aiProtocol === opt.id ? ' active' : ''}`}
                             onClick={() => {
                               const prevDefaults = new Set(PROTOCOL_OPTIONS.map(o => o.defaultUrl).filter(Boolean));
+                              if (opt.id !== aiProtocol && (opt.id === 'codebuddy-cli' || opt.id === 'doubao-cli')) {
+                                setAiModel('');
+                                setAiReasoningEffort('auto');
+                                setModelTarget('primary');
+                              }
                               setAiProtocol(opt.id);
                               setModels([]);
                               setModelPickerOpen(false);
@@ -804,11 +815,10 @@ export function SettingsModal({
                       <Terminal size={18} />
                       <div className="field-title-row">
                         <span className="field-title">
-                          {aiProtocol === 'codex-cli'
-                            ? L(locale, '本机 OpenAI Codex 登录态', 'Local OpenAI Codex CLI Session')
-                            : L(locale, '本机 Claude Code CLI 登录态', 'Local Claude Code CLI Session')}
+                          {locale === 'en' ? PROTOCOL_OPTIONS.find(item => item.id === aiProtocol)?.labelEn
+                            : PROTOCOL_OPTIONS.find(item => item.id === aiProtocol)?.label}
                         </span>
-                        <InfoTip text={L(locale, '无需填写 API Key，Hub 将以只读沙箱模式调用本机 CLI 会话；留空模型名则使用默认模型', 'No API key required; Hub runs the local CLI in read-only sandbox mode. Leave model blank for default.')} />
+                        <InfoTip text={L(locale, '使用已登录的官方 CLI。留空模型名可沿用 CLI 默认模型。', 'Uses the signed-in official CLI. Leave the model blank to use its default.')} />
                       </div>
                     </div>
                   )}
@@ -829,17 +839,17 @@ export function SettingsModal({
                   <div className="settings-card settings-stack">
                     <div className="section-head">
                       <span className="field-title">{L(locale, '模型选择', 'Model Selection')}</span>
-                      <button
+                      {aiProtocol !== 'codebuddy-cli' && <button
                         type="button"
                         disabled={loadingModels || !hasDesktopBridge}
                         onClick={() => void fetchModels()}
                       >
                         <RefreshCw size={13} className={loadingModels ? 'spin' : ''} />
                         {loadingModels ? L(locale, '查询中…', 'Fetching…') : L(locale, '查询可用模型', 'Fetch Models')}
-                      </button>
+                      </button>}
                     </div>
 
-                    <div className="field-grid">
+                    <div className={textOnlyCli ? 'settings-stack' : 'field-grid'}>
                       <label
                         className={`field-block model-target-field${modelTarget === 'primary' ? ' active-target' : ''}`}
                         onClick={() => setModelTarget('primary')}
@@ -849,7 +859,7 @@ export function SettingsModal({
                             {L(locale, '主对话与笔记模型', 'Primary Chat Model')}
                             {modelTarget === 'primary' && <span className="target-pill">{L(locale, '当前选取', 'Active')}</span>}
                           </span>
-                          {aiModel.trim() && !aiFavoriteModels.some(f => f.id === aiModel.trim()) && (
+                          {aiProtocol !== 'codebuddy-cli' && aiModel.trim() && !aiFavoriteModels.some(f => f.id === aiModel.trim()) && (
                             <button
                               type="button"
                               className="inline-link-btn"
@@ -871,7 +881,7 @@ export function SettingsModal({
                           placeholder={isCliMode ? L(locale, '留空使用 CLI 默认模型', 'Blank = CLI default model') : L(locale, '输入或从下方列表点选模型 ID', 'Type or pick from model list below')}
                         />
                       </label>
-                      <label
+                      {!textOnlyCli && <label
                         className={`field-block model-target-field${modelTarget === 'vision' ? ' active-target' : ''}`}
                         onClick={() => setModelTarget('vision')}
                       >
@@ -896,10 +906,10 @@ export function SettingsModal({
                           onChange={e => setAiVisionModel(e.target.value)}
                           placeholder={L(locale, '选中此处后点击下方列表即可填入', 'Focus here & pick from list below')}
                         />
-                      </label>
+                      </label>}
                     </div>
 
-                    <div className="field-block">
+                    {aiProtocol !== 'codebuddy-cli' && <div className="field-block">
                       <div className="section-head">
                         <span className="field-title-row">
                           <span className="field-title">{L(locale, '常用模型', 'Favorite Models')}</span>
@@ -941,9 +951,9 @@ export function SettingsModal({
                           })}
                         </div>
                       )}
-                    </div>
+                    </div>}
 
-                    {effortLevels && <div className="setting-row">
+                    {effortLevels && effortLevels.length > 0 && <div className="setting-row">
                       <div className="field-title">{L(locale, '默认思考强度', 'Default Reasoning Effort')}</div>
                       <CustomSelect
                         ariaLabel={L(locale, '默认思考强度', 'Default reasoning effort')}
@@ -959,7 +969,7 @@ export function SettingsModal({
                     {modelPickerOpen && models.length > 0 && (
                       <div className="model-picker">
                         <div className="model-picker-head">
-                          <div className="seg-group" role="group" aria-label={L(locale, '点选填入目标', 'Selection target')}>
+                          {!textOnlyCli && <div className="seg-group" role="group" aria-label={L(locale, '点选填入目标', 'Selection target')}>
                             <button
                               type="button"
                               className="seg-btn"
@@ -976,7 +986,7 @@ export function SettingsModal({
                             >
                               {L(locale, '图片模型', 'Vision')}
                             </button>
-                          </div>
+                          </div>}
                           <div className="model-search-box">
                             <Search size={14} />
                             <input
@@ -1166,10 +1176,7 @@ export function SettingsModal({
               {tab === 'local' && (
                 <div className="settings-stack">
                   <div className="settings-card section-head">
-                    <span className="field-title-row">
-                      <span className="field-title">{L(locale, '本机 AI 服务', 'Local AI Servers & CLIs')}</span>
-                      <InfoTip text={L(locale, '自动检测 Codex CLI、Claude Code、Ollama、LM Studio 与 OpenCode', 'Auto-detects Codex CLI, Claude Code, Ollama, LM Studio & OpenCode')} />
-                    </span>
+                    <span className="field-title">{L(locale, '本机 AI 服务', 'Local AI Servers & CLIs')}</span>
                     <button type="button" disabled={scanningLocal || !hasDesktopBridge} onClick={() => void scanLocal()}>
                       <RefreshCw size={13} className={scanningLocal ? 'spin' : ''} />
                       {scanningLocal ? L(locale, '扫描中…', 'Scanning…') : L(locale, '重新扫描', 'Rescan')}
@@ -1181,17 +1188,20 @@ export function SettingsModal({
                       const isCurrent = status.aiEnabled
                         && status.aiProtocol === provider.protocol
                         && (!provider.baseUrl || aiBaseUrl.replace(/\/+$/, '') === provider.baseUrl.replace(/\/+$/, ''));
-                      const canOneClick = provider.available && (provider.loggedIn || provider.kind === 'cli') && provider.id !== 'opencode';
+                      const canOneClick = provider.available && provider.id !== 'opencode'
+                        && (provider.loggedIn || (provider.kind === 'cli' && provider.protocol !== 'doubao-cli'));
+                      const switchProvider = isCliProtocol(provider.protocol) && status.aiProtocol !== provider.protocol
+                        ? { aiVisionModel: '', aiReasoningEffort: 'auto' as const } : {};
                       return (
                         <article key={provider.id} className={`local-provider-card${provider.available ? ' ready' : ''}`}>
                           <div className="local-provider-head">
                             <div className="local-provider-title">
                               <span className={`dot${provider.available && provider.loggedIn ? ' online' : ''}`} />
                               <strong>{provider.name}</strong>
-                              <span className="mono badge-soft">{provider.kind === 'cli' ? L(locale, '本地登录态', 'Local CLI') : L(locale, '本机服务', 'Local Server')}</span>
+                              <span className="mono badge-soft">{provider.kind === 'cli' ? L(locale, '本机 CLI', 'Local CLI') : L(locale, '本机服务', 'Local Server')}</span>
                               {isCurrent && <span className="mono status-tag-ok">{L(locale, '当前使用中', 'Active')}</span>}
                             </div>
-                            {canOneClick ? (
+                            {isCurrent ? null : canOneClick ? (
                               <button
                                 type="button"
                                 className="primary"
@@ -1199,8 +1209,10 @@ export function SettingsModal({
                                 onClick={() => void savePatch({
                                   aiProtocol: provider.protocol,
                                   ...(provider.baseUrl ? { aiBaseUrl: provider.baseUrl } : {}),
-                                  aiModel: provider.defaultModel || provider.models[0] || '',
-                                }, L(locale, `已接入 ${provider.name}`, `Connected to ${provider.name}`))}
+                                  ...switchProvider,
+                                  aiModel: isCliProtocol(provider.protocol) && provider.protocol !== 'claude-cli'
+                                    ? '' : provider.defaultModel || provider.models[0] || '',
+                                }, L(locale, `已选择 ${provider.name}`, `Selected ${provider.name}`))}
                               >
                                 <Zap size={13} /> {L(locale, '一键接入', 'Connect')}
                               </button>
@@ -1227,10 +1239,11 @@ export function SettingsModal({
                                   key={modelId}
                                   type="button"
                                   className="preset-pill mono"
-                                  disabled={saving || !hasDesktopBridge || !provider.available}
+                                  disabled={saving || !hasDesktopBridge || !provider.available || !provider.loggedIn}
                                   onClick={() => void savePatch({
                                     aiProtocol: provider.protocol,
                                     ...(provider.baseUrl ? { aiBaseUrl: provider.baseUrl } : {}),
+                                    ...switchProvider,
                                     aiModel: modelId,
                                   }, L(locale, `已切换至 ${provider.name} · ${modelId}`, `Switched to ${provider.name} · ${modelId}`))}
                                 >

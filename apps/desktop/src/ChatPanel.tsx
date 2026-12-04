@@ -1,5 +1,5 @@
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
@@ -29,6 +29,8 @@ function protocolBadge(locale: Locale, protocol: AiProtocol): string {
     gemini: ['Gemini', 'Gemini'],
     'codex-cli': ['Codex 登录态', 'Codex CLI'],
     'claude-cli': ['Claude CLI', 'Claude CLI'],
+    'codebuddy-cli': ['WorkBuddy Code', 'WorkBuddy Code'],
+    'doubao-cli': ['豆包工作', 'Doubao Work'],
   };
   return locale === 'en' ? map[protocol][1] : map[protocol][0];
 }
@@ -126,107 +128,142 @@ const EFFORT_FULL_EN: Record<ReasoningEffort, string> = {
   auto: 'Auto', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max',
 };
 
-const EFFORT_DESC: Record<ReasoningEffort, [string, string]> = {
-  auto: ['交由模型自行决定思考深度', 'Let the model decide reasoning depth'],
-  off: ['关闭推理链，响应最快', 'Disable reasoning for fastest responses'],
-  minimal: ['极简思考，几乎无延迟', 'Minimal thinking with near-zero latency'],
-  low: ['轻量思考，兼顾速度', 'Light reasoning balancing speed'],
-  medium: ['标准思考，平衡速度与深度', 'Balanced reasoning speed and depth'],
-  high: ['深度思考，充分推演复杂问题', 'Deep reasoning for complex questions'],
-  xhigh: ['超高强度推理，深入剖析细节', 'Extra-high reasoning for deep analysis'],
-  max: ['最大推理预算，全力攻克难题', 'Maximum reasoning budget for hard problems'],
-};
-
 function ReasoningMenu({
-  locale, value, levels, onChange,
+  locale, value, levels, modelLabel, onChange,
 }: {
   locale: Locale;
   value: ReasoningEffort;
   levels: readonly ReasoningEffort[];
+  modelLabel: string;
   onChange: (v: ReasoningEffort) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const scaleRef = useRef<HTMLDivElement>(null);
+  const keyboardOpen = useRef(false);
+  const [open, setOpen] = useState(false);
+  const [previewStep, setPreviewStep] = useState<number | null>(null);
+  const placePopover = useCallback(() => {
+    const button = triggerRef.current;
+    const panel = popoverRef.current;
+    if (!button || !panel?.matches(':popover-open')) return;
+    const anchor = button.getBoundingClientRect();
+    const gap = 8;
+    const width = panel.offsetWidth;
+    const height = panel.offsetHeight;
+    const viewport = document.documentElement;
+    const center = anchor.left + anchor.width / 2;
+    const left = Math.max(gap, Math.min(center - width / 2, viewport.clientWidth - width - gap));
+    const above = anchor.top - height - gap;
+    const below = anchor.bottom + gap;
+    const useBelow = above < gap && below + height <= viewport.clientHeight - gap;
+    const top = Math.max(gap, Math.min(useBelow ? below : above, viewport.clientHeight - height - gap));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    panel.style.transformOrigin = `${Math.max(0, Math.min(width, center - left))}px ${useBelow ? 'top' : 'bottom'}`;
+    panel.dataset.positioned = 'true';
+  }, []);
+  useEffect(() => {
+    if (!open || !triggerRef.current || !popoverRef.current) return;
+    const observer = new ResizeObserver(placePopover);
+    observer.observe(triggerRef.current);
+    observer.observe(popoverRef.current);
+    const chat = triggerRef.current.closest('.chat-shell');
+    if (chat) observer.observe(chat);
+    window.addEventListener('resize', placePopover);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', placePopover);
+    };
+  }, [open, placePopover]);
   const steps: ReasoningEffort[] = ['auto', ...levels.filter(l => l !== 'auto')];
   const current: ReasoningEffort = steps.includes(value) ? value : 'auto';
-  const idx = Math.max(0, steps.indexOf(current));
-  const pct = steps.length > 1 ? (idx / (steps.length - 1)) * 100 : 0;
-  const isMaxish = current === 'max' || current === 'xhigh';
+  const idx = steps.indexOf(current);
+  const lastStep = Math.max(1, steps.length - 1);
+  const position = (index: number) => `${100 * index / lastStep}%`;
   const fullLabel = locale === 'en' ? EFFORT_FULL_EN[current] : REASONING_LABELS[current];
+  const resetLabel = L(locale, '恢复默认思考强度', 'Restore default reasoning effort');
   const shortLabel = (level: ReasoningEffort) => (locale === 'en' ? EFFORT_SHORT[level][1] : EFFORT_SHORT[level][0]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [open]);
-
   return (
-    <div className="effort-wrap" ref={wrapRef} onKeyDown={event => {
-      if (event.key === 'Escape' && open) {
-        event.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    }}>
+    <div className="effort-wrap">
       <button
         ref={triggerRef}
         type="button"
-        className={`effort-trigger level-${current}${open ? ' open' : ''}`}
-        onClick={() => setOpen(v => !v)}
-        aria-expanded={open}
+        className={`effort-trigger level-${current}`}
+        popoverTarget={popoverId}
+        aria-haspopup="dialog"
         aria-label={L(locale, `思考强度：${fullLabel}`, `Reasoning effort: ${fullLabel}`)}
         title={L(locale, `思考强度：${fullLabel}`, `Reasoning effort: ${fullLabel}`)}
+        onClick={e => { keyboardOpen.current = e.detail === 0; }}
       >
-        <Brain size={12} className={isMaxish ? 'effort-max-icon' : ''} />
-        <span className={isMaxish ? 'effort-max-text' : ''}>{shortLabel(current)}</span>
+        <Brain size={12} />
+        <span>{shortLabel(current)}</span>
         <ChevronDown size={11} className="effort-chevron" />
       </button>
 
-      <Presence show={open}>{open && (
-        <div className={`effort-popover level-${current}`} role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}>
-          <div className="effort-pop-head">
-            <span className="effort-pop-title">{L(locale, '思考强度', 'Reasoning')}</span>
-            <span className={`effort-pop-badge level-${current}`}>{fullLabel}</span>
-          </div>
-          <div className="effort-track-wrap">
-            <div className="effort-track">
-              <div className="effort-fill" style={{ width: `calc(18px + (100% - 18px) * ${pct / 100})` }} />
-              <div className="effort-knob" style={{ left: `calc(9px + (100% - 18px) * ${pct / 100})` }} />
-            </div>
-            <input
-              type="range"
-              className="effort-range-input"
-              min={0}
-              max={steps.length - 1}
-              step={1}
-              value={idx}
-              aria-label={L(locale, '思考强度滑块', 'Reasoning effort slider')}
-              onChange={e => {
-                const next = steps[Number(e.target.value)];
-                if (next) onChange(next);
-              }}
-            />
-          </div>
-          <div className="effort-ticks">
-            {steps.map(level => (
-              <button
-                key={level}
-                type="button"
-                className={`effort-tick${current === level ? ' active' : ''}${level === 'max' || level === 'xhigh' ? ' is-max' : ''}`}
-                onClick={() => onChange(level)}
-              >
-                {shortLabel(level)}
-              </button>
-            ))}
-          </div>
-          <div className="effort-pop-desc muted">{locale === 'en' ? EFFORT_DESC[current][1] : EFFORT_DESC[current][0]}</div>
+      <div ref={popoverRef} id={popoverId} popover="auto" className="effort-popover" data-effort={current}
+        style={{ '--effort-steps': steps.length } as CSSProperties}
+        role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}
+        onToggle={e => {
+          const shown = e.currentTarget.matches(':popover-open');
+          setOpen(shown);
+          if (shown) {
+            placePopover();
+            if (keyboardOpen.current) e.currentTarget.querySelector('input')?.focus({ preventScroll: true });
+          } else {
+            delete e.currentTarget.dataset.positioned;
+            setPreviewStep(null);
+          }
+        }}>
+        <div className="effort-pop-head">
+          <span className="effort-pop-title">{fullLabel}</span>
+          <span className="effort-pop-model" title={modelLabel}>{modelLabel}</span>
+          <button type="button" className="icon-btn effort-reset" aria-label={resetLabel} title={resetLabel}
+            disabled={current === 'auto'} onClick={() => {
+              onChange('auto');
+              popoverRef.current?.querySelector('input')?.focus({ preventScroll: true });
+            }}>
+            <RotateCcw size={15} />
+          </button>
         </div>
-      )}</Presence>
+        <div className="effort-track-wrap" style={{ '--effort-progress': idx / lastStep } as CSSProperties}
+          onPointerMove={e => {
+            const scale = scaleRef.current?.getBoundingClientRect();
+            if (!scale?.width || e.pointerType === 'touch') return;
+            const nearest = Math.round((e.clientX - scale.left) / scale.width * lastStep);
+            setPreviewStep(Math.max(0, Math.min(steps.length - 1, nearest)));
+          }}
+          onPointerLeave={() => setPreviewStep(null)}>
+          <div ref={scaleRef} className="effort-scale" aria-hidden="true">
+            <div className="effort-track"><div className="effort-fill" /></div>
+            {steps.map((level, index) => (
+              <span key={level} className={`effort-stop${index < idx ? ' passed' : ''}`} style={{ left: position(index) }}
+                data-preview={previewStep === index || undefined} />
+            ))}
+            <div className="effort-knob" data-preview={previewStep === idx || undefined} />
+          </div>
+          <input type="range" className="effort-range-input" min={0} max={steps.length - 1} step={1} value={idx}
+            aria-label={L(locale, '思考强度滑块', 'Reasoning effort slider')} aria-valuetext={fullLabel}
+            onChange={e => {
+              const next = steps[Number(e.target.value)];
+              if (next) onChange(next);
+            }} />
+        </div>
+        <div className="effort-ticks">
+          {steps.map((level, index) => (
+            <button key={level} type="button" aria-pressed={current === level}
+              className={`effort-tick${current === level ? ' active' : ''}`} style={{ left: position(index) }}
+              data-preview={previewStep === index || undefined}
+              onPointerEnter={e => { if (e.pointerType !== 'touch') setPreviewStep(index); }}
+              onPointerLeave={() => setPreviewStep(null)}
+              onClick={() => onChange(level)}>
+              {shortLabel(level)}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -432,9 +469,8 @@ export function ChatPanel({
   const currentOption = favModels.find(m => m.id === (activeModel || hubStatus.aiModel))
     ?? (hubStatus.aiModel ? { id: hubStatus.aiModel, capabilities: hubStatus.aiModelCapabilities } : undefined);
   const activeCaps: ModelCapabilities = currentOption?.capabilities ?? hubStatus.aiModelCapabilities ?? {};
-  const effortLevels = activeCaps.reasoningEfforts?.length
-    ? activeCaps.reasoningEfforts
-    : reasoningProfile(hubStatus.aiProtocol, activeModel || hubStatus.aiModel || '')?.levels;
+  const effortLevels = activeCaps.reasoningEfforts
+    ?? reasoningProfile(hubStatus.aiProtocol, activeModel || hubStatus.aiModel || '')?.levels;
   const modelLabel = currentOption?.label || currentOption?.id || L(locale, '未配置模型', 'No model');
   const protoLabel = hubStatus.aiProtocol ? protocolBadge(locale, hubStatus.aiProtocol) : '';
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
@@ -976,8 +1012,8 @@ export function ChatPanel({
                   )}
                 </div>
 
-                {effortLevels?.length && (
-                  <ReasoningMenu locale={locale} key={activeModel || hubStatus.aiModel} value={reasoningEffort} levels={effortLevels} onChange={onChangeReasoningEffort} />
+                {effortLevels && effortLevels.length > 0 && (
+                  <ReasoningMenu locale={locale} key={activeModel || hubStatus.aiModel} value={reasoningEffort} levels={effortLevels} modelLabel={modelLabel} onChange={onChangeReasoningEffort} />
                 )}
 
               </div>

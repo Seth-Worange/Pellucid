@@ -375,11 +375,28 @@ export function imageAttachmentAnchor(asset: string, label: string, pageUrl?: st
   };
 }
 
-export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | 'codex-cli' | 'claude-cli';
+export const CLI_PROVIDER_LABELS = {
+  'codex-cli': 'Codex CLI',
+  'claude-cli': 'Claude CLI',
+  'codebuddy-cli': 'WorkBuddy Code CLI',
+  'doubao-cli': '豆包工作 CLI',
+} as const;
+export type CliProtocol = keyof typeof CLI_PROVIDER_LABELS;
+export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | CliProtocol;
+export const CLI_DEFAULT_MODEL_LABELS: Record<CliProtocol, string> = {
+  'codex-cli': 'Codex 默认',
+  'claude-cli': 'Claude 默认',
+  'codebuddy-cli': 'WorkBuddy 默认',
+  'doubao-cli': '豆包工作默认',
+};
 
 export const AI_PROTOCOLS: readonly AiProtocol[] = [
-  'openai', 'openai-responses', 'anthropic', 'gemini', 'codex-cli', 'claude-cli',
+  'openai', 'openai-responses', 'anthropic', 'gemini', 'codex-cli', 'claude-cli', 'codebuddy-cli', 'doubao-cli',
 ];
+
+export function isCliProtocol(protocol: AiProtocol | undefined): protocol is CliProtocol {
+  return Boolean(protocol && Object.hasOwn(CLI_PROVIDER_LABELS, protocol));
+}
 
 const STANDARD_EFFORTS = ['low', 'medium', 'high'] as const;
 type ReasoningProfile = {

@@ -12,7 +12,7 @@ import {
   Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, reasoningProfile } from '../../../shared/protocol.ts';
+import { CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
@@ -2759,14 +2759,21 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     void sendQuestionNow(item);
   }
 
+  const activeProtocol = hubStatus.aiProtocol;
+  const requestModel = isCliProtocol(activeProtocol) && activeModel === CLI_DEFAULT_MODEL_LABELS[activeProtocol] ? '' : activeModel;
+  const requestEfforts = hubStatus.aiFavoriteModels?.find(option => option.id === activeModel)?.capabilities?.reasoningEfforts
+    ?? (activeModel === hubStatus.aiModel ? hubStatus.aiModelCapabilities?.reasoningEfforts : undefined)
+    ?? reasoningProfile(activeProtocol, activeModel)?.levels;
+  const requestEffort = requestEfforts?.includes(reasoningEffort) ? reasoningEffort : 'auto';
+
   function submitQuestion(text: string) {
     const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
     if (!clean ||  (busy && !streaming)) return;
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
-      ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
-      reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
+      ...(requestModel ? { model: requestModel } : {}),
+      reasoningEffort: requestEffort,
       ...(ephemeralMode ? { ephemeral: true } : {}),
     };
     const item = { input };
@@ -2783,8 +2790,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       question: questionText,
       mode: 'qa',
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
-      ...(activeModel && activeModel !== 'Codex 默认' && activeModel !== 'Claude 默认' ? { model: activeModel } : {}),
-      reasoningEffort: reasoningProfile(hubStatus.aiProtocol, activeModel)?.levels.includes(reasoningEffort) ? reasoningEffort : 'auto',
+      ...(requestModel ? { model: requestModel } : {}),
+      reasoningEffort: requestEffort,
       ...(ephemeralMode ? { ephemeral: true } : {}),
       replaceTurnId: turn.id,
       selection: turn.selection ?? undefined,

@@ -1,8 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { LocalAiProvider, ReasoningEffort } from '../../shared/protocol.ts';
+import { basename, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { CLI_PROVIDER_LABELS, REASONING_EFFORTS, type LocalAiProvider, type ModelOption, type ReasoningEffort } from '../../shared/protocol.ts';
+import { resolveLiveProxyUrl } from './proxy.ts';
 import { HttpError } from './store.ts';
 
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,160}$/;
@@ -17,99 +20,213 @@ function execQuick(cmd: string, args: string[], timeoutMs = 2000): Promise<{ ok:
 
 export async function findCliBinary(name: string): Promise<string | null> {
   if (process.platform === 'win32') {
-    const res = await execQuick('where.exe', [name], 1500);
-    if (res.ok) {
-      const candidates = res.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const exe = candidates.find(p => p.toLowerCase().endsWith('.exe'));
-      const cmd = candidates.find(p => p.toLowerCase().endsWith('.cmd'));
-      if (exe) return exe;
-      if (cmd) return cmd;
-      if (candidates[0]) return candidates[0];
-    }
+    const res = await execQuick('where.exe', [`$PATH:${name}`], 1500);
     const npmCmd = join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'npm', `${name}.cmd`);
-    if (existsSync(npmCmd)) return npmCmd;
-    return null;
+    const bin = res.stdout.split(/\r?\n/).map(s => s.trim()).find(p => /\.(exe|com|cmd|bat)$/i.test(p))
+      ?? (existsSync(npmCmd) ? npmCmd : null);
+    if (bin && name === 'codex' && basename(bin).toLowerCase() === 'codex.cmd') {
+      const npmRoot = join(dirname(bin), 'node_modules', '@openai', 'codex');
+      const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+      try {
+        const shim = createRequire(join(npmRoot, 'package.json'));
+        const platform = dirname(shim.resolve(`@openai/codex-win32-${process.arch}/package.json`));
+        const native = join(platform, 'vendor', `${arch}-pc-windows-msvc`, 'bin', 'codex.exe');
+        if (existsSync(native)) return native;
+      } catch { /* A non-npm shim or an older install may still be callable as a command script. */ }
+    }
+    return bin;
   }
   const res = await execQuick('which', [name], 1500);
   return res.ok ? res.stdout.trim().split(/\r?\n/)[0] || null : null;
 }
 
-function readCodexConfigModel(): string | undefined {
-  const path = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
-  try {
-    if (!existsSync(path)) return undefined;
-    const text = readFileSync(path, 'utf8');
-    const match = text.match(/^\s*model\s*=\s*["']([^"'\r\n]+)["']/m);
-    const val = match?.[1]?.trim();
-    return val && SAFE_MODEL_RE.test(val) ? val : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function inspectCodexAuthFile(): { exists: boolean; mode?: 'chatgpt' | 'api-key' } {
-  const path = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
-  try {
-    if (!existsSync(path)) return { exists: false };
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object') return { exists: false };
-    if (parsed.tokens && typeof parsed.tokens === 'object') return { exists: true, mode: 'chatgpt' };
-    if (typeof parsed.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim()) return { exists: true, mode: 'api-key' };
-    return { exists: true };
-  } catch {
-    return { exists: false };
-  }
-}
-
-export const CODEX_RECOMMENDED_MODELS = ['gpt-5.4', 'gpt-5.3-codex', 'gpt-5-codex', 'gpt-5', 'o3'];
 export const CLAUDE_CLI_RECOMMENDED_MODELS = ['sonnet', 'opus', 'haiku'];
+type WorkCli = 'codebuddy-cli' | 'doubao-cli';
+
+function readEfforts(values: unknown[]) {
+  return [...new Set(values.map(value => value === 'none' ? 'off' : value)
+    .filter((value): value is ReasoningEffort => REASONING_EFFORTS.some(effort => effort === value && effort !== 'auto')))];
+}
+
+async function findWorkCli(protocol: WorkCli) {
+  if (protocol === 'codebuddy-cli') return await findCliBinary('codebuddy') ?? await findCliBinary('cbc');
+  const bin = await findCliBinary('doubao');
+  const parent = process.platform === 'win32' ? process.env.LOCALAPPDATA
+    : process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support')
+    : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  const native = parent && join(parent, 'doubao_cli', 'app', 'current', process.platform === 'win32' ? 'doubao.exe' : 'doubao');
+  return native && existsSync(native) && (!bin || !/\.exe$/i.test(bin)) ? native : bin;
+}
+
+function spawnCli(bin: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const common = { ...options, windowsHide: true };
+  if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(bin)) return spawn(bin, args, common);
+  const parts = [bin, ...args];
+  if (parts.some(part => /["%\r\n]/.test(part))) throw new HttpError(502, '无法通过批处理启动本机 CLI，请改用原生可执行文件');
+  return spawn(process.env.ComSpec || 'cmd.exe',
+    ['/d', '/s', '/v:off', '/c', '"' + parts.map(part => '"' + part + '"').join(' ') + '"'],
+    { ...common, windowsVerbatimArguments: true });
+}
+
+async function cliEnv() {
+  const proxy = await resolveLiveProxyUrl();
+  if (!proxy) return process.env;
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (/^https?_proxy$/i.test(key)) delete env[key];
+  return { ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy };
+}
+
+type CodexCatalog = { models: ModelOption[]; loggedIn: boolean; defaultModel?: string; modelError?: string };
+let lastCodexCatalog: { bin: string; value: CodexCatalog; time: number } | undefined;
+
+export function knownCodexModels(): ModelOption[] | undefined {
+  const cached = lastCodexCatalog;
+  if (cached && Date.now() - cached.time < 10 * 60_000 && !cached.value.modelError) return cached.value.models;
+}
+
+async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<CodexCatalog> {
+  const env = await cliEnv();
+  signal.throwIfAborted();
+  const child = spawnCli(bin, ['app-server'], { cwd: homedir(), env });
+  const lines = createInterface({ input: child.stdout });
+  child.stderr.resume();
+  return new Promise((resolve, reject) => {
+    const models = new Map<string, ModelOption>();
+    const cursors = new Set<string>();
+    let defaultModel: string | undefined;
+    let modelError: string | undefined;
+    let loggedIn: boolean | undefined;
+    let listed = false;
+    let finished = false;
+    const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n');
+    const finish = (error?: Error) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      lines.close();
+      child.stdin.destroy();
+      child.kill();
+      if (error) reject(error);
+      else resolve({ models: loggedIn ? [...models.values()] : [], loggedIn: loggedIn === true, defaultModel, modelError });
+    };
+    const abort = () => finish(new Error('Codex 查询已取消'));
+    const timer = setTimeout(() => finish(new Error('Codex 模型查询超时')), 9500);
+    signal.addEventListener('abort', abort, { once: true });
+    child.stdin.on('error', () => finish(new Error('Codex App Server 未能接收请求')));
+    child.once('error', error => finish(error));
+    child.once('close', () => finish(new Error('Codex App Server 已退出')));
+    lines.on('line', line => {
+      let response: { id?: number; result?: Record<string, unknown>; error?: unknown };
+      try { response = JSON.parse(line); } catch { return; }
+      if (!response || typeof response !== 'object') return;
+      const result = response.result;
+      if (response.id === 1) {
+        if (!result || response.error) { finish(new Error('当前 Codex 不支持模型查询')); return; }
+        send({ method: 'initialized' });
+        send({ id: 2, method: 'account/read', params: { refreshToken: false } });
+        send({ id: 3, method: 'model/list', params: { limit: 100, includeHidden: false } });
+      } else if (response.id === 2) {
+        if (!result || response.error) { finish(new Error('无法确认 Codex 登录状态')); return; }
+        loggedIn = Boolean(result.account) || result.requiresOpenaiAuth === false;
+        if (!loggedIn) { finish(); return; }
+      } else if (response.id === 3) {
+        if (!Array.isArray(result?.data) || response.error) modelError = 'Codex 未能返回模型列表';
+        for (const item of Array.isArray(result?.data) ? result.data : []) {
+          if (!item || item.hidden === true) continue;
+          const id = typeof item.model === 'string' ? item.model : item.id;
+          if (typeof id !== 'string' || !SAFE_MODEL_RE.test(id) || models.has(id)) continue;
+          const supported = item.supportedReasoningEfforts as Array<{ reasoningEffort?: unknown } | null> | undefined;
+          const efforts = Array.isArray(supported) ? readEfforts(supported.map(value => value?.reasoningEffort)) : undefined;
+          const modalities = Array.isArray(item.inputModalities) ? item.inputModalities : ['text', 'image'];
+          models.set(id, { id, label: typeof item.displayName === 'string' ? item.displayName : id, capabilities: {
+            text: modalities.includes('text'), vision: modalities.includes('image'),
+            ...(efforts ? { reasoning: Boolean(efforts.length), reasoningEfforts: efforts } : {}),
+          } });
+          if (item.isDefault === true) defaultModel = id;
+        }
+        const cursor = result?.nextCursor;
+        if (!modelError && typeof cursor === 'string' && cursor && !cursors.has(cursor) && cursors.size < 8) {
+          cursors.add(cursor);
+          send({ id: 3, method: 'model/list', params: { limit: 100, includeHidden: false, cursor } });
+        } else listed = true;
+      }
+      if (loggedIn !== undefined && listed) finish();
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.2' } } });
+  });
+}
+
+async function codexCatalog(bin: string, signal: AbortSignal) {
+  const value = await queryCodexCatalog(bin, signal);
+  lastCodexCatalog = { bin, value, time: Date.now() };
+  return value;
+}
+
+export async function listCodexModels(signal: AbortSignal): Promise<ModelOption[]> {
+  const bin = await findCliBinary('codex');
+  if (!bin) throw new HttpError(400, '未检测到本机 Codex CLI');
+  const catalog = await codexCatalog(bin, signal).catch(() => {
+    throw new HttpError(502, '无法读取 Codex 模型列表，请检查本机 Codex CLI 版本和网络');
+  });
+  if (!catalog.loggedIn) throw new HttpError(400, '请先在终端运行 codex login');
+  if (catalog.modelError) throw new HttpError(502, catalog.modelError);
+  return catalog.models;
+}
+
+let doubaoCatalog: ModelOption[] | undefined;
+export function knownDoubaoModels() { return doubaoCatalog; }
+
+export async function listDoubaoModels(signal: AbortSignal, located?: string): Promise<ModelOption[]> {
+  const bin = located ?? await findWorkCli('doubao-cli');
+  if (!bin) throw new HttpError(400, '未检测到豆包工作 CLI');
+  const response = await spawnCheck(bin, ['model', 'list', '--json'], 9500, { env: await cliEnv(), signal });
+  if (!response.ok) {
+    doubaoCatalog = undefined;
+    throw new HttpError(502, /login_required|未登录|需要登录/i.test(response.stdout + response.stderr)
+      ? '请先在终端运行 doubao login' : '无法读取豆包工作模型列表，请检查 CLI 版本和网络');
+  }
+  try {
+    const payload = JSON.parse(response.stdout);
+    if (payload.is_error || !Array.isArray(payload.result?.models)) throw new Error('Missing model catalog');
+    const options = new Map<string, ModelOption>();
+    for (const row of payload.result.models) {
+      if (!row || typeof row.id !== 'string' || !SAFE_MODEL_RE.test(row.id) || options.has(row.id)) continue;
+      const reasoningEfforts = readEfforts(Array.isArray(row.efforts) ? row.efforts : []);
+      options.set(row.id, { id: row.id, label: typeof row.name === 'string' ? row.name : row.id,
+        capabilities: { text: true, vision: false, reasoning: reasoningEfforts.length > 0, reasoningEfforts } });
+    }
+    doubaoCatalog = [...options.values()];
+    return doubaoCatalog;
+  } catch {
+    doubaoCatalog = undefined;
+    throw new HttpError(502, '豆包工作返回的模型列表格式无法识别');
+  }
+}
 
 export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Promise<LocalAiProvider[]> {
   const home = homedir();
 
   const scanCodex = async (): Promise<LocalAiProvider> => {
     const bin = await findCliBinary('codex');
-    const configModel = readCodexConfigModel();
-    const models = [...new Set([...(configModel ? [configModel] : []), ...CODEX_RECOMMENDED_MODELS])];
-    if (!bin) {
-      return {
-        id: 'codex-cli',
-        name: 'OpenAI Codex CLI',
-        kind: 'cli',
-        protocol: 'codex-cli',
-        available: false,
-        loggedIn: false,
-        detail: '未检测到本机 codex 命令',
-        models,
-      };
-    }
-    const auth = inspectCodexAuthFile();
-    let loggedIn = Boolean(auth.mode);
-    let detail = auth.mode === 'chatgpt'
-      ? '已检测到本机 ChatGPT 登录态，可直接免 Key 接入'
-      : auth.mode === 'api-key'
-        ? '已检测到本机 Codex API 凭据，可直接接入'
-        : '已安装 Codex CLI';
-    if (!loggedIn) {
-      const status = await spawnCheck(bin, ['login', 'status'], 2000);
-      const out = `${status.stdout}\n${status.stderr}`;
-      if (status.ok && /logged in/i.test(out)) {
-        loggedIn = true;
-        detail = '已检测到本机 Codex 登录态，可直接免 Key 接入';
-      } else {
-        detail = '已安装 Codex CLI，但尚未检测到登录态（请先运行 codex login）';
-      }
-    }
+    const catalog = bin ? await codexCatalog(bin, AbortSignal.timeout(12_000)).catch(() => undefined) : undefined;
+    const login = bin && !catalog ? await spawnCheck(bin, ['login', 'status'], 2500).catch(() => undefined) : undefined;
+    const loggedIn = catalog?.loggedIn ?? Boolean(login?.ok && /\blogged in\b/i.test(login.stdout + login.stderr));
+    const models = catalog?.models.map(model => model.id) ?? [];
+    const detail = !bin ? '未检测到本机 codex 命令'
+      : !loggedIn ? (catalog || login ? '请先在终端运行 codex login' : '无法确认 Codex 登录状态，请在终端检查')
+      : models.length ? `已连接本机 Codex · ${models.length} 个模型`
+      : '已连接本机 Codex，可使用 CLI 默认模型；模型列表暂不可用';
     return {
       id: 'codex-cli',
       name: 'OpenAI Codex CLI',
       kind: 'cli',
       protocol: 'codex-cli',
-      available: true,
+      available: Boolean(bin),
       loggedIn,
       detail,
       models,
-      defaultModel: configModel || 'gpt-5.4',
+      defaultModel: catalog?.defaultModel,
     };
   };
 
@@ -132,6 +249,23 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
           : '已安装 Claude Code CLI，请确认已完成 claude 登录',
       models: CLAUDE_CLI_RECOMMENDED_MODELS,
       defaultModel: 'sonnet',
+    };
+  };
+
+  const scanWork = async (protocol: WorkCli): Promise<LocalAiProvider> => {
+    const bin = await findWorkCli(protocol);
+    const workBuddy = protocol === 'codebuddy-cli';
+    const login = bin && !workBuddy ? await spawnCheck(bin, ['auth', 'status'], 4000).catch(() => undefined) : undefined;
+    const loggedIn = Boolean(login?.ok && !/login_required|未登录|需要登录/i.test(login.stdout + login.stderr));
+    if (!workBuddy && !loggedIn) doubaoCatalog = undefined;
+    const models = bin && loggedIn ? await listDoubaoModels(AbortSignal.timeout(12_000), bin).catch(() => []) : [];
+    return {
+      id: protocol, protocol, kind: 'cli', name: CLI_PROVIDER_LABELS[protocol],
+      available: Boolean(bin), loggedIn, models: models.map(model => model.id),
+      detail: !bin ? workBuddy ? '安装 WorkBuddy Code CLI 后重新扫描' : '安装豆包工作 CLI 后重新扫描'
+        : workBuddy ? '已安装 · 首次使用请在 CodeBuddy 终端完成登录'
+        : loggedIn ? '已登录，可使用豆包工作的默认模型'
+        : '请先在终端运行 doubao login',
     };
   };
 
@@ -222,26 +356,34 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
     };
   };
 
-  return Promise.all([scanCodex(), scanClaude(), scanOllama(), scanLmStudio(), scanOpenCode()]);
+  return Promise.all([scanCodex(), scanClaude(), scanWork('codebuddy-cli'), scanWork('doubao-cli'), scanOllama(), scanLmStudio(), scanOpenCode()]);
 }
 
-function spawnCheck(bin: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function spawnCheck(bin: string, args: string[], timeoutMs: number, options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-    const child = spawn(bin, args, { windowsHide: true, shell: useShell, stdio: ['ignore', 'pipe', 'pipe'] });
+    const { signal, env } = options;
+    signal?.throwIfAborted();
+    const child = spawnCli(bin, args, { env });
+    child.stdin.on('error', () => {});
+    child.stdin.end();
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => { child.kill(); resolve({ ok: false, stdout, stderr }); }, timeoutMs);
-    child.stdout?.on('data', d => { stdout += String(d); });
-    child.stderr?.on('data', d => { stderr += String(d); });
-    child.once('error', () => { clearTimeout(timer); resolve({ ok: false, stdout, stderr }); });
-    child.once('close', code => { clearTimeout(timer); resolve({ ok: code === 0, stdout, stderr }); });
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      resolve({ ok, stdout, stderr });
+    };
+    const stop = () => { child.kill(); finish(false); };
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    child.stdout.setEncoding('utf8').on('data', d => { stdout += String(d).slice(0, 512_000 - stdout.length); });
+    child.stderr.setEncoding('utf8').on('data', d => { stderr += String(d).slice(0, 4000 - stderr.length); });
+    child.once('error', () => finish(false));
+    child.once('close', code => finish(code === 0));
   });
 }
 
-function writeTempImages(dataUrls?: string[]): { dir?: string; files: string[] } {
-  if (!dataUrls?.length) return { files: [] };
-  const dir = mkdtempSync(join(tmpdir(), 'pellucid-cli-img-'));
+function writeTempImages(dir: string, dataUrls: string[] = []) {
   const files: string[] = [];
   dataUrls.forEach((url, idx) => {
     const match = /^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i.exec(url);
@@ -251,7 +393,7 @@ function writeTempImages(dataUrls?: string[]): { dir?: string; files: string[] }
     writeFileSync(file, Buffer.from(match[2]!, 'base64'));
     files.push(file);
   });
-  return { dir, files };
+  return files;
 }
 
 function extractCodexText(item: Record<string, unknown>): string {
@@ -278,126 +420,89 @@ export async function* runCodexCli(
   const cleanModel = model?.trim();
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, 'Codex 模型名称格式无效');
 
+  const env = await cliEnv();
+  signal.throwIfAborted();
   const workDir = mkdtempSync(join(tmpdir(), 'pellucid-codex-'));
-  const { dir: imgDir, files: imgFiles } = writeTempImages(images);
   try {
+    const files = writeTempImages(workDir, images);
     const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-C', workDir];
     if (cleanModel) args.push('-m', cleanModel);
-    if (reasoningEffort) args.push('-c', `model_reasoning_effort=${reasoningEffort}`);
-    for (const file of imgFiles) args.push('-i', file);
-    args.push('-');
+    const cached = lastCodexCatalog;
+    const catalog = cached?.bin === bin && Date.now() - cached.time < 10 * 60_000 ? cached.value
+      : cleanModel && reasoningEffort && reasoningEffort !== 'auto'
+        ? await codexCatalog(bin, signal).catch(() => undefined) : undefined;
+    const modelOption = catalog?.models.find(option => option.id === (cleanModel || catalog.defaultModel));
+    if (cleanModel && reasoningEffort && modelOption?.capabilities?.reasoningEfforts?.includes(reasoningEffort)) {
+      args.push('-c', `model_reasoning_effort=${reasoningEffort === 'off' ? 'none' : reasoningEffort}`);
+    }
+    signal.throwIfAborted();
+    for (const file of files) args.push('-i', file);
+    args.push('--', '-');
 
-    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-    const child = spawn(bin, args, {
-      cwd: workDir,
-      windowsHide: true,
-      shell: useShell,
-      stdio: ['pipe', 'pipe', 'pipe'],
+    const child = spawnCli(bin, args, { cwd: workDir, env });
+    let spawnError: Error | undefined;
+    const exited = new Promise<number | null>(resolve => {
+      child.once('error', error => { spawnError = error; });
+      child.once('close', resolve);
     });
-    const onAbort = () => { child.kill(); };
+    const lines = createInterface({ input: child.stdout });
+    const onAbort = () => {
+      lines.close();
+      child.stdin.destroy();
+      child.kill();
+    };
     signal.addEventListener('abort', onAbort, { once: true });
+    child.stdin.on('error', () => { /* Read the CLI failure from stderr and exit status. */ });
+    child.stdin.end(prompt);
+    child.stderr.setEncoding('utf8');
+    let stderr = '', lastError = '', turnFailure = '';
+    child.stderr.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-4000); });
 
-    child.stdin.write(prompt);
-    child.stdin.end();
-
-    let stderr = '';
-    child.stderr.on('data', chunk => { stderr += String(chunk).slice(0, 2000 - stderr.length); });
-
-    let buffer = '';
-    let emitted = '';
-    let emittedReason = '';
-    const queue: Array<string | { kind: 'thinking' | 'text'; text: string }> = [];
-    let notify: (() => void) | null = null;
-    const state: { done: boolean; exitCode: number | null; spawnErr: Error | null } = {
-      done: false, exitCode: null, spawnErr: null,
-    };
-
-    const push = (chunk: string | { kind: 'thinking' | 'text'; text: string }) => {
-      if (typeof chunk === 'string' ? !chunk : !chunk.text) return;
-      queue.push(chunk);
-      notify?.();
-      notify = null;
-    };
-
-    const handleLine = (rawLine: string) => {
-      const line = rawLine.trim();
-      if (!line.startsWith('{')) return;
-      let ev: Record<string, unknown>;
-      try { ev = JSON.parse(line) as Record<string, unknown>; } catch { return; }
-      const type = String(ev.type || '');
-      if (type === 'item.completed' || type === 'item.updated') {
-        const item = ev.item as Record<string, unknown> | undefined;
-        if (item && item.type === 'reasoning') {
-          const rText = extractCodexText(item);
-          if (rText && rText.startsWith(emittedReason)) {
-            const delta = rText.slice(emittedReason.length);
-            emittedReason = rText;
-            push({ kind: 'thinking', text: delta });
-          } else if (rText && !emittedReason) {
-            emittedReason = rText;
-            push({ kind: 'thinking', text: rText });
-          }
-        } else if (item && (item.type === 'agent_message' || item.type === 'message')) {
-          const text = extractCodexText(item);
-          if (text) {
-            if (text.startsWith(emitted)) {
-              const delta = text.slice(emitted.length);
-              emitted = text;
-              push({ kind: 'text', text: delta });
-            } else if (!emitted) {
-              emitted = text;
-              push({ kind: 'text', text });
-            }
-          }
-        }
-      } else if (type === 'agent_message_delta' && typeof ev.delta === 'string') {
-        emitted += ev.delta;
-        push({ kind: 'text', text: ev.delta });
-      } else if (type === 'error' && typeof ev.message === 'string') {
-        stderr = ev.message;
-      }
-    };
-
-    child.stdout.on('data', chunk => {
-      buffer += String(chunk);
-      let idx = buffer.indexOf('\n');
-      while (idx >= 0) {
-        handleLine(buffer.slice(0, idx));
-        buffer = buffer.slice(idx + 1);
-        idx = buffer.indexOf('\n');
-      }
-    });
-
-    child.once('error', err => { state.spawnErr = err; state.done = true; notify?.(); notify = null; });
-    child.once('close', code => {
-      if (buffer.trim()) handleLine(buffer);
-      state.exitCode = code;
-      state.done = true;
-      notify?.();
-      notify = null;
-    });
-
+    const snapshots = new Map<string, string>();
+    let hasText = false;
     try {
-      while (!state.done || queue.length) {
-        if (signal.aborted) throw new Error('aborted');
-        if (queue.length) {
-          yield queue.shift()!;
-        } else if (!state.done) {
-          await new Promise<void>(resolve => { notify = resolve; });
+      for await (const line of lines) {
+        signal.throwIfAborted();
+        let event: Record<string, unknown>;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (!event || typeof event !== 'object') continue;
+        if (event.type === 'error' && typeof event.message === 'string') lastError = event.message;
+        if (event.type === 'turn.failed') {
+          const error = event.error as { message?: unknown } | undefined;
+          turnFailure = typeof error?.message === 'string' ? error.message : 'Codex 未完成本轮对话';
         }
+        if (event.type !== 'item.completed' && event.type !== 'item.updated') continue;
+        const item = event.item as Record<string, unknown> | undefined;
+        if (!item || (item.type !== 'reasoning' && item.type !== 'agent_message' && item.type !== 'message')) continue;
+        const text = extractCodexText(item);
+        if (!text) continue;
+        const kind = item.type === 'reasoning' || item.phase === 'commentary' ? 'thinking' : 'text';
+        const id = String(item.id ?? item.type);
+        const previous = snapshots.get(id) ?? '';
+        if (!text.startsWith(previous)) continue;
+        snapshots.set(id, text);
+        const delta = text.slice(previous.length);
+        if (!delta) continue;
+        const separator = kind === 'text' && !previous && hasText ? '\n\n' : '';
+        if (kind === 'text') hasText = true;
+        yield { kind, text: separator + delta };
       }
-      if (state.spawnErr) throw new HttpError(502, `无法启动 Codex CLI：${state.spawnErr.message}`);
-      if (state.exitCode !== 0 && !emitted) {
-        const hint = stderr.replace(/\s+/g, ' ').trim().slice(0, 220);
-        throw new HttpError(502, hint ? `Codex CLI 执行失败：${hint}` : 'Codex CLI 执行失败，请确认已完成 codex login');
+      signal.throwIfAborted();
+      const code = await exited;
+      signal.throwIfAborted();
+      if (spawnError) throw new HttpError(502, `无法启动 Codex CLI：${spawnError.message}`);
+      if (code !== 0 || turnFailure || !hasText) {
+        const hint = (turnFailure || lastError || stderr).replace(/\s+/g, ' ').trim().slice(0, 280);
+        const next = /model.*(?:not supported|not found|unavailable)|(?:unsupported|unknown).*model/i.test(hint)
+          ? '。请在「本机服务」重新扫描并选择可用模型，或切换到 Codex 默认模型' : '';
+        throw new HttpError(502, hint ? `Codex CLI 执行失败：${hint}${next}` : 'Codex CLI 未返回回复，请在终端检查 codex login 和网络');
       }
     } finally {
       signal.removeEventListener('abort', onAbort);
-      if (child.exitCode === null) child.kill();
+      if (child.exitCode === null) onAbort();
     }
   } finally {
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
-    if (imgDir) try { rmSync(imgDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
@@ -415,13 +520,8 @@ export async function* runClaudeCli(
   try {
     const args = ['-p', '--output-format', 'stream-json', '--verbose'];
     if (cleanModel) args.push('--model', cleanModel);
-    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-    const child = spawn(bin, args, {
-      cwd: workDir,
-      windowsHide: true,
-      shell: useShell,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const child = spawnCli(bin, args, { cwd: workDir, env: await cliEnv() });
+    child.stdin.on('error', () => {});
     const onAbort = () => { child.kill(); };
     signal.addEventListener('abort', onAbort, { once: true });
 
@@ -512,5 +612,91 @@ export async function* runClaudeCli(
     }
   } finally {
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+export async function* runWorkCli(protocol: WorkCli, prompt: string, model: string | undefined, signal: AbortSignal,
+  reasoningEffort?: ReasoningEffort): AsyncIterable<string> {
+  const name = CLI_PROVIDER_LABELS[protocol];
+  const bin = await findWorkCli(protocol);
+  if (!bin) throw new HttpError(502, `未找到本机 ${name}，请安装官方 CLI 后重新扫描`);
+  const cleanModel = model?.trim();
+  if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, '本机模型名称格式无效');
+  const env = await cliEnv();
+  signal.throwIfAborted();
+  const cwd = mkdtempSync(join(tmpdir(), 'pellucid-work-cli-'));
+  try {
+    const workBuddy = protocol === 'codebuddy-cli';
+    const args = workBuddy
+      ? ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config',
+          '--permission-mode', 'dontAsk', '--max-turns', '1', '--no-session-persistence']
+      : ['-p', '-', '--output-format', 'stream-json', '--permission-mode', 'ask_always'];
+    if (workBuddy) {
+      const settings = join(cwd, 'settings.json');
+      writeFileSync(settings, JSON.stringify({ disableAllHooks: true, permissions: { deny: ['*'] } }));
+      args.push('--settings', settings);
+    }
+    if (cleanModel) args.push('--model', cleanModel);
+    if (!workBuddy && cleanModel && reasoningEffort) {
+      const models = doubaoCatalog ?? await listDoubaoModels(signal, bin).catch(() => []);
+      if (models.find(option => option.id === cleanModel)?.capabilities?.reasoningEfforts?.includes(reasoningEffort)) {
+        args.push('--effort', reasoningEffort === 'off' ? 'none' : reasoningEffort);
+      }
+    }
+    signal.throwIfAborted();
+
+    const child = spawnCli(bin, args, { cwd, env });
+    let warning = '';
+    let startupError: Error | undefined;
+    const exited = new Promise<number | null>(resolve => {
+      child.once('error', error => { startupError = error; });
+      child.once('close', resolve);
+    });
+    const lines = createInterface({ input: child.stdout });
+    const stop = () => { lines.close(); child.stdin.destroy(); child.kill(); };
+    signal.addEventListener('abort', stop, { once: true });
+    child.stdin.on('error', () => {});
+    child.stderr.setEncoding('utf8').on('data', chunk => { warning = (warning + chunk).slice(-2800); });
+    child.stdin.end(prompt, 'utf8');
+    try {
+      let streamed = '';
+      let final = '';
+      let failed = false;
+      for await (const line of lines) {
+        signal.throwIfAborted();
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event?.type === 'result') {
+          failed = Boolean(event.is_error);
+          const answer = event.result;
+          if (typeof answer === 'string') final = answer;
+          else if (typeof answer?.content === 'string') final = answer.content;
+          if (failed && Array.isArray(event.errors)) warning = event.errors.filter((error: unknown) => typeof error === 'string').join(' ');
+          continue;
+        }
+        const delta = event?.type === 'stream_event' && event.event?.type === 'content_block_delta' &&
+          event.event.delta?.type === 'text_delta' ? event.event.delta.text : undefined;
+        if (typeof delta === 'string' && delta) {
+          streamed += delta;
+          yield delta;
+        }
+      }
+      const code = await exited;
+      signal.throwIfAborted();
+      if (startupError || code !== 0 || failed || !final.trim()) {
+        const detail = (startupError?.message || (failed && final) || warning).replace(/\s+/g, ' ').trim().slice(0, 220);
+        const signIn = workBuddy ? '请打开 codebuddy 并完成 /login' : '请在终端运行 doubao login';
+        throw new HttpError(502, /login|未登录|需要登录|not authenticated/i.test(detail)
+          ? `${name} 尚未登录。${signIn}`
+          : `${name} 未完成回复${detail ? `：${detail}` : ''}`);
+      }
+      if (!streamed) yield final;
+      else if (final.startsWith(streamed) && final.length > streamed.length) yield final.slice(streamed.length);
+    } finally {
+      signal.removeEventListener('abort', stop);
+      if (child.exitCode === null) stop();
+    }
+  } finally {
+    try { rmSync(cwd, { recursive: true, force: true }); } catch { /* Temporary CLI files may still be closing on Windows. */ }
   }
 }

@@ -1,5 +1,4 @@
 import { readFileSync as readWritingGuide } from 'node:fs';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -15,58 +14,13 @@ import {
 } from 'ai';
 import { z } from 'zod';
 import {
-  anchorPageHash, insightMarkdown, normalizeMathDelimiters, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningProfile,
-  type AiProtocol, type Anchor, type Citation, type ContextPreview, type ModelCapabilities, type ModelOption, type PdfIndexStatus, type Question, type Reading, type ReasoningEffort, type Source,
+  anchorPageHash, CLI_PROVIDER_LABELS, insightMarkdown, isCliProtocol, normalizeMathDelimiters, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningProfile,
+  type AiProtocol, type Anchor, type Citation, type CliProtocol, type ContextPreview, type ModelCapabilities, type ModelOption, type PdfIndexStatus, type Question, type Reading, type ReasoningEffort, type Source,
 } from '../../shared/protocol.ts';
-import { CLAUDE_CLI_RECOMMENDED_MODELS, CODEX_RECOMMENDED_MODELS, runClaudeCli, runCodexCli } from './local-ai.ts';
+import { CLAUDE_CLI_RECOMMENDED_MODELS, listCodexModels, listDoubaoModels, runClaudeCli, runCodexCli, runWorkCli } from './local-ai.ts';
+import { resetLiveProxy, resolveLiveProxyUrl } from './proxy.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
 import type { WebSearchResult } from './web-search.ts';
-
-let cachedWinProxy: { url: string; ts: number } | null = null;
-
-function queryWinReg(valueName: string): Promise<string> {
-  return new Promise(resolveVal => {
-    execFile(
-      'reg',
-      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', valueName],
-      { timeout: 1200, windowsHide: true },
-      (err, stdout) => {
-        if (err) { resolveVal(''); return; }
-        const line = String(stdout || '').split(/\r?\n/).find(l => l.includes(valueName));
-        const match = line?.match(/REG_(?:SZ|DWORD)\s+(.+)$/i);
-        resolveVal(match?.[1]?.trim() || '');
-      },
-    );
-  });
-}
-
-function normalizeProxyStr(raw: string): string {
-  const cleaned = raw.trim();
-  if (!cleaned) return '';
-  if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const httpsPart = /(?:^|;)https=([^;]+)/i.exec(cleaned)?.[1] || /(?:^|;)http=([^;]+)/i.exec(cleaned)?.[1];
-  const hostPort = (httpsPart || cleaned).replace(/^(?:https?|socks5?):\/\//i, '').trim();
-  return hostPort ? `http://${hostPort}` : '';
-}
-
-async function resolveLiveProxyUrl(): Promise<string> {
-  const now = Date.now();
-  if (process.platform === 'win32') {
-    if (cachedWinProxy && now - cachedWinProxy.ts < 3000) return cachedWinProxy.url;
-    const enabled = await queryWinReg('ProxyEnable');
-    let proxyUrl = '';
-    if (enabled === '0x1' || enabled === '1') {
-      proxyUrl = normalizeProxyStr(await queryWinReg('ProxyServer'));
-    }
-    // Fall back to explicit env proxy only if registry proxy is not active
-    if (!proxyUrl) {
-      proxyUrl = normalizeProxyStr(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '');
-    }
-    cachedWinProxy = { url: proxyUrl, ts: now };
-    return proxyUrl;
-  }
-  return normalizeProxyStr(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '');
-}
 
 function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): Promise<Response> {
   return new Promise((resolveRes, rejectRes) => {
@@ -197,7 +151,7 @@ export async function smartFetch(input: string | URL | Request, init?: RequestIn
         } catch (err) {
           if (init?.signal?.aborted) throw err;
           // Re-check registry in case proxy just turned off; if still on, surface clear proxy error
-          cachedWinProxy = null;
+          resetLiveProxy();
           const freshProxy = await resolveLiveProxyUrl();
           if (!freshProxy && hop === 0) return fetch(input, init);
           throw err;
@@ -1605,7 +1559,7 @@ function wrapOpenAiCompatFinishGuard(res: Response): Response {
 
 function createSdkModel(
   config: ModelConfig,
-  protocol: Exclude<AiProtocol, 'codex-cli' | 'claude-cli'>,
+  protocol: Exclude<AiProtocol, CliProtocol>,
   model: string,
   sessionSeed: string,
   reasoningEffort?: ReasoningEffort,
@@ -1767,7 +1721,7 @@ type ChatRequest = { question: string; agent?: AgentSession };
 
 async function* streamWithAiSdk(
   config: ModelConfig,
-  protocol: Exclude<AiProtocol, 'codex-cli' | 'claude-cli'>,
+  protocol: Exclude<AiProtocol, CliProtocol>,
   system: string,
   promptOrMessages: string | ModelMessage[],
   model: string,
@@ -1903,8 +1857,6 @@ async function* streamByProtocol(
   structuredMessages?: ModelMessage[],
 ): AsyncIterable<AnswerChunk> {
   const protocol: AiProtocol = config.protocol ?? 'openai';
-  const levels = reasoningProfile(protocol, model)?.levels;
-  if (reasoningEffort && !levels?.includes(reasoningEffort)) reasoningEffort = undefined;
   if (protocol === 'codex-cli') {
     const combined = `${system}\n\n---\n\n${textFallback}`;
     yield* runCodexCli(combined, model || undefined, signal, images, reasoningEffort);
@@ -1915,6 +1867,13 @@ async function* streamByProtocol(
     yield* runClaudeCli(combined, model || undefined, signal);
     return;
   }
+  if (isCliProtocol(protocol)) {
+    if (images?.length) throw new HttpError(400, `${CLI_PROVIDER_LABELS[protocol]} 当前仅支持文字问答，请移除图片或切换模型`);
+    yield* runWorkCli(protocol, `${system}\n\n---\n\n${textFallback}`, model || undefined, signal, reasoningEffort);
+    return;
+  }
+  const levels = reasoningProfile(protocol, model)?.levels;
+  if (reasoningEffort && !levels?.includes(reasoningEffort)) reasoningEffort = undefined;
   yield* streamWithAiSdk(
     config,
     protocol,
@@ -1943,7 +1902,7 @@ function describeFetchError(error: unknown): string {
 
 export function modelFromConfig(config: ModelConfig): Answer {
   const protocol = config.protocol ?? 'openai';
-  if (protocol !== 'codex-cli' && protocol !== 'claude-cli') {
+  if (!isCliProtocol(protocol)) {
     const { local } = normalizeBaseUrl(config.baseUrl, protocol);
     if (!config.apiKey && !local) throw new Error('在线模型需要配置 API Key');
   }
@@ -1967,7 +1926,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
       const effort = input.reasoningEffort ?? config.reasoningEffort;
       const sessionSeed = JSON.stringify([context.sourceId, mode, input.ephemeral ? input.id : input.sessionId ?? null]);
       const canUseTools = mode === 'qa' && Boolean(tools)
-        && protocol !== 'codex-cli' && protocol !== 'claude-cli'
+        && !isCliProtocol(protocol)
         && inferModelCapabilities(selectedModel).tools !== false;
       const agent = canUseTools && tools ? new AgentSession(context, tools) : undefined;
       const chat = mode === 'qa' ? { question: input.question, agent } : undefined;
@@ -1984,7 +1943,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
 
 export function ocrFromConfig(config: ModelConfig): OcrFormula {
   const protocol = config.protocol ?? 'openai';
-  if (protocol !== 'codex-cli' && protocol !== 'claude-cli') {
+  if (!isCliProtocol(protocol)) {
     const { local } = normalizeBaseUrl(config.baseUrl, protocol);
     if (!config.apiKey && !local) throw new Error('在线模型需要配置 API Key');
   }
@@ -2159,11 +2118,13 @@ export async function listAvailableModels(
   fetchImpl: typeof fetch = smartFetch,
 ): Promise<ModelOption[]> {
   if (params.protocol === 'codex-cli') {
-    return CODEX_RECOMMENDED_MODELS.map(id => buildModelOption(id));
+    return listCodexModels(signal);
   }
   if (params.protocol === 'claude-cli') {
     return CLAUDE_CLI_RECOMMENDED_MODELS.map(id => buildModelOption(id));
   }
+  if (params.protocol === 'doubao-cli') return listDoubaoModels(signal);
+  if (params.protocol === 'codebuddy-cli') return [];
 
   const { base, url, local } = normalizeBaseUrl(params.baseUrl, params.protocol);
   const apiKey = params.apiKey?.trim() || (local ? 'local' : '');
@@ -2237,7 +2198,7 @@ export async function listAvailableModels(
 export function modelFromEnv(env: NodeJS.ProcessEnv): Answer | undefined {
   const model = env.PELLUCID_AI_MODEL?.trim();
   const protocol = (env.PELLUCID_AI_PROTOCOL?.trim() as AiProtocol | undefined) || 'openai';
-  if (!model && protocol !== 'codex-cli' && protocol !== 'claude-cli') return;
+  if (!model && !isCliProtocol(protocol)) return;
   return modelFromConfig({
     protocol,
     baseUrl: env.PELLUCID_AI_BASE_URL || defaultBaseUrlForProtocol(protocol),

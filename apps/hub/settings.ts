@@ -2,10 +2,11 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  AI_PROTOCOLS, NOTE_DESTINATIONS, translatorNeedsKey,
+  AI_PROTOCOLS, CLI_DEFAULT_MODEL_LABELS, CLI_PROVIDER_LABELS, NOTE_DESTINATIONS, isCliProtocol, translatorNeedsKey,
   type TranslatorProvider, type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type NoteDestination, type ReasoningEffort, type WebSearchProvider,
 } from '../../shared/protocol.ts';
 import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
+import { knownCodexModels, knownDoubaoModels } from './local-ai.ts';
 import type { NotionConfig } from './notion.ts';
 import { zoteroRoot } from './zotero.ts';
 import { HttpError, replaceFile } from './store.ts';
@@ -64,10 +65,6 @@ export function validateEndpointUrl(raw: string, label: string): string {
 }
 
 const DEFAULT_AI_ENDPOINT = 'https://api.openai.com/v1';
-
-function isCliProtocol(protocol: AiProtocol) {
-  return protocol === 'codex-cli' || protocol === 'claude-cli';
-}
 
 function endpointKey(value: string) {
   try {
@@ -217,14 +214,15 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       parserUrl = undefined;
     }
     const modelScope = JSON.stringify([cfg.aiProtocol, endpointKey(cfg.aiBaseUrl), cfg.aiModel, cfg.aiVisionModel, cfg.aiReasoningEffort]);
-    const cli = isCliProtocol(cfg.aiProtocol);
+    const protocol = cfg.aiProtocol;
+    const cli = isCliProtocol(protocol);
     const endpoint = new URL(URL.canParse(cfg.aiBaseUrl) ? endpointKey(cfg.aiBaseUrl) : defaultBaseUrlForProtocol(cfg.aiProtocol));
     const delivery = {
       key: JSON.stringify([cfg.aiProtocol, cli ? '' : endpoint.href]),
-      label: cli ? (cfg.aiProtocol === 'codex-cli' ? 'Codex CLI' : 'Claude CLI') : endpoint.origin + endpoint.pathname.replace(/\/$/, ''),
+      label: cli ? CLI_PROVIDER_LABELS[protocol] : endpoint.origin + endpoint.pathname.replace(/\/$/, ''),
       external: cli || !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname),
     };
-    const activeModelId = cfg.aiModel || (cfg.aiProtocol === 'codex-cli' ? 'Codex 默认' : cfg.aiProtocol === 'claude-cli' ? 'Claude 默认' : '');
+    const activeModelId = cfg.aiModel || (cli ? CLI_DEFAULT_MODEL_LABELS[protocol] : '');
     const favMatch = cfg.aiFavoriteModels.find(m => m.id === cfg.aiModel);
     return {
       answer, ocr, notion, vault, typoraDirectory, noteDestination, maxContextChars, parserUrl, modelScope, delivery,
@@ -271,6 +269,12 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   }
 
   function status(): HubStatus {
+    const cliModels = active.aiProtocol === 'codex-cli' ? knownCodexModels()
+      : active.aiProtocol === 'doubao-cli' ? knownDoubaoModels()
+      : active.aiProtocol === 'codebuddy-cli' ? [] : undefined;
+    const currentCliModel = cliModels?.find(model => model.id === active.aiModel);
+    const favorites = cliModels ? active.aiFavoriteModels.flatMap(favorite =>
+      cliModels.find(model => model.id === favorite.id) ?? []) : active.aiFavoriteModels;
     return {
       zoteroEnabled: Boolean(stored.zoteroDirectory),
       aiEnabled: Boolean(active.answer),
@@ -280,10 +284,10 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       noteDestination: active.noteDestination,
       aiModel: active.answer ? active.aiModel : undefined,
       aiProtocol: active.answer ? active.aiProtocol : undefined,
-      aiModelCapabilities: active.answer ? active.aiModelCapabilities : undefined,
+      aiModelCapabilities: active.answer ? currentCliModel?.capabilities ?? active.aiModelCapabilities : undefined,
       aiReasoningEffort: active.aiReasoningEffort,
       aiVisionModel: active.aiVisionModel || undefined,
-      aiFavoriteModels: active.aiFavoriteModels,
+      aiFavoriteModels: favorites,
     };
   }
 
