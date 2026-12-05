@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatProject } from '../../shared/protocol.ts';
 import { PDF_INDEX_BATCH, type PdfIndexStatus } from '../../shared/protocol.ts';
@@ -999,7 +999,7 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
   const typoraResponse = await call(exportPath, { ...first, destination: 'typora' });
   assert.equal(typoraResponse.statusCode, 200, typoraResponse.body);
   const typoraPath = typoraResponse.json<{ path: string }>().path;
-  assert.equal(typoraPath.startsWith(typoraDirectory), true);
+  assert.equal(dirname(typoraPath), fs.realpathSync(typoraDirectory));
   const typoraBody = await readFile(typoraPath, 'utf8');
   assert.ok(typoraBody.includes(`![图1](assets/${asset})`));
   assert.ok((await readFile(join(typoraDirectory, 'assets', asset))).length > 0);
