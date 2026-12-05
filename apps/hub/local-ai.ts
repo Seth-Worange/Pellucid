@@ -169,7 +169,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
       }
       if (loggedIn !== undefined && listed) finish();
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.2' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.3' } } });
   });
 }
 
