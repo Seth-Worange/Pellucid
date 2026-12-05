@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -12,6 +13,24 @@ const { version } = JSON.parse(readFileSync(join(desktopDir, 'package.json'), 'u
 const hubOut = join(desktopDir, 'dist-hub/hub.mjs');
 const stageDir = join(desktopDir, 'out/stage');
 const releaseDir = join(repoRoot, 'release');
+
+function readArg(name) {
+  const prefix = `--${name}=`;
+  const hit = process.argv.find(arg => arg.startsWith(prefix));
+  return hit ? hit.slice(prefix.length).trim() : '';
+}
+
+const targetPlatform = readArg('platform') || (process.platform === 'darwin' ? 'darwin' : 'win32');
+const targetArch = readArg('arch') || (targetPlatform === 'darwin'
+  ? (process.platform === 'darwin' ? process.arch : 'arm64')
+  : 'x64');
+
+if (!['win32', 'darwin'].includes(targetPlatform)) {
+  throw new Error(`Unsupported target platform: ${targetPlatform} (expected win32 or darwin)`);
+}
+if (!['x64', 'arm64'].includes(targetArch)) {
+  throw new Error(`Unsupported target arch: ${targetArch} (expected x64 or arm64)`);
+}
 
 // 1. Bundle local Hub into a single self-contained ESM file for Electron's built-in Node 24
 await build({
@@ -45,36 +64,98 @@ cpSync(join(desktopDir, 'electron'), join(stageDir, 'electron'), { recursive: tr
 cpSync(join(desktopDir, 'dist'), join(stageDir, 'dist'), { recursive: true });
 cpSync(join(desktopDir, 'dist-hub'), join(stageDir, 'dist-hub'), { recursive: true });
 
-// 3. Package standalone Windows app (reuses cached Electron 45 binary offline when present)
+// 3. Package standalone desktop app (reuses cached Electron 45 binary offline when present)
 const electronVersion = '45.4.1';
-const zipName = `electron-v${electronVersion}-win32-x64.zip`;
+const zipName = `electron-v${electronVersion}-${targetPlatform}-${targetArch}.zip`;
+const cacheRoots = [
+  process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'electron', 'Cache') : '',
+  join(homedir(), 'Library', 'Caches', 'electron'),
+  join(homedir(), '.cache', 'electron'),
+].filter(Boolean);
+
 let electronZipDir;
-if (process.env.LOCALAPPDATA) {
-  const cacheRoot = join(process.env.LOCALAPPDATA, 'electron', 'Cache');
-  if (existsSync(cacheRoot)) {
-    for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
-      if (entry.isDirectory() && existsSync(join(cacheRoot, entry.name, zipName))) {
-        electronZipDir = join(cacheRoot, entry.name);
-        break;
-      }
+for (const cacheRoot of cacheRoots) {
+  if (!existsSync(cacheRoot)) continue;
+  if (existsSync(join(cacheRoot, zipName))) {
+    electronZipDir = cacheRoot;
+    break;
+  }
+  for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+    if (entry.isDirectory() && existsSync(join(cacheRoot, entry.name, zipName))) {
+      electronZipDir = join(cacheRoot, entry.name);
+      break;
     }
   }
+  if (electronZipDir) break;
 }
-process.env.ELECTRON_MIRROR ||= 'https://npmmirror.com/mirrors/electron/';
+
+if (!process.env.CI) {
+  process.env.ELECTRON_MIRROR ||= 'https://npmmirror.com/mirrors/electron/';
+}
+
+const iconPath = targetPlatform === 'darwin'
+  ? join(repoRoot, 'shared/brand/pellucid.icns')
+  : join(repoRoot, 'shared/brand/pellucid.ico');
+
 const appPaths = await packager({
   dir: stageDir,
   out: releaseDir,
   name: 'Pellucid',
-  icon: join(repoRoot, 'shared/brand/pellucid.ico'),
-  platform: 'win32',
-  arch: 'x64',
+  icon: iconPath,
+  platform: targetPlatform,
+  arch: targetArch,
   overwrite: true,
   asar: false, // keep dist-hub/hub.mjs spawnable directly by ELECTRON_RUN_AS_NODE
   electronVersion,
+  ...(targetPlatform === 'darwin' ? {
+    appBundleId: 'app.pellucid.desktop',
+    appCategoryType: 'public.app-category.productivity',
+    darwinDarkModeSupport: true,
+  } : {}),
   ...(electronZipDir ? { electronZipDir } : {}),
 });
 
-console.log('已打包独立桌面应用：', appPaths[0]);
-if (process.platform === 'win32') {
-  execFileSync('tar.exe', ['-a', '-cf', join(releaseDir, 'Pellucid-win32-x64.zip'), '-C', releaseDir, 'Pellucid-win32-x64']);
+const outDir = appPaths[0];
+const bundleName = `Pellucid-${targetPlatform}-${targetArch}`;
+console.log('已打包独立桌面应用：', outDir);
+
+if (targetPlatform === 'win32' && process.platform === 'win32') {
+  execFileSync('tar.exe', ['-a', '-cf', join(releaseDir, `${bundleName}.zip`), '-C', releaseDir, bundleName]);
+  console.log('已生成 Windows 压缩包：', join(releaseDir, `${bundleName}.zip`));
+}
+
+if (targetPlatform === 'darwin' && process.platform === 'darwin') {
+  const appBundle = join(outDir, 'Pellucid.app');
+  try {
+    // Ad-hoc sign so Apple Silicon macOS launches cleanly without "damaged" errors
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', appBundle], { stdio: 'inherit' });
+  } catch (err) {
+    console.warn('ad-hoc codesign 跳过：', err instanceof Error ? err.message : String(err));
+  }
+
+  const macZip = join(releaseDir, `Pellucid-macos-${targetArch}.zip`);
+  rmSync(macZip, { force: true });
+  execFileSync('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', appBundle, macZip]);
+  console.log('已生成 macOS 压缩包：', macZip);
+
+  // Create drag-to-Applications DMG installer
+  const dmgStage = join(desktopDir, 'out', `dmg-${targetArch}`);
+  const macDmg = join(releaseDir, `Pellucid-macos-${targetArch}.dmg`);
+  rmSync(dmgStage, { recursive: true, force: true });
+  rmSync(macDmg, { force: true });
+  mkdirSync(dmgStage, { recursive: true });
+  execFileSync('ditto', [appBundle, join(dmgStage, 'Pellucid.app')]);
+  symlinkSync('/Applications', join(dmgStage, 'Applications'));
+  execFileSync('hdiutil', [
+    'create',
+    '-volname', 'Pellucid',
+    '-srcfolder', dmgStage,
+    '-ov',
+    '-format', 'UDZO',
+    macDmg,
+  ], { stdio: 'inherit' });
+  rmSync(dmgStage, { recursive: true, force: true });
+  console.log('已生成 macOS 安装镜像：', macDmg);
+} else if (targetPlatform === 'darwin' && process.platform !== 'darwin') {
+  console.warn('提示：在非 macOS 系统上构建 darwin 应用无法保留 macOS 符号链接与 ad-hoc 签名，请在 macOS 上运行 pnpm package:mac 或使用 GitHub Actions 工作流生成 .dmg。');
 }

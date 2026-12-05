@@ -11,6 +11,9 @@
     "dev:desktop": "pnpm --filter @pellucid/desktop dev",
     "desktop": "pnpm --filter @pellucid/desktop build && pnpm --filter @pellucid/desktop start",
     "package:win": "pnpm --filter @pellucid/desktop package:win",
+    "package:mac": "pnpm --filter @pellucid/desktop package:mac",
+    "package:mac:arm64": "pnpm --filter @pellucid/desktop package:mac:arm64",
+    "package:mac:x64": "pnpm --filter @pellucid/desktop package:mac:x64",
     "build": "pnpm --filter @pellucid/extension build && pnpm --filter @pellucid/desktop build",
     "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck && pnpm --filter @pellucid/desktop typecheck",
     "test": "node --test apps/hub/*.test.ts"

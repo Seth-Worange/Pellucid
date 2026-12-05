@@ -8,7 +8,10 @@
     "dev": "vite",
     "build": "vite build",
     "start": "electron electron/main.mjs",
-    "package:win": "vite build && node scripts/package.mjs",
+    "package:win": "vite build && node scripts/package.mjs --platform=win32 --arch=x64",
+    "package:mac": "vite build && node scripts/package.mjs --platform=darwin",
+    "package:mac:arm64": "vite build && node scripts/package.mjs --platform=darwin --arch=arm64",
+    "package:mac:x64": "vite build && node scripts/package.mjs --platform=darwin --arch=x64",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

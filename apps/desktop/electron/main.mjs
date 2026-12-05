@@ -1,8 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { Agent, request } from 'node:http';
-import { extname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,6 +11,7 @@ import { parseEnv } from 'node:util';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
+const isMac = process.platform === 'darwin';
 const isPackaged = app.isPackaged;
 const repoRoot = resolve(here, '../../..');
 const envPath = isPackaged ? join(app.getPath('userData'), '.env') : join(repoRoot, '.env');
@@ -152,19 +154,53 @@ async function resolveSystemProxyEnv() {
   return proxyEnv;
 }
 
+function buildHubPath(currentPath = process.env.PATH || '') {
+  if (!isMac) return currentPath;
+  const home = homedir();
+  const extras = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    join(home, '.local', 'bin'),
+    join(home, '.npm-global', 'bin'),
+    join(home, '.volta', 'bin'),
+    join(home, '.asdf', 'shims'),
+    join(home, '.bun', 'bin'),
+  ];
+  const nvmDir = join(home, '.nvm', 'versions', 'node');
+  if (existsSync(nvmDir)) {
+    try {
+      const versions = readdirSync(nvmDir).sort().reverse();
+      if (versions[0]) extras.push(join(nvmDir, versions[0], 'bin'));
+    } catch { /* ignore */ }
+  }
+  const existing = currentPath.split(delimiter).filter(Boolean);
+  const seen = new Set(existing);
+  const merged = [...existing];
+  for (const dir of extras) {
+    if (!seen.has(dir) && existsSync(dir)) {
+      seen.add(dir);
+      merged.push(dir);
+    }
+  }
+  return merged.join(delimiter);
+}
+
 async function ensureHub() {
   if (await isHubUp()) return;
   const proxyEnv = await resolveSystemProxyEnv();
+  const hubPathEnv = buildHubPath();
   const child = isPackaged
     ? spawn(process.execPath, ['--use-env-proxy', '--env-file-if-exists=' + envPath, hubBundle], {
         cwd: isPackaged ? app.getPath('userData') : repoRoot,
-        env: { ...process.env, ...proxyEnv, ELECTRON_RUN_AS_NODE: '1', PELLUCID_DATA_DIR: dataDir, PELLUCID_WORKBENCH_DIR: dist },
+        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv, ELECTRON_RUN_AS_NODE: '1', PELLUCID_DATA_DIR: dataDir, PELLUCID_WORKBENCH_DIR: dist },
         stdio: 'ignore',
         windowsHide: true,
       })
     : spawn('node', ['--use-env-proxy', '--env-file-if-exists=.env', 'apps/hub/main.ts'], {
         cwd: repoRoot,
-        env: { ...process.env, ...proxyEnv },
+        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv },
         stdio: 'ignore',
         windowsHide: true,
       });
@@ -244,7 +280,7 @@ let lastDisplayKey = '';
 let displaySyncTimer = null;
 
 function computeDisplayZoom(display) {
-  if (!display) return 1;
+  if (!display || isMac) return 1;
   const h = display.workAreaSize?.height || display.size?.height || 1040;
   // Windows Per-Monitor DPI already scales by display.scaleFactor;
   // adjust further when logical resolution differs markedly from standard 1080p desktop.
@@ -275,13 +311,78 @@ function syncDisplayScale(force = false) {
     const zoom = computeDisplayZoom(display);
     currentZoomFactor = zoom;
     mainWindow.webContents.setZoomFactor(zoom);
-    mainWindow.setTitleBarOverlay?.(overlayColors(nativeTheme.shouldUseDarkColors, zoom));
+    if (!isMac) {
+      mainWindow.setTitleBarOverlay?.(overlayColors(nativeTheme.shouldUseDarkColors, zoom));
+    }
   } catch { /* ignore transient bounds errors */ }
 }
 
 function scheduleDisplaySync() {
   if (displaySyncTimer) clearTimeout(displaySyncTimer);
   displaySyncTimer = setTimeout(() => syncDisplayScale(false), 80);
+}
+
+function setupMacMenu() {
+  if (!isMac) return;
+  const template = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about', label: '关于 Pellucid' },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏 Pellucid' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        {
+          label: '退出 Pellucid',
+          accelerator: 'Command+Q',
+          click: () => { quitting = true; app.quit(); },
+        },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'pasteAndMatchStyle', label: '粘贴并匹配样式' },
+        { role: 'delete', label: '删除' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload', label: '重新加载' },
+        { role: 'forceReload', label: '强制重新加载' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '切换全屏' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { type: 'separator' },
+        { role: 'front', label: '前置全部窗口' },
+        { type: 'separator' },
+        { role: 'close', label: '关闭窗口' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function createWindow() {
@@ -294,9 +395,11 @@ function createWindow() {
     title: 'Pellucid',
     icon: brandIcon(256),
     show: false,
-    autoHideMenuBar: true,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: overlayColors(isDark),
+    autoHideMenuBar: !isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac
+      ? { trafficLightPosition: { x: 14, y: 13 } }
+      : { titleBarOverlay: overlayColors(isDark) }),
     backgroundColor: isDark ? '#111318' : '#f6f7f9',
     webPreferences: {
       preload: join(here, 'preload.cjs'),
@@ -323,7 +426,7 @@ function createWindow() {
   });
 
   nativeTheme.on('updated', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!isMac && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setTitleBarOverlay?.(overlayColors(nativeTheme.shouldUseDarkColors));
     }
   });
@@ -455,7 +558,7 @@ if (!singleLock) {
     if (mode === 'system' || mode === 'light' || mode === 'dark') {
       nativeTheme.themeSource = mode;
       const isDark = mode === 'dark' || (mode === 'system' && nativeTheme.shouldUseDarkColors);
-      if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!isMac && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.setTitleBarOverlay?.(overlayColors(isDark));
       }
     }
@@ -472,8 +575,26 @@ if (!singleLock) {
     });
   });
 
+  app.on('activate', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    } else if (app.isReady()) {
+      void createWindow();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    if (!isMac) app.quit();
+  });
+
   app.whenReady().then(async () => {
     try {
+      setupMacMenu();
+      if (isMac && !isPackaged && existsSync(brandIcon(256))) {
+        app.dock?.setIcon(brandIcon(256));
+      }
       await ensureHub();
       protocol.handle('pellucid', serveWorkbench);
       if (!existsSync(join(dist, 'index.html'))) throw new Error('请先构建 Pellucid 桌面工作台');

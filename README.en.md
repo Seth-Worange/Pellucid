@@ -4,13 +4,13 @@
   <h1>Pellucid</h1>
   <p><strong>A local-first workspace for close reading, annotation, and AI-assisted notes</strong></p>
   <p>
-    <img src="https://img.shields.io/badge/Desktop-Windows%20x64-163D34?style=flat-square" alt="Windows Desktop" />
+    <img src="https://img.shields.io/badge/Desktop-Windows%20%26%20macOS-163D34?style=flat-square" alt="Windows and macOS Desktop" />
     <img src="https://img.shields.io/badge/Extension-Chrome%20%2F%20Edge%20MV3-2b88eb?style=flat-square" alt="Chrome Extension" />
     <img src="https://img.shields.io/badge/Storage-Local%20SQLite%20%2B%20FTS5-5D9282?style=flat-square" alt="Local SQLite" />
     <img src="https://img.shields.io/badge/Export-Notion%20%C2%B7%20Obsidian%20%C2%B7%20Typora-181c24?style=flat-square" alt="Export Destinations" />
   </p>
   <p>
-    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest"><strong>Download for Windows</strong></a>
+    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest"><strong>Download Desktop (Win / macOS)</strong></a>
     &nbsp;·&nbsp;
     <a href="#chrome-extension-floating-overlay--docked-side-panel">Chrome Extension</a>
     &nbsp;·&nbsp;
@@ -85,7 +85,7 @@ Click the toolbar icon—or highlight text and click **Note / Ask AI**—to slid
   <img src="docs/images/extension-floating-en.png" alt="Pellucid Chrome extension floating side overlay with in-page highlights and one-click dock switch" width="100%" />
 </div>
 
-- **Unified desktop feel**: Shares the desktop app’s three-tab studio (Highlights / Chat / Note), streaming chat bubbles, edit/preview notes, and diff review.
+- **Unified desktop feel**: Shares the desktop app’s three-tab studio (Highlights / Chat / Note), bundled crisp variable fonts, unified rounded tooltips, and one-click **Light / Dark / System** theme switching synced across the floating frame and in-page highlight bar.
 - **One local library**: Highlights, offline archives, chats, and notes sync directly to the same Local Hub SQLite database.
 
 <br />
@@ -102,10 +102,31 @@ On first launch with an empty library, Pellucid opens an offline interactive gui
 
 ## Get started
 
-1. **Download Desktop**: Grab `Pellucid-win32-x64.zip` from [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest), extract the folder, and launch `Pellucid.exe`.
+1. **Download Desktop**:
+   - **Windows**: Grab `Pellucid-win32-x64.zip` from [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest), extract the folder, and launch `Pellucid.exe`.
+   - **macOS (Apple Silicon / Intel)**: Download `Pellucid-macos-arm64.dmg` (M1–M4) or `Pellucid-macos-x64.dmg` (Intel) from [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or [GitHub Actions](https://github.com/Seth-Worange/Pellucid/actions/workflows/build-macos.yml) and drag `Pellucid.app` to Applications (see details below).
 2. **Try the Guide**: Walk through the interactive reading guide on first launch, or reopen it anytime from **Reading Guide** on the home screen.
 3. **Connect a Model**: Configure your preferred AI provider under **Settings → Models** (vision-capable models accept screenshots and dropped images), or connect a local inference server.
 4. **Pick a Note Destination**: Configure Notion, Obsidian, or Typora under **Settings → Export**.
+
+<details>
+<summary><strong>macOS installation, cloud DMG builds & one-click local launch (Apple Silicon / Intel)</strong></summary>
+
+<br />
+
+- **Option 1: Prebuilt `.dmg` installer (recommended, no Node.js required)**
+  1. Download `Pellucid-macos-arm64.dmg` (Apple Silicon) or `Pellucid-macos-x64.dmg` (Intel) from [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or trigger **Actions → Build macOS App & Extension → Run workflow**.
+  2. Open the `.dmg` and drag `Pellucid.app` into `Applications`.
+  3. Because local builds are ad-hoc signed rather than Apple-notarized, clear quarantine once if Gatekeeper warns on first launch:
+     ```bash
+     xattr -cr /Applications/Pellucid.app
+     ```
+- **Option 2: Double-click local launcher or packager (requires Node.js 24)**
+  - Clone the repo and double-click [`scripts/mac-start.command`](scripts/mac-start.command) in Finder to install and launch Pellucid.
+  - To build a native `.app` and `.dmg` locally, double-click [`scripts/mac-build-app.command`](scripts/mac-build-app.command) or run `corepack pnpm package:mac`.
+- **Native macOS polish**: Includes inset traffic-light titlebar clearance, native application menu & `Cmd` shortcuts, Dock `activate` window restore, 1:1 Retina scaling, automatic macOS system proxy detection (`scutil --proxy`), and Homebrew / local CLI `PATH` discovery.
+
+</details>
 
 <details>
 <summary><strong>Install & pair the Chrome / Edge extension (Chrome 116+)</strong></summary>
@@ -132,7 +153,7 @@ On first launch with an empty library, Pellucid opens an offline interactive gui
 
 Requires **Node.js 24** and **Corepack** (using the pinned `pnpm` version). Run from the repository root:
 
-```powershell
+```bash
 corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
@@ -146,6 +167,7 @@ corepack pnpm desktop
 | `corepack pnpm build` | Build desktop app and Chrome extension |
 | `corepack pnpm --filter @pellucid/extension zip` | Build and package the Chrome extension `.zip` |
 | `corepack pnpm package:win` | Package Windows desktop app into `release/Pellucid-win32-x64.zip` |
+| `corepack pnpm package:mac` | Package native macOS `Pellucid.app`, `Pellucid-macos-*.dmg`, and `.zip` |
 
 <br />
 

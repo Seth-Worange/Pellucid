@@ -37,7 +37,23 @@ export async function findCliBinary(name: string): Promise<string | null> {
     return bin;
   }
   const res = await execQuick('which', [name], 1500);
-  return res.ok ? res.stdout.trim().split(/\r?\n/)[0] || null : null;
+  const found = res.ok ? res.stdout.trim().split(/\r?\n/)[0] || null : null;
+  if (found) return found;
+  if (process.platform === 'darwin') {
+    const home = homedir();
+    const candidates = [
+      `/opt/homebrew/bin/${name}`,
+      `/usr/local/bin/${name}`,
+      join(home, '.local', 'bin', name),
+      join(home, '.npm-global', 'bin', name),
+      join(home, '.volta', 'bin', name),
+      join(home, '.bun', 'bin', name),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
 
 export const CLAUDE_CLI_RECOMMENDED_MODELS = ['sonnet', 'opus', 'haiku'];

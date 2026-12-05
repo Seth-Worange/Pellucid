@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 
-let cachedWinProxy: { url: string; ts: number } | null = null;
+let cachedSystemProxy: { url: string; ts: number } | null = null;
 
 function queryWinReg(valueName: string): Promise<string> {
   return new Promise(resolveVal => {
@@ -18,6 +18,27 @@ function queryWinReg(valueName: string): Promise<string> {
   });
 }
 
+function queryMacProxy(): Promise<string> {
+  return new Promise(resolveVal => {
+    execFile('scutil', ['--proxy'], { timeout: 1200 }, (err, stdout) => {
+      if (err) { resolveVal(''); return; }
+      const text = String(stdout || '');
+      const readField = (key: string) => new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`, 'm').exec(text)?.[1]?.trim() || '';
+      if (readField('HTTPSEnable') === '1') {
+        const host = readField('HTTPSProxy');
+        const port = readField('HTTPSPort');
+        if (host) { resolveVal(port ? `http://${host}:${port}` : `http://${host}`); return; }
+      }
+      if (readField('HTTPEnable') === '1') {
+        const host = readField('HTTPProxy');
+        const port = readField('HTTPPort');
+        if (host) { resolveVal(port ? `http://${host}:${port}` : `http://${host}`); return; }
+      }
+      resolveVal('');
+    });
+  });
+}
+
 function normalizeProxyStr(raw: string): string {
   const cleaned = raw.trim();
   if (!cleaned) return '';
@@ -27,25 +48,32 @@ function normalizeProxyStr(raw: string): string {
   return hostPort ? `http://${hostPort}` : '';
 }
 
+function envProxy(): string {
+  return normalizeProxyStr(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '');
+}
+
 export async function resolveLiveProxyUrl(): Promise<string> {
   const now = Date.now();
   if (process.platform === 'win32') {
-    if (cachedWinProxy && now - cachedWinProxy.ts < 3000) return cachedWinProxy.url;
+    if (cachedSystemProxy && now - cachedSystemProxy.ts < 3000) return cachedSystemProxy.url;
     const enabled = await queryWinReg('ProxyEnable');
     let proxyUrl = '';
     if (enabled === '0x1' || enabled === '1') {
       proxyUrl = normalizeProxyStr(await queryWinReg('ProxyServer'));
     }
-    // Fall back to explicit env proxy only if registry proxy is not active
-    if (!proxyUrl) {
-      proxyUrl = normalizeProxyStr(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '');
-    }
-    cachedWinProxy = { url: proxyUrl, ts: now };
+    if (!proxyUrl) proxyUrl = envProxy();
+    cachedSystemProxy = { url: proxyUrl, ts: now };
     return proxyUrl;
   }
-  return normalizeProxyStr(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || '');
+  if (process.platform === 'darwin') {
+    if (cachedSystemProxy && now - cachedSystemProxy.ts < 3000) return cachedSystemProxy.url;
+    const proxyUrl = normalizeProxyStr(await queryMacProxy()) || envProxy();
+    cachedSystemProxy = { url: proxyUrl, ts: now };
+    return proxyUrl;
+  }
+  return envProxy();
 }
 
 export function resetLiveProxy() {
-  cachedWinProxy = null;
+  cachedSystemProxy = null;
 }

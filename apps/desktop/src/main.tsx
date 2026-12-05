@@ -76,6 +76,7 @@ function paneWidths(width: number, leftRatio: number, rightRatio: number, left: 
 }
 
 interface DesktopBridge {
+  platform?: string;
   copyToken: () => Promise<boolean>;
   copyImage?: (dataUrl: string) => Promise<boolean>;
   captureRect?: (rect: CaptureViewportRect) => Promise<string | null>;
@@ -1086,7 +1087,7 @@ function App() {
   };
 
   return <div
-    className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}`}
+    className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}${desktopBridge?.platform === 'darwin' ? ' is-mac' : ''}`}
     data-locale={locale}
     onDragOver={e => {
       if (!canAcceptExternalImportDrag(e.dataTransfer)) {

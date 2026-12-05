@@ -254,6 +254,10 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .app-shell.is-electron .titlebar {
   padding-right: max(148px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
 }
+.app-shell.is-electron.is-mac .titlebar {
+  padding-left: 78px;
+  padding-right: 12px;
+}
 .no-drag { -webkit-app-region: no-drag; }
 .titlebar-left, .titlebar-right { display: flex; align-items: center; gap: 6px; }
 .titlebar-center {

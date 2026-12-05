@@ -4,13 +4,13 @@
   <h1>Pellucid</h1>
   <p><strong>本地优先的精读、批注与 AI 笔记工作台</strong></p>
   <p>
-    <img src="https://img.shields.io/badge/Desktop-Windows%20x64-163D34?style=flat-square" alt="Windows Desktop" />
+    <img src="https://img.shields.io/badge/Desktop-Windows%20%26%20macOS-163D34?style=flat-square" alt="Windows and macOS Desktop" />
     <img src="https://img.shields.io/badge/Extension-Chrome%20%2F%20Edge%20MV3-2b88eb?style=flat-square" alt="Chrome Extension" />
     <img src="https://img.shields.io/badge/Storage-Local%20SQLite%20%2B%20FTS5-5D9282?style=flat-square" alt="Local SQLite" />
     <img src="https://img.shields.io/badge/Export-Notion%20%C2%B7%20Obsidian%20%C2%B7%20Typora-181c24?style=flat-square" alt="Export Destinations" />
   </p>
   <p>
-    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest"><strong>下载 Windows 版</strong></a>
+    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest"><strong>下载桌面端（Win / macOS）</strong></a>
     &nbsp;·&nbsp;
     <a href="#chrome-扩展侧边悬浮与分栏双模式">Chrome 扩展</a>
     &nbsp;·&nbsp;
@@ -85,7 +85,7 @@
   <img src="docs/images/extension-floating-zh.png" alt="Pellucid Chrome 扩展默认侧边悬浮窗，展示原网页划词标注、悬浮对话工作台与一键切换分栏按钮" width="100%" />
 </div>
 
-- **视觉与体验统一**：扩展内置与桌面端完全一致的「批注 / 问答 / 笔记」三栏工作台、流式对话气泡、编辑/预览笔记与差异审阅。
+- **视觉与体验统一**：扩展内置与桌面端完全一致的「批注 / 问答 / 笔记」三栏工作台、高清可变字体、统一圆角提示框，并支持顶栏一键切换**浅色 / 深色 / 跟随系统**主题（同步适配浮窗外框与页内划词栏）。
 - **共享本机资料库**：网页上的高亮、离线快照、问答与笔记通过配对令牌实时写入同一台电脑的 Local Hub。
 
 <br />
@@ -102,10 +102,31 @@
 
 ## 开始使用
 
-1. **下载桌面端**：从 [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 下载 `Pellucid-win32-x64.zip`，解压整个文件夹后双击 `Pellucid.exe`。
+1. **下载桌面端**：
+   - **Windows**：从 [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 下载 `Pellucid-win32-x64.zip`，解压整个文件夹后双击 `Pellucid.exe`。
+   - **macOS（Apple Silicon / Intel）**：从 [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 或 [GitHub Actions](https://github.com/Seth-Worange/Pellucid/actions/workflows/build-macos.yml) 下载 `Pellucid-macos-arm64.dmg`（M1–M4）或 `Pellucid-macos-x64.dmg`（Intel），拖入「应用程序」即可使用（详细说明见下方折叠面板）。
 2. **体验交互教程**：首次启动自动进入 **阅读入门** 互动示例，也可随时从首页右上角再次打开。
 3. **接入 AI 模型**：在 **设置 → 模型接入** 配置任意兼容模型（支持视觉能力的模型可直接发送截图与拖入图片），也支持接入本机推理服务。
 4. **配置笔记导出**：在 **设置 → 导出** 选择 Notion（配置 Integration Token 与目标页面/数据库）、Obsidian（选择 Vault 目录）或 Typora（选择 Markdown 导出目录）。
+
+<details>
+<summary><strong>macOS 安装、云端构建与本地一键启动（Apple Silicon / Intel）</strong></summary>
+
+<br />
+
+- **方式一：直接下载 `.dmg` 安装镜像（推荐，Mac 无需安装 Node）**
+  1. 在 [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 或仓库 **Actions → Build macOS App & Extension → Run workflow** 获取 `Pellucid-macos-arm64.dmg`（M 系列芯片）或 `Pellucid-macos-x64.dmg`（Intel）。
+  2. 打开 `.dmg` 将 `Pellucid.app` 拖入 `Applications`。
+  3. 因未做 Apple 开发者公证，首次打开如提示「无法验证开发者 / 已损坏」，在终端执行一次即可放行：
+     ```bash
+     xattr -cr /Applications/Pellucid.app
+     ```
+- **方式二：本地双击一键运行或本地打包（需 Node.js 24）**
+  - 克隆仓库后，在 Finder 中双击 [`scripts/mac-start.command`](scripts/mac-start.command) 自动安装依赖并启动桌面端。
+  - 如需在本机打包原生 `.app` 与 `.dmg`，双击 [`scripts/mac-build-app.command`](scripts/mac-build-app.command) 或执行 `corepack pnpm package:mac`。
+- **原生体验适配**：支持 macOS 标题栏红绿灯避让、原生菜单栏与 `Cmd` 快捷键、Dock 图标恢复窗口、Retina 1:1 清晰渲染、系统代理自动读取（`scutil --proxy`）及 Homebrew / 本机 AI CLI 自动识别。
+
+</details>
 
 <details>
 <summary><strong>安装并连接 Chrome / Edge 扩展（Chrome 116+）</strong></summary>
@@ -132,7 +153,7 @@
 
 需要 **Node.js 24** 与 **Corepack**（仓库锁定 `pnpm` 版本），在仓库根目录执行：
 
-```powershell
+```bash
 corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
@@ -146,6 +167,7 @@ corepack pnpm desktop
 | `corepack pnpm build` | 构建桌面端与 Chrome 扩展 |
 | `corepack pnpm --filter @pellucid/extension zip` | 构建并打包 Chrome 扩展 `.zip` 发行包 |
 | `corepack pnpm package:win` | 在 Windows 上打包桌面端并生成 `release/Pellucid-win32-x64.zip` |
+| `corepack pnpm package:mac` | 在 macOS 上打包原生 `Pellucid.app`、`Pellucid-macos-*.dmg` 与 `.zip` |
 
 <br />
 
