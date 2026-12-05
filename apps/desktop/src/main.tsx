@@ -3,7 +3,7 @@ import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '
 import { cleanNoteReferences, noteDiff } from '../../../shared/note-sections.ts';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -45,6 +45,8 @@ import {
   type DraggedImagePayload,
 } from './imageUtils.ts';
 import { L, t, type Locale } from './i18n.ts';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './desktop.css';
 
 type Section = 'annotations' | 'questions' | 'note';
@@ -554,12 +556,12 @@ function App() {
 
   useEffect(() => {
     const enMap: Record<string, string> = {
-      system: "'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
-      inter: "'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
+      system: "'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
+      inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
       google: "'Google Sans', 'Roboto', 'Segoe UI'",
       sf: "'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial",
       georgia: "Georgia, 'Times New Roman'",
-      mono: "'JetBrains Mono', 'Cascadia Mono', Consolas",
+      mono: "'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', Consolas",
     };
     const zhMap: Record<string, string> = {
       yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif",
@@ -1027,6 +1029,27 @@ function App() {
   }
 
   const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
+  const sidebarRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const root = sidebarRef.current;
+    if (!root || !showLeft) return;
+    const updateClipped = () => {
+      const nodes = root.querySelectorAll<HTMLElement>('.source-item-title, .lib-nav-label');
+      for (const el of nodes) {
+        const clipped = el.scrollWidth > el.clientWidth + 1;
+        if (clipped) el.dataset.clipped = 'true';
+        else delete el.dataset.clipped;
+      }
+    };
+    const raf = requestAnimationFrame(updateClipped);
+    const ro = new ResizeObserver(updateClipped);
+    ro.observe(root);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [connected, showLeft, leftWidth, displayedSources, visibleTrash, collections, kindFilter, query]);
 
   if (!connected) {
     return <div className="auth-page">
@@ -1177,7 +1200,14 @@ function App() {
     </div>}
 
     <div className="app-body">
-      {showLeft && <>
+      <div
+        ref={sidebarRef}
+        className="sidebar-drawer"
+        data-open={showLeft}
+        style={{ width: showLeft ? leftWidth : 0 }}
+        aria-hidden={!showLeft}
+        inert={!showLeft}
+      >
         <aside className="library-sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库', 'Library')}>
             <div className="sidebar-controls">
               <div className="sidebar-search-row">
@@ -1676,6 +1706,8 @@ function App() {
               <span className="library-status-detail">{statusDetail}</span>
             </footer>
         </aside>
+      </div>
+      {showLeft && (
         <PaneResizer
           locale={locale}
           side="left"
@@ -1685,7 +1717,7 @@ function App() {
           defaultValue={Math.round(winWidth * 0.18)}
           onChange={w => resizePane('left', w)}
         />
-      </>}
+      )}
 
       {tabIds.map(id => (id === selectedId || visitedTabs.includes(id)) && (
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`} hidden={id !== selectedId}>
@@ -2992,6 +3024,72 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     openExternalHref(href);
   }
 
+  const visibleTurns = useMemo(
+    () => (ephemeralMode ? ephemeralTurns : (reading?.turns ?? []).filter(turn => turn.sessionId === chatSessionId)),
+    [ephemeralMode, ephemeralTurns, reading?.turns, chatSessionId],
+  );
+
+  const chatPassagesActionRef = useRef({
+    open: openAnnotation,
+    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
+      const { annotations } = await saveChatAnnotation(api, path, token, change);
+      setReading(cur => cur && { ...cur, annotations });
+      onChanged();
+      if (change.action === 'create' && change.openComment) openAnnotation(change.id);
+    }),
+    ask: (anchor: Anchor) => { setSelection(anchor); setFocusComposerSeq(n => n + 1); },
+    insert: (text: string, part: 'question' | 'answer') => void perform(async () => {
+      if (excerptRequest.current || !text.trim()) return;
+      const controller = new AbortController();
+      excerptRequest.current = controller;
+      try {
+        if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
+        const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
+        controller.signal.throwIfAborted();
+        await appendNoteText(noteEditor, passage);
+        setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
+      } finally { excerptRequest.current = null; }
+      setSection('note'); setReviewingProposal(false);
+    }),
+  });
+  chatPassagesActionRef.current = {
+    open: openAnnotation,
+    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
+      const { annotations } = await saveChatAnnotation(api, path, token, change);
+      setReading(cur => cur && { ...cur, annotations });
+      onChanged();
+      if (change.action === 'create' && change.openComment) openAnnotation(change.id);
+    }),
+    ask: (anchor: Anchor) => { setSelection(anchor); setFocusComposerSeq(n => n + 1); },
+    insert: (text: string, part: 'question' | 'answer') => void perform(async () => {
+      if (excerptRequest.current || !text.trim()) return;
+      const controller = new AbortController();
+      excerptRequest.current = controller;
+      try {
+        if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
+        const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
+        controller.signal.throwIfAborted();
+        await appendNoteText(noteEditor, passage);
+        setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
+      } finally { excerptRequest.current = null; }
+      setSection('note'); setReviewingProposal(false);
+    }),
+  };
+
+  const canChangeChatPassage = !ephemeralMode && !busy;
+  const canAskChatPassage = Boolean(ai && !busy);
+  const canInsertChatPassage = Boolean(!busy && canEditNote && !noteView.conflict);
+  const chatPassagesValue = useMemo(() => ({
+    locale,
+    annotations: reading?.annotations ?? [],
+    target: chatTarget,
+    open: (id: string) => chatPassagesActionRef.current.open(id),
+    change: canChangeChatPassage ? (change: Parameters<typeof saveChatAnnotation>[3]) => chatPassagesActionRef.current.change(change) : undefined,
+    ask: canAskChatPassage ? (anchor: Anchor) => chatPassagesActionRef.current.ask(anchor) : undefined,
+    refine: !!ai,
+    insert: canInsertChatPassage ? (text: string, part: 'question' | 'answer') => chatPassagesActionRef.current.insert(text, part) : undefined,
+  }), [locale, reading?.annotations, chatTarget, canChangeChatPassage, canAskChatPassage, ai, canInsertChatPassage]);
+
   const isLocalFile = Boolean(reading?.source.kind === 'markdown' && reading.source.url.startsWith('file://'));
   const notifyLibraryChanged = useEffectEvent(() => onChanged());
   const recordPdfTitle = useCallback(async (title: string) => {
@@ -3241,16 +3339,25 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       onClose={() => setToolbar(null)}
     />
 
-    {showRight && <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}`}>
-      <PaneResizer
-        locale={locale}
-        side={swapInspector ? 'left' : 'right'}
-        value={rightWidth}
-        min={MIN_INSPECTOR_WIDTH}
-        max={rightMax}
-        defaultValue={rightDefault}
-        onChange={onRightWidthChange}
-      />
+    <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}${showRight ? ' is-open' : ' is-closed'}`}>
+      {showRight && (
+        <PaneResizer
+          locale={locale}
+          side={swapInspector ? 'left' : 'right'}
+          value={rightWidth}
+          min={MIN_INSPECTOR_WIDTH}
+          max={rightMax}
+          defaultValue={rightDefault}
+          onChange={onRightWidthChange}
+        />
+      )}
+      <div
+        className="inspector-drawer"
+        data-open={showRight}
+        style={{ width: showRight ? rightWidth : 0 }}
+        aria-hidden={!showRight}
+        inert={!showRight}
+      >
       <aside className="inspector" style={{ width: rightWidth }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
         <nav className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
           <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
@@ -3268,11 +3375,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           </button>
         </nav>
 
-        <div className={`inspector-body${section === 'questions' ? ' chat-mode' : section === 'note' ? ' organizer-mode' : ''}`}>
+        <div className="inspector-body">
           {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
           <Presence show={!!notice}><p className="notice inspector-banner" role="status">{notice}</p></Presence>
 
-          {reading && section === 'annotations' && <section className="stack">
+          <div className="inspector-panes">
+          {reading && section === 'annotations' && <div className="inspector-pane is-annotations"><section className="stack">
             <div className="study-subtabs" role="group" aria-label={L(locale, '摘记分类', 'Clippings view')}>
               <button
                 type="button"
@@ -3385,38 +3493,24 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                 })()}
               </div>
             )}
-          </section>}
+          </section></div>}
 
-          {reading && section === 'questions' && (
-            <ChatPassages.Provider value={{ locale, annotations: reading.annotations, target: chatTarget, open: openAnnotation,
-              change: ephemeralMode || busy ? undefined : change => void perform(async () => {
-                const { annotations } = await saveChatAnnotation(api, path, token, change);
-                setReading(cur => cur && { ...cur, annotations });
-                onChanged();
-                if (change.action === 'create' && change.openComment) openAnnotation(change.id);
-              }),
-              ask: ai && !busy ? anchor => { setSelection(anchor); setFocusComposerSeq(n => n + 1); } : undefined,
-            refine: !!ai,
-            insert: !busy && canEditNote && !noteView.conflict ? (text, part) => void perform(async () => {
-                if (excerptRequest.current || !text.trim()) return;
-                const controller = new AbortController();
-                excerptRequest.current = controller;
-                try {
-                  if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
-                  const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
-                  controller.signal.throwIfAborted();
-                  await appendNoteText(noteEditor, passage);
-                  setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
-                } finally { excerptRequest.current = null; }
-                setSection('note'); setReviewingProposal(false);
-              }) : undefined }}>
+          {reading && (
+            <div
+              className="inspector-pane is-chat"
+              data-active={section === 'questions'}
+              aria-hidden={section !== 'questions'}
+              inert={section !== 'questions'}
+            >
+            <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
               key={chatSessionId ?? 'original'}
+              active={section === 'questions'}
               locale={locale}
               sourceTitle={libraryTitle ?? reading.source.title}
               sourceKind={reading.source.kind}
               hasAnnotations={reading.annotations.length > 0}
-              turns={ephemeralMode ? ephemeralTurns : reading.turns.filter(turn => turn.sessionId === chatSessionId)}
+              turns={visibleTurns}
               sessionTitle={chatProject?.conversations.find(item => item.id === chatSessionId)?.title
                 || (chatSessionId ? L(locale, '新会话', 'New chat') : undefined)}
               onNewSession={createChatSession}
@@ -3529,9 +3623,10 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               onLocateCitation={locateCitation}
               onOpenModelSettings={onOpenSettings}
             /></ChatPassages.Provider>
+            </div>
           )}
 
-          {reading && section === 'note' && <section className={`organizer-workbench${wideDraft ? ' is-expanded' : ''}${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
+          {reading && section === 'note' && <div className="inspector-pane is-note"><section className={`organizer-workbench${wideDraft ? ' is-expanded' : ''}${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
             aria-label={L(locale, '整理工作台', 'Reading organizer')} onKeyDown={event => {
               if (wideDraft && event.key === 'Escape') setWideDraft(false);
             }}>
@@ -3669,10 +3764,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                 </div>
               </footer>}
             </section>
-          </section>}
+          </section></div>}
+          </div>
         </div>
       </aside>
-    </div>}
+      </div>
+    </div>
     {showNotionPublish && <NotionPublishDialog locale={locale} prepare={prepareNotion} publish={publishNotion}
       onClose={() => setShowNotionPublish(false)} onOpenPage={openExternalHref} />}
   </>;
@@ -3699,7 +3796,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
       aria-orientation="vertical"
       aria-label={side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)')}
       title={L(locale, '拖动调整宽度，双击恢复默认', 'Drag to resize, double-click to reset')}
-      className={`pane-resizer${dragging ? ' dragging' : ''}`}
+      className={`pane-resizer${side === 'left' ? ' is-left' : ''}${dragging ? ' dragging' : ''}`}
       onDoubleClick={() => onChange(clamp(defaultValue))}
       onKeyDown={e => {
         const direction = side === 'left' ? 1 : -1;
@@ -3715,6 +3812,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
         const el = e.currentTarget;
         el.setPointerCapture(e.pointerId);
         setDragging(true);
+        document.body.classList.add('is-resizing-pane');
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
         const onMove = (ev: PointerEvent) => {
@@ -3723,6 +3821,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
         };
         const onUp = () => {
           setDragging(false);
+          document.body.classList.remove('is-resizing-pane');
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
           el.removeEventListener('pointermove', onMove);

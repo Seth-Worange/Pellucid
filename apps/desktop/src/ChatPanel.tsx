@@ -1,5 +1,5 @@
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
@@ -337,10 +337,12 @@ interface ChatPanelProps {
   onOpenWebCitationUrl?: (url: string) => void;
   onImportWebCitation?: (url: string) => void;
   onAttachImage?: (payload: DraggedImagePayload & { file?: File }) => void;
+  active?: boolean;
   onOpenModelSettings: () => void;
 }
 
 export function ChatPanel({
+  active = true,
   locale, sourceKind, sourceTitle, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
@@ -428,26 +430,101 @@ export function ChatPanel({
     prevStreamingRef.current = streaming;
   }, [replacingTurnId, streaming]);
 
+  const scrollDirtyRef = useRef(false);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || (replacingTurnId && streaming)) return;
+    if (!active) {
+      scrollDirtyRef.current = true;
+      return;
+    }
     if (pinnedToBottomRef.current) {
-      programmaticScrollRef.current = true;
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
-      requestAnimationFrame(() => { programmaticScrollRef.current = false; });
-      setShowScrollBottom(false);
+      const raf = requestAnimationFrame(() => {
+        const node = scrollRef.current;
+        if (!node || !pinnedToBottomRef.current) return;
+        programmaticScrollRef.current = true;
+        node.scrollTop = node.scrollHeight;
+        lastScrollTopRef.current = node.scrollTop;
+        requestAnimationFrame(() => { programmaticScrollRef.current = false; });
+        setShowScrollBottom(false);
+      });
+      return () => cancelAnimationFrame(raf);
     } else {
       setShowScrollBottom(el.scrollHeight - el.clientHeight > 80);
     }
   }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, chatError]);
 
   useEffect(() => {
+    if (!active || !scrollDirtyRef.current) return;
+    scrollDirtyRef.current = false;
+    if (!pinnedToBottomRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      const node = scrollRef.current;
+      if (!node || !pinnedToBottomRef.current) return;
+      programmaticScrollRef.current = true;
+      node.scrollTop = node.scrollHeight;
+      lastScrollTopRef.current = node.scrollTop;
+      requestAnimationFrame(() => { programmaticScrollRef.current = false; });
+      setShowScrollBottom(false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+
+  useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    if (!question) {
+      el.style.height = '';
+      return;
+    }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
   }, [question]);
+
+  const turnActionsRef = useRef({
+    onSelectCitation,
+    onLocateCitation,
+    onOpenWebCitationUrl,
+    onSaveInsight,
+    onCollectTurn,
+    onEditTurn,
+    onRegenerateTurn,
+    onSwitchTurnRevision,
+    onDeleteTurn,
+    onOpenSavedTab,
+  });
+  turnActionsRef.current = {
+    onSelectCitation,
+    onLocateCitation,
+    onOpenWebCitationUrl,
+    onSaveInsight,
+    onCollectTurn,
+    onEditTurn,
+    onRegenerateTurn,
+    onSwitchTurnRevision,
+    onDeleteTurn,
+    onOpenSavedTab,
+  };
+
+  const savedCountByTurnId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of insights) {
+      if (item.turnId) map.set(item.turnId, (map.get(item.turnId) ?? 0) + 1);
+    }
+    return map;
+  }, [insights]);
+
+  const stableCite = useCallback((c: Citation) => turnActionsRef.current.onSelectCitation(c), []);
+  const stableLocate = useCallback((c: Citation) => turnActionsRef.current.onLocateCitation(c), []);
+  const stableOpenWebUrl = useCallback((url: string) => turnActionsRef.current.onOpenWebCitationUrl?.(url), []);
+  const stableSave = useCallback((turn: Turn, text: string) => turnActionsRef.current.onSaveInsight(turn, text), []);
+  const stableCollect = useCallback((turn: Turn, excerpt?: string) => turnActionsRef.current.onCollectTurn?.(turn, excerpt), []);
+  const stableEdit = useCallback((turn: Turn, nextQ: string) => turnActionsRef.current.onEditTurn(turn, nextQ), []);
+  const stableRegenerate = useCallback((turn: Turn) => turnActionsRef.current.onRegenerateTurn(turn), []);
+  const stableSwitchRevision = useCallback((turnId: string, idx: number) => turnActionsRef.current.onSwitchTurnRevision(turnId, idx), []);
+  const stableDelete = useCallback((turnId: string) => turnActionsRef.current.onDeleteTurn(turnId), []);
+  const stableOpenSaved = useCallback(() => turnActionsRef.current.onOpenSavedTab(), []);
 
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
@@ -687,13 +764,15 @@ export function ChatPanel({
           {turns.map(turn => {
             const isReplacing = Boolean(streaming && replacingTurnId === turn.id);
             return (
-              <div key={turn.id}>
+              <div key={turn.id} className="chat-turn-slot">
                 <ChatTurnItem
                   locale={locale}
                   turn={turn}
-                  savedCount={insights.filter(item => item.turnId === turn.id).length}
+                  savedCount={savedCountByTurnId.get(turn.id) ?? 0}
                   busy={busy}
                   ephemeral={ephemeralMode}
+                  canCollect={!ephemeralMode && Boolean(onCollectTurn)}
+                  canOpenWebUrl={Boolean(onOpenWebCitationUrl)}
                   isReplacing={isReplacing}
                   liveQuestion={isReplacing ? pendingQuestion : undefined}
                   streamStatus={isReplacing ? streamStatus : undefined}
@@ -701,16 +780,16 @@ export function ChatPanel({
                   partialThinking={isReplacing ? partialThinking : undefined}
                   thinkingSeconds={isReplacing ? thinkingSeconds : undefined}
                   partial={isReplacing ? partial : undefined}
-                  onCite={onSelectCitation}
-                  onLocate={onLocateCitation}
-                  onOpenWebUrl={onOpenWebCitationUrl}
-                  onSave={text => onSaveInsight(turn, text)}
-                  onCollect={ephemeralMode || !onCollectTurn ? undefined : excerpt => onCollectTurn(turn, excerpt)}
-                  onEdit={nextQ => onEditTurn(turn, nextQ)}
-                  onRegenerate={() => onRegenerateTurn(turn)}
-                  onSwitchRevision={idx => onSwitchTurnRevision(turn.id, idx)}
-                  onDelete={() => onDeleteTurn(turn.id)}
-                  onOpenSaved={onOpenSavedTab}
+                  onCite={stableCite}
+                  onLocate={stableLocate}
+                  onOpenWebUrl={stableOpenWebUrl}
+                  onSave={stableSave}
+                  onCollect={stableCollect}
+                  onEdit={stableEdit}
+                  onRegenerate={stableRegenerate}
+                  onSwitchRevision={stableSwitchRevision}
+                  onDelete={stableDelete}
+                  onOpenSaved={stableOpenSaved}
                 />
               </div>
             );
@@ -1154,8 +1233,8 @@ function StreamingReplyBody({
   );
 }
 
-function ChatTurnItem({
-  locale, turn, savedCount, busy, ephemeral,
+const ChatTurnItem = memo(function ChatTurnItem({
+  locale, turn, savedCount, busy, ephemeral, canCollect, canOpenWebUrl,
   isReplacing, liveQuestion, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
   onCite, onLocate, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
@@ -1164,6 +1243,8 @@ function ChatTurnItem({
   savedCount: number;
   busy: boolean;
   ephemeral?: boolean;
+  canCollect?: boolean;
+  canOpenWebUrl?: boolean;
   isReplacing?: boolean;
   liveQuestion?: string;
   streamStatus?: string;
@@ -1173,13 +1254,13 @@ function ChatTurnItem({
   partial?: string;
   onCite: (c: Citation) => void;
   onLocate: (c: Citation) => void;
-  onOpenWebUrl?: (url: string) => void;
-  onSave: (text: string) => void;
-  onCollect?: (excerpt?: string) => void;
-  onEdit: (nextQuestion: string) => void;
-  onRegenerate: () => void;
-  onSwitchRevision: (index: number) => void;
-  onDelete: () => void;
+  onOpenWebUrl: (url: string) => void;
+  onSave: (turn: Turn, text: string) => void;
+  onCollect: (turn: Turn, excerpt?: string) => void;
+  onEdit: (turn: Turn, nextQuestion: string) => void;
+  onRegenerate: (turn: Turn) => void;
+  onSwitchRevision: (turnId: string, index: number) => void;
+  onDelete: (turnId: string) => void;
   onOpenSaved: () => void;
 }) {
   const answerRef = useRef<HTMLDivElement>(null);
@@ -1206,7 +1287,7 @@ function ChatTurnItem({
     const clean = editDraft.trim();
     if (!clean || busy) return;
     setEditing(false);
-    onEdit(clean);
+    onEdit(turn, clean);
   };
 
   return (
@@ -1308,13 +1389,13 @@ function ChatTurnItem({
             </ChatPassage></div>
 
             <div className="chat-ai-toolbar">
-              {onCollect && <button type="button" className="chat-action-btn" disabled={busy} onMouseDown={event => event.preventDefault()}
+              {canCollect && <button type="button" className="chat-action-btn" disabled={busy} onMouseDown={event => event.preventDefault()}
                 title={L(locale, '加入整理，可先划选回答片段', 'Add to materials. Select an excerpt to add just that part.')}
                 onClick={() => {
                   const selection = window.getSelection();
                   const part = selection?.anchorNode && selection.focusNode && answerRef.current?.contains(selection.anchorNode)
                     && answerRef.current.contains(selection.focusNode) ? selection.toString().trim() : '';
-                  onCollect(part || undefined);
+                  onCollect(turn, part || undefined);
                 }}><ListPlus size={12} /> {L(locale, '加入整理', 'Add to materials')}</button>}
               <button
                 type="button"
@@ -1333,7 +1414,7 @@ function ChatTurnItem({
                 type="button"
                 className="chat-action-btn"
                 disabled={busy}
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(turn)}
                 title={L(locale, '使用当前模型重新生成此轮回答', 'Regenerate reply with current model')}
               >
                 <RefreshCw size={12} /> {L(locale, '重新生成', 'Regenerate')}
@@ -1356,7 +1437,7 @@ function ChatTurnItem({
                     onOpenSaved();
                     return;
                   }
-                  onSave(part || turn.answer);
+                  onSave(turn, part || turn.answer);
                   setJustSaved(true);
                   setTimeout(() => setJustSaved(false), 1600);
                 }}
@@ -1384,7 +1465,7 @@ function ChatTurnItem({
                 type="button"
                 className="chat-action-btn"
                 disabled={busy}
-                onClick={onDelete}
+                onClick={() => onDelete(turn.id)}
                 title={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
               >
                 <Trash2 size={12} />
@@ -1398,7 +1479,7 @@ function ChatTurnItem({
                         type="button"
                         className="turn-rev-btn"
                         disabled={busy || activeRevision <= 0}
-                        onClick={() => onSwitchRevision(activeRevision - 1)}
+                        onClick={() => onSwitchRevision(turn.id, activeRevision - 1)}
                         title={L(locale, '上一次回答', 'Previous response')}
                         aria-label={L(locale, '上一次回答', 'Previous response')}
                       >
@@ -1409,7 +1490,7 @@ function ChatTurnItem({
                         type="button"
                         className="turn-rev-btn"
                         disabled={busy || activeRevision >= totalRevisions - 1}
-                        onClick={() => onSwitchRevision(activeRevision + 1)}
+                        onClick={() => onSwitchRevision(turn.id, activeRevision + 1)}
                         title={L(locale, '下一次回答', 'Next response')}
                         aria-label={L(locale, '下一次回答', 'Next response')}
                       >
@@ -1438,7 +1519,7 @@ function ChatTurnItem({
                         {c.title ? ` · ${c.title}` : ''}
                       </span>
                       {c.kind === 'web' && c.url ? (
-                        onOpenWebUrl && (
+                        canOpenWebUrl && (
                           <button type="button" className="chat-action-btn" onClick={() => onOpenWebUrl(c.url!)}>
                             <ExternalLink size={11} /> {L(locale, '打开网页', 'Open')}
                           </button>
@@ -1459,7 +1540,7 @@ function ChatTurnItem({
       </div>
     </div>
   );
-}
+});
 
 function SavedEvidenceTurn({ locale, entry, index, onCite }: {
   locale: Locale; entry: CardEvidence; index: number; onCite: (citation: Citation) => void;

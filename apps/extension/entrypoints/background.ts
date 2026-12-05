@@ -3,6 +3,17 @@ import { browser } from 'wxt/browser';
 import { DEFAULT_APPEARANCE, sourceUrl } from '../../../shared/protocol.ts';
 import type { Annotation, AppearanceSettings, BackgroundRequest, Capture, ReaderRequest, Source } from '../../../shared/protocol.ts';
 import { api, ApiError, respond, storedToken } from '../lib/api';
+import {
+  clampOverlayWidth,
+  DEFAULT_OVERLAY_WIDTH,
+  normalizePanelMode,
+  normalizeThemeMode,
+  OVERLAY_WIDTH_KEY,
+  PANEL_MODE_KEY,
+  type OverlayTabMessage,
+  type PanelMode,
+  type PanelModeMessage,
+} from '../lib/overlay';
 
 const pendingPrefix = 'pending:';
 const queuedKey = (capture: Capture) => pendingPrefix + capture.annotation!.id;
@@ -13,12 +24,38 @@ function normalizeAppearance(raw: unknown): AppearanceSettings {
     translateSelection: value.translateSelection === true,
     opacity: typeof value.opacity === 'number' ? Math.max(0.28, Math.min(0.92, value.opacity)) : DEFAULT_APPEARANCE.opacity,
     blur: typeof value.blur === 'number' ? Math.max(6, Math.min(28, Math.round(value.blur))) : DEFAULT_APPEARANCE.blur,
+    theme: normalizeThemeMode(value.theme),
   };
+}
+
+function isInjectableUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.hostname === 'chromewebstore.google.com' || parsed.hostname === 'chrome.google.com') return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export default defineBackground(() => {
   const translatingTabs = new Map<number, AbortController>();
   const privateStorage = browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  let cachedPanelMode: PanelMode = 'floating';
+  let cachedTheme = normalizeThemeMode(DEFAULT_APPEARANCE.theme);
+  let cachedOverlayWidth = DEFAULT_OVERLAY_WIDTH;
+
+  void privateStorage
+    .then(() => browser.storage.local.get([PANEL_MODE_KEY, OVERLAY_WIDTH_KEY, 'appearance']))
+    .then(res => {
+      cachedPanelMode = normalizePanelMode(res[PANEL_MODE_KEY]);
+      if (res[OVERLAY_WIDTH_KEY] !== undefined) cachedOverlayWidth = clampOverlayWidth(res[OVERLAY_WIDTH_KEY]);
+      cachedTheme = normalizeAppearance(res.appearance).theme ?? 'system';
+    })
+    .catch(() => {});
+
   async function loadAppearance() {
     await privateStorage;
     const { appearance } = await browser.storage.local.get('appearance');
@@ -29,19 +66,64 @@ export default defineBackground(() => {
     return browser.tabs.sendMessage(tabId, message);
   }
 
+  async function sendOverlay(tabId: number, message: OverlayTabMessage): Promise<boolean> {
+    try {
+      const res = await browser.tabs.sendMessage(tabId, message) as { ok?: boolean } | undefined;
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  async function ensureOverlayAndSend(tabId: number, action: 'open' | 'toggle'): Promise<boolean> {
+    const msg: OverlayTabMessage = action === 'open'
+      ? { type: 'overlay:open', tabId, theme: cachedTheme, width: cachedOverlayWidth }
+      : { type: 'overlay:toggle', tabId, theme: cachedTheme, width: cachedOverlayWidth };
+    if (await sendOverlay(tabId, msg)) return true;
+    try {
+      await browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
+      return await sendOverlay(tabId, msg);
+    } catch {
+      return false;
+    }
+  }
+
   browser.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.appearance) return;
-    const appearance = normalizeAppearance(changes.appearance.newValue);
-    void browser.tabs.query({}).then(tabs => {
-      for (const tab of tabs) if (tab.id !== undefined) void sendToTab(tab.id, { type: 'reader:appearance', appearance }).catch(() => {});
-    });
+    if (area !== 'local') return;
+    if (changes[PANEL_MODE_KEY]) {
+      cachedPanelMode = normalizePanelMode(changes[PANEL_MODE_KEY].newValue);
+    }
+    if (changes[OVERLAY_WIDTH_KEY]) {
+      cachedOverlayWidth = clampOverlayWidth(changes[OVERLAY_WIDTH_KEY].newValue);
+    }
+    if (changes.appearance) {
+      const appearance = normalizeAppearance(changes.appearance.newValue);
+      cachedTheme = normalizeThemeMode(appearance.theme);
+      void browser.tabs.query({}).then(tabs => {
+        for (const tab of tabs) {
+          if (tab.id === undefined) continue;
+          void sendToTab(tab.id, { type: 'reader:appearance', appearance }).catch(() => {});
+          void sendOverlay(tab.id, { type: 'overlay:theme', theme: cachedTheme });
+        }
+      });
+    }
   });
 
   // Open through the action event so Chrome grants activeTab for the current page.
   void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   browser.action.onClicked.addListener(tab => {
     void browser.storage.session.set({ [`invoked:${tab.windowId}`]: Date.now() });
-    void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+    if (cachedPanelMode === 'docked' || tab.id === undefined || !isInjectableUrl(tab.url)) {
+      void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      if (tab.id !== undefined) void sendOverlay(tab.id, { type: 'overlay:close' });
+      return;
+    }
+    const tabId = tab.id;
+    void ensureOverlayAndSend(tabId, 'toggle').then(ok => {
+      if (!ok) {
+        void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      }
+    });
   });
 
   browser.windows.onRemoved.addListener(windowId => {
@@ -138,17 +220,58 @@ export default defineBackground(() => {
     return { queued: false, sourceId };
   }
 
-  browser.runtime.onMessage.addListener((message: BackgroundRequest, sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((message: BackgroundRequest | PanelModeMessage, sender, sendResponse) => {
     if (sender.id !== browser.runtime.id) return;
+    const panelPrefix = browser.runtime.getURL('/sidepanel.html');
+    const fromPanel = Boolean(sender.url && sender.url.startsWith(panelPrefix));
+
     if (message.type === 'panel:sync') {
-      if (sender.url !== browser.runtime.getURL('/sidepanel.html')) return;
+      if (!fromPanel) return;
       return respond(handle(message), sendResponse);
     }
+
+    if (message.type === 'panel:open-floating') {
+      if (!fromPanel) return;
+      return respond((async () => {
+        let targetId = message.tabId;
+        if (targetId === undefined) {
+          const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+          targetId = activeTab?.id;
+        }
+        if (targetId === undefined) throw new Error('当前页面不支持侧边悬浮');
+        const tab = await browser.tabs.get(targetId).catch(() => undefined);
+        if (!tab || !isInjectableUrl(tab.url)) throw new Error('当前页面受浏览器保护，请保持分栏模式');
+        const ok = await ensureOverlayAndSend(targetId, 'open');
+        if (!ok) throw new Error('无法在当前页面打开侧边悬浮');
+        return { ok: true };
+      })(), sendResponse);
+    }
+
+    if (message.type === 'panel:close-floating') {
+      if (!fromPanel) return;
+      return respond((async () => {
+        let targetId = message.tabId ?? sender.tab?.id;
+        if (targetId === undefined) {
+          const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+          targetId = activeTab?.id;
+        }
+        if (targetId !== undefined) await sendOverlay(targetId, { type: 'overlay:close' });
+        return { ok: true };
+      })(), sendResponse);
+    }
+
     if (!['page:annotations', 'page:appearance', 'page:translate', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const shouldOpen = (message.type === 'page:capture' && Boolean(message.open || message.selection))
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     if (shouldOpen) {
-      void browser.sidePanel.open({ tabId: sender.tab.id }).catch(() => {});
+      const tabId = sender.tab.id;
+      if (cachedPanelMode === 'docked') {
+        void browser.sidePanel.open({ tabId }).catch(() => {});
+      } else {
+        void ensureOverlayAndSend(tabId, 'open').then(ok => {
+          if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
+        });
+      }
     }
     return respond(handle(message, sender.tab.id, sender.url), sendResponse);
   });

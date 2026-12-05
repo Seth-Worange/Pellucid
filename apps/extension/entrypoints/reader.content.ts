@@ -40,7 +40,7 @@ export default defineContentScript({
       btn.className = 'swatch';
       btn.dataset.color = color;
       btn.setAttribute('aria-label', SWATCHES[color].label);
-      btn.title = SWATCHES[color].label;
+      btn.dataset.tooltip = SWATCHES[color].label;
       btn.style.setProperty('--dot', SWATCHES[color].dot);
       btn.style.setProperty('--ring', SWATCHES[color].ring);
       swatches.append(btn);
@@ -53,14 +53,14 @@ export default defineContentScript({
     const commentBtn = document.createElement('button');
     commentBtn.type = 'button';
     commentBtn.className = 'action comment';
-    commentBtn.title = '添加批注';
+    commentBtn.dataset.tooltip = '添加批注';
     commentBtn.setAttribute('aria-label', '添加批注');
     commentBtn.innerHTML = ICON_COMMENT;
 
     const askBtn = document.createElement('button');
     askBtn.type = 'button';
     askBtn.className = 'action ai';
-    askBtn.title = '向 AI 提问';
+    askBtn.dataset.tooltip = '向 AI 提问';
     askBtn.setAttribute('aria-label', '向 AI 提问');
     askBtn.innerHTML = ICON_AI;
 
@@ -73,7 +73,13 @@ export default defineContentScript({
     translation.hidden = true;
     translation.setAttribute('role', 'status');
     toolbar.append(swatches, divider, commentBtn, askBtn, status, translation);
-    shadow.append(toolbar);
+
+    const tooltip = document.createElement('div');
+    tooltip.className = 'ext-tooltip';
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.hidden = true;
+
+    shadow.append(toolbar, tooltip);
     document.body.append(element);
 
     const sheet = new CSSStyleSheet();
@@ -86,6 +92,10 @@ export default defineContentScript({
       @keyframes popIn {
         from { opacity: 0; transform: translateY(4px) scale(0.96); }
         to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes tipIn {
+        from { opacity: 0; transform: translateY(3px); }
+        to { opacity: 1; transform: none; }
       }
       .bar {
         position: fixed; z-index: 2147483647; display: flex; align-items: center; gap: 4px;
@@ -100,9 +110,11 @@ export default defineContentScript({
           0 0 0 0.5px rgba(15, 23, 42, 0.08),
           inset 0 1px 0 rgba(255, 255, 255, 0.92),
           inset 0 -1px 1px rgba(15, 23, 42, 0.06);
-        color: #161c24;
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+        color: #111827;
+        font: 500 13px/1.35 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        font-feature-settings: 'cv11', 'ss03', 'calt';
         animation: popIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       .bar::after {
@@ -161,8 +173,60 @@ export default defineContentScript({
       button:focus-visible { outline: 2px solid #2b88eb; outline-offset: 2px; }
       .status:not(:empty) { padding: 0 6px 0 4px; font-size: 12px; font-weight: 500; color: rgba(15, 23, 42, 0.68); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+      .ext-tooltip {
+        position: fixed;
+        z-index: 2147483647;
+        pointer-events: none;
+        padding: 6px 10px;
+        border-radius: 9px;
+        background: #ffffff;
+        color: #111827;
+        border: 1px solid rgba(15, 23, 42, 0.10);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        font: 500 12px/1.4 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        white-space: nowrap;
+        animation: tipIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .ext-tooltip[hidden] { display: none; }
+
+      .bar[data-theme='dark'] {
+        background: rgba(24, 27, 35, var(--glass-alpha));
+        border-color: rgba(255, 255, 255, 0.15);
+        box-shadow:
+          0 14px 36px rgba(0, 0, 0, 0.50),
+          0 0 0 0.5px rgba(255, 255, 255, 0.08),
+          inset 0 1px 0 rgba(255, 255, 255, 0.22),
+          inset 0 -1px 1px rgba(0, 0, 0, 0.30);
+        color: #f1f5f9;
+      }
+      .bar[data-theme='dark']::after {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 100%);
+      }
+      .bar[data-theme='dark'] .divider { background: rgba(255, 255, 255, 0.16); }
+      .bar[data-theme='dark'] .swatch[aria-pressed='true'] {
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
+      }
+      .bar[data-theme='dark'] .action.comment:hover:not(:disabled) {
+        background: rgba(240, 180, 41, 0.22);
+        color: #fde08d;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.40);
+      }
+      .bar[data-theme='dark'] .action.ai:hover:not(:disabled) {
+        background: rgba(56, 161, 255, 0.22);
+        color: #93d0ff;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.40);
+      }
+      .bar[data-theme='dark'] .status { color: rgba(235, 240, 248, 0.76); }
+      .ext-tooltip[data-theme='dark'] {
+        background: #1a1a1a;
+        color: #efefef;
+        border-color: rgba(255, 255, 255, 0.11);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+      }
+
       @media (prefers-color-scheme: dark) {
-        .bar {
+        .bar:not([data-theme='light']) {
           background: rgba(24, 27, 35, var(--glass-alpha));
           border-color: rgba(255, 255, 255, 0.15);
           box-shadow:
@@ -172,21 +236,30 @@ export default defineContentScript({
             inset 0 -1px 1px rgba(0, 0, 0, 0.30);
           color: #f1f5f9;
         }
-        .bar::after {
+        .bar:not([data-theme='light'])::after {
           background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 100%);
         }
-        .divider { background: rgba(255, 255, 255, 0.16); }
-        .action.comment:hover:not(:disabled) {
+        .bar:not([data-theme='light']) .divider { background: rgba(255, 255, 255, 0.16); }
+        .bar:not([data-theme='light']) .swatch[aria-pressed='true'] {
+          box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
+        }
+        .bar:not([data-theme='light']) .action.comment:hover:not(:disabled) {
           background: rgba(240, 180, 41, 0.22);
           color: #fde08d;
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.40);
         }
-        .action.ai:hover:not(:disabled) {
+        .bar:not([data-theme='light']) .action.ai:hover:not(:disabled) {
           background: rgba(56, 161, 255, 0.22);
           color: #93d0ff;
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.40);
         }
-        .status { color: rgba(235, 240, 248, 0.76); }
+        .bar:not([data-theme='light']) .status { color: rgba(235, 240, 248, 0.76); }
+        .ext-tooltip:not([data-theme='light']) {
+          background: #1a1a1a;
+          color: #efefef;
+          border-color: rgba(255, 255, 255, 0.11);
+          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+        }
       }
     `);
     shadow.adoptedStyleSheets = [sheet];
@@ -270,11 +343,57 @@ export default defineContentScript({
       }, 350);
     }
 
+    let tipTimer: number | undefined;
+    let tipTarget: HTMLElement | null = null;
+    const hideTooltip = () => {
+      clearTimeout(tipTimer);
+      tipTimer = undefined;
+      tipTarget = null;
+      tooltip.hidden = true;
+    };
+    const showTooltip = (target: HTMLElement) => {
+      const text = target.dataset.tooltip?.trim();
+      if (!text) return;
+      clearTimeout(tipTimer);
+      tipTarget = target;
+      tipTimer = window.setTimeout(() => {
+        if (tipTarget !== target || toolbar.hidden) return;
+        tooltip.textContent = text;
+        tooltip.hidden = false;
+        const rect = target.getBoundingClientRect();
+        const box = tooltip.getBoundingClientRect();
+        const left = Math.max(8, Math.min(innerWidth - box.width - 8, Math.round(rect.left + rect.width / 2 - box.width / 2)));
+        const above = rect.top - box.height - 8;
+        const top = above >= 8 ? Math.round(above) : Math.round(Math.min(innerHeight - box.height - 8, rect.bottom + 8));
+        tooltip.style.left = `${left}px`;
+        tooltip.style.top = `${top}px`;
+      }, 180);
+    };
+    toolbar.addEventListener('pointerover', event => {
+      const target = (event.target instanceof Element ? event.target.closest<HTMLElement>('[data-tooltip]') : null);
+      if (!target) { hideTooltip(); return; }
+      if (target !== tipTarget) showTooltip(target);
+    });
+    toolbar.addEventListener('pointerout', event => {
+      if (!tipTarget) return;
+      const next = event.relatedTarget;
+      if (next instanceof Node && tipTarget.contains(next)) return;
+      hideTooltip();
+    });
+    toolbar.addEventListener('pointerdown', hideTooltip);
+
     function applyAppearance(next: AppearanceSettings) {
       translateSelection = next.translateSelection === true;
       if (!translateSelection) updateTranslation('');
       element.style.setProperty('--glass-alpha', String(next.opacity));
       element.style.setProperty('--glass-blur', `${next.blur}px`);
+      if (next.theme === 'light' || next.theme === 'dark') {
+        toolbar.dataset.theme = next.theme;
+        tooltip.dataset.theme = next.theme;
+      } else {
+        toolbar.removeAttribute('data-theme');
+        tooltip.removeAttribute('data-theme');
+      }
     }
 
     function redraw() {
@@ -314,6 +433,7 @@ export default defineContentScript({
     }
 
     function positionAt(rect: DOMRect) {
+      hideTooltip();
       if (!rect.width || rect.bottom < 0 || rect.top >= innerHeight) {
         toolbar.hidden = true;
         return;
@@ -504,6 +624,7 @@ export default defineContentScript({
     };
     browser.runtime.onMessage.addListener(listener);
     ctx.onInvalidated(() => {
+      hideTooltip();
       updateTranslation('');
       browser.runtime.onMessage.removeListener(listener);
       document.removeEventListener('selectionchange', showSelection);

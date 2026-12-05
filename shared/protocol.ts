@@ -12,15 +12,19 @@ export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
 export type SourceKind = 'web' | 'pdf' | 'markdown';
 export type ParseStatus = 'native' | 'parsing' | 'parsed' | 'failed';
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
 export interface AppearanceSettings {
   translateSelection?: boolean;
   opacity: number;
   blur: number;
+  theme?: ThemeMode;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   opacity: 0.62,
   blur: 16,
+  theme: 'system',
 };
 
 export interface PdfRect {

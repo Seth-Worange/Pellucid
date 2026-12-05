@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
   Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload,
@@ -7,7 +7,8 @@ import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 import { AnimatedNumber } from './motion.tsx';
-import { HomeGuide } from './HomeGuide.tsx';
+import { DemoTour } from './DemoTour.tsx';
+import './home-guide.css';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
 type CatalogSort = 'recent' | 'activity' | 'title';
@@ -15,7 +16,6 @@ type CatalogLayout = 'grid' | 'list';
 
 const HOME_LAYOUT_KEY = 'pellucid-home-layout';
 const HOME_GUIDE_KEY = 'pellucid-reading-guide-v1';
-type GuideState = number | 'closed' | null;
 
 interface HomeViewProps {
   locale: Locale;
@@ -110,20 +110,36 @@ export function HomeView({
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const guideTrigger = useRef<HTMLButtonElement>(null);
-  const [guide, setGuide] = useState<GuideState>(() => {
+  const autoOpenedGuide = useRef(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [deskAwake, setDeskAwake] = useState(false);
+  const [guideSeen, setGuideSeen] = useState(() => {
     try {
       const saved = localStorage.getItem(HOME_GUIDE_KEY);
-      if (saved === 'closed') return saved;
-      if (saved && /^[0-4]$/.test(saved)) return Number(saved);
-    } catch {}
-    return null;
+      return saved === 'seen' || saved === 'closed';
+    } catch {
+      return true;
+    }
   });
-  const guideStep = guide === 'closed' ? null : guide ?? (newLibrary ? 0 : null);
-  const showCatalog = sources.length > 0 || guideStep === null;
-  function updateGuide(next: number | 'closed') {
-    setGuide(next);
-    try { localStorage.setItem(HOME_GUIDE_KEY, String(next)); } catch {}
-    if (next === 'closed') guideTrigger.current?.focus({ preventScroll: true });
+  const showCatalog = true;
+
+  useEffect(() => {
+    if (autoOpenedGuide.current || guideSeen || !newLibrary) return;
+    autoOpenedGuide.current = true;
+    const timer = window.setTimeout(() => setGuideOpen(true), 240);
+    return () => window.clearTimeout(timer);
+  }, [guideSeen, newLibrary]);
+
+  function openGuide() { setGuideOpen(true); }
+  function closeGuide(withLaunch = false) {
+    setGuideOpen(false);
+    setGuideSeen(true);
+    try { localStorage.setItem(HOME_GUIDE_KEY, 'seen'); } catch {}
+    if (withLaunch) {
+      setDeskAwake(true);
+      window.setTimeout(() => setDeskAwake(false), 520);
+    }
+    guideTrigger.current?.focus({ preventScroll: true });
   }
 
   const updateLayout = (next: CatalogLayout) => {
@@ -178,14 +194,14 @@ export function HomeView({
 
   return (
     <main className="home-workspace">
-      <div className="home-shell">
+      <div className={`home-shell${deskAwake ? ' is-awakening' : ''}`}>
         <header className="home-header">
           <div className="home-header-copy">
             <h1>{L(locale, '阅读工作台', 'Reading Desk')}</h1>
           </div>
           <div className="home-header-status">
-            <button type="button" ref={guideTrigger} className="home-guide-trigger" aria-expanded={guideStep !== null}
-              onClick={() => updateGuide(guideStep === null ? 0 : 'closed')}>
+            <button type="button" ref={guideTrigger} className={`home-guide-trigger${newLibrary && !guideSeen ? ' guide-pulse' : ''}`} aria-haspopup="dialog"
+              onClick={openGuide}>
               <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
             </button>
             {hubStatus.aiEnabled ? (
@@ -267,8 +283,7 @@ export function HomeView({
           </div>
         </section>
 
-        {guideStep !== null && <HomeGuide locale={locale} step={guideStep} onStep={updateGuide}
-          onClose={() => updateGuide('closed')} onImport={() => { updateGuide('closed'); onOpenImportModal(); }} />}
+        <DemoTour open={guideOpen} locale={locale} onClose={closeGuide} onImport={() => onOpenImportModal()} />
 
         {showCatalog && <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
           <div className="home-catalog-toolbar">

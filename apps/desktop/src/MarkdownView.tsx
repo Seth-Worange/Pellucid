@@ -1,6 +1,6 @@
 import { parseChatFlow } from '../../../shared/chat-flow.ts';
 import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
-import { useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
@@ -500,7 +500,7 @@ function renderBlocks(
   return blocks;
 }
 
-export function DocumentMarkdown({
+export const DocumentMarkdown = memo(function DocumentMarkdown({
   markdown, token, citations, onCite, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale = 'zh',
 }: {
   markdown: string;
@@ -514,9 +514,36 @@ export function DocumentMarkdown({
   allowRemoteImages?: boolean;
   locale?: Locale;
 }) {
-  return <>{renderBlocks(markdown, { token, citations, onCite, sourceUrl, onOpenLink, onOpenExternal, onAskImage, allowRemoteImages, locale, headingIds: true, copyableCode: true })}</>;
-}
+  const cbRef = useRef({ onCite, onOpenLink, onOpenExternal, onAskImage });
+  cbRef.current = { onCite, onOpenLink, onOpenExternal, onAskImage };
+  const hasOnCite = Boolean(onCite);
+  const hasOnOpenLink = Boolean(onOpenLink);
+  const hasOnOpenExternal = Boolean(onOpenExternal);
+  const hasOnAskImage = Boolean(onAskImage);
 
-export function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {
-  return <div className="markdown">{renderBlocks(text, { locale, citations, onCite, copyableCode: true })}</div>;
-}
+  const rendered = useMemo(() => renderBlocks(markdown, {
+    token,
+    citations,
+    onCite: hasOnCite ? (c => cbRef.current.onCite?.(c)) : undefined,
+    sourceUrl,
+    onOpenLink: hasOnOpenLink ? (u => cbRef.current.onOpenLink?.(u)) : undefined,
+    onOpenExternal: hasOnOpenExternal ? (u => cbRef.current.onOpenExternal?.(u)) : undefined,
+    onAskImage: hasOnAskImage ? (p => cbRef.current.onAskImage?.(p)) : undefined,
+    allowRemoteImages,
+    locale,
+    headingIds: true,
+    copyableCode: true,
+  }), [markdown, token, citations, sourceUrl, allowRemoteImages, locale, hasOnCite, hasOnOpenLink, hasOnOpenExternal, hasOnAskImage]);
+
+  return <>{rendered}</>;
+});
+
+export const RichText = memo(function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {
+  const onCiteRef = useRef(onCite);
+  onCiteRef.current = onCite;
+  const rendered = useMemo(
+    () => renderBlocks(text, { locale, citations, onCite: c => onCiteRef.current(c), copyableCode: true }),
+    [text, citations, locale],
+  );
+  return <div className="markdown">{rendered}</div>;
+});
