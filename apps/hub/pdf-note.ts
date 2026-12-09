@@ -36,7 +36,7 @@ function* pdfSections(store: Store, index: PdfIndexStatus, limit: number) {
 
 export async function* writeWholePdfNote(
   store: Store, input: Question, context: NoteContext, index: PdfIndexStatus,
-  maxChars: number, modelScope: string, images: string[] | undefined, answer: Answer, signal: AbortSignal,
+  maxChars: number, modelScope: string, images: string[] | undefined, answer: Answer, signal: AbortSignal, retry = false,
 ): AsyncGenerator<AnswerChunk> {
   const english = input.organizer?.locale === 'en';
   const limit = Math.min(maxChars, 24_000);
@@ -117,6 +117,7 @@ export async function* writeWholePdfNote(
   const scope = english
     ? `Synthesize the section notes across the whole PDF, in order, guided by the reader's goal. Text was available on ${index.textPages} of ${index.totalPages} pages. Treat pages without text as unverified.`
     : `结合各节要点，按章节脉络整理全书，同时围绕读者目的取舍。共 ${index.totalPages} 页，其中 ${index.textPages} 页有可读文字。其余页内容未验证。`;
-  yield* answer({ ...input, question: `${input.question}\n\n${scope}` }, finalContext, signal, images);
+  const format = retry ? '\n请返回有正文的完整 Markdown 阅读笔记，使用互不重复的小标题。' : '';
+  yield* answer({ ...input, question: `${input.question}\n\n${scope}${format}` }, finalContext, signal, images);
   requireCurrentIndex();
 }

@@ -115,7 +115,7 @@
 <br />
 
 - **方式一：直接下载 `.dmg` 安装镜像（推荐，Mac 无需安装 Node）**
-  1. 在 [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 或仓库 **Actions → Build macOS App & Extension → Run workflow** 获取 `Pellucid-macos-arm64.dmg`（M 系列芯片）或 `Pellucid-macos-x64.dmg`（Intel）。
+  1. 在 [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) 或仓库 **Actions → Build desktop apps & extension → Run workflow** 获取 `Pellucid-macos-arm64.dmg`（M 系列芯片）或 `Pellucid-macos-x64.dmg`（Intel）。
   2. 打开 `.dmg` 将 `Pellucid.app` 拖入 `Applications`。
   3. 因未做 Apple 开发者公证，首次打开如提示「无法验证开发者 / 已损坏」，在终端执行一次即可放行：
      ```bash

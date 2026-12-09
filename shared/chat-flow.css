@@ -17,3 +17,15 @@
 .flow-branches > li::before { content: ''; position: absolute; left: -11px; top: .7em; width: 7px; border-top: 1px solid var(--divider); }
 .flow-connector { display: block; margin: 3px 0 3px 10px; color: var(--ink-secondary); }
 .chat-flow pre { max-width: 100%; overflow: auto; }
+.chat-comparison { padding: 12px; }
+.chat-comparison figcaption { margin-bottom: 10px; color: var(--ink); }
+.chat-comparison figcaption strong { font-size: .9rem; font-weight: 650; }
+.compare-criteria { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.compare-criteria button { padding: 4px 8px; font-size: .78rem; line-height: 1.4; color: var(--ink-secondary); border: 1px solid var(--divider); border-radius: 6px; background: transparent; }
+.compare-criteria button:hover { color: var(--ink); background: var(--hover); }
+.compare-criteria button[aria-pressed=true] { color: var(--ink); border-color: color-mix(in srgb, var(--sky) 60%, var(--divider)); background: color-mix(in srgb, var(--sky) 11%, transparent); }
+.compare-criteria button:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+.compare-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 7px; margin: 0; }
+.compare-values > div { min-width: 0; padding: 8px 9px; border: 1px solid var(--divider); border-radius: 7px; }
+.compare-values dt { font-size: .8rem; font-weight: 650; }
+.compare-values dd { margin: 4px 0 0; color: var(--ink-secondary); font-size: .84rem; line-height: 1.5; }

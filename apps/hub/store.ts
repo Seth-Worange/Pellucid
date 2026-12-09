@@ -1443,17 +1443,23 @@ export function openStore(directory: string) {
         const bodyChanges = changes.filter(change => !change.isTitle);
         const merged = mergeNoteChanges(title?.content ?? current.body, bodyChanges, JSON.parse(String(row!.owned_sections)), selected);
         const skipped = bodyChanges.filter(change => !merged.appliedHeadings.has(change.heading));
-        if (!changes.length) throw new HttpError(409, '请先选择要采纳的章节');
+        if (!changes.length || !bodyChanges.length && proposal.changes.some(change => !change.isTitle)) {
+          throw new HttpError(409, '请先选择要采纳的正文');
+        }
         if (skipped.length) {
           const names = skipped.map(change => change.heading || '开篇').join('、');
           throw new HttpError(409, '「' + names + '」需要重新核对。请取消勾选这些章节，或重新生成更新。');
         }
         const prefix = title?.prefix || (proposal.noteTitle ? '# ' + proposal.noteTitle : '');
         body = prefix ? prefix + (prefix.endsWith('\n') || !merged.body ? '' : '\n\n') + merged.body : merged.body;
-        const citations = [...JSON.parse(String(row!.note_citations)), ...(proposal.citations ?? [])] as Citation[];
-        const refs = new Map(citations.filter(c => body.includes('[' + c.id + ']')).map(c => [c.id, c]));
+        const prior = JSON.parse(String(row!.note_citations)) as Citation[];
+        const accepted = new Set(changes.flatMap(change => change.evidenceIds ?? []));
+        const refs = new Map(prior.map(c => [c.id, c]));
+        for (const c of proposal.citations ?? []) {
+          if (accepted.has(c.id) || body.includes('[' + c.id + ']')) refs.set(c.id, c);
+        }
         db.prepare('UPDATE reading_organizers SET owned_sections = ?, note_citations = ? WHERE source_id = ?')
-          .run(JSON.stringify(merged.owned), JSON.stringify([...refs.values()]), id);
+          .run(JSON.stringify(merged.owned), JSON.stringify([...refs.values()].slice(-200)), id);
       } else {
         // A pending draft saved before section ownership was introduced still needs explicit acceptance.
         if (current.revision !== proposal.baseRevision) throw new HttpError(409, '笔记已编辑，请重新生成建议');

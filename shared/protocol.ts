@@ -205,6 +205,7 @@ export interface Capture {
 
 export interface Citation {
   id: string;
+  sourceId?: string;
   versionId: string;
   kind: 'selection' | 'document' | 'annotation' | 'insight' | 'web';
   text: string;
@@ -342,6 +343,7 @@ export interface NoteChange {
   heading: string;
   before: string;
   after: string;
+  evidenceIds?: string[];
 }
 
 export const REASONING_EFFORTS = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -368,6 +370,7 @@ export interface Question {
   model?: string;
   reasoningEffort?: ReasoningEffort;
   ephemeral?: boolean;
+  temporaryHistory?: Pick<Turn, 'question' | 'answer'>[];
   replaceTurnId?: string;
 }
 

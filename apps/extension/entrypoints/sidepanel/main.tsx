@@ -1,7 +1,10 @@
 import { parseChatFlow } from '../../../../shared/chat-flow.ts';
 import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
+import { parseChatComparison } from '../../../../shared/chat-comparison.ts';
+import { ChatComparisonView } from '../../../../shared/ChatComparisonView.tsx';
 import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
 import { cleanNoteReferences, noteDiff } from '../../../../shared/note-sections.ts';
+import { NoteSources } from '../../../../shared/NoteSources.tsx';
 import '../../../../shared/note-diff.css';
 import { refineChatExcerpt, generateReadingNote, acceptNoteUpdate } from '../../../../shared/reading-note-client.ts';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -78,7 +81,7 @@ async function enableReader(page: ActivePage) {
   }
 }
 
-async function consumeSSE<T>(response: Response, onEvent: (event: T) => void) {
+async function consumeSSE<T>(response: Response, onEvent: (event: T) => void | false) {
   if (!response.body) throw new Error('模型响应无法读取');
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream());
   const events = stream.getReader();
@@ -86,7 +89,7 @@ async function consumeSSE<T>(response: Response, onEvent: (event: T) => void) {
     while (true) {
       const { value, done } = await events.read();
       if (done) break;
-      onEvent(JSON.parse(value.data) as T);
+      if (onEvent(JSON.parse(value.data) as T) === false) break;
     }
   } finally {
     await events.cancel().catch(() => {});
@@ -786,11 +789,20 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     if (matchesActiveTab && page) void reader(page.id, { type: 'reader:refresh' }).catch(() => {});
   }
 
-  function openArchive(versionId?: string) {
+  function openArchive(versionId?: string, citationSourceId?: string) {
     void perform(async () => {
       const suffix = versionId ? `?version=${encodeURIComponent(versionId)}` : '';
-      setArchive((await api<{ markdown: string }>(`${path}/archive${suffix}`, token)).markdown);
+      const targetPath = citationSourceId ? `/v1/sources/${citationSourceId}` : path;
+      setArchive((await api<{ markdown: string }>(`${targetPath}/archive${suffix}`, token)).markdown);
     });
+  }
+
+  function openCitationSource(citation: Citation) {
+    if (citation.kind === 'web' && citation.url && /^https?:\/\//i.test(citation.url)) {
+      void browser.tabs.create({ url: citation.url });
+    } else {
+      openArchive(citation.versionId, citation.sourceId);
+    }
   }
 
   function locate(anchor: Anchor) {
@@ -815,7 +827,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
 
   function sendQuestion(overrideText?: string, overrideSelection?: Anchor) {
     const clean = (overrideText ?? question).trim();
-    if (busy || !clean || !ai) return;
+    if (busy || pendingStream.current || !clean || !ai) return;
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
     const input: Question = { id: crypto.randomUUID(), question: clean, selection: usedSelection, mode: 'qa' };
     pinnedToBottomRef.current = true;
@@ -833,6 +845,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
           method: 'POST', signal: controller.signal, body: JSON.stringify(input),
         });
         await consumeSSE<AnswerEvent>(response, event => {
+          controller.signal.throwIfAborted();
           if (event.type === 'error') throw new Error(event.message);
           if (event.type === 'status') setAskStatus(event.text);
           if (event.type === 'delta') { setAskStatus('正在回答…'); setPartial(text => text + event.text); }
@@ -845,16 +858,23 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
             }
             setReading(current => current && { ...current, turns: [...current.turns.filter(turn => turn.id !== event.turn.id), event.turn] });
             finished = true;
+            return false;
           }
         });
         if (!finished) throw new Error('连接中断，请重试发送');
         if (overrideText === undefined) {
-          setSelection(undefined);
-          if (selectionKey) await browser.storage.session.remove(selectionKey);
+          setSelection(current => current === usedSelection ? undefined : current);
+          if (selectionKey && usedSelection) {
+            const values = await browser.storage.session.get(selectionKey).catch(() => null);
+            const stored = values?.[selectionKey] as { url?: string; anchor?: Anchor } | undefined;
+            if (stored?.url === page?.url && JSON.stringify(stored?.anchor) === JSON.stringify(usedSelection)) {
+              await browser.storage.session.remove(selectionKey).catch(() => {});
+            }
+          }
         }
       } catch (failure) {
+        if (overrideText === undefined) setQuestion(current => current.trim() ? current : clean);
         if (!controller.signal.aborted) {
-          if (overrideText === undefined) setQuestion(clean);
           throw failure;
         }
       } finally {
@@ -1212,9 +1232,10 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                     <div className="chat-ref-head">
                       <span className="reference">{evidence.id}</span>
                       <strong>{LABELS[evidence.kind]}</strong>
+                      {evidence.title && <span className="muted">{evidence.title}</span>}
                     </div>
                     <div className="actions">
-                      {evidence.anchor && matchesActiveTab && (
+                      {evidence.anchor && !evidence.sourceId && matchesActiveTab && (
                         <button type="button" className="chat-action-btn" disabled={busy} onClick={() => locate(evidence.anchor!)}>
                           <MapPin size={12} /> 定位
                         </button>
@@ -1224,7 +1245,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                           <ExternalLink size={12} /> 打开
                         </a>
                       ) : (
-                        <button type="button" className="chat-action-btn" disabled={busy} onClick={() => openArchive(evidence.versionId)}>
+                        <button type="button" className="chat-action-btn" disabled={busy} onClick={() => openCitationSource(evidence)}>
                           <FileText size={12} /> 归档
                         </button>
                       )}
@@ -1545,13 +1566,15 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                                 </div>
                               ))}
                             </div>
+                            <NoteSources citations={update.citations?.filter(c => change.evidenceIds?.includes(c.id))}
+                              onCite={openCitationSource} />
                           </div>
                         )) : <p style={{ whiteSpace: 'pre-wrap' }}>{update.body}</p>}
                         <div className="actions">
                           <button
                             type="button"
                             className="primary"
-                            disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => skipped.includes(c.heading))}
+                            disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => c.isTitle || skipped.includes(c.heading))}
                             onClick={() => void perform(() =>
                               applyUpdate(update, update.changes?.filter(c => !skipped.includes(c.heading)).map(c => c.heading)))}
                           >
@@ -1578,6 +1601,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                           citations={basis?.citations ?? []}
                           onCite={citation => { setEvidence(citation); setSection('questions'); }}
                         />
+                        <NoteSources citations={basis?.citations} onCite={openCitationSource} />
                       </div>
                     ) : (
                       <>
@@ -1998,7 +2022,10 @@ const MarkdownText = memo(function MarkdownText({ text, citations, onCite }: {
     parts.forEach((segment, segIdx) => {
       if (segment.startsWith('```') && segment.endsWith('```')) {
         const code = segment.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '');
-        const flow = parseChatFlow(segment.slice(3).split(/\s|`/)[0] ?? '', code);
+        const language = segment.slice(3).split(/\s|`/)[0] ?? '';
+        const comparison = parseChatComparison(language, code);
+        if (comparison) { out.push(<ChatComparisonView key={segIdx} comparison={comparison} citations={citations} onCite={cite} />); return; }
+        const flow = parseChatFlow(language, code);
         if (flow) { out.push(<ChatFlowView key={segIdx} stages={flow} code={code} />); return; }
         out.push(<CodeBlock key={`c-${segIdx}`} code={code} />);
         return;

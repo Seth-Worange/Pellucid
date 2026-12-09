@@ -1,5 +1,5 @@
-import { cleanNoteReferences, noteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
-import { prepareContext } from './ai.ts';
+import { cleanNoteReferences, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
+import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
 import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Anchor, Citation, ContextPreview, Question, Reading, ReadingMaterial, ReadingOrganizer } from '../../shared/protocol.ts';
 import { hash, HttpError, type Store } from './store.ts';
@@ -152,10 +152,12 @@ export function readingNoteBasis(store: Store, reading: Reading): ReadingOrganiz
 
 export function readingNoteContext(store: Store, reading: Reading, input: Question, maxChars: number) {
   const basis = readingNoteBasis(store, reading);
-  const chosen = basis.materials;
+  const excluded = new Set(input.organizer?.excludeMaterials);
+  const chosen = basis.materials.filter(item => !excluded.has(item.id));
   const previousNote = (reading.note ?? '').slice(0, Math.floor(maxChars / 4));
   const budget = maxChars - previousNote.length;
-  const document = prepareContext(store, { ...reading, annotations: [], insights: [] }, input, budget);
+  const goal = [basis.purpose, input.question, ...chosen.slice(-6).map(item => item.text.slice(0, 120))].filter(Boolean).join(' ');
+  const document = prepareContext(store, { ...reading, annotations: [], insights: [] }, { ...input, question: goal }, budget);
   const citations: Citation[] = [];
   const prior = basis.citations ?? [];
   const key = ({ id: _id, ...rest }: Citation) => JSON.stringify(rest);
@@ -185,7 +187,15 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
     }
   }
   remaining = budget - citations.reduce((sum, item) => sum + item.text.length, 0);
-  for (const c of document.citations) {
+  const pdf = reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
+  const documentCitations = [...document.citations];
+  if (pdf && pdf.indexedPages > 60 && !input.organizer?.wholePdf) {
+    const samples = [1, Math.ceil(pdf.totalPages / 3), Math.ceil(pdf.totalPages * 2 / 3), pdf.totalPages];
+    const overview = samples.flatMap(page => readDocumentPageRange(store, reading.source, undefined, undefined, page).slice(0, 1))
+      .map(({ text, anchor }): Citation => ({ id: '', text: trimToSentenceEnd(text, 440), anchor, kind: 'document', versionId: pdf.versionId }));
+    documentCitations.unshift(...overview);
+  }
+  for (const c of documentCitations) {
     if (remaining <= 0) break;
     if (c.text.trim() === WEB_LIVE_ARCHIVE || c.text.trim() === PDF_PENDING_ARCHIVE) continue;
     const text = c.text.slice(0, remaining);
@@ -205,7 +215,16 @@ function ownedSections(store: Store, sourceId: string): string[] {
 }
 
 export function saveNoteUpdate(store: Store, reading: Reading, input: Question, context: ContextPreview, generated: string) {
-  const draft = cleanNoteReferences(generated.trim()).replace(/\{\{image:(E\d+)\}\}/g, (_, id: string) => {
+  if (store.source(reading.source.id).versionId !== reading.source.versionId) throw new HttpError(409, '原文已更新，请重新生成笔记');
+  const original = splitNoteTitle(generated.trim());
+  const known = new Set(context.citations.map(c => c.id));
+  const evidenceByHeading = new Map(noteSections(noteSectionHeadings(original.content)).map(section => {
+    const ids = new Set<string>();
+    const heading = cleanNoteReferences(section.heading);
+    cleanNoteReferences(section.text, undefined, id => { if (known.has(id)) ids.add(id); });
+    return [heading, [...ids]];
+  }));
+  const draft = cleanNoteReferences(generated.trim()).replace(/^\{\{image:(E\d+)\}\}[ \t]*$/gm, (_, id: string) => {
     const citation = context.citations.find(c => c.id === id);
     const asset = citation?.anchor?.imageAsset;
     return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
@@ -217,12 +236,43 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
   const content = noteSectionHeadings(next.content);
   const body = '# ' + noteTitle + '\n\n' + content;
   if (!next.content.trim() || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
-  const changes = noteChanges(current.content, content, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note);
-  if (!current.title) changes.unshift({ heading: '# ' + noteTitle, before: '', after: '# ' + noteTitle, isTitle: true });
+  const changes = noteChanges(current.content, content, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note)
+    .map(change => ({ ...change, evidenceIds: change.after ? evidenceByHeading.get(change.heading) ?? [] : [] }));
+  if (!current.title) changes.unshift({ heading: '# ' + noteTitle, before: '', after: '# ' + noteTitle, isTitle: true, evidenceIds: [] });
+  const used = new Set(changes.flatMap(change => change.evidenceIds ?? []));
   const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, noteTitle, changes,
-    citations: context.citations.filter(c => body.includes('[' + c.id + ']')) };
+    citations: context.citations.filter(c => used.has(c.id)) };
   store.db.prepare(`INSERT INTO reading_organizers (source_id, proposal, prepared_key) VALUES (?, ?, ?)
     ON CONFLICT(source_id) DO UPDATE SET proposal = excluded.proposal, prepared_key = excluded.prepared_key`)
     .run(reading.source.id, JSON.stringify(proposal), context.basisKey ?? null);
   return proposal;
+}
+
+// Buffer only the bounded note draft. One retry can fix a structural failure without publishing a partial version.
+export async function* draftReadingNote(run: (retry: boolean) => AsyncIterable<AnswerChunk>, signal: AbortSignal): AsyncIterable<AnswerChunk> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let draft = '';
+    for await (const chunk of run(attempt > 0)) {
+      signal.throwIfAborted();
+      if (typeof chunk !== 'string' && chunk.kind !== 'text') { yield chunk; continue; }
+      draft += typeof chunk === 'string' ? chunk : chunk.text;
+      if (draft.length > MAX_NOTE_CHARS) throw new HttpError(502, '笔记草稿超过长度限制，请缩小整理范围');
+    }
+    draft = draft.trim().replace(/^(`{3,}|~{3,})(?:markdown|md)[ \t]*\r?\n([\s\S]*?)\r?\n\1$/i, '$2').trim();
+    const parts = noteSections(noteSectionHeadings(splitNoteTitle(draft).content));
+    const headings = parts.map(part => part.heading);
+    let fence = '';
+    for (const match of draft.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/gm)) {
+      const marker = match[1]!;
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !match[2]?.trim()) fence = '';
+    }
+    if (!fence && headings.length <= 40 && headings.length === new Set(headings).size
+      && parts.some(part => part.text.split(/\r?\n/).some(line => line.trim() && !/^#{1,6}\s/.test(line.trim())))) {
+      yield draft;
+      return;
+    }
+    if (!attempt) yield { kind: 'status', text: '正在修复笔记草稿格式…' };
+  }
+  throw new HttpError(502, '模型未生成可用的笔记正文，请重试');
 }

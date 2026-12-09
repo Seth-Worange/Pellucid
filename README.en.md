@@ -115,7 +115,7 @@ On first launch with an empty library, Pellucid opens an offline interactive gui
 <br />
 
 - **Option 1: Prebuilt `.dmg` installer (recommended, no Node.js required)**
-  1. Download `Pellucid-macos-arm64.dmg` (Apple Silicon) or `Pellucid-macos-x64.dmg` (Intel) from [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or trigger **Actions → Build macOS App & Extension → Run workflow**.
+  1. Download `Pellucid-macos-arm64.dmg` (Apple Silicon) or `Pellucid-macos-x64.dmg` (Intel) from [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or trigger **Actions → Build desktop apps & extension → Run workflow**.
   2. Open the `.dmg` and drag `Pellucid.app` into `Applications`.
   3. Because local builds are ad-hoc signed rather than Apple-notarized, clear quarantine once if Gatekeeper warns on first launch:
      ```bash

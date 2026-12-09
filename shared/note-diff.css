@@ -5,3 +5,10 @@
 .note-diff .added { background: color-mix(in srgb, #38a479 15%, var(--card-bg)); border-inline-start: 2px solid #37946d; }
 .note-diff .removed del { text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
 .note-diff .added ins { text-decoration: none; }
+.note-sources { margin: 0 0 12px; color: var(--ink-secondary); font-size: .83rem; }
+.note-sources summary { cursor: pointer; }
+.note-sources ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.note-sources li { padding: 6px 0; border-bottom: 1px solid var(--divider); }
+.note-sources li summary:hover { color: var(--ink); }
+.note-sources li blockquote { margin: 8px 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--divider); white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-sources li span { margin-inline-end: .5em; }

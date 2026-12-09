@@ -11,7 +11,7 @@ import { extractDocumentOutline, listAvailableModels, prepareContext, readDocume
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
-import { addReadingMaterial, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
+import { addReadingMaterial, draftReadingNote, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { writeWholePdfNote } from './pdf-note.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, cleanChatTitle, hash, HttpError, openStore } from './store.ts';
@@ -25,6 +25,7 @@ const hub = new URL(HUB_URL);
 const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
 const uuid = z.uuid();
 const MAX_REPLY_CHARS = 256_000;
+const MAX_PARSER_RESPONSE_BYTES = 4 * 1024 * 1024;
 const color = z.enum(HIGHLIGHT_COLORS);
 const url = z.string().max(8_192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
@@ -95,6 +96,7 @@ const questionFields = z.object({
   model: z.string().trim().max(160).optional(),
   reasoningEffort: reasoningEffort.optional(),
   ephemeral: z.boolean().optional(),
+  temporaryHistory: z.array(z.object({ question: z.string().max(500), answer: z.string().max(1_200) })).max(6).optional(),
   replaceTurnId: uuid.optional(),
 });
 function resolveQuestion<T extends Question>(input: T): T {
@@ -103,6 +105,39 @@ function resolveQuestion<T extends Question>(input: T): T {
     return { ...input, question: '请解读这张图片的内容。' };
   }
   throw new HttpError(400, '请输入问题或附带图片');
+}
+
+function requestsNoteAddition(question: string) {
+  // A mention of the note, a question about it, or a prohibition should not authorize a write.
+  const firstRequest = question.split(/[。！？!?\n]/, 1)[0]?.trim() ?? '';
+  if (/不要|不用|无需|別|别|禁止|能否|可以吗|如何|怎么|怎麼|为什么|為什麼|\b(?:not|never|without|how|whether|can i|should i)\b/i.test(question)) return false;
+  return /^(?:请(?:帮我|你)?|帮我|麻烦你?)?\s*(?:(?:把|将).{1,90}?(?:到|进|至|入)(?:我的)?(?:阅读)?[笔筆](?:记|記)|(?:加入|追加|写入|记入|保存到)(?:我的)?(?:阅读)?[笔筆](?:记|記))/.test(firstRequest)
+    || /^(?:(?:please|can you|could you)\s+)*(?:add|append|write|save|put)\b.{1,140}\b(?:to|into|in)\s+(?:my |the )?(?:reading )?notes?\b/i.test(firstRequest);
+}
+
+async function readParserResponse(response: Response) {
+  const tooLarge = () => new HttpError(502, '外部解析服务返回的正文过大，请缩小解析范围');
+  if (Number(response.headers.get('content-length')) > MAX_PARSER_RESPONSE_BYTES) {
+    void response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > MAX_PARSER_RESPONSE_BYTES) throw tooLarge();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 const askRequest = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
 function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T {
@@ -266,7 +301,7 @@ export function createHub(options: HubOptions) {
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
       : prepareContext(store, reading, input, initialBudget);
     const { key, ...delivery } = runtime.delivery;
-    const livePageKey = reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
+    const livePageKey = input.includeDocument !== false && reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
       ...context, delivery: { ...delivery, key: hash(key), livePageKey },
       hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort, pdf?.digest])),
@@ -832,9 +867,13 @@ export function createHub(options: HubOptions) {
           });
           if (!res.ok) throw new HttpError(502, `外部解析服务返回 HTTP ${res.status}`);
           const ctype = res.headers.get('content-type') || '';
-          const raw: unknown = ctype.includes('application/json')
-            ? ((await res.json()) as { markdown?: unknown } | null)?.markdown
-            : /^text\/(?:markdown|plain)(?:;|$)/i.test(ctype) ? await res.text() : null;
+          const json = /^application\/json(?:;|$)/i.test(ctype);
+          if (!json && !/^text\/(?:markdown|plain)(?:;|$)/i.test(ctype)) {
+            void res.body?.cancel().catch(() => {});
+            throw new HttpError(502, '外部解析服务须返回 Markdown 文本');
+          }
+          const body = await readParserResponse(res);
+          const raw: unknown = json ? (JSON.parse(body) as { markdown?: unknown } | null)?.markdown : body;
           if (typeof raw !== 'string') throw new HttpError(502, '外部解析服务须返回 Markdown 文本');
           const normalized = normalizeMathDelimiters(raw).trim();
           if (!normalized) throw new HttpError(502, '外部解析服务未返回有效正文');
@@ -911,7 +950,8 @@ export function createHub(options: HubOptions) {
           if (!image) throw new HttpError(409, '截图已变更，请重新预览');
           return image;
         });
-        const livePageUrl = reading.source.kind === 'web' && input.livePage?.text.trim() ? input.livePage.url : undefined;
+        const livePage = input.includeDocument !== false && reading.source.kind === 'web' ? input.livePage : undefined;
+        const livePageUrl = livePage?.text.trim() ? livePage.url : undefined;
         const scope = context.toolScope;
         const activeMarkdown = scope?.document
           ? (livePageUrl ? input.livePage!.text.trim() : store.archive(sourceId, reading.source.versionId))
@@ -922,8 +962,8 @@ export function createHub(options: HubOptions) {
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
-          ...(!input.ephemeral && !input.replaceTurnId && scope?.notes && /笔记|筆記|摘记|记下来|记入|记到|notes?\b/iu.test(input.question) ? {
-            stageNote(markdown: string) { noteAddition = markdown; },
+          ...(!input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
+            stageNote(markdown: string) { noteAddition ??= markdown; },
           } : {}),
           ...(!input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length ? {
             readConversation(turnsBack: number, offset: number) {
@@ -985,6 +1025,7 @@ export function createHub(options: HubOptions) {
             const target = store.source(targetId);
             return {
               sourceId: target.id,
+              versionId: target.versionId,
               title: target.title,
               kind: target.kind,
               passages: readLibrarySourcePassages(store, target, query, startPage),
@@ -1021,7 +1062,7 @@ export function createHub(options: HubOptions) {
             };
             const revisedTurn = input.ephemeral
               ? { id: input.replaceTurnId, ...nextRevision }
-              : store.reviseTurn(sourceId, input.replaceTurnId, nextRevision, reading.source.kind === 'web' ? input.livePage : undefined);
+              : store.reviseTurn(sourceId, input.replaceTurnId, nextRevision, livePage);
             return { type: 'done', turn: revisedTurn };
           }
           const turn: Turn = {
@@ -1036,7 +1077,7 @@ export function createHub(options: HubOptions) {
             const asset = allCitations.find(c => c.id === key)?.anchor?.imageAsset;
             return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
           }).trim();
-          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, reading.source.kind === 'web' ? input.livePage : undefined,
+          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, livePage,
             addition ? { markdown: addition, citations: allCitations } : undefined);
           return { type: 'done', turn: savedTurn, deliveryKey: context.delivery.key, ...(addition ? { note: store.noteVersion(sourceId) } : {}) };
         }, true);
@@ -1072,11 +1113,21 @@ export function createHub(options: HubOptions) {
           return data;
         }) : undefined;
         const wholePdf = input.organizer?.wholePdf ? store.pdfIndex(reading.source.versionId) : undefined;
-        return streamAI(reply, input.organizer?.readingNote ? sourceId + ':reading-note' : sourceId, signal => wholePdf
-          ? writeWholePdfNote(store, input, context, wholePdf, runtime.maxContextChars, runtime.modelScope, images, answer, signal)
-          : answer(input, context, signal, images), full => {
+        const isReadingNote = mode === 'synthesize' && input.organizer?.readingNote;
+        const maxChars = runtime.maxContextChars;
+        const modelScope = runtime.modelScope;
+        return streamAI(reply, isReadingNote ? sourceId + ':reading-note' : sourceId, signal => {
+          if (!isReadingNote) return answer(input, context, signal, images);
+          return draftReadingNote(retry => {
+            const next = retry ? { ...input, question: input.question + (input.organizer?.locale === 'en'
+              ? '\nReturn a complete Markdown note with usable body text and unique section headings.'
+              : '\n请返回有正文的完整 Markdown 阅读笔记，使用互不重复的小标题。') } : input;
+            return wholePdf ? writeWholePdfNote(store, input, context, wholePdf, maxChars, modelScope, images, answer, signal, retry)
+              : answer(next, context, signal, images);
+          }, signal);
+        }, full => {
           const text = normalizeMathDelimiters(full);
-          if (input.organizer?.readingNote) {
+          if (isReadingNote) {
             const proposal = saveNoteUpdate(store, reading, input, context, text);
             return { type: 'done', note: proposal.body, proposal };
           }

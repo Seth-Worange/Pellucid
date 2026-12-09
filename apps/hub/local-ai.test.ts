@@ -39,7 +39,8 @@ if (process.argv[2] === 'app-server') {
   process.stdin.setEncoding('utf8').on('data', chunk => { input += chunk; });
   process.stdin.on('end', () => {
     const args = process.argv.slice(2);
-    if (!args.includes('read-only') || !args.includes('--ephemeral') || !args.includes('model_reasoning_effort=low')) process.exit(4);
+    if (!args.includes('read-only') || !args.includes('--ephemeral') || !args.includes('--ignore-user-config')
+      || !args.includes('shell_tool') || !args.includes('hooks') || !args.includes('model_reasoning_effort=low')) process.exit(4);
     send({ type: 'item.completed', item: { id: 'progress', type: 'agent_message', phase: 'commentary', text: 'Reading' } });
     send({ type: 'item.updated', item: { id: '1', type: 'agent_message', text: '第一' } });
     send({ type: 'item.completed', item: { id: '1', type: 'agent_message', text: '第一段' } });

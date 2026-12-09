@@ -21,9 +21,15 @@ export function noteSectionHeadings(body: string) {
 }
 
 // Strip generated evidence markers while retaining Markdown links, code and image placeholders.
-export function cleanNoteReferences(text: string, known?: ReadonlySet<string>) {
+export function cleanNoteReferences(text: string, known?: ReadonlySet<string>, onReference?: (id: string) => void) {
   return text.replace(/(`{3,}[^]*?`{3,}|~~~[^]*?~~~|`[^`\n]*`)|[ \t]*\[(?:[EW]\d+)(?:\s*[,，、]\s*[EW]\d+)*\](?![(:\[])/g,
-    (match, code: string | undefined) => code || (known && !match.match(/[EW]\d+/g)?.every(id => known.has(id)) ? match : ''));
+    (match, code: string | undefined) => {
+      if (code) return code;
+      const ids = match.match(/[EW]\d+/g) ?? [];
+      if (known && !ids.every(id => known.has(id))) return match;
+      ids.forEach(id => onReference?.(id));
+      return '';
+    });
 }
 
 // Keep intact lines as context. Bound the comparison for very large pasted sections.
@@ -64,7 +70,7 @@ export function noteDiff(before: string, after: string) {
 }
 
 // Offsets let us replace one section without normalizing whitespace anywhere else.
-function sections(body: string) {
+export function noteSections(body: string) {
   const starts = [{ heading: '', start: 0 }];
   let fence = '';
   for (const line of body.matchAll(/^.*$/gm)) {
@@ -83,9 +89,9 @@ function sections(body: string) {
 }
 
 export function noteChanges(body: string, generated: string, owned: string[], completePrevious = false): NoteChange[] {
-  const current = sections(body);
-  const proposed = sections(generated);
-  const baseline = owned.flatMap(sections);
+  const current = noteSections(body);
+  const proposed = noteSections(generated);
+  const baseline = owned.flatMap(noteSections);
   const changes: NoteChange[] = proposed.flatMap(({ heading, text: after }, index) => {
     if (proposed.filter(s => s.heading === heading).length !== 1) return [];
     const matches = current.filter(s => s.heading === heading);
@@ -107,7 +113,7 @@ export function noteChanges(body: string, generated: string, owned: string[], co
 export function mergeNoteChanges(body: string, changes: NoteChange[], owned: string[], approved: string[] = []) {
   const appliedHeadings = new Set<string>();
   for (const { heading, before, after, insertBefore, protected: protectedText } of changes) {
-    const current = sections(body);
+    const current = noteSections(body);
     const matches = current.filter(s => s.heading === heading);
     if (!after && !approved.includes(heading)) continue;
     if (before) {
@@ -117,7 +123,7 @@ export function mergeNoteChanges(body: string, changes: NoteChange[], owned: str
       body = body.slice(0, match.start) + after + body.slice(match.start + before.length);
       owned = owned.filter(text => text !== before);
     } else {
-      if (matches.length || owned.some(text => sections(text)[0]?.heading === heading)) continue;
+      if (matches.length || owned.some(text => noteSections(text)[0]?.heading === heading)) continue;
       const following = insertBefore !== undefined ? current.find(s => s.heading === insertBefore) : undefined;
       if (following) body = body.slice(0, following.start) + after + '\n\n' + body.slice(following.start);
       else body += (body ? '\n\n' : '') + after;
@@ -130,8 +136,8 @@ export function mergeNoteChanges(body: string, changes: NoteChange[], owned: str
 
 // Used only when someone has edited the published page. Match intact sections exactly.
 export function reconcilePublishedNote(previous: string, local: string, remote: string) {
-  const original = sections(previous);
-  const next = sections(local);
+  const original = noteSections(previous);
+  const next = noteSections(local);
   let result = remote;
   const retained = new Set(original.map(s => s.heading).filter(h => next.some(s => s.heading === h)));
   if (original.filter(s => retained.has(s.heading)).map(s => s.heading).join('\n') !== next.filter(s => retained.has(s.heading)).map(s => s.heading).join('\n')) {
@@ -142,13 +148,13 @@ export function reconcilePublishedNote(previous: string, local: string, remote: 
   for (const old of original) {
     const change = next.find(s => s.heading === old.heading);
     if (change?.text === old.text) continue;
-    const matches = sections(result).filter(s => s.heading === old.heading);
+    const matches = noteSections(result).filter(s => s.heading === old.heading);
     const here = matches[0];
     if (!here || matches.length !== 1 || here.text !== old.text) return { conflict: old.heading || '开篇' } as const;
     result = result.slice(0, here.start) + (change?.text ?? '') + result.slice(here.start + here.text.length);
   }
   for (const added of next.filter(s => !original.some(old => old.heading === s.heading))) {
-    if (sections(result).some(s => s.heading === added.heading)) return { conflict: added.heading || '开篇' } as const;
+    if (noteSections(result).some(s => s.heading === added.heading)) return { conflict: added.heading || '开篇' } as const;
     result += (result ? '\n\n' : '') + added.text;
   }
   return { body: result } as const;

@@ -1,6 +1,7 @@
 import { buildTextIndex, createReaderLocator, makeAnchor, locateInReader } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
 import { cleanNoteReferences, noteDiff } from '../../../shared/note-sections.ts';
+import { NoteSources } from '../../../shared/NoteSources.tsx';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -112,7 +113,7 @@ async function api<T>(path: string, token: string, body?: unknown, method = body
   return res.json();
 }
 
-async function consumeSSE<T>(response: Response, onEvent: (event: T) => void) {
+async function consumeSSE<T>(response: Response, onEvent: (event: T) => void | false) {
   if (!response.body) throw new Error('模型响应无法读取');
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream());
   const reader = stream.getReader();
@@ -120,7 +121,7 @@ async function consumeSSE<T>(response: Response, onEvent: (event: T) => void) {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      onEvent(JSON.parse(value.data) as T);
+      if (onEvent(JSON.parse(value.data) as T) === false) break;
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -1742,6 +1743,7 @@ function App() {
           onRightWidthChange={w => resizePane('right', w)}
           onOpenRight={() => setShowRight(true)}
           onOpenHistory={sessionId => openChatCatalog(id, sessionId)}
+          onOpenSource={targetId => setSelectedId(targetId)}
           onChatProjectsChanged={refreshChatProjects}
           onImportWebUrl={url => void importByUrl(url)}
           onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
@@ -1934,7 +1936,7 @@ function App() {
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   translateSelection: boolean;
   libraryTitle?: string;
   autoPdfTitle: boolean;
@@ -1942,6 +1944,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
   onOpenRight: () => void; onOpenHistory: (id?: string) => void; onChatProjectsChanged: () => Promise<void>;
+  onOpenSource: (id: string) => void;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
   const ai = hubStatus.aiEnabled;
@@ -1967,6 +1970,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const [savedFilter, setSavedFilter] = useState<'all' | 'cards' | 'answers'>('all');
   const [ephemeralMode, setEphemeralMode] = useState(false);
   const [ephemeralTurns, setEphemeralTurns] = useState<Reading['turns']>([]);
+  const temporaryTurns = useRef(ephemeralTurns);
+  temporaryTurns.current = ephemeralTurns;
   const [focusComposerSeq, setFocusComposerSeq] = useState(0);
   const [activeModel, setActiveModel] = useState(() => hubStatus.aiModel || '');
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => hubStatus.aiReasoningEffort ?? 'auto');
@@ -2505,6 +2510,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   function locateCitation(citation: Citation) {
+    if (citation.sourceId && citation.sourceId !== sourceId) return;
     if (citation.anchor?.chat) { locateAnchor(citation.anchor); return; }
     if (citation.kind === 'web') return;
     if (reading?.source.kind === 'pdf') {
@@ -2544,6 +2550,17 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     locateCitation(citation);
   }
 
+  function openCitationSource(citation: Citation) {
+    const targetId = citation.sourceId;
+    if (targetId && targetId !== sourceId) {
+      void perform(async () => { await api(`/v1/sources/${targetId}`, token); onOpenSource(targetId); });
+    } else if (citation.kind === 'web' && citation.url) {
+      openExternalHref(citation.url);
+    } else {
+      locateCitation(citation);
+    }
+  }
+
   async function runAskStream(input: Question, signal: AbortSignal) {
     setPartial('');
     setPartialThinking('');
@@ -2557,6 +2574,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       method: 'POST', signal, body: JSON.stringify(input),
     });
     await consumeSSE<AnswerEvent>(res, event => {
+      signal.throwIfAborted();
       if (event.type === 'error') throw new Error(event.message);
       if (event.type === 'status') {
         setStreamStatus(event.text);
@@ -2622,11 +2640,14 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
             });
           }
         } else if (input.ephemeral) {
-          setEphemeralTurns(cur => [...cur.filter(t => t.id !== doneTurn.id), doneTurn]);
+          const next = [...temporaryTurns.current.filter(t => t.id !== doneTurn.id), doneTurn];
+          temporaryTurns.current = next;
+          setEphemeralTurns(next);
         } else {
           setReading(cur => cur && { ...cur, turns: [...cur.turns.filter(t => t.id !== doneTurn.id), doneTurn] });
         }
         finished = true;
+        return false;
       }
     });
     if (!finished) throw new Error(L(locale, '连接中断，请重试', 'Connection interrupted, please retry'));
@@ -2671,6 +2692,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     let ok = false;
     await perform(async () => {
       try {
+        if (effectiveInput.ephemeral) {
+          const turns = temporaryTurns.current;
+          const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
+          effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
+            .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
+        }
         if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
           const snap = await webLiveRef.current.extractPage();
           if (snap && snap.text.trim().length > 0) {
@@ -2685,6 +2712,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         ok = true;
       } catch (err) {
         const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
+        if (controller.signal.aborted && returnedToComposer) setFocusComposerSeq(n => n + 1);
         if (!controller.signal.aborted) setChatError({
           message: err instanceof Error ? err.message : L(locale, '请求失败，请重试', 'Request failed, please retry'),
           retryItem: returnedToComposer ? item : undefined,
@@ -2739,6 +2767,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   function toggleTemporaryChat() {
+    if (pendingStream.current || queuedRef.current.length) return;
     if (ephemeralMode) {
       setEphemeralTurns([]);
       temporaryDraft.current = undefined;
@@ -3527,18 +3556,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               onEditTurn={(turn, nextQuestion) => { void editTurn(turn, nextQuestion); }}
               onRegenerateTurn={turn => { void regenerateTurn(turn); }}
               onSwitchTurnRevision={(turnId, index) => { void switchTurnRevision(turnId, index); }}
-              onWithdrawPending={() => {
-                const q = pendingQuestion;
-                const sel = pendingSelection;
-                pendingStream.current?.abort();
-                if (q) {
-                  composerRef.current = { question: q, selection: sel };
-                  setQuestion(q);
-                  setSelection(sel);
-                  setFocusComposerSeq(n => n + 1);
-                  setNotice(L(locale, '已停止，问题已填回输入框', 'Stopped and moved to input'));
-                }
-              }}
+              onWithdrawPending={() => pendingStream.current?.abort()}
               onDeleteTurn={turnId => {
                 if (ephemeralMode) {
                   setEphemeralTurns(cur => cur.filter(t => t.id !== turnId));
@@ -3622,6 +3640,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               onCancelDistill={() => pendingStream.current?.abort()}
               onDismissDistillCard={() => setDistillCard(undefined)}
               onLocateCitation={locateCitation}
+              onOpenLibraryCitation={openCitationSource}
               onOpenModelSettings={onOpenSettings}
             /></ChatPassages.Provider>
             </div>
@@ -3707,7 +3726,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                   {run.kind === 'added' ? <ins>{run.text.trimEnd()}</ins> : run.kind === 'removed' ? <del>{run.text.trimEnd()}</del> : <span>{run.text.trimEnd()}</span>}</div>
               )}</div>
               {change.after && <details><summary>{L(locale, '效果预览', 'Preview')}</summary><div className="prose"><DocumentMarkdown markdown={change.after} token={token} locale={locale} citations={visibleProposal.citations} onCite={locateCitation} allowRemoteImages={false} /></div></details>}
-                </article>)}</div> : <div className="prose organizer-paper"><DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} /></div>}
+              <NoteSources citations={visibleProposal.citations?.filter(c => change.evidenceIds?.includes(c.id))}
+                en={locale === 'en'} onCite={openCitationSource} />
+                </article>)}</div> : <div className="prose organizer-paper">
+                  <DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
+                  <NoteSources citations={visibleProposal?.citations ?? organizer?.citations} en={locale === 'en'}
+                    onCite={openCitationSource} />
+                </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
                 <textarea ref={draftEditor} aria-label={L(locale, '编辑整理稿', 'Edit draft')} className="note-paper" maxLength={MAX_NOTE_CHARS}
                   placeholder={L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')} disabled={!canEditNote || adoptingProposal}
@@ -3732,7 +3757,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                       setReviewingProposal(false);
                     });
                   }}><Trash2 size={15} /></button>
-                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => omittedSections.has(c.heading))}
+                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => c.isTitle || omittedSections.has(c.heading))}
                   onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
               </footer> : <footer className="organizer-draft-footer">
                 <div className="organizer-save">

@@ -1,5 +1,7 @@
 import { parseChatFlow } from '../../../shared/chat-flow.ts';
 import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
+import { parseChatComparison } from '../../../shared/chat-comparison.ts';
+import { ChatComparisonView } from '../../../shared/ChatComparisonView.tsx';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import katex from 'katex';
@@ -343,8 +345,10 @@ function renderBlocks(
       i++;
       const joined = code.join('\n');
       const flow = closed && options.copyableCode && !options.headingIds && parseChatFlow(lang, joined);
+      const compare = closed && options.citations && options.copyableCode && !options.headingIds && parseChatComparison(lang, joined);
       blocks.push(
-        flow ? <ChatFlowView key={'flow-' + i} stages={flow} code={joined} en={locale === 'en'} /> : options.copyableCode
+        compare ? <ChatComparisonView key={'compare-' + i} comparison={compare} citations={options.citations} onCite={options.onCite} en={locale === 'en'} />
+          : flow ? <ChatFlowView key={'flow-' + i} stages={flow} code={joined} en={locale === 'en'} /> : options.copyableCode
           ? <CodeBlock key={`code-${i}`} lang={lang} code={joined} locale={locale} />
           : <pre key={`code-${i}`}>{joined}</pre>,
       );

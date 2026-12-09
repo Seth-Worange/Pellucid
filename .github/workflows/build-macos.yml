@@ -1,4 +1,4 @@
-name: Build macOS App & Extension
+name: Build desktop apps & extension
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -38,8 +38,7 @@ jobs:
       - name: Typecheck & test
         if: matrix.arch == 'arm64'
         run: |
-          pnpm --filter @pellucid/desktop typecheck
-          pnpm --filter @pellucid/extension typecheck
+          pnpm typecheck
           pnpm test
 
       - name: Build macOS desktop app (${{ matrix.arch }})
@@ -59,6 +58,7 @@ jobs:
           path: |
             release/Pellucid-macos-${{ matrix.arch }}.dmg
             release/Pellucid-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
 
       - name: Upload Chrome Extension ZIP
         if: matrix.arch == 'arm64'
@@ -66,12 +66,46 @@ jobs:
         with:
           name: Pellucid-extension-chrome
           path: release/Pellucid-extension-chrome.zip
+          if-no-files-found: error
 
-      - name: Attach artifacts to GitHub Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
-          files: |
-            release/Pellucid-macos-${{ matrix.arch }}.dmg
-            release/Pellucid-macos-${{ matrix.arch }}.zip
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pellucid-win32-x64
+          path: release/Pellucid-win32-x64.zip
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Pellucid-*
+          path: release
+          merge-multiple: true
+      - name: Publish release with all platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Pellucid $GITHUB_REF_NAME" --notes-from-tag \
+            release/Pellucid-win32-x64.zip \
+            release/Pellucid-macos-arm64.dmg release/Pellucid-macos-arm64.zip \
+            release/Pellucid-macos-x64.dmg release/Pellucid-macos-x64.zip \
             release/Pellucid-extension-chrome.zip

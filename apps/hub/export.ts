@@ -51,7 +51,7 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
   if (existing === null && record.hash) conflict('上次导出的文件已被移动或删除');
 
   const newline = existing?.includes('\r\n') ? '\r\n' : '\n';
-  const generated = [START, `来源：<${source.url}>`, '', body.replace(/\r?\n/g, newline).trim(), END].join(newline);
+  const generated = [START, body.replace(/\r?\n/g, newline).trim(), '', `来源：<${source.url}>`, END].join(newline);
   const nextHash = hash(generated);
   let previousHash: string | null = null;
   let output: string;

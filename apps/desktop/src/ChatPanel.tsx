@@ -334,6 +334,7 @@ interface ChatPanelProps {
   onCancelDistill: () => void;
   onDismissDistillCard: () => void;
   onLocateCitation: (citation: Citation) => void;
+  onOpenLibraryCitation?: (citation: Citation) => void;
   onOpenWebCitationUrl?: (url: string) => void;
   onImportWebCitation?: (url: string) => void;
   onAttachImage?: (payload: DraggedImagePayload & { file?: File }) => void;
@@ -354,7 +355,7 @@ export function ChatPanel({
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
   onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
   onDistill, onCancelDistill,
-  onDismissDistillCard, onLocateCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
+  onDismissDistillCard, onLocateCitation, onOpenLibraryCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -708,6 +709,10 @@ export function ChatPanel({
                     </button>
                   )}
                 </>
+              ) : evidence.sourceId ? (
+                <button type="button" className="chat-action-btn" disabled={busy} onClick={() => onOpenLibraryCitation?.(evidence)}>
+                  <ExternalLink size={12} /> {L(locale, '打开资料', 'Open source')}
+                </button>
               ) : (
                 <button
                   type="button"

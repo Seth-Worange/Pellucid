@@ -17,6 +17,7 @@ import { exportMarkdown } from './export.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, hash, openStore } from './store.ts';
 import { parseChatFlow } from '../../shared/chat-flow.ts';
+import { parseChatComparison } from '../../shared/chat-comparison.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
 
 test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
@@ -436,7 +437,7 @@ test('chat can append a cited screenshot note without overwriting handwriting or
   await call(path + '/annotations', { id: randomUUID(), anchor });
   const hand = '我的看法。  \n';
   await call(path + '/note', { body: hand, baseRevision: 0 }, 'PUT');
-  const input = { id: randomUUID(), question: '请把这部分精炼到笔记中', selection: anchor };
+  const input = { id: randomUUID(), question: '请把这部分精炼到笔记中', selection: anchor, webSearch: true };
   fail = true;
   assert.match((await call(path + '/ask', input)).body, /"type":"error"/);
   assert.equal((await reading()).note, hand);
@@ -452,6 +453,37 @@ test('chat can append a cited screenshot note without overwriting handwriting or
   assert.equal((await reading()).noteRevision, draft.noteRevision);
   const reverted = await call(path + '/organizer/undo', { revision: draft.noteRevision });
   assert.equal(reverted.json().note.body, hand);
+});
+
+test('chat limits document and note context, requires write intent and keeps temporary history off disk', async t => {
+  const { call, capture, reading } = await fixture(t, async function* (input, context, _signal, _images, tools) {
+    if (input.ephemeral) assert.deepEqual(context.history, [{ question: '临时问题', answer: '临时回复' }]);
+    assert.equal(Boolean(tools?.stageNote), input.question === '请把结论写到我的笔记中');
+    tools?.stageNote?.('仅追加本次结论。');
+    yield '模型答复。';
+  });
+  const source = await capture('不能外发的正文。', { id: randomUUID(), anchor: selection, comment: '不能外发的批注。' });
+  const path = '/v1/sources/' + source.id;
+  const noScope = { id: randomUUID(), question: '我的笔记有哪些？不要写入笔记', selection, includeDocument: false, includeNotes: false };
+  const scoped = (await call(path + '/context', { ...noScope, livePage: { url: article, text: '不能外发的实时正文' } })).json<ContextPreview>();
+  assert.deepEqual(scoped.toolScope, { document: false, notes: false, library: false, web: false });
+  assert.deepEqual(scoped.citations.map(c => c.kind), ['selection']);
+  assert.doesNotMatch(JSON.stringify(scoped), /不能外发/);
+  assert.equal(scoped.delivery?.livePageKey, undefined);
+  const offline = (await call(path + '/context', { id: randomUUID(), question: '总结正文，不要联网，不要查资料库，不要读取我的笔记' })).json<ContextPreview>();
+  assert.deepEqual(offline.toolScope, { document: true, notes: false, library: false, web: false });
+  assert.ok(offline.citations.every(c => c.kind === 'document'));
+  for (const question of ['总结一下我的笔记', '请把结论写到笔记中，但不要写入笔记', '请把结论写到我的笔记中']) {
+    assert.match((await call(path + '/ask', { id: randomUUID(), question })).body, /"type":"done"/);
+  }
+  const before = await reading();
+  assert.equal(before.note?.match(/仅追加本次结论/g)?.length, 1);
+  const temporary = { id: randomUUID(), question: '接着刚才的问题', ephemeral: true,
+    temporaryHistory: [{ question: '临时问题', answer: '临时回复' }] };
+  assert.match((await call(path + '/ask', temporary)).body, /"type":"done"/);
+  assert.equal((await reading()).turns.length, before.turns.length);
+  const persistent = (await call(path + '/context', { ...temporary, ephemeral: false })).json<ContextPreview>();
+  assert.doesNotMatch(JSON.stringify(persistent.history), /临时回复/);
 });
 
 test('note diff retains both versions and separates changes around an unchanged paragraph', () => {
@@ -1160,6 +1192,8 @@ test('cross-source search, Obsidian asset copy on export, and Notion incremental
 test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill mode', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-settings-'));
   let parsedFilename = '';
+  let oversized = false;
+  let parserCancelled = false;
   const parsingStarted = Promise.withResolvers<void>();
   const parserReply = Promise.withResolvers<Response>();
   const hub = createHub({
@@ -1182,6 +1216,10 @@ test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill
     async parserFetch(_url, init) {
       parsedFilename = String((init?.headers as Record<string, string>)?.['X-Filename'] || '');
       parsingStarted.resolve();
+      if (oversized) return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); },
+        cancel() { parserCancelled = true; },
+      }), { headers: { 'content-type': 'text/plain' } });
       return parserReply.promise.then(response => response.clone());
     },
   });
@@ -1239,6 +1277,12 @@ test('runtime settings hot-reload, formula OCR, deep PDF parser, and Q&A distill
   assert.match(parsedFilename, /formula-paper\.pdf/);
   const archive = (await call(`/v1/sources/${imported.id}/archive`)).json<{ markdown: string }>().markdown;
   assert.match(archive, /\$x\^2 \+ y\^2 = r\^2\$/);
+  oversized = true;
+  const oversizedResponse = await call(pdfPathApi + '/parse', {});
+  assert.equal(oversizedResponse.statusCode, 502);
+  assert.match(oversizedResponse.body, /正文过大/);
+  assert.equal(parserCancelled, true);
+  assert.equal((await call(pdfPathApi + '/archive')).json().markdown, archive);
   assert.equal((await call(pdfPathApi + '/archive', nativeIndex, 'PUT')).statusCode, 409);
 
   // Q&A normalizes math delimiters, and distill mode compresses turns into a Q&A card
@@ -1562,6 +1606,47 @@ test('reading notes use the article and live marks, merge revised sections and p
   assert.equal(three.changes?.find(c => c.heading === '应用')?.protected, true);
   assert.equal((await call(path + '/organizer/apply', { proposalId: three.id })).statusCode, 409);
   assert.equal((await call(path + '/organizer/apply', { proposalId: three.id, selected: ['应用'] })).json<NoteSaveResult>().note.body, output.replace('模型擅自更改的标题', '我的标题').replace(' [E1]', ''));
+});
+
+test('reading drafts retry invalid structure and keep accepted evidence out of exported prose', async t => {
+  let attempts = 0;
+  const { call, capture } = await fixture(t, async function* (_input, context) {
+    const evidence = context.citations.filter(citation => citation.kind === 'document');
+    assert.ok(evidence.length > 0);
+    attempts++;
+    if (attempts === 1) yield '# 只有标题';
+    else yield '```markdown\n# 缓存策略\n\n## 响应时间\n预热后延迟为 80 毫秒 [' + evidence[0]!.id + ']。\n```';
+  });
+  const source = await capture('预热后的响应时间为 80 毫秒。');
+  const path = '/v1/sources/' + source.id;
+  const input = { id: randomUUID(), question: '整理关键测量', mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: 0 } };
+  const context = (await call(path + '/context', input)).json<ContextPreview>();
+  const response = await call(path + '/synthesize', { ...input, contextHash: context.hash });
+  assert.match(response.body, /正在修复笔记草稿格式/);
+  assert.match(response.body, /"type":"done"/);
+  assert.equal(attempts, 2);
+  const proposal = (await call(path + '/organizer/basis')).json().proposal;
+  assert.equal(proposal.citations.length, 1);
+  assert.match(proposal.body, /^# 缓存策略/);
+  assert.doesNotMatch(proposal.body, /```|\[E\d+\]/);
+  const titleOnly = await call(path + '/organizer/apply', { proposalId: input.id, selected: ['# 缓存策略'] });
+  assert.equal(titleOnly.statusCode, 409);
+  assert.equal((await call(path)).json().reading.noteRevision, 0);
+  const update = (await call(path + '/organizer/apply', { proposalId: input.id, selected: ['响应时间'] })).json<NoteSaveResult>().note;
+  assert.equal((await call(path + '/organizer/basis')).json().citations.length, 1);
+  const exported = await call(path + '/export', { revision: update.revision });
+  const markdown = await readFile(exported.json().path, 'utf8');
+  assert.match(markdown, /# 缓存策略[\s\S]+80 毫秒。[\s\S]+来源：/);
+  assert.doesNotMatch(markdown, /\[E\d+\]/);
+});
+
+test('chat comparison cards require rectangular, bounded data inside the comparison fence', () => {
+  const card = { title: '模型比较', options: ['甲', '乙'], criteria: [{ label: '时延', values: ['80 ms [E1]', '200 ms [E2]'] }] };
+  assert.deepEqual(parseChatComparison('reading-compare', JSON.stringify(card)), card);
+  assert.equal(parseChatComparison('json', JSON.stringify(card)), undefined);
+  assert.equal(parseChatComparison('reading-compare', JSON.stringify({ ...card, options: ['甲', ' 甲 '] })), undefined);
+  assert.equal(parseChatComparison('reading-compare', JSON.stringify({ ...card, criteria: [{ label: '时延', values: ['80 ms'] }] })), undefined);
+  assert.equal(parseChatComparison('reading-compare', '{'.repeat(6_001)), undefined);
 });
 
 test('secondary generated H1 headings become sections without rewriting code', () => {
@@ -2118,7 +2203,7 @@ test('math evaluator, document outline, runtime clock/meta injection, native mul
       ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
     return new Response([
-      'data: ' + JSON.stringify({ choices: [{ delta: { content: '增幅约为 10.07%，详见对比资料。' }, finish_reason: 'stop' }] }) + '\n\n',
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '增幅约为 10.07%，详见对比资料。[E2]' }, finish_reason: 'stop' }] }) + '\n\n',
       'data: [DONE]\n\n',
     ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   };
@@ -2168,6 +2253,9 @@ test('math evaluator, document outline, runtime clock/meta injection, native mul
   assert.ok(firstTurn2Req.some(m => m.role === 'assistant' && String(m.content).includes('第一轮答复：基线为 76.5。')));
   assert.ok(toolLogs.some(log => log.includes('10.0653')));
   assert.ok(toolLogs.some(log => log.includes('历史成绩')));
+  const answered = (await call(`/v1/sources/${mainDoc.id}`)).json<{ reading: Reading }>().reading.turns.at(-1);
+  assert.equal(answered?.citations[0]?.sourceId, otherDoc.id);
+  assert.equal(answered?.citations[0]?.versionId, otherDoc.versionId);
 });
 
 test('batch collection moves are idempotent and roll back if a source has disappeared', async t => {

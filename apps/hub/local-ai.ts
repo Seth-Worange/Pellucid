@@ -86,10 +86,11 @@ function spawnCli(bin: string, args: string[], options: { cwd?: string; env?: No
 
 async function cliEnv() {
   const proxy = await resolveLiveProxyUrl();
-  if (!proxy) return process.env;
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (/^https?_proxy$/i.test(key)) delete env[key];
-  return { ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy };
+  for (const key of Object.keys(env)) {
+    if (/^PELLUCID_/i.test(key) || proxy && /^https?_proxy$/i.test(key)) delete env[key];
+  }
+  return proxy ? { ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy } : env;
 }
 
 type CodexCatalog = { models: ModelOption[]; loggedIn: boolean; defaultModel?: string; modelError?: string };
@@ -169,7 +170,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
       }
       if (loggedIn !== undefined && listed) finish();
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.3' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.4' } } });
   });
 }
 
@@ -441,7 +442,8 @@ export async function* runCodexCli(
   const workDir = mkdtempSync(join(tmpdir(), 'pellucid-codex-'));
   try {
     const files = writeTempImages(workDir, images);
-    const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-C', workDir];
+    const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--sandbox', 'read-only',
+      '--disable', 'shell_tool', '--disable', 'hooks', '-c', "web_search='disabled'", '-C', workDir];
     if (cleanModel) args.push('-m', cleanModel);
     const cached = lastCodexCatalog;
     const catalog = cached?.bin === bin && Date.now() - cached.time < 10 * 60_000 ? cached.value
@@ -534,9 +536,12 @@ export async function* runClaudeCli(
 
   const workDir = mkdtempSync(join(tmpdir(), 'pellucid-claude-'));
   try {
-    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--bare', '--no-session-persistence',
+      '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*'];
     if (cleanModel) args.push('--model', cleanModel);
-    const child = spawnCli(bin, args, { cwd: workDir, env: await cliEnv() });
+    const env = await cliEnv();
+    signal.throwIfAborted();
+    const child = spawnCli(bin, args, { cwd: workDir, env });
     child.stdin.on('error', () => {});
     const onAbort = () => { child.kill(); };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -549,6 +554,7 @@ export async function* runClaudeCli(
 
     let buffer = '';
     let emitted = '';
+    let resultError = '';
     const queue: string[] = [];
     let notify: (() => void) | null = null;
     const state: { done: boolean; exitCode: number | null; spawnErr: Error | null } = {
@@ -583,9 +589,13 @@ export async function* runClaudeCli(
             push(text);
           }
         }
-      } else if (ev.type === 'result' && typeof ev.result === 'string' && !emitted) {
-        emitted = ev.result;
-        push(ev.result);
+      } else if (ev.type === 'result') {
+        if (ev.is_error === true || typeof ev.subtype === 'string' && ev.subtype.startsWith('error')) {
+          resultError = typeof ev.result === 'string' && ev.result.trim() ? ev.result : 'Claude CLI 未完成本轮对话';
+        } else if (typeof ev.result === 'string' && !emitted) {
+          emitted = ev.result;
+          push(ev.result);
+        }
       }
     };
 
@@ -618,8 +628,9 @@ export async function* runClaudeCli(
         }
       }
       if (state.spawnErr) throw new HttpError(502, `无法启动 Claude Code CLI：${state.spawnErr.message}`);
-      if (state.exitCode !== 0 && !emitted) {
-        const hint = stderr.replace(/\s+/g, ' ').trim().slice(0, 220);
+      signal.throwIfAborted();
+      if (state.exitCode !== 0 || resultError || !emitted.trim()) {
+        const hint = (resultError || stderr).replace(/\s+/g, ' ').trim().slice(0, 220);
         throw new HttpError(502, hint ? `Claude CLI 执行失败：${hint}` : 'Claude CLI 执行失败，请确认已完成登录');
       }
     } finally {
