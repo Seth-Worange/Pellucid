@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
@@ -93,6 +93,9 @@ const questionFields = z.object({
   includeLibrary: z.boolean().optional(),
   webSearch: z.boolean().optional(),
   mode: z.enum(['qa', 'synthesize', 'distill']).optional(),
+  presentation: z.literal('scene').optional(),
+  interactiveVisuals: z.boolean().optional(),
+  sceneSource: z.object({ version: z.string().regex(/^[a-f\d]{1,8}-\d{1,10}$/), temporaryExcerpt: z.string().max(1_200).optional() }).optional(),
   model: z.string().trim().max(160).optional(),
   reasoningEffort: reasoningEffort.optional(),
   ephemeral: z.boolean().optional(),
@@ -209,6 +212,7 @@ const settingsPatch = z.object({
   parserUrl: z.string().max(512).optional(),
   searchProvider: z.enum(['auto', 'tavily', 'brave']).optional(),
   searchApiKey: z.string().max(512).optional(),
+  interactiveVisuals: z.boolean().optional(),
 });
 const modelListBody = z.object({
   aiProtocol: aiProtocol.default('openai'),
@@ -335,10 +339,23 @@ export function createHub(options: HubOptions) {
   function sendWorkbenchFile(reply: FastifyReply, relPath: string) {
     if (!workbenchDir) return reply.code(404).type('text/plain; charset=utf-8').send('Pellucid 本地工作台尚未构建');
     const target = resolve(workbenchDir, relPath);
-    if (!target.startsWith(workbenchDir) || !existsSync(target)) {
+    const rel = relative(workbenchDir, target);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !existsSync(target) || !statSync(target).isFile()) {
       return reply.code(404).type('text/plain; charset=utf-8').send('Not Found');
     }
     return reply.type(MIME[extname(target)] || 'application/octet-stream').send(readFileSync(target));
+  }
+
+  function hasActiveAiTask(sourceId: string) {
+    return running.has(sourceId) || running.has(`${sourceId}:reading-note`) || running.has(`${sourceId}:note-excerpt`);
+  }
+
+  function requestAbortSignal(reply: FastifyReply, timeoutMs?: number) {
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    reply.raw.once('close', onClose);
+    const signal = timeoutMs ? AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]) : controller.signal;
+    return { signal, cleanup: () => reply.raw.off('close', onClose) };
   }
 
   app.get('/', (_request, reply) => {
@@ -355,6 +372,8 @@ export function createHub(options: HubOptions) {
   });
   app.get('/assets/:file', (request, reply) => {
     const { file } = z.object({ file: z.string().regex(/^[a-zA-Z0-9._-]+$/) }).parse(request.params);
+    if (file === '.' || file === '..') return reply.code(404).type('text/plain; charset=utf-8').send('Not Found');
+    if (file === 'reading-lab.html') reply.header('Content-Security-Policy', "sandbox allow-scripts; frame-ancestors 'self'");
     return sendWorkbenchFile(reply, join('assets', file));
   });
 
@@ -463,30 +482,36 @@ export function createHub(options: HubOptions) {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       return runtime.update(settingsPatch.parse(request.body));
     });
-    api.post('/models/list', async request => {
+    api.post('/models/list', async (request, reply) => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       const body = modelListBody.parse(request.body ?? {});
       const apiKey = body.aiKey?.trim() || runtime.resolveKeyForEndpoint(body.aiBaseUrl);
-      const models = await listAvailableModels(
-        { protocol: body.aiProtocol, baseUrl: body.aiBaseUrl, apiKey },
-        AbortSignal.timeout(15_000),
-        options.aiFetch,
-      );
-      return { models };
+      const { signal, cleanup } = requestAbortSignal(reply, 15_000);
+      try {
+        const models = await listAvailableModels(
+          { protocol: body.aiProtocol, baseUrl: body.aiBaseUrl, apiKey },
+          signal,
+          options.aiFetch,
+        );
+        return { models };
+      } finally { cleanup(); }
     });
     api.get('/ai/local-scan', async request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       const providers = await scanLocalAiProviders(options.aiFetch);
       return { providers };
     });
-    api.post('/ocr/formula', async request => {
+    api.post('/ocr/formula', async (request, reply) => {
       const ocr = runtime.ocr;
       if (!ocr) throw new HttpError(503, '请先在设置中配置支持视觉输入的模型');
       const { asset, kind } = ocrBody.parse(request.body);
       const image = store.readAssetDataUrl(asset);
       if (!image) throw new HttpError(404, '找不到该截图资源');
-      const text = await ocr(image, kind, AbortSignal.timeout(60_000));
-      return { text: normalizeMathDelimiters(text) };
+      const { signal, cleanup } = requestAbortSignal(reply, 60_000);
+      try {
+        const text = await ocr(image, kind, signal);
+        return { text: normalizeMathDelimiters(text) };
+      } finally { cleanup(); }
     });
     api.get('/sources', request => {
       const { q, kind, full } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional(), full: z.literal('1').optional() }).parse(request.query);
@@ -522,7 +547,7 @@ export function createHub(options: HubOptions) {
       return { sourceId: id ?? null, annotations: id ? store.annotations(id) : [] };
     });
     api.post('/captures', request => ({ source: store.capture(capture.parse(request.body)) }));
-    api.post('/web/import', async request => {
+    api.post('/web/import', async (request, reply) => {
       const body = z.object({
         url: z.string().trim().min(1).max(8_192),
         mode: z.enum(['link', 'archive']).default('archive'),
@@ -530,55 +555,60 @@ export function createHub(options: HubOptions) {
         title: z.string().trim().max(400).optional(),
         markdown: z.string().trim().max(MAX_ARCHIVE_CHARS).optional(),
       }).parse(request.body);
-
-      if (body.mode === 'link') {
-        let knownId: string | undefined;
-        try { knownId = store.idForUrl(body.url); } catch { /* handled by web URL validation */ }
-        if (knownId) return { source: store.source(knownId) };
-        const meta = await fetchWebMetadata(body.url, options.aiFetch);
-        if (meta.kind === 'pdf') {
-          return { source: store.importPdf({ title: meta.title, base64: meta.base64 }) };
+      const { signal, cleanup } = requestAbortSignal(reply);
+      try {
+        if (body.mode === 'link') {
+          let knownId: string | undefined;
+          try { knownId = store.idForUrl(body.url); } catch { /* handled by web URL validation */ }
+          if (knownId) return { source: store.source(knownId) };
+          const meta = await fetchWebMetadata(body.url, options.aiFetch, signal);
+          if (meta.kind === 'pdf') {
+            return { source: store.importPdf({ title: meta.title, base64: meta.base64 }) };
+          }
+          return {
+            source: store.capture({
+              url: meta.url,
+              title: body.title || meta.title,
+              markdown: WEB_LIVE_ARCHIVE,
+            }),
+          };
         }
-        return {
-          source: store.capture({
-            url: meta.url,
-            title: body.title || meta.title,
-            markdown: WEB_LIVE_ARCHIVE,
-          }),
-        };
-      }
 
-      if (body.markdown && body.markdown.length >= 20) {
-        const normalizedUrl = sourceUrl(body.url);
-        let md = body.markdown;
-        if (body.cacheImages) {
-          md = await cacheMarkdownImages(md, normalizedUrl, dataUrl => store.saveAsset(dataUrl), options.aiFetch);
+        if (body.markdown && body.markdown.length >= 20) {
+          const normalizedUrl = sourceUrl(body.url);
+          let md = body.markdown;
+          if (body.cacheImages) {
+            md = await cacheMarkdownImages(md, normalizedUrl, dataUrl => store.saveAsset(dataUrl), options.aiFetch, 40, signal);
+          }
+          return {
+            source: store.capture({
+              url: normalizedUrl,
+              title: body.title || normalizedUrl,
+              markdown: md,
+            }),
+          };
         }
-        return {
-          source: store.capture({
-            url: normalizedUrl,
-            title: body.title || normalizedUrl,
-            markdown: md,
-          }),
-        };
-      }
 
-      const fetched = await fetchWebSource(body.url, options.aiFetch);
-      if (fetched.kind === 'pdf') {
-        return { source: store.importPdf({ title: fetched.title, base64: fetched.base64 }) };
-      }
-      const markdown = body.cacheImages
-        ? await cacheMarkdownImages(fetched.markdown, fetched.url, dataUrl => store.saveAsset(dataUrl), options.aiFetch)
-        : fetched.markdown;
-      return { source: store.capture({ url: fetched.url, title: body.title || fetched.title, markdown }) };
+        const fetched = await fetchWebSource(body.url, options.aiFetch, signal);
+        if (fetched.kind === 'pdf') {
+          return { source: store.importPdf({ title: fetched.title, base64: fetched.base64 }) };
+        }
+        const markdown = body.cacheImages
+          ? await cacheMarkdownImages(fetched.markdown, fetched.url, dataUrl => store.saveAsset(dataUrl), options.aiFetch, 40, signal)
+          : fetched.markdown;
+        return { source: store.capture({ url: fetched.url, title: body.title || fetched.title, markdown }) };
+      } finally { cleanup(); }
     });
     api.get('/web/image', async (request, reply) => {
       const { url: imgUrl, referer } = z.object({
         url: z.string().trim().min(1).max(4_096),
         referer: z.string().max(2_048).optional(),
       }).parse(request.query);
-      const { buffer, mime } = await fetchWebImage(imgUrl, referer, options.aiFetch);
-      return reply.header('Cache-Control', 'private, max-age=3600').type(mime).send(buffer);
+      const { signal, cleanup } = requestAbortSignal(reply);
+      try {
+        const { buffer, mime } = await fetchWebImage(imgUrl, referer, options.aiFetch, signal);
+        return reply.header('Cache-Control', 'private, max-age=3600').type(mime).send(buffer);
+      } finally { cleanup(); }
     });
     api.post('/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
     api.post('/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
@@ -674,6 +704,7 @@ export function createHub(options: HubOptions) {
       });
       api.delete('/', request => {
         const sourceId = id(request);
+        if (hasActiveAiTask(sourceId)) throw new HttpError(409, '请等待当前 AI 生成完成');
         if (notionExports.has(sourceId)) throw new HttpError(409, '请等待 Notion 同步完成');
         if (parsing.has(sourceId)) throw new HttpError(409, '请等待 PDF 深度解析完成');
         const { permanent } = z.object({ permanent: z.string().optional() }).parse(request.query);
@@ -743,13 +774,17 @@ export function createHub(options: HubOptions) {
         return { reading: store.deleteInsight(id(request), insightId) };
       });
       api.put('/turns/:turnId/revision', request => {
+        const sourceId = id(request);
+        if (running.has(sourceId)) throw new HttpError(409, '请等待当前对话完成');
         const { turnId } = z.object({ turnId: uuid }).parse(request.params);
         const { index } = z.object({ index: z.number().int().nonnegative() }).parse(request.body);
-        return { reading: store.selectTurnRevision(id(request), turnId, index) };
+        return { reading: store.selectTurnRevision(sourceId, turnId, index) };
       });
       api.delete('/turns/:turnId', request => {
+        const sourceId = id(request);
+        if (running.has(sourceId)) throw new HttpError(409, '请等待当前对话完成');
         const { turnId } = z.object({ turnId: uuid }).parse(request.params);
-        return { reading: store.deleteTurn(id(request), turnId) };
+        return { reading: store.deleteTurn(sourceId, turnId) };
       });
       api.post('/chat-sessions', request => ({ sessionId: store.createChatSession(id(request)) }));
       api.put('/chat-project/title', request => {
@@ -998,16 +1033,19 @@ export function createHub(options: HubOptions) {
           },
           searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage),
           readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage),
-          getNotesAndAnnotations: async () => ({
-            annotations: reading.annotations.slice(0, 30).map(a => ({
-              color: a.color,
-              exact: a.anchor.exact.slice(0, 400),
-              comment: a.comment,
-              ...(a.anchor.page ? { page: a.anchor.page } : {}),
-            })),
-            note: (reading.note ?? '').slice(0, 4_000),
-            insightCount: reading.insights.length,
-          }),
+          getNotesAndAnnotations: async () => {
+            const latest = store.reading(sourceId);
+            return {
+              annotations: latest.annotations.slice(0, 30).map(a => ({
+                color: a.color,
+                exact: a.anchor.exact.slice(0, 400),
+                comment: a.comment,
+                ...(a.anchor.page ? { page: a.anchor.page } : {}),
+              })),
+              note: (latest.note ?? '').slice(0, 4_000),
+              insightCount: latest.insights.length,
+            };
+          },
           searchLibrary: async q => store.searchAll(q)
             .filter(hit => hit.sourceId !== sourceId)
             .slice(0, 6)

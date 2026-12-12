@@ -1,14 +1,17 @@
-import { buildTextIndex, createReaderLocator, makeAnchor, locateInReader } from '../../../shared/text-anchor.ts';
+import { createChatPreview } from '../../../shared/chat-preview.ts';
+import { sceneSource } from '../../../shared/chat-recovery.ts';
+import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
-import { cleanNoteReferences, noteDiff } from '../../../shared/note-sections.ts';
+import { cleanNoteReferences } from '../../../shared/note-sections.ts';
 import { NoteSources } from '../../../shared/NoteSources.tsx';
+import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Copy, Crop, ExternalLink, Eye,
+  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Crop, ExternalLink, Eye,
   FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
   Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
@@ -22,18 +25,20 @@ import type {
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { CollectionPicker } from './CollectionPicker.tsx';
+import { CopyLinkButton } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { HomeView } from './HomeView.tsx';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
-import { DocumentMarkdown, RichText } from './MarkdownView.tsx';
+import { DocumentMarkdown, MathBlock, RichText } from './MarkdownView.tsx';
 import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
 import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
 import { NotionPublishDialog } from './NotionPublishDialog.tsx';
-import { TooltipLayer } from './TooltipLayer.tsx';
+import { TooltipLayer } from '../../../shared/TooltipLayer.tsx';
+import { LiquidGlassFilters } from '../../../shared/LiquidGlassFilters.tsx';
 import { Presence } from './motion.tsx';
-import { WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
+import { lastSavedPageVersion, WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 import {
   PELLUCID_IMAGE_MIME,
@@ -128,149 +133,6 @@ async function consumeSSE<T>(response: Response, onEvent: (event: T) => void | f
   }
 }
 
-// Text-index anchoring inside Markdown/Web reader pane
-function stripMarkdownForMatch(raw: string): string {
-  return raw
-    .replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
-    .replace(/(^|\n)\s*>\s?/g, '$1')
-    .replace(/(^|\n)\s*[-*+]\s+/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function normalizeMatchChar(ch: string): string {
-  if (!ch || /\s/.test(ch) || ch === '\u00ad' || ch === '\u200b' || ch === '\u200c' || ch === '\u200d' || ch === '\ufeff') return '';
-  switch (ch) {
-    case '\u2018':
-    case '\u2019':
-      return "'";
-    case '\u201c':
-    case '\u201d':
-      return '"';
-    case '\u2013':
-    case '\u2014':
-    case '\u2212':
-      return '-';
-    case '\uff0c':
-      return ',';
-    case '\uff1a':
-      return ':';
-    case '\uff1b':
-      return ';';
-    case '\uff08':
-      return '(';
-    case '\uff09':
-      return ')';
-    case '\u3002':
-      return '.';
-    case '\uff1f':
-      return '?';
-    case '\uff01':
-      return '!';
-    default:
-      return ch.toLowerCase();
-  }
-}
-
-function normalizeMatchText(s: string): string {
-  let out = '';
-  for (const ch of s) out += normalizeMatchChar(ch);
-  return out;
-}
-
-function locateCitationInRoot(root: HTMLElement, rawText: string): Range | null {
-  const { segments } = buildTextIndex(root);
-  const cleaned = stripMarkdownForMatch(rawText);
-  const needle = normalizeMatchText(cleaned);
-  if (needle.length < 4) return null;
-
-  let compact = '';
-  const map: Array<{ sIdx: number; offset: number }> = [];
-  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
-    const data = segments[sIdx]!.node.data;
-    for (let i = 0; i < data.length; i++) {
-      const nch = normalizeMatchChar(data[i]!);
-      if (nch) {
-        for (let k = 0; k < nch.length; k++) {
-          compact += nch[k];
-          map.push({ sIdx, offset: i });
-        }
-      }
-    }
-  }
-
-  const makeSpan = (startIdx: number, endIdx: number): Range | null => {
-    if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return null;
-    const first = map[startIdx]!;
-    const last = map[endIdx - 1]!;
-    const range = document.createRange();
-    range.setStart(segments[first.sIdx]!.node, first.offset);
-    range.setEnd(segments[last.sIdx]!.node, Math.min(segments[last.sIdx]!.node.data.length, last.offset + 1));
-    return range;
-  };
-
-  const fullPos = compact.indexOf(needle);
-  if (fullPos >= 0) return makeSpan(fullPos, fullPos + needle.length);
-
-  for (const probeLen of [32, 22, 14]) {
-    if (needle.length < probeLen) continue;
-    let startPos = -1;
-    for (const headSkip of [0, 8, 16]) {
-      if (headSkip + probeLen > needle.length) break;
-      const head = needle.slice(headSkip, headSkip + probeLen);
-      const pos = compact.indexOf(head);
-      if (pos >= 0) { startPos = pos; break; }
-    }
-    if (startPos < 0) continue;
-
-    const minTailStart = startPos + Math.min(probeLen, Math.floor(needle.length * 0.3));
-    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.45), needle.length + 180));
-    let matchedEnd = -1;
-    for (const tailBack of [0, 8, 16, 28]) {
-      const endSlice = needle.length - tailBack;
-      if (endSlice < probeLen) break;
-      const tail = needle.slice(endSlice - probeLen, endSlice);
-      const tailPos = compact.indexOf(tail, minTailStart);
-      if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
-        matchedEnd = tailPos + tail.length;
-        break;
-      }
-    }
-    if (matchedEnd > startPos) return makeSpan(startPos, matchedEnd);
-    return makeSpan(startPos, Math.min(compact.length, startPos + needle.length));
-  }
-
-  const sentences = cleaned.split(/(?<=[.!?。！？])\s*/).map(s => s.trim()).filter(Boolean);
-  const hits: Array<{ start: number; end: number; len: number }> = [];
-  for (const sent of sentences) {
-    const sNeedle = normalizeMatchText(sent);
-    if (sNeedle.length < 8) continue;
-    const pos = compact.indexOf(sNeedle);
-    if (pos >= 0) hits.push({ start: pos, end: pos + sNeedle.length, len: sNeedle.length });
-  }
-  if (hits.length > 0) {
-    hits.sort((a, b) => a.start - b.start);
-    const maxSpan = Math.max(Math.round(needle.length * 1.6), needle.length + 220);
-    const firstHit = hits[0]!;
-    let mergedEnd = firstHit.end;
-    for (let i = 1; i < hits.length; i++) {
-      if (hits[i]!.end - firstHit.start <= maxSpan) mergedEnd = Math.max(mergedEnd, hits[i]!.end);
-    }
-    if (mergedEnd > firstHit.end) return makeSpan(firstHit.start, mergedEnd);
-    const longest = hits.reduce((best, cur) => (cur.len > best.len ? cur : best));
-    return makeSpan(longest.start, longest.end);
-  }
-  return null;
-}
-
 function tightRect(range: Range) {
   const list = Array.from(range.getClientRects()).filter(r => r.width >= 2 && r.height >= 2);
   if (!list.length) {
@@ -358,9 +220,10 @@ function App() {
   }, []);
   const resolvedMode: 'light' | 'dark' = theme === 'system' ? (sysDark ? 'dark' : 'light') : theme;
   const glassKey = `${resolvedMode}:${palette}`;
+  const defaultToolbarGlass = { alpha: 0.14, blur: 2 };
   const [glassPrefs, setGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
     try {
-      const parsed = JSON.parse(localStorage.getItem('pellucid-glass-prefs') || '{}');
+      const parsed = JSON.parse(localStorage.getItem('pellucid-glass-prefs-v3') || '{}');
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch { return {}; }
   });
@@ -369,14 +232,14 @@ function App() {
   const setGlassAlpha = (v: number) => {
     setGlassPrefs(prev => {
       const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur } };
-      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
   const setGlassBlur = (v: number) => {
     setGlassPrefs(prev => {
       const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity, blur: v } };
-      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
@@ -384,29 +247,29 @@ function App() {
     setGlassPrefs(prev => {
       const next = { ...prev };
       delete next[glassKey];
-      localStorage.setItem('pellucid-glass-prefs', JSON.stringify(next));
+      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
   const [toolbarGlassPrefs, setToolbarGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
     try {
-      const parsed = JSON.parse(localStorage.getItem('pellucid-toolbar-glass-prefs') || '{}');
+      const parsed = JSON.parse(localStorage.getItem('pellucid-toolbar-glass-prefs-v3') || '{}');
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch { return {}; }
   });
-  const toolbarGlassAlpha = toolbarGlassPrefs[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity;
-  const toolbarGlassBlur = toolbarGlassPrefs[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur;
+  const toolbarGlassAlpha = toolbarGlassPrefs[glassKey]?.alpha ?? defaultToolbarGlass.alpha;
+  const toolbarGlassBlur = toolbarGlassPrefs[glassKey]?.blur ?? defaultToolbarGlass.blur;
   const setToolbarGlassAlpha = (v: number) => {
     setToolbarGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur } };
-      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? defaultToolbarGlass.blur } };
+      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
   const setToolbarGlassBlur = (v: number) => {
     setToolbarGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity, blur: v } };
-      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? defaultToolbarGlass.alpha, blur: v } };
+      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
@@ -414,7 +277,7 @@ function App() {
     setToolbarGlassPrefs(prev => {
       const next = { ...prev };
       delete next[glassKey];
-      localStorage.setItem('pellucid-toolbar-glass-prefs', JSON.stringify(next));
+      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
       return next;
     });
   };
@@ -494,7 +357,6 @@ function App() {
   const [editSourceCollection, setEditSourceCollection] = useState('');
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
   const [sourceMetaErr, setSourceMetaErr] = useState('');
-  const [copiedSourceId, setCopiedSourceId] = useState<string | null>(null);
   const [openSectionHint, setOpenSectionHint] = useState<OpenSection & { sourceId: string }>();
   const [catalog, setCatalog] = useState<{ sourceId?: string; sessionId?: string }>();
   const [chatProjects, setChatProjects] = useState<ChatProject[]>();
@@ -641,8 +503,10 @@ function App() {
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
 
+  const loadSourcesSeqRef = useRef(0);
   const loadSources = useCallback(async () => {
     if (!connected || !token) return;
+    const seq = ++loadSourcesSeqRef.current;
     const qs = query.trim() ? '&' + new URLSearchParams({ q: query.trim() }).toString() : '';
     const [data, allData, trashData, hitData] = await Promise.all([
       api<{ sources: SourceSummary[] }>(`/v1/sources?full=1${qs}`, token),
@@ -650,6 +514,7 @@ function App() {
       api<{ sources: SourceSummary[] }>('/v1/trash', token).catch(() => ({ sources: [] })),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
+    if (seq !== loadSourcesSeqRef.current) return;
     setSources(data.sources);
     setAllSources(allData ? allData.sources : data.sources);
     setTrashedSources(trashData.sources);
@@ -667,9 +532,9 @@ function App() {
     return () => clearTimeout(timer);
   }, [loadSources]);
 
-  const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive') => {
+  const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive'): Promise<boolean> => {
     const target = rawUrl.trim();
-    if (!target) return;
+    if (!target) return false;
     const mode = modeOverride ?? webImportMode;
     setImportError('');
     setImportingUrl(true);
@@ -684,8 +549,10 @@ function App() {
       setShowImport(false);
       await loadSources();
       setSelectedId(source.id);
+      return true;
     } catch (err) {
       setImportError(err instanceof Error ? err.message : L(locale, '网页抓取失败', 'Failed to import webpage'));
+      return false;
     } finally {
       setImportingUrl(false);
     }
@@ -787,13 +654,6 @@ function App() {
     } catch { /* ignore */ }
   }
 
-  function copySourceUrl(id: string, targetUrl: string) {
-    void navigator.clipboard?.writeText(targetUrl).then(() => {
-      setCopiedSourceId(id);
-      window.setTimeout(() => setCopiedSourceId(cur => (cur === id ? null : cur)), 1500);
-    }).catch(() => {});
-  }
-
   function toggleExpandSource(item: SourceSummary) {
     setSourceMetaErr('');
     if (expandedSourceId === item.id) {
@@ -812,8 +672,7 @@ function App() {
     setImportError('');
     const target = importPath.trim();
     if (/^https?:\/\//i.test(target)) {
-      await importByUrl(target);
-      if (!importError) setImportPath('');
+      if (await importByUrl(target)) setImportPath('');
       return;
     }
     const endpoint = /\.pdf$/i.test(target) ? '/v1/local/pdf' : '/v1/local/markdown';
@@ -1606,15 +1465,7 @@ function App() {
                         {item.pinned ? L(locale,'取消置顶','Unpin') : L(locale,'置顶','Pin')}
                       </button>
                       {item.kind === 'web' && (
-                        <button
-                          type="button"
-                          title={copiedSourceId === item.id ? L(locale, '已复制链接', 'Copied URL') : L(locale, '复制网页链接', 'Copy URL')}
-                          aria-label={L(locale, '复制网页链接', 'Copy URL')}
-                          onClick={() => copySourceUrl(item.id, item.url)}
-                        >
-                          {copiedSourceId === item.id ? <Check size={12} /> : <Copy size={12} />}
-                          {L(locale,'复制链接','Copy link')}
-                        </button>
+                        <CopyLinkButton url={item.url} locale={locale} />
                       )}
                       <button
                         type="button"
@@ -1674,9 +1525,7 @@ function App() {
                       {sourceMetaErr && <p className="error">{sourceMetaErr}</p>}
                       <div className="source-url-drawer-actions">
                         {item.kind === 'web' && (
-                          <button type="button" onClick={() => copySourceUrl(item.id, editSourceUrl || item.url)}>
-                            {copiedSourceId === item.id ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制链接', 'Copy URL')}</>}
-                          </button>
+                          <CopyLinkButton url={editSourceUrl} locale={locale} />
                         )}
                         <button type="button" onClick={() => setExpandedSourceId(null)}>{L(locale, '取消', 'Cancel')}</button>
                         <button type="submit" className="primary" disabled={savingSourceMeta || !(editSourceTitle ?? item.title).trim()}>
@@ -1932,6 +1781,7 @@ function App() {
         apiFetch={api}
       />
     )}</Presence>
+    <LiquidGlassFilters />
     <TooltipLayer />
   </div>;
 }
@@ -1950,6 +1800,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const ai = hubStatus.aiEnabled;
   const noteDestination = hubStatus.noteDestination ?? (hubStatus.notionEnabled ? 'notion' : 'local');
   const [reading, setReading] = useState<Reading | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [markdown, setMarkdown] = useState('');
   const [editBody, setEditBody] = useState('');
   const [archiveVersion, setArchiveVersion] = useState<string>();
@@ -2051,9 +1902,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const [streamSteps, setStreamSteps] = useState<string[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string>();
   const [pendingSelection, setPendingSelection] = useState<Anchor>();
-  const [partialThinking, setPartialThinking] = useState('');
-  const [thinkingSeconds, setThinkingSeconds] = useState(0);
-  const [partial, setPartial] = useState('');
+  const [chatPreview] = useState(createChatPreview);
   const [queuedQuestions, setQueuedQuestions] = useState<QueuedQuestion[]>([]);
   const queuedRef = useRef<QueuedQuestion[]>([]);
   const composerRef = useRef({ question, selection });
@@ -2070,7 +1919,9 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const [chatError, setChatError] = useState<{ message: string; retryItem?: QueuedQuestion } | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
+  const chatBusy = busy || streaming || distillPartial !== undefined;
 
   const articleRef = useRef<HTMLElement>(null);
   const archiveSelectionStarted = useRef(false);
@@ -2193,16 +2044,19 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   useEffect(() => noteEditor.activate(), [noteEditor]);
   useEffect(() => {
     if (reading) noteEditor.load({ body: reading.note ?? '', revision: reading.noteRevision });
-  }, [noteEditor, reading]);
+  }, [noteEditor, reading?.note, reading?.noteRevision]);
 
   useEffect(() => {
     localStorage.setItem('pellucid-font-size', String(fontSize));
   }, [fontSize]);
 
+  const loadReadingSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadReadingSeqRef.current;
     const { reading: r } = await api<{ reading: Reading }>(path, token);
     const md = r.source.kind === 'pdf' ? '' :
       (await api<{ markdown: string }>(`${path}/archive?version=${r.source.versionId}`, token)).markdown;
+    if (seq !== loadReadingSeqRef.current) return;
     setReading(r);
     setChatSessionId(current => current && r.chatSessionIds?.includes(current) ? current : undefined);
     setMarkdown(md);
@@ -2219,12 +2073,18 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setWebViewMode('archive');
   }, [sourceId]);
 
-  useEffect(() => {
-    void load().catch(err => setError(err instanceof Error ? err.message : L(locale, '加载失败', 'Failed to load')));
-    return () => { pendingStream.current?.abort(); };
+  const openReading = useCallback(() => {
+    setLoadError('');
+    void load().catch(err => setLoadError(err instanceof Error ? err.message : String(err)));
   }, [load]);
 
   useEffect(() => {
+    openReading();
+    return () => { pendingStream.current?.abort(); };
+  }, [openReading]);
+
+  useEffect(() => {
+    if (!reading) return;
     let current = true;
     void api<ReadingOrganizer>(`${path}/organizer/basis`, token).then(value => {
       if (current) {
@@ -2238,6 +2098,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const isPdf = reading?.source.kind === 'pdf';
   const isWeb = reading?.source.kind === 'web';
   const isLinkOnlyWeb = isWeb && markdown === WEB_LIVE_ARCHIVE;
+  const savedWebVersion = useMemo(() => reading && isLinkOnlyWeb ? lastSavedPageVersion(reading) : undefined, [reading, isLinkOnlyWeb]);
   const inLiveWeb = Boolean(isWeb && desktopBridge && webViewMode === 'live');
 
   // Ctrl+F for Markdown/Web reader
@@ -2276,7 +2137,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     return () => {
       for (const color of HIGHLIGHT_COLORS) CSS.highlights.delete(`pellucid-${color}`);
     };
-  }, [active, isPdf, markdown, readerMode, reading]);
+  }, [active, isPdf, markdown, readerMode, reading?.annotations]);
 
   const mdMatches = useMemo(() => {
     const q = mdFindQuery.trim().toLowerCase();
@@ -2314,10 +2175,20 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   async function perform(action: () => Promise<unknown>) {
     setError('');
     setNotice('');
+    busyCountRef.current += 1;
     setBusy(true);
     try { await action(); }
     catch (err) { setError(err instanceof Error ? err.message : L(locale, '操作失败', 'Operation failed')); }
-    finally { setBusy(false); }
+    finally {
+      busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+      if (busyCountRef.current === 0) setBusy(false);
+    }
+  }
+
+  async function runAnnotationAction(action: () => Promise<unknown>) {
+    setError('');
+    try { await action(); }
+    catch (err) { setError(err instanceof Error ? err.message : L(locale, '操作失败', 'Operation failed')); }
   }
 
   function handleArticleMouseUp(event: MouseEvent) {
@@ -2362,7 +2233,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     if (toolbar.mode === 'edit') {
       const targetId = toolbar.annotation.id;
       setToolbar(null);
-      void perform(async () => {
+      void runAnnotationAction(async () => {
         const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${targetId}`, token, { color }, 'PUT');
         setReading(cur => cur && { ...cur, annotations });
         onChanged();
@@ -2374,7 +2245,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setToolbar(null);
     window.getSelection()?.removeAllRanges();
     webLiveRef.current?.clearNativeSelection();
-    void perform(async () => {
+    void runAnnotationAction(async () => {
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations`, token, { id, anchor, color });
       setReading(cur => cur && { ...cur, annotations });
       onChanged();
@@ -2394,7 +2265,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setToolbar(null);
     window.getSelection()?.removeAllRanges();
     webLiveRef.current?.clearNativeSelection();
-    void perform(async () => {
+    void runAnnotationAction(async () => {
       const anchor = draft.resolveImage ? await draft.resolveImage() : draft.anchor;
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations`, token, { id, anchor, color: 'amber' });
       setReading(cur => cur && { ...cur, annotations });
@@ -2410,7 +2281,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setToolbar(null);
     setSection('questions');
     if (draft.mode === 'create' && draft.resolveImage) {
-      void perform(async () => setSelection(await draft.resolveImage!()));
+      void runAnnotationAction(async () => setSelection(await draft.resolveImage!()));
     } else setSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
   }
 
@@ -2427,7 +2298,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   function collectMaterial(input: Record<string, unknown>, onSaved?: () => void) {
-    void perform(async () => {
+    void runAnnotationAction(async () => {
       await api(`${path}/organizer/materials`, token, input);
       setOrganizer(await api<ReadingOrganizer>(`${path}/organizer/basis`, token));
       onSaved?.();
@@ -2446,7 +2317,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     const targetId = toolbar.annotation.id;
     setToolbar(null);
     if (toolbar.removeDrawing) { toolbar.removeDrawing(); return; }
-    void perform(async () => {
+    void runAnnotationAction(async () => {
       const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${targetId}`, token, undefined, 'DELETE');
       setReading(cur => cur && { ...cur, annotations });
       onChanged();
@@ -2471,8 +2342,9 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         setNotice(L(locale, '原对话或回答版本已移除，摘录已保留', 'The original conversation or version was removed. The excerpt is saved.'));
         return;
       }
-      if (busy || pendingStream.current) { setNotice(L(locale, '请在当前操作完成后定位对话', 'Finish the current operation to locate this passage')); return; }
-      switchChatSession(turn.sessionId);
+      const needsSwitch = turn.sessionId !== chatSessionId || chatVersion(turn[chat.part]) !== chat.version;
+      if (needsSwitch && (chatBusy || pendingStream.current)) { setNotice(L(locale, '请在当前操作完成后定位对话', 'Finish the current operation to locate this passage')); return; }
+      if (turn.sessionId !== chatSessionId) switchChatSession(turn.sessionId);
       setChatTarget({ ...anchor });
       setSection('questions');
       if (chatVersion(turn[chat.part]) !== chat.version) void perform(async () => {
@@ -2539,7 +2411,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         const exactRange = locateInReader(citation.anchor, articleRef.current);
         if (exactRange) { flashReaderRange(exactRange); return; }
       }
-      const range = locateCitationInRoot(articleRef.current, citation.text || citation.anchor?.exact || '');
+      const range = locateFuzzyTextInRoot(articleRef.current, citation.text || citation.anchor?.exact || '');
       if (range) { flashReaderRange(range); return; }
       setNotice(L(locale, '正文中未找到该段定位（可能原网页内容已变动）', 'Passage not found in document'));
     });
@@ -2562,13 +2434,10 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   async function runAskStream(input: Question, signal: AbortSignal) {
-    setPartial('');
-    setPartialThinking('');
-    setThinkingSeconds(0);
     setStreamStatus('');
     setStreamSteps([]);
     let deliveryKey: string | undefined;
-    let thinkStart: number | null = null;
+    let showingStatus = false;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
       method: 'POST', signal, body: JSON.stringify(input),
@@ -2577,24 +2446,15 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       signal.throwIfAborted();
       if (event.type === 'error') throw new Error(event.message);
       if (event.type === 'status') {
+        showingStatus = Boolean(event.text);
         setStreamStatus(event.text);
         if (event.text && event.text !== '正在结合检索结果生成回答…') {
           setStreamSteps(prev => (prev.at(-1) === event.text ? prev : [...prev, event.text].slice(-8)));
         }
       }
-      if (event.type === 'thinking') {
-        setStreamStatus('');
-        if (thinkStart === null) thinkStart = Date.now();
-        setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
-        setPartialThinking(t => t + event.text);
-      }
-      if (event.type === 'delta') {
-        setStreamStatus('');
-        if (thinkStart !== null) {
-          setThinkingSeconds(Math.max(1, Math.round((Date.now() - thinkStart) / 1000)));
-          thinkStart = null;
-        }
-        setPartial(t => t + event.text);
+      if (event.type === 'thinking' || event.type === 'delta') {
+        if (showingStatus) { showingStatus = false; setStreamStatus(''); }
+        chatPreview.append(event.type, event.text);
       }
       if (event.type === 'done') {
         setStreamStatus('');
@@ -2682,53 +2542,51 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     const controller = new AbortController();
     pendingStream.current = controller;
     setChatError(null);
-    setPartial('');
+    chatPreview.finish();
     setStreaming(true);
     setReplacingTurnId(effectiveInput.replaceTurnId);
     setStreamStatus('');
     setStreamSteps([]);
     setPendingQuestion(effectiveInput.question);
     setPendingSelection(effectiveInput.selection);
+    setError('');
     let ok = false;
-    await perform(async () => {
-      try {
-        if (effectiveInput.ephemeral) {
-          const turns = temporaryTurns.current;
-          const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
-          effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
-            .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
-        }
-        if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
-          const snap = await webLiveRef.current.extractPage();
-          if (snap && snap.text.trim().length > 0) {
-            effectiveInput = {
-              ...effectiveInput,
-              livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) },
-            };
-          }
-        }
-        controller.signal.throwIfAborted();
-        await runAskStream(effectiveInput, controller.signal);
-        ok = true;
-      } catch (err) {
-        const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
-        if (controller.signal.aborted && returnedToComposer) setFocusComposerSeq(n => n + 1);
-        if (!controller.signal.aborted) setChatError({
-          message: err instanceof Error ? err.message : L(locale, '请求失败，请重试', 'Request failed, please retry'),
-          retryItem: returnedToComposer ? item : undefined,
-        });
-      } finally {
-        pendingStream.current = null;
-        setStreaming(false);
-        setReplacingTurnId(undefined);
-        setStreamStatus('');
-        setStreamSteps([]);
-        setPendingQuestion(undefined);
-        setPendingSelection(undefined);
-        if (ok || controller.signal.aborted) setPartial('');
-        setPartialThinking('');
+    try {
+      if (effectiveInput.ephemeral) {
+        const turns = temporaryTurns.current;
+        const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
+        effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
+          .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
       }
-    });
+      if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
+        const snap = await webLiveRef.current.extractPage();
+        if (snap && snap.text.trim().length > 0) {
+          effectiveInput = {
+            ...effectiveInput,
+            livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) },
+          };
+        }
+      }
+      controller.signal.throwIfAborted();
+      await runAskStream(effectiveInput, controller.signal);
+      ok = true;
+    } catch (err) {
+      const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
+      if (controller.signal.aborted && returnedToComposer) setFocusComposerSeq(n => n + 1);
+      if (!controller.signal.aborted) setChatError({
+        message: err instanceof Error ? err.message : L(locale, '请求失败，请重试', 'Request failed, please retry'),
+        retryItem: returnedToComposer ? item : undefined,
+      });
+    } finally {
+      pendingStream.current = null;
+      setStreaming(false);
+      setReplacingTurnId(undefined);
+      setStreamStatus('');
+      setStreamSteps([]);
+      setPendingQuestion(undefined);
+      setPendingSelection(undefined);
+      chatPreview.finish(!ok && !controller.signal.aborted);
+    }
     if (ok) {
       const next = queuedRef.current.find(entry => !entry.retry);
       if (next) startQueuedQuestion(next);
@@ -2748,7 +2606,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     setDistillCard(undefined);
     setEvidence(undefined);
     setChatError(null);
-    setPartial('');
+    chatPreview.finish();
     setFocusComposerSeq(n => n + 1);
   }
 
@@ -2780,11 +2638,11 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   useEffect(() => {
-    if (!reading || busy || !openSectionHint?.conversation || chatNavigation.current === openSectionHint) return;
+    if (!reading || chatBusy || !openSectionHint?.conversation || chatNavigation.current === openSectionHint) return;
     chatNavigation.current = openSectionHint;
     const id = openSectionHint.conversation.id;
     switchChatSession(id && reading.chatSessionIds?.includes(id) ? id : undefined);
-  }, [reading, busy, openSectionHint, chatSessionId, ephemeralMode]);
+  }, [reading, chatBusy, openSectionHint, chatSessionId, ephemeralMode]);
 
   useEffect(() => {
     if (!chatRemoval || lastChatRemoval.current === chatRemoval) return;
@@ -2806,7 +2664,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }, [chatRemoval, chatSessionId, ephemeralMode]);
 
   function createChatSession() {
-    if (busy || pendingStream.current || ephemeralMode) return;
+    if (chatBusy || pendingStream.current || ephemeralMode) return;
     void perform(async () => {
       const { sessionId } = await api<{ sessionId: string }>(`${path}/chat-sessions`, token, {});
       setReading(cur => cur && { ...cur, chatSessionIds: [sessionId, ...(cur.chatSessionIds ?? [])] });
@@ -2862,17 +2720,18 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
 
   async function editTurn(turn: Turn, nextQuestion: string) {
     const clean = nextQuestion.trim();
-    if (!clean || busy || pendingStream.current) return;
+    if (!clean || chatBusy || pendingStream.current) return;
     void sendQuestionNow({ input: buildAskInput(clean, turn) });
   }
 
-  async function regenerateTurn(turn: Turn) {
-    if (busy || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(turn.question, turn) });
+  async function regenerateTurn(turn: Turn, presentation?: Question['presentation']) {
+    if (chatBusy || pendingStream.current) return;
+    void sendQuestionNow({ input: { ...buildAskInput(turn.question, turn), presentation,
+      ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer, ephemeralMode) } : {}) } });
   }
 
   async function switchTurnRevision(turnId: string, index: number) {
-    if (busy || pendingStream.current) return;
+    if (chatBusy || pendingStream.current) return;
     if (ephemeralMode) {
       setEphemeralTurns(cur => cur.map(t => {
         if (t.id !== turnId || !t.revisions || index < 0 || index >= t.revisions.length) return t;
@@ -2897,13 +2756,16 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }
 
   function runDistill() {
+    if (pendingStream.current) return;
     const input: Question = {
       id: crypto.randomUUID(),
       question: '请将当前多轮追问对话压缩提炼为一张结构清晰、可直接归档的 Q&A 知识卡片',
       mode: 'distill',
       ...(chatSessionId ? { sessionId: chatSessionId } : {}),
     };
-    void perform(async () => {
+    setError('');
+    setNotice('');
+    void (async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
       let finished: { text: string; provenance: CardProvenance } | undefined;
@@ -2927,12 +2789,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         onChanged();
         setNotice(L(locale, '知识卡已自动收录至「收录」', 'Knowledge Card saved to Saved tab'));
       } catch (err) {
-        if (!controller.signal.aborted) throw err;
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : L(locale, '操作失败', 'Operation failed'));
       } finally {
         pendingStream.current = null;
         setDistillPartial(undefined);
       }
-    });
+    })();
   }
 
   async function saveOrganizerPurpose() {
@@ -2995,7 +2857,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   generateRef.current = generateNote;
   const basisKey = organizer?.basisKey;
   useEffect(() => {
-    if (!active || !organizer?.autoPrepare || !ai || busy || buildingCandidate || !canEditNote || noteView.conflict || !organizer.materials.length || proposal
+    if (!active || !organizer?.autoPrepare || !ai || chatBusy || buildingCandidate || !canEditNote || noteView.conflict || !organizer.materials.length || proposal
       || !basisKey || basisKey === organizer.preparedKey) return;
     const timer = window.setTimeout(() => {
       if (autoAttempt.current === basisKey) return;
@@ -3003,7 +2865,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       void generateRef.current(true);
     }, 25_000);
     return () => window.clearTimeout(timer);
-  }, [active, ai, organizer, busy, buildingCandidate, canEditNote, noteView.conflict, proposal, basisKey, sourceId]);
+  }, [active, ai, organizer, chatBusy, buildingCandidate, canEditNote, noteView.conflict, proposal, basisKey, sourceId]);
 
   function adoptProposal(proposal: NonNullable<ReadingOrganizer['proposal']>) {
     void perform(async () => {
@@ -3039,12 +2901,26 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     }
   }
 
-  const openExternalHref = (href: string) => {
+  async function restoreOfflineText() {
+    if (!savedWebVersion || !reading || savingSnapshot) return;
+    setSavingSnapshot(true);
+    try {
+      await perform(async () => {
+        const { markdown: saved } = await api<{ markdown: string }>(`${path}/archive?version=${savedWebVersion}`, token);
+        await api(`${path}/archive`, token, { markdown: saved, baseVersion: reading.source.versionId }, 'PUT');
+        await load();
+        setWebViewMode('archive');
+        onChanged();
+      });
+    } finally { setSavingSnapshot(false); }
+  }
+
+  const openExternalHref = useCallback((href: string) => {
     if (desktopBridge?.openExternal) void desktopBridge.openExternal(href);
     else window.open(href, '_blank', 'noopener,noreferrer');
-  };
+  }, []);
 
-  function handleOpenMarkdownLink(href: string) {
+  const handleOpenMarkdownLink = useCallback((href: string) => {
     if (isWeb && desktopBridge && !/\.(png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(href)) {
       setWebLiveUrl(href);
       setWebViewMode('live');
@@ -3052,39 +2928,16 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       return;
     }
     openExternalHref(href);
-  }
+  }, [inLiveWeb, isWeb, openExternalHref]);
 
   const visibleTurns = useMemo(
     () => (ephemeralMode ? ephemeralTurns : (reading?.turns ?? []).filter(turn => turn.sessionId === chatSessionId)),
     [ephemeralMode, ephemeralTurns, reading?.turns, chatSessionId],
   );
 
-  const chatPassagesActionRef = useRef({
+  const chatPassageActions = {
     open: openAnnotation,
-    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
-      const { annotations } = await saveChatAnnotation(api, path, token, change);
-      setReading(cur => cur && { ...cur, annotations });
-      onChanged();
-      if (change.action === 'create' && change.openComment) openAnnotation(change.id);
-    }),
-    ask: (anchor: Anchor) => { setSelection(anchor); setFocusComposerSeq(n => n + 1); },
-    insert: (text: string, part: 'question' | 'answer') => void perform(async () => {
-      if (excerptRequest.current || !text.trim()) return;
-      const controller = new AbortController();
-      excerptRequest.current = controller;
-      try {
-        if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
-        const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
-        controller.signal.throwIfAborted();
-        await appendNoteText(noteEditor, passage);
-        setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
-      } finally { excerptRequest.current = null; }
-      setSection('note'); setReviewingProposal(false);
-    }),
-  });
-  chatPassagesActionRef.current = {
-    open: openAnnotation,
-    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
+    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void runAnnotationAction(async () => {
       const { annotations } = await saveChatAnnotation(api, path, token, change);
       setReading(cur => cur && { ...cur, annotations });
       onChanged();
@@ -3105,6 +2958,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       setSection('note'); setReviewingProposal(false);
     }),
   };
+  const chatPassagesActionRef = useRef(chatPassageActions);
+  chatPassagesActionRef.current = chatPassageActions;
 
   const canChangeChatPassage = !ephemeralMode && !busy;
   const canAskChatPassage = Boolean(ai && !busy);
@@ -3122,6 +2977,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
 
   const isLocalFile = Boolean(reading?.source.kind === 'markdown' && reading.source.url.startsWith('file://'));
   const notifyLibraryChanged = useEffectEvent(() => onChanged());
+  const handlePdfDrawingsSaved = useCallback((annotations: Annotation[]) => {
+    setReading(cur => cur && { ...cur, annotations });
+    notifyLibraryChanged();
+  }, []);
+  const handleDocumentAskImage = useCallback((img: DraggedImagePayload) => {
+    void attachImageToChat(img);
+  }, [attachImageToChat]);
   const recordPdfTitle = useCallback(async (title: string) => {
     const result = await api<{ source: Source; changed: boolean }>(`${path}/pdf-title`, token, { title, automatic: autoPdfTitle }, 'PUT');
     if (result.changed) {
@@ -3131,7 +2993,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   }, [autoPdfTitle, path, token]);
   return <>
     <main className="reader-pane">
-      {isPdf && reading ? (
+      {!reading ? (
+        <div className="reader-load-message" role="status">
+          <span>{loadError || L(locale, '正在打开资料…', 'Opening source…')}</span>
+          {loadError && <button type="button" className="tool-btn" onClick={openReading}><RefreshCw size={14} /> {L(locale, '重试', 'Retry')}</button>}
+        </div>
+      ) : isPdf ? (
         <PdfViewer
           active={active}
           locale={locale}
@@ -3145,10 +3012,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           onOpenExternal={openExternalHref}
           onToolbar={setToolbar}
           onOpenAnnotation={openAnnotation}
-          onDrawingsSaved={annotations => {
-            setReading(cur => cur && { ...cur, annotations });
-            onChanged();
-          }}
+          onDrawingsSaved={handlePdfDrawingsSaved}
           onIndexStatus={setPdfIndex}
           onMetadataTitle={recordPdfTitle}
           onNotice={setNotice}
@@ -3167,6 +3031,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           onToolbar={setToolbar}
           onOpenAnnotation={openAnnotation}
           onSaveSnapshot={snap => void handleSaveLiveSnapshot(snap)}
+          onRestoreOffline={savedWebVersion ? () => void restoreOfflineText() : undefined}
           onSwitchToArchive={() => { setToolbar(null); setWebViewMode('archive'); }}
           onOpenExternal={desktopBridge?.openExternal ? url => void desktopBridge.openExternal!(url) : undefined}
           onNotice={setNotice}
@@ -3194,18 +3059,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                 </button>
               )}
               {isWeb && reading?.source.url && (
-                <button
-                  type="button"
-                  className="tool-btn"
-                  title={reading.source.url}
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(reading.source.url).then(() => {
-                      setNotice(L(locale, '已复制网页链接', 'Web URL copied'));
-                    }).catch(() => {});
-                  }}
-                >
-                  <Copy size={13} strokeWidth={1.8} /> {L(locale, '复制链接', 'Copy URL')}
-                </button>
+                <CopyLinkButton url={reading.source.url} locale={locale} className="icon-btn sm" iconOnly />
               )}
               {isWeb && !desktopBridge && reading?.source.url && (
                 <button className="tool-btn" onClick={() => window.open(reading.source.url, '_blank', 'noopener,noreferrer')}>
@@ -3316,7 +3170,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                       sourceUrl={reading?.source.url}
                       onOpenLink={handleOpenMarkdownLink}
                       onOpenExternal={openExternalHref}
-                      onAskImage={img => void attachImageToChat(img)}
+                      onAskImage={handleDocumentAskImage}
                       locale={locale}
                     />
                   </article>
@@ -3445,13 +3299,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                   const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
                   return res.text;
                 }}
-                update={patch => void perform(async () => {
+                update={patch => void runAnnotationAction(async () => {
                   const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
                   setReading(cur => cur && { ...cur, annotations });
                   onChanged();
                   if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
                 })}
-                remove={() => void perform(async () => {
+                remove={() => void runAnnotationAction(async () => {
                   if (item.anchor.chat && !confirmChatAnnotationRemoval(item, locale === 'en')) return;
                   const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
                   setReading(cur => cur && { ...cur, annotations });
@@ -3548,13 +3402,13 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               insights={reading.insights}
               hubStatus={hubStatus}
               token={token}
-              busy={busy}
+              busy={chatBusy}
               ephemeralMode={ephemeralMode}
               onToggleEphemeral={toggleTemporaryChat}
               focusComposerSeq={focusComposerSeq}
               replacingTurnId={replacingTurnId}
               onEditTurn={(turn, nextQuestion) => { void editTurn(turn, nextQuestion); }}
-              onRegenerateTurn={turn => { void regenerateTurn(turn); }}
+              onRegenerateTurn={regenerateTurn}
               onSwitchTurnRevision={(turnId, index) => { void switchTurnRevision(turnId, index); }}
               onWithdrawPending={() => pendingStream.current?.abort()}
               onDeleteTurn={turnId => {
@@ -3588,9 +3442,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               streaming={streaming}
               pendingQuestion={pendingQuestion}
               pendingSelection={pendingSelection}
-              partialThinking={partialThinking}
-              thinkingSeconds={thinkingSeconds}
-              partial={partial}
+              preview={chatPreview}
               queuedQuestions={queuedQuestions}
               onRemoveQueued={qid => updateQueue(items => items.filter(item => item.input.id !== qid))}
               onStartQueued={startQueuedQuestion}
@@ -3607,7 +3459,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                 setSelection(undefined);
                 void sendQuestionNow(retry);
               } : undefined}
-              onDismissError={() => { setChatError(null); setError(''); setPartial(''); }}
+              onDismissError={() => { setChatError(null); setError(''); chatPreview.finish(); }}
               onSelectCitation={handleSelectCitation}
               onOpenWebCitationUrl={openExternalHref}
               onImportWebCitation={onImportWebUrl}
@@ -3716,19 +3568,34 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               {wideDraft && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
               {visibleProposal || !writingDraft ? <div key={visibleProposal?.id ?? 'draft'} className="organizer-draft-scroll" tabIndex={0}
                 role="region" aria-label={visibleProposal ? L(locale, '更新预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
-                {visibleProposal?.changes ? <div className="note-updates">{visibleProposal.changes.map(change => <article key={change.heading}>
-                  <label><input type="checkbox" disabled={change.isTitle} checked={!omittedSections.has(change.heading)} onChange={event => {
-                    const next = new Set(omittedSections); if (event.target.checked) next.delete(change.heading); else next.add(change.heading);
+                {visibleProposal?.changes ? <NoteUpdateView
+                  currentNote={note}
+                  changes={visibleProposal.changes}
+                  citations={visibleProposal.citations}
+                  isSelected={heading => !omittedSections.has(heading)}
+                  onToggle={(heading, checked) => {
+                    const next = new Set(omittedSections);
+                    if (checked) next.delete(heading); else next.add(heading);
                     setOmittedSections(next);
-                  }} />{change.heading || L(locale, '开篇', 'Opening')}<small>{!change.after ? L(locale, '移除此节', 'Remove section') : change.protected ? L(locale, '涉及手写内容', 'Includes your writing') : change.before ? L(locale, '修订', 'Revised') : L(locale, '新增', 'New')}</small></label>
-                  <div className="note-diff">{noteDiff(change.before, change.after).map((run, i) =>
-                <div key={i} className={run.kind}><span aria-hidden="true">{run.kind === 'added' ? '+' : run.kind === 'removed' ? '−' : ''}</span>
-                  {run.kind === 'added' ? <ins>{run.text.trimEnd()}</ins> : run.kind === 'removed' ? <del>{run.text.trimEnd()}</del> : <span>{run.text.trimEnd()}</span>}</div>
-              )}</div>
-              {change.after && <details><summary>{L(locale, '效果预览', 'Preview')}</summary><div className="prose"><DocumentMarkdown markdown={change.after} token={token} locale={locale} citations={visibleProposal.citations} onCite={locateCitation} allowRemoteImages={false} /></div></details>}
-              <NoteSources citations={visibleProposal.citations?.filter(c => change.evidenceIds?.includes(c.id))}
-                en={locale === 'en'} onCite={openCitationSource} />
-                </article>)}</div> : <div className="prose organizer-paper">
+                  }}
+                  onCiteEvidence={openCitationSource}
+                  en={locale === 'en'}
+                  renderers={{
+                    renderMath: (expr, display) => <MathBlock expr={expr} display={display} />,
+                    renderImage: (src, alt) => {
+                      const assetMatch = src.match(/^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/);
+                      if (assetMatch && token) return <AssetImage asset={assetMatch[1]!} token={token} alt={alt} locale={locale} />;
+                      return <span className="muted">[{alt || src}]</span>;
+                    },
+                    renderCitation: id => {
+                      const citation = visibleProposal.citations?.find(c => c.id === id);
+                      if (!citation) return `[${id}]`;
+                      return <button type="button" className={`reference${id.startsWith('W') ? ' web-ref' : ''}`}
+                        onClick={() => locateCitation(citation)}>{id}</button>;
+                    },
+                    onOpenLink: openExternalHref,
+                  }}
+                /> : <div className="prose organizer-paper">
                   <DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
                   <NoteSources citations={visibleProposal?.citations ?? organizer?.citations} en={locale === 'en'}
                     onCite={openCitationSource} />

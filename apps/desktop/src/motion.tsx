@@ -23,7 +23,7 @@ export function usePresence<T>(value: T | null | undefined | false, ms = 160): {
     }, ms);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live === null, ms]);
+  }, [live, ms]);
 
   // While showing, always render the freshest value (no one-frame lag).
   return { value: live !== null ? live : retained, closing: live === null && retained !== null && closing };

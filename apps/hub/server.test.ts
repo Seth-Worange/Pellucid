@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatProject } from '../../shared/protocol.ts';
-import { PDF_INDEX_BATCH, type PdfIndexStatus } from '../../shared/protocol.ts';
+import { PDF_INDEX_BATCH, WEB_LIVE_ARCHIVE, type PdfIndexStatus } from '../../shared/protocol.ts';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { evaluateMathExpression, extractDocumentOutline, modelFromConfig, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
@@ -17,7 +17,10 @@ import { exportMarkdown } from './export.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, hash, openStore } from './store.ts';
 import { parseChatFlow } from '../../shared/chat-flow.ts';
+import { createChatPreview } from '../../shared/chat-preview.ts';
 import { parseChatComparison } from '../../shared/chat-comparison.ts';
+import { splitAnswerFigures } from '../../shared/answer-figures.ts';
+import { parseChatScene } from '../../shared/chat-scene.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
 
 test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
@@ -166,6 +169,80 @@ test('chat flow diagrams retain branches and convergence and leave ordinary code
   assert.equal(parseChatFlow('', 'src/\n├─ folder/\n└─ index.ts'), undefined);
   assert.equal(parseChatFlow('text', 'Start\n↓'), undefined);
   assert.equal(parseChatFlow('reading-flow', 'A\nB')?.length, 2);
+  const archived = '建档案库：基础设施\n↓\n培养能力: base\n↓\n并行调度\nMFlashKV + MAGIC\n↓\nhttps://example.org';
+  assert.deepEqual(parseChatFlow('text', archived)?.map(({ label, detail }) => [label, detail]),
+    [['建档案库', '基础设施'], ['培养能力', 'base'], ['并行调度', 'MFlashKV + MAGIC'], ['https://example.org', '']]);
+});
+
+test('stream previews paint first text immediately and retain buffered text on interruption', async () => {
+  const preview = createChatPreview();
+  let paints = 0;
+  const unsubscribe = preview.subscribe(() => paints++);
+  preview.append('thinking', '推理');
+  preview.append('delta', '第一');
+  assert.equal(preview.getSnapshot().text, '第一');
+  for (const token of ['段', '，', '第二段']) preview.append('delta', token);
+  assert.equal(paints, 2);
+  preview.finish(true);
+  assert.deepEqual(preview.getSnapshot(), { text: '第一段，第二段', thinking: '', seconds: 0 });
+  preview.finish();
+  preview.append('delta', '新');
+  preview.append('delta', '会话');
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(preview.getSnapshot().text, '新会话');
+  unsubscribe();
+  preview.finish();
+});
+
+test('interactive scenes render complete states, preserve references, and keep code examples intact', () => {
+  const scene = {
+    title: '内存调度', nodes: ['显存', '主存', '磁盘'],
+    states: [{ label: '读取', active: [1, 2], detail: '先从磁盘读取 [E1]。' },
+      { label: '计算', active: [0], detail: '计算时使用显存 [E2]。' }],
+  };
+  const json = JSON.stringify(scene);
+  const fence = '```reading-scene\n' + json + '\n```';
+  assert.deepEqual(splitAnswerFigures('选一个阶段。\n' + fence + '\n计算完成。'), [
+    { at: 0, kind: 'prose', text: '选一个阶段。' }, { at: 1, kind: 'scene', scene },
+    { at: 4, kind: 'prose', text: '计算完成。' },
+  ]);
+  assert.deepEqual(splitAnswerFigures('选一个阶段。\n' + fence.slice(0, -3), true),
+    [{ at: 0, kind: 'prose', text: '选一个阶段。' }]);
+  assert.equal(splitAnswerFigures(fence.replaceAll('```', '~~~'), true)[0]?.kind, 'scene');
+  const example = '````markdown\n' + fence + '\n````';
+  assert.deepEqual(splitAnswerFigures(example), [{ at: 0, kind: 'prose', text: example }]);
+  assert.equal(parseChatScene('html', json), undefined);
+  const grid = { ...scene, columns: 3, nodes: Array.from({ length: 9 }, (_, i) => String(i + 1)) };
+  const gridFence = fence.replace(json, JSON.stringify(grid));
+  assert.deepEqual(splitAnswerFigures(gridFence)[0], { at: 0, kind: 'scene', scene: grid });
+  for (const columns of [0, 1, 5, '3'])
+    assert.equal(parseChatScene('reading-scene', JSON.stringify({ ...grid, columns })), undefined);
+  for (const active of [[], [-1], [3], [0, 0], [1.5]]) {
+    const bad = JSON.stringify({ ...scene, states: [scene.states[0], { ...scene.states[1], active }] });
+    assert.equal(parseChatScene('reading-scene', bad), undefined);
+  }
+});
+
+test('interactive answers preserve cited steps, measured sample values and ordinary Markdown fallbacks', () => {
+  const steps = '1. **采集**：记录回波 [E1]\n\n2. **校准：** -1 表示负偏移 [E2]';
+  const table = '| 带宽 (MHz) | 误差 | 时延 |\n|---|---:|---:|\n| 100 | 12% | 1.8 ms [E1] |\n| 20 | 24% | 2.6 ms |';
+  const result = splitAnswerFigures('先看方法。\n' + steps + '\n\n' + table + '\n\n再看结论。');
+  assert.deepEqual(result.map(b => b.kind), ['prose', 'steps', 'prose', 'metrics', 'prose']);
+  const walkthrough = result[1]!, chart = result[3]!;
+  assert.ok(walkthrough.kind === 'steps' && chart.kind === 'metrics');
+  assert.deepEqual(walkthrough.steps[1], { label: '校准', detail: '-1 表示负偏移 [E2]' });
+  assert.deepEqual(chart.table.samples, [{ row: 1, x: 20 }, { row: 0, x: 100 }]);
+  assert.deepEqual(chart.table.rows[0], { cells: ['100', '12%', '1.8 ms [E1]'], values: [12, 1.8] });
+  const categories = splitAnswerFigures(table.replace('| 100 |', '| A |').replace('| 20 |', '| B |'))[0]!;
+  assert.ok(categories.kind === 'metrics' && !categories.table.samples);
+  for (const md of [table.replace('2.6 ms', '2.6 s'), table.replace('24%', '24% ± 3%'),
+    table.replace(' | 2.6 ms', ''), '```markdown\n' + steps + '\n' + table + '\n```',
+    '$$\n' + steps + '\n$$', steps + '\n3. 继续用普通文字']) {
+    assert.deepEqual(splitAnswerFigures(md), [{ kind: 'prose', at: 0, text: md }]);
+  }
+  assert.equal(splitAnswerFigures(table + '\n', true)[0]?.kind, 'prose');
+  assert.equal(splitAnswerFigures(table + '\n\n结论', true)[0]?.kind, 'metrics');
+  assert.deepEqual(splitAnswerFigures('结论\n```reading-compare\n{"title":', true), [{ kind: 'prose', at: 0, text: '结论' }]);
 });
 
 test('PDF anchors project to the same page content at all four rotations', () => {
@@ -524,6 +601,23 @@ test('captures, versions, colors, updates, lists, and deletes annotations withou
 
   assert.equal((await call(`${path}/annotations/${annotation.id}`, undefined, 'DELETE')).statusCode, 200);
   assert.equal((await reading()).annotations.length, 0);
+});
+
+test('link-only captures keep the saved title and offline text when annotating or restoring from trash', async t => {
+  const { call, capture, reading } = await fixture(t);
+  const original = await capture(selection.exact);
+  const path = `/v1/sources/${original.id}`;
+  const link = { url: article, title: 'example.com', markdown: WEB_LIVE_ARCHIVE };
+  const annotation = { id: randomUUID(), anchor: selection };
+  const annotated = await call('/v1/captures', { ...link, annotation });
+  assert.equal(annotated.statusCode, 200, annotated.body);
+  assert.equal((await reading()).annotations[0]?.versionId, original.versionId);
+  assert.equal((await call(path, undefined, 'DELETE')).statusCode, 200);
+  const restored = await call('/v1/captures', link);
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.deepEqual(restored.json<{ source: Source }>().source, original);
+  assert.equal((await call(path + '/archive')).json().markdown, selection.exact);
+  assert.equal((await reading()).annotations[0]?.id, annotation.id);
 });
 
 test('keeps live citations on their own snapshot and rejects deleting a turn under another source', async t => {
@@ -2490,4 +2584,80 @@ test('in-place turn editing, revision preservation, scoped history, and revision
   } finally {
     reopened.db.close();
   }
+});
+
+test('allows annotations during active AI stream, blocks deleting active source, escapes LIKE search, and reclaims purged files', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-stream-ann-'));
+  const token = 't'.repeat(48);
+  let releaseStream!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const hold = new Promise<void>(resolve => { releaseStream = resolve; });
+  let seenAnnotationsDuringStream: Array<{ exact: string; comment: string }> = [];
+
+  const hub = createHub({
+    dataDir: dir,
+    token,
+    answer: async function* (_input, _context, _signal, _images, tools) {
+      markStarted();
+      yield '正在思考';
+      await hold;
+      const snap = await tools?.getNotesAndAnnotations?.();
+      seenAnnotationsDuringStream = snap?.annotations ?? [];
+      yield '，已读取实时批注。';
+    },
+  });
+  t.after(async () => {
+    releaseStream();
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
+    method, url, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}` }, payload,
+  });
+
+  const fakePdf = Buffer.from('%PDF-1.4\n%%EOF\n', 'ascii');
+  const uploaded = await call('/v1/local/pdf', { base64: fakePdf.toString('base64'), title: '100% Real_Test' });
+  assert.equal(uploaded.statusCode, 200, uploaded.body);
+  const { source } = uploaded.json<{ source: Source }>();
+  const savedPdfPath = join(dir, 'pdfs', source.url.slice('local://pdf/'.length));
+  assert.equal(fs.existsSync(savedPdfPath), true);
+
+  const qId = randomUUID();
+  const ctx = (await call(`/v1/sources/${source.id}/context`, { id: qId, question: '请解释这段内容' })).json<ContextPreview>();
+  const streamPromise = call(`/v1/sources/${source.id}/ask`, { id: qId, question: '请解释这段内容', contextHash: ctx.hash });
+  await started;
+
+  // Annotations must succeed while AI is actively streaming, and DELETE on the active source must be rejected with 409.
+  const midAnn = await call(`/v1/sources/${source.id}/annotations`, {
+    id: randomUUID(),
+    anchor: selection,
+    color: 'sky',
+    comment: '回答过程中添加的新批注',
+  });
+  assert.equal(midAnn.statusCode, 200, midAnn.body);
+  assert.equal(midAnn.json().annotations.length, 1);
+
+  const blockedDelete = await call(`/v1/sources/${source.id}`, undefined, 'DELETE');
+  assert.equal(blockedDelete.statusCode, 409);
+
+  releaseStream();
+  const finished = await streamPromise;
+  assert.equal(finished.statusCode, 200);
+  assert.ok(seenAnnotationsDuringStream.some(item => item.comment.includes('回答过程中添加的新批注')));
+
+  // Search must escape LIKE wildcards and must not match JSON field names such as "exact".
+  const jsonKeySearch = (await call('/v1/search?q=exact')).json<{ hits: unknown[] }>().hits;
+  assert.equal(jsonKeySearch.length, 0);
+  const literalPercent = (await call('/v1/sources?q=100%25')).json<{ sources: SourceSummary[] }>().sources;
+  assert.equal(literalPercent.length, 1);
+  const falseWildcard = (await call('/v1/sources?q=100X')).json<{ sources: SourceSummary[] }>().sources;
+  assert.equal(falseWildcard.length, 0);
+
+  // Soft-deleting and purging must reclaim the unreferenced uploaded PDF file on disk.
+  assert.equal((await call(`/v1/sources/${source.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal(fs.existsSync(savedPdfPath), true);
+  assert.equal((await call(`/v1/trash/${source.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal(fs.existsSync(savedPdfPath), false);
 });

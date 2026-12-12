@@ -35,6 +35,7 @@ interface StoredSettings {
   parserUrl?: string;
   searchProvider?: WebSearchProvider;
   searchApiKey?: string;
+  interactiveVisuals?: boolean;
 }
 
 export interface RuntimeDefaults {
@@ -131,9 +132,11 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       ? settings.searchProvider
       : 'auto';
     const searchApiKey = (settings.searchApiKey ?? '').trim();
+    const interactiveVisuals = settings.interactiveVisuals ?? true;
     return {
       aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey, aiContextChars,
       rawVault, rawTyporaDirectory, notionToken, notionParentId, notionParentType, rawParser, searchProvider, searchApiKey,
+      interactiveVisuals,
     };
   }
 
@@ -158,6 +161,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
         model: cfg.aiModel,
         visionModel: cfg.aiVisionModel,
         reasoningEffort: cfg.aiReasoningEffort,
+        interactiveVisuals: cfg.interactiveVisuals,
         fetchImpl: defaults.aiFetch,
       };
       answer = modelFromConfig(modelConfig);
@@ -172,6 +176,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
             model: cfg.aiModel,
             visionModel: cfg.aiVisionModel,
             reasoningEffort: cfg.aiReasoningEffort,
+            interactiveVisuals: cfg.interactiveVisuals,
             apiKey: cfg.aiKey,
             fetchImpl: defaults.aiFetch,
           };
@@ -234,6 +239,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiFavoriteModels: cfg.aiFavoriteModels,
       searchProvider: cfg.searchProvider,
       searchApiKey: cfg.searchApiKey,
+      interactiveVisuals: cfg.interactiveVisuals,
     };
   }
 
@@ -265,6 +271,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       parserUrl: cfg.rawParser,
       searchProvider: cfg.searchProvider,
       hasSearchApiKey: Boolean(cfg.searchApiKey),
+      interactiveVisuals: cfg.interactiveVisuals,
     };
   }
 
@@ -288,6 +295,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiReasoningEffort: active.aiReasoningEffort,
       aiVisionModel: active.aiVisionModel || undefined,
       aiFavoriteModels: favorites,
+      interactiveVisuals: active.interactiveVisuals,
     };
   }
 
@@ -352,6 +360,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       next.searchProvider = patch.searchProvider === 'tavily' || patch.searchProvider === 'brave' ? patch.searchProvider : 'auto';
     }
     if (patch.searchApiKey !== undefined) next.searchApiKey = patch.searchApiKey.trim();
+    if (patch.interactiveVisuals !== undefined) next.interactiveVisuals = patch.interactiveVisuals;
 
     const updated = build(next, true);
     if (patch.noteDestination === 'obsidian' || patch.noteDestination === 'typora') {

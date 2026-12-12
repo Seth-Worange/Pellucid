@@ -117,7 +117,11 @@ export async function* writeWholePdfNote(
   const scope = english
     ? `Synthesize the section notes across the whole PDF, in order, guided by the reader's goal. Text was available on ${index.textPages} of ${index.totalPages} pages. Treat pages without text as unverified.`
     : `结合各节要点，按章节脉络整理全书，同时围绕读者目的取舍。共 ${index.totalPages} 页，其中 ${index.textPages} 页有可读文字。其余页内容未验证。`;
-  const format = retry ? '\n请返回有正文的完整 Markdown 阅读笔记，使用互不重复的小标题。' : '';
+  const format = retry
+    ? (english
+      ? '\nReturn a complete Markdown reading note with non-empty body and unique section headings.'
+      : '\n请返回有正文的完整 Markdown 阅读笔记，使用互不重复的小标题。')
+    : '';
   yield* answer({ ...input, question: `${input.question}\n\n${scope}${format}` }, finalContext, signal, images);
   requireCurrentIndex();
 }

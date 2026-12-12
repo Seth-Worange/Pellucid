@@ -1,31 +1,112 @@
 .chat-flow {
-  margin: .8em 0; padding: 10px 13px 13px; min-width: 0; border: 1px solid var(--divider);
-  border-radius: 10px; background: var(--card-bg); color: var(--ink); overflow-wrap: anywhere;
+  margin: 0.9em 0 1.05em;
+  padding: 0;
+  min-width: 0;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card, 12px);
+  background: var(--card-bg);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.05)), var(--inset-highlight, none);
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
-.chat-flow figcaption { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; color: var(--ink-secondary); font-size: .8rem; }
-.chat-flow figcaption > span { margin-inline-end: auto; }
-.chat-flow figcaption button { display: grid; place-items: center; width: 26px; height: 26px; min-height: 0; padding: 0; background: transparent; border: 0; color: inherit; }
-.chat-flow figcaption button:is(:hover, [aria-pressed=true]) { color: var(--ink); background: var(--hover); }
-.chat-flow .flow-stages, .chat-flow .flow-branches { display: grid; list-style: none; margin: 0; padding: 0; }
-.chat-flow .flow-stages li { margin: 0; padding: 0; }
-.chat-flow .flow-stages > li > .flow-step { border-inline-start: 2px solid var(--sky); padding: 7px 10px; background: color-mix(in srgb, var(--sky) 5%, transparent); }
-.flow-step { line-height: 1.5; font-size: .92rem; }
-.flow-step strong { font-weight: 600; }
-.flow-detail { display: block; white-space: pre-line; font-size: .85rem; color: var(--ink-secondary); }
-.chat-flow .flow-branches { margin: 5px 0 0 3px; padding-inline-start: 11px; border-inline-start: 1px solid var(--divider); gap: 6px; }
-.flow-branches > li { position: relative; }
-.flow-branches > li::before { content: ''; position: absolute; left: -11px; top: .7em; width: 7px; border-top: 1px solid var(--divider); }
-.flow-connector { display: block; margin: 3px 0 3px 10px; color: var(--ink-secondary); }
-.chat-flow pre { max-width: 100%; overflow: auto; }
-.chat-comparison { padding: 12px; }
-.chat-comparison figcaption { margin-bottom: 10px; color: var(--ink); }
-.chat-comparison figcaption strong { font-size: .9rem; font-weight: 650; }
-.compare-criteria { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
-.compare-criteria button { padding: 4px 8px; font-size: .78rem; line-height: 1.4; color: var(--ink-secondary); border: 1px solid var(--divider); border-radius: 6px; background: transparent; }
+.chat-flow > figcaption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--subbar-bg, var(--card-bg)) 68%, var(--card-bg));
+  color: var(--ink-secondary);
+  font-family: var(--ui-font, inherit);
+  font-size: 0.84em;
+  font-weight: 500;
+}
+.chat-flow > figcaption > span { margin-inline-end: auto; }
+.chat-flow > figcaption button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-chip, 6px);
+  box-shadow: none;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.chat-flow > figcaption button:is(:hover, [aria-pressed=true]) { color: var(--ink); background: var(--hover); }
+.chat-flow > figcaption button:focus-visible { outline: 2px solid var(--sky); outline-offset: 1px; }
+.markdown .chat-walkthrough ol.answer-steps {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 4px 14px;
+  background: transparent;
+}
+.chat-walkthrough .step-detail { white-space: pre-line; }
+.chat-walkthrough .flow-branches { display: grid; gap: 6px; margin: 5px 0; padding-inline-start: 1.1em; list-style: circle; }
+.chat-walkthrough .flow-branches li { margin: 0; }
+.chat-flow pre {
+  margin: 0;
+  padding: 12px 14px;
+  max-width: 100%;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--ui-font-mono, ui-monospace, monospace);
+  font-size: 0.85em;
+  line-height: 1.55;
+}
+.chat-comparison > figcaption { color: var(--ink); font-size: 0.92em; font-weight: 600; letter-spacing: -0.01em; }
+.chat-comparison > figcaption strong { font-size: inherit; font-weight: 600; }
+.compare-criteria {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 14px 10px;
+}
+.compare-criteria button {
+  padding: 4px 10px;
+  min-height: 27px;
+  font-size: 0.82em;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
 .compare-criteria button:hover { color: var(--ink); background: var(--hover); }
-.compare-criteria button[aria-pressed=true] { color: var(--ink); border-color: color-mix(in srgb, var(--sky) 60%, var(--divider)); background: color-mix(in srgb, var(--sky) 11%, transparent); }
+.compare-criteria button[aria-pressed=true] {
+  color: var(--ink);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--sky) 56%, var(--divider));
+  background: color-mix(in srgb, var(--sky) 12%, var(--card-bg));
+}
 .compare-criteria button:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
-.compare-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 7px; margin: 0; }
-.compare-values > div { min-width: 0; padding: 8px 9px; border: 1px solid var(--divider); border-radius: 7px; }
-.compare-values dt { font-size: .8rem; font-weight: 650; }
-.compare-values dd { margin: 4px 0 0; color: var(--ink-secondary); font-size: .84rem; line-height: 1.5; }
+.compare-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0 14px 14px;
+}
+.compare-values > div {
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid color-mix(in srgb, var(--divider) 80%, transparent);
+  border-radius: var(--radius-control, 8px);
+  background: color-mix(in srgb, var(--track) 45%, transparent);
+}
+.compare-values dt { font-size: 0.84em; font-weight: 600; color: var(--ink); }
+.compare-values dd { margin: 5px 0 0; color: var(--ink-secondary); font-size: 0.88em; line-height: 1.58; }

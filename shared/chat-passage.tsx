@@ -52,30 +52,42 @@ export function ChatPassage({ turn, part, children, className }: {
   useEffect(() => { setMenu(undefined); }, [turn.id, part, version]);
   useEffect(() => {
     const el = root.current;
-    if (!annotations || !el) return;
-    const painted: (() => void)[] = [];
     marks.current = [];
-    const locate = createReaderLocator(el);
-    for (const annotation of annotations) {
-      const chat = annotation.anchor.chat;
-      if (chat?.turnId !== turn.id || chat.part !== part || chat.version !== version) continue;
-      const range = locate(annotation.anchor);
-      if (!range) continue;
-      marks.current.push({ annotation, range });
-      if (!('highlights' in CSS)) continue;
-      const name = 'chat-mark-' + annotation.color;
-      const group = CSS.highlights.get(name) ?? new Highlight();
-      CSS.highlights.set(name, group);
-      group.add(range);
-      painted.push(() => { group.delete(range); });
+    const current = annotations?.filter(({ anchor: { chat } }) => chat?.turnId === turn.id && chat.part === part && chat.version === version);
+    if (!current?.length || !el) return;
+    const painted: (() => void)[] = [];
+    function paint() {
+      for (const clear of painted.splice(0)) clear();
+      marks.current = [];
+      const locate = createReaderLocator(el!);
+      for (const annotation of current!) {
+        const range = locate(annotation.anchor);
+        if (!range) continue;
+        marks.current.push({ annotation, range });
+        if (!('highlights' in CSS)) continue;
+        const name = 'chat-mark-' + annotation.color;
+        const group = CSS.highlights.get(name) ?? new Highlight();
+        CSS.highlights.set(name, group);
+        group.add(range);
+        painted.push(() => { group.delete(range); });
+      }
     }
-    return () => { for (const clear of painted) clear(); };
+    paint();
+    const observer = new MutationObserver(paint);
+    for (const figure of el.querySelectorAll('.answer-data,.chat-flow,.chat-widget'))
+      observer.observe(figure, { subtree: true, characterData: true, childList: true });
+    return () => { observer.disconnect(); for (const clear of painted) clear(); };
   }, [annotations, turn.id, part, version]);
   useEffect(() => {
     const chat = target?.chat;
     if (!target || !root.current || chat?.turnId !== turn.id || chat.part !== part || chat.version !== version) return;
     const range = locateInReader(target, root.current);
     const el = range?.startContainer.parentElement ?? root.current;
+    const panel = el.closest('[data-scene-panel][hidden]');
+    if (panel) document.getElementById(panel.getAttribute('aria-labelledby') ?? '')?.click();
+    for (let details = el.closest('details'); details; details = details.parentElement?.closest('details') ?? null) {
+      details.open = true;
+    }
     const frame = requestAnimationFrame(() => el.scrollIntoView({ block: 'center' }));
     if (!range || !('highlights' in CSS)) return () => cancelAnimationFrame(frame);
     const flash = new Highlight(range);
@@ -135,7 +147,7 @@ export function ChatPassage({ turn, part, children, className }: {
   const marked = menu?.annotationId ? annotations?.find(a => a.id === menu.annotationId) : undefined;
   const en = context?.locale === 'en';
   return <div className={className} ref={root} data-chat-passage={part} onMouseDown={e => {
-    if (e.button !== 0 || (e.target as Element).closest('a,button,input,textarea')) return;
+    if (e.button !== 0 || (e.target as Element).closest('a,button,input,textarea,select,[data-draggable=true]')) return;
     gesture.current?.abort();
     const controller = new AbortController();
     gesture.current = controller;

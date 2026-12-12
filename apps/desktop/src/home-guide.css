@@ -1,4 +1,4 @@
-﻿.home-header-status, .guide-byline, .guide-navigation, .guide-sheet-type {
+﻿.home-header-status {
   display: flex;
   align-items: center;
   gap: 8px;

@@ -3,10 +3,13 @@ export interface FlowNode { label: string; detail: string; children: FlowNode[] 
 export function parseChatFlow(language: string, code: string): FlowNode[] | undefined {
   if (!['reading-flow', 'text', 'plaintext', ''].includes(language.toLowerCase()) || code.length > 4000) return;
   const lines = code.trim().split(/\r?\n/);
-  const node = (label: string): FlowNode => ({ label, detail: '', children: [] });
+  const node = (text: string): FlowNode => {
+    const parts = /^(.{1,80}?)(?:：\s*|:\s+)(\S.*)$/u.exec(text);
+    return { label: parts?.[1] ?? text, detail: parts?.[2] ?? '', children: [] };
+  };
   if (language.toLowerCase() === 'reading-flow') {
     const labels = lines.map(line => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim());
-    if (labels.length >= 2 && labels.length <= 6 && labels.every(label => label && label.length <= 80)) return labels.map(node);
+    if (labels.length >= 2 && labels.length <= 8 && labels.every(label => label && label.length <= 180)) return labels.map(node);
     return;
   }
   if (lines.length > 48 || !lines.some(line => /^[\s│]*(?:▼|↓)\s*$/.test(line))) return;

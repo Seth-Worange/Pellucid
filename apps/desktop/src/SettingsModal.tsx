@@ -191,6 +191,7 @@ export function SettingsModal({
   const [searchApiKey, setSearchApiKey] = useState('');
   const [clearSearchApiKey, setClearSearchApiKey] = useState(false);
   const [hasSearchApiKey, setHasSearchApiKey] = useState(false);
+  const [interactiveVisuals, setInteractiveVisuals] = useState(status.interactiveVisuals ?? true);
 
 
   const [models, setModels] = useState<ModelOption[]>([]);
@@ -257,6 +258,7 @@ export function SettingsModal({
     setHasNotionToken(settings.hasNotionToken);
     setSearchProvider(settings.searchProvider ?? 'auto');
     setHasSearchApiKey(Boolean(settings.hasSearchApiKey));
+    setInteractiveVisuals(settings.interactiveVisuals ?? true);
   }, []);
 
   useEffect(() => {
@@ -472,6 +474,32 @@ export function SettingsModal({
                     </span>
                     <button id="translate-selection" type="button" role="switch" className="toggle-switch" aria-checked={translateSelection} onClick={() => setTranslateSelection(!translateSelection)}><span className="toggle-knob" /></button>
                   </div>
+                  <div className="settings-card setting-row">
+                    <span className="field-title-row">
+                      <label className="field-title" htmlFor="interactive-visuals">{L(locale, '交互图解讲解', 'Interactive visual explanations')}</label>
+                      <InfoTip text={L(locale, '开启后讲解默认结合可交互图解；关闭后需在提问中明确要求交互或可视化时触发。', 'Automatically includes interactive visual explanations during Q&A; when off, triggers only when requested.')} />
+                    </span>
+                    <button
+                      id="interactive-visuals"
+                      type="button"
+                      role="switch"
+                      className="toggle-switch"
+                      aria-checked={interactiveVisuals}
+                      disabled={saving}
+                      onClick={() => {
+                        const next = !interactiveVisuals;
+                        setInteractiveVisuals(next);
+                        if (hasDesktopBridge) {
+                          void savePatch(
+                            { interactiveVisuals: next },
+                            next
+                              ? L(locale, '已开启常态交互图解讲解', 'Interactive visual explanations enabled')
+                              : L(locale, '已改为按需触发交互图解', 'Interactive visuals now trigger on demand'),
+                          );
+                        }
+                      }}
+                    ><span className="toggle-knob" /></button>
+                  </div>
 
 
                   {hasDesktopBridge && <>
@@ -610,16 +638,21 @@ export function SettingsModal({
                         <div>
                           <div className="field-title">{L(locale, '模糊度', 'Blur')}</div>
                         </div>
-                        <span className="mono tabular pill-readout">{Math.round((glassBlur / 32) * 100)}%</span>
+                        <span className="mono tabular pill-readout">{glassBlur}px</span>
                       </div>
                       <input
-                        type="range" min={0} max={100} step={1} value={Math.round((glassBlur / 32) * 100)}
-                        onChange={e => setGlassBlur(Math.round((Number(e.target.value) / 100) * 32))}
+                        type="range" min={0} max={20} step={0.5} value={glassBlur}
+                        onChange={e => setGlassBlur(Number(e.target.value))}
                       />
                     </div>
 
                     <div className="glass-preview-stage glass-preview-stage-modal" aria-hidden="true">
-                      <div className="glass-preview-panel">
+                      <div className="glass-preview-scene">
+                        <span className="glass-preview-ribbon" />
+                        <span className="glass-preview-line">Pellucid Reading Desk · Optical Rim 44px</span>
+                        <span className="glass-preview-line alt">Attention · Dispersion ±15% · Liquid Glass</span>
+                      </div>
+                      <div className="glass-preview-panel" data-glass-auto-ink="off">
                         <strong>{L(locale, '界面玻璃预览', 'Interface Glass Preview')}</strong>
                         <span>Pellucid · {glassBlur}px</span>
                       </div>
@@ -651,16 +684,20 @@ export function SettingsModal({
                         <div>
                           <div className="field-title">{L(locale, '模糊度', 'Blur')}</div>
                         </div>
-                        <span className="mono tabular pill-readout">{Math.round((toolbarGlassBlur / 32) * 100)}%</span>
+                        <span className="mono tabular pill-readout">{toolbarGlassBlur}px</span>
                       </div>
                       <input
-                        type="range" min={0} max={100} step={1} value={Math.round((toolbarGlassBlur / 32) * 100)}
-                        onChange={e => setToolbarGlassBlur(Math.round((Number(e.target.value) / 100) * 32))}
+                        type="range" min={0} max={20} step={0.5} value={toolbarGlassBlur}
+                        onChange={e => setToolbarGlassBlur(Number(e.target.value))}
                       />
                     </div>
 
                     <div className="glass-preview-stage" aria-hidden="true">
-                      <div className="glass-preview-pill">
+                      <div className="glass-preview-scene is-pill">
+                        <span className="glass-preview-ribbon" />
+                        <span className="glass-preview-line">Rim Refraction · Highlight &amp; Ask AI</span>
+                      </div>
+                      <div className="glass-preview-pill" data-glass-auto-ink="off">
                         <span className="preview-dot" style={{ background: 'var(--amber)' }} />
                         <span className="preview-dot" style={{ background: 'var(--sage)' }} />
                         <span className="preview-dot" style={{ background: 'var(--sky)' }} />

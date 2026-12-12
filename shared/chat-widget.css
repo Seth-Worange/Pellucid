@@ -1,0 +1,197 @@
+.markdown .chat-widget {
+  min-width: 0;
+  margin: 0.9em 0 1.05em;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card, 12px);
+  background: var(--card-bg);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.05)), var(--inset-highlight, none);
+  overflow: hidden;
+  container-type: inline-size;
+  --widget-accent: color-mix(in srgb, var(--sky) 86%, var(--ink));
+}
+.chat-widget > figcaption {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--subbar-bg, var(--card-bg)) 68%, var(--card-bg));
+  font-family: var(--ui-font, inherit);
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.widget-body { padding: 13px 14px 14px; display: grid; gap: 12px; }
+.widget-group { display: grid; align-items: start; gap: 10px 12px; min-width: 0; }
+@container (min-width: 400px) {
+  .widget-group[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .widget-group[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.widget-controls { display: grid; gap: 11px; align-self: start; }
+.widget-field { display: grid; gap: 5px; min-width: 0; }
+.widget-field > span {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.86em;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+.widget-control-value {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.widget-field :is(input,select) { width: 100%; min-width: 0; color: var(--ink); font: inherit; }
+.widget-field input[type=range] {
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+.widget-field input[type=range]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--sky) var(--range-progress, 0%),
+    var(--track) var(--range-progress, 0%)
+  );
+}
+.widget-field input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 2px solid var(--sky);
+  border-radius: 50%;
+  background: var(--card-bg);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);
+  transition: box-shadow 140ms ease, transform 140ms ease;
+}
+.widget-field input[type=range]:is(:hover, :focus-visible)::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--sky) 22%, transparent);
+  transform: scale(1.06);
+}
+.widget-field :is(input[type=text],select) {
+  min-height: 31px;
+  padding: 5px 9px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-control, 8px);
+  background: var(--input-bg, var(--card-bg));
+  font-size: 0.9em;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.widget-field :is(input[type=text],select):focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--sky) 65%, var(--divider));
+  box-shadow: var(--focus-ring, 0 0 0 3px color-mix(in srgb, var(--sky) 18%, transparent));
+}
+.widget-field input[type=range]:focus-visible { outline: 0; box-shadow: none; }
+.widget-value {
+  padding: 9px 11px;
+  border-radius: var(--radius-control, 8px);
+  background: color-mix(in srgb, var(--track) 56%, transparent);
+  border: 1px solid color-mix(in srgb, var(--divider) 72%, transparent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.widget-value > div { color: var(--ink-muted); font-size: 0.8em; font-weight: 500; }
+.widget-value output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 2px;
+  font-weight: 600;
+  font-size: 1.28em;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.widget-value small { color: var(--ink-muted); font-size: 0.64em; font-weight: 500; letter-spacing: 0; }
+.widget-text {
+  min-width: 0;
+  color: var(--ink-secondary);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 0.9em;
+  line-height: 1.62;
+}
+.markdown .widget-plot {
+  margin: 0;
+  min-width: 0;
+  padding: 10px 10px 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--divider) 76%, transparent);
+  background: color-mix(in srgb, var(--ink) 2.8%, var(--card-bg));
+}
+.widget-plot figcaption {
+  font-size: 0.82em;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  padding: 0 3px 4px;
+}
+.widget-plot svg { width: 100%; display: block; overflow: visible; font-family: var(--ui-font, inherit); }
+.widget-axis path {
+  stroke: color-mix(in srgb, var(--divider) 85%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  fill: none;
+}
+.widget-axis text {
+  fill: var(--ink-muted);
+  font-family: var(--ui-font, inherit);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.widget-axis-title {
+  fill: var(--ink-secondary);
+  font-family: var(--ui-font, inherit);
+  font-size: 11px;
+  font-weight: 500;
+}
+.widget-plot [data-tone=accent] { color: var(--widget-accent); }
+.widget-plot [data-tone=muted] { color: var(--ink-muted); }
+.widget-plot [data-tone=contrast] { color: var(--ink); }
+.widget-stroke {
+  stroke: currentColor;
+  stroke-width: 2.1;
+  vector-effect: non-scaling-stroke;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.widget-point-halo {
+  fill: color-mix(in srgb, currentColor 16%, transparent);
+  pointer-events: none;
+}
+.widget-point {
+  fill: currentColor;
+  stroke: var(--card-bg);
+  stroke-width: 2;
+  transition: stroke-width 120ms ease;
+}
+.widget-point[data-draggable=true] { cursor: grab; touch-action: none; }
+.widget-point[data-draggable=true]:active { cursor: grabbing; stroke-width: 3; }
+.widget-shape {
+  fill: color-mix(in srgb, currentColor 14%, transparent);
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+.widget-mark-label {
+  fill: currentColor;
+  font-family: var(--ui-font, inherit);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .widget-field input[type=range]::-webkit-slider-thumb, .widget-point { transition: none; }
+}

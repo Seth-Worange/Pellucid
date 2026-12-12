@@ -121,7 +121,6 @@ export function HomeView({
       return true;
     }
   });
-  const showCatalog = true;
 
   useEffect(() => {
     if (autoOpenedGuide.current || guideSeen || !newLibrary) return;
@@ -148,8 +147,8 @@ export function HomeView({
   };
 
   const modePill = useSlidingPill(webImportMode, locale);
-  const viewPill = useSlidingPill(view, `${locale}:${sources.length}:${showCatalog}`);
-  const layoutPill = useSlidingPill(layout, `${locale}:${showCatalog}`);
+  const viewPill = useSlidingPill(view, `${locale}:${sources.length}`);
+  const layoutPill = useSlidingPill(layout, locale);
 
   const counts = useMemo(() => ({
     all: sources.length,
@@ -285,7 +284,7 @@ export function HomeView({
 
         <DemoTour open={guideOpen} locale={locale} onClose={closeGuide} onImport={() => onOpenImportModal()} />
 
-        {showCatalog && <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
+        <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
           <div className="home-catalog-toolbar">
             <div ref={viewPill.containerRef} className="home-view-tabs" role="tablist">
               <div
@@ -570,7 +569,7 @@ export function HomeView({
               })}
             </div>
           )}
-        </section>}
+        </section>
       </div>
     </main>
   );

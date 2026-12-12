@@ -20,10 +20,20 @@ const queuedKey = (capture: Capture) => pendingPrefix + capture.annotation!.id;
 
 function normalizeAppearance(raw: unknown): AppearanceSettings {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<AppearanceSettings>;
+  const isLegacyDefault =
+    (value.opacity === 0.64 && value.blur === 20)
+    || (value.opacity === 0.38 && value.blur === 12);
+  const rawOpacity = isLegacyDefault ? DEFAULT_APPEARANCE.opacity : value.opacity;
+  const rawBlur = isLegacyDefault ? DEFAULT_APPEARANCE.blur : value.blur;
   return {
     translateSelection: value.translateSelection === true,
-    opacity: typeof value.opacity === 'number' ? Math.max(0.28, Math.min(0.92, value.opacity)) : DEFAULT_APPEARANCE.opacity,
-    blur: typeof value.blur === 'number' ? Math.max(6, Math.min(28, Math.round(value.blur))) : DEFAULT_APPEARANCE.blur,
+    interactiveVisuals: value.interactiveVisuals !== false,
+    opacity: typeof rawOpacity === 'number' && Number.isFinite(rawOpacity)
+      ? Math.max(0, Math.min(0.92, rawOpacity))
+      : DEFAULT_APPEARANCE.opacity,
+    blur: typeof rawBlur === 'number' && Number.isFinite(rawBlur)
+      ? Math.max(0, Math.min(20, Math.round(rawBlur * 2) / 2))
+      : DEFAULT_APPEARANCE.blur,
     theme: normalizeThemeMode(value.theme),
   };
 }
@@ -46,15 +56,17 @@ export default defineBackground(() => {
   let cachedPanelMode: PanelMode = 'floating';
   let cachedTheme = normalizeThemeMode(DEFAULT_APPEARANCE.theme);
   let cachedOverlayWidth = DEFAULT_OVERLAY_WIDTH;
+  let settingsLoaded = false;
 
-  void privateStorage
+  const settingsReady = privateStorage
     .then(() => browser.storage.local.get([PANEL_MODE_KEY, OVERLAY_WIDTH_KEY, 'appearance']))
     .then(res => {
       cachedPanelMode = normalizePanelMode(res[PANEL_MODE_KEY]);
       if (res[OVERLAY_WIDTH_KEY] !== undefined) cachedOverlayWidth = clampOverlayWidth(res[OVERLAY_WIDTH_KEY]);
       cachedTheme = normalizeAppearance(res.appearance).theme ?? 'system';
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => { settingsLoaded = true; });
 
   async function loadAppearance() {
     await privateStorage;
@@ -113,17 +125,21 @@ export default defineBackground(() => {
   void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   browser.action.onClicked.addListener(tab => {
     void browser.storage.session.set({ [`invoked:${tab.windowId}`]: Date.now() });
-    if (cachedPanelMode === 'docked' || tab.id === undefined || !isInjectableUrl(tab.url)) {
-      void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-      if (tab.id !== undefined) void sendOverlay(tab.id, { type: 'overlay:close' });
-      return;
-    }
-    const tabId = tab.id;
-    void ensureOverlayAndSend(tabId, 'toggle').then(ok => {
-      if (!ok) {
+    const openForCurrentMode = () => {
+      if (cachedPanelMode === 'docked' || tab.id === undefined || !isInjectableUrl(tab.url)) {
         void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+        if (tab.id !== undefined) void sendOverlay(tab.id, { type: 'overlay:close' });
+        return;
       }
-    });
+      const tabId = tab.id;
+      void ensureOverlayAndSend(tabId, 'toggle').then(ok => {
+        if (!ok) {
+          void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+        }
+      });
+    };
+    if (settingsLoaded) openForCurrentMode();
+    else void settingsReady.then(openForCurrentMode);
   });
 
   browser.windows.onRemoved.addListener(windowId => {
@@ -139,8 +155,17 @@ export default defineBackground(() => {
   function flush(token: string) {
     return sync ??= (async () => {
       for (const capture of await pending()) {
-        await api('/v1/captures', token, capture);
-        await browser.storage.local.remove(queuedKey(capture));
+        try {
+          await api('/v1/captures', token, capture);
+          await browser.storage.local.remove(queuedKey(capture));
+        } catch (error) {
+          // Drop permanently invalid 4xx captures instead of wedging the entire offline queue.
+          if (error instanceof ApiError && error.status >= 400 && error.status < 500 && ![401, 408, 429].includes(error.status)) {
+            await browser.storage.local.remove(queuedKey(capture));
+            continue;
+          }
+          throw error;
+        }
       }
     })().finally(() => { sync = undefined; });
   }
@@ -265,13 +290,17 @@ export default defineBackground(() => {
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     if (shouldOpen) {
       const tabId = sender.tab.id;
-      if (cachedPanelMode === 'docked') {
-        void browser.sidePanel.open({ tabId }).catch(() => {});
-      } else {
-        void ensureOverlayAndSend(tabId, 'open').then(ok => {
-          if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
-        });
-      }
+      const openPanel = () => {
+        if (cachedPanelMode === 'docked') {
+          void browser.sidePanel.open({ tabId }).catch(() => {});
+        } else {
+          void ensureOverlayAndSend(tabId, 'open').then(ok => {
+            if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
+          });
+        }
+      };
+      if (settingsLoaded) openPanel();
+      else void settingsReady.then(openPanel);
     }
     return respond(handle(message, sender.tab.id, sender.url), sendResponse);
   });

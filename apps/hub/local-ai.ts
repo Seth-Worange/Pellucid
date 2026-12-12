@@ -542,15 +542,12 @@ export async function* runClaudeCli(
     const env = await cliEnv();
     signal.throwIfAborted();
     const child = spawnCli(bin, args, { cwd: workDir, env });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdin.on('error', () => {});
-    const onAbort = () => { child.kill(); };
-    signal.addEventListener('abort', onAbort, { once: true });
-
-    child.stdin.write(prompt);
-    child.stdin.end();
 
     let stderr = '';
-    child.stderr.on('data', chunk => { stderr += String(chunk).slice(0, 2000 - stderr.length); });
+    child.stderr.on('data', chunk => { stderr += String(chunk).slice(0, Math.max(0, 2000 - stderr.length)); });
 
     let buffer = '';
     let emitted = '';
@@ -561,11 +558,29 @@ export async function* runClaudeCli(
       done: false, exitCode: null, spawnErr: null,
     };
 
+    const wake = () => {
+      const fn = notify;
+      notify = null;
+      fn?.();
+    };
+
+    const onAbort = () => {
+      state.done = true;
+      try { child.kill(); } catch { /* ignore */ }
+      try { child.stdin.destroy(); } catch { /* ignore */ }
+      try { child.stdout.destroy(); } catch { /* ignore */ }
+      try { child.stderr.destroy(); } catch { /* ignore */ }
+      wake();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    child.stdin.write(prompt);
+    child.stdin.end();
+
     const push = (text: string) => {
       if (!text) return;
       queue.push(text);
-      notify?.();
-      notify = null;
+      wake();
     };
 
     const handleLine = (rawLine: string) => {

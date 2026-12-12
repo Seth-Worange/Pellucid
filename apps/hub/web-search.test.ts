@@ -65,3 +65,18 @@ test('searchWeb falls back to Bing when DDG yields no results, supports Tavily, 
   assert.equal(cnRes.length, 1);
   assert.equal(cnRes[0]!.url, 'https://example.org/agent-memory');
 });
+
+test('parseDuckDuckGoHtml ignores out-of-range numeric HTML entities safely', () => {
+  const html = `
+    <div class="result results_links">
+      <h2 class="result__title">
+        <a class="result__a" href="https://example.org/entity">Safe &#99999999; &#x110000; &#x41;</a>
+      </h2>
+      <a class="result__snippet" href="#">Body &#999999999; ok</a>
+    </div>
+  `;
+  const parsed = parseDuckDuckGoHtml(html);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0]!.title, 'Safe &#99999999; &#x110000; A');
+  assert.equal(parsed[0]!.snippet, 'Body &#999999999; ok');
+});

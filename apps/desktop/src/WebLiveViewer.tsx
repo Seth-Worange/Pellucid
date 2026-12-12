@@ -1,6 +1,7 @@
 import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, BookmarkCheck, Check, Copy, Crop, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
-import type { Anchor, Annotation } from '../../../shared/protocol.ts';
+import { ArrowLeft, ArrowRight, BookmarkCheck, Crop, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
+import { CopyLinkButton } from './CopyLinkButton.tsx';
+import type { Anchor, Annotation, Reading } from '../../../shared/protocol.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, type Locale } from './i18n.ts';
 import { setInternalDragActive, setWebviewImageDrag, type DraggedImagePayload } from './imageUtils.ts';
@@ -45,6 +46,7 @@ interface Props {
   onToolbar: (state: FloatingToolbarState | null) => void;
   onSaveSnapshot: (snapshot: LivePageSnapshot) => void;
   onSwitchToArchive: () => void;
+  onRestoreOffline?: () => void;
   onOpenExternal?: (url: string) => void;
   onNotice?: (msg: string) => void;
   onAskImage?: (payload: DraggedImagePayload) => void;
@@ -62,10 +64,22 @@ function normalizeUrl(raw: string): string {
   }
 }
 
+export function lastSavedPageVersion(reading: Reading): string | undefined {
+  const root = normalizeUrl(reading.source.url);
+  for (let i = reading.turns.length - 1; i >= 0; i--) {
+    const turn = reading.turns[i]!;
+    for (const answer of [turn, ...(turn.revisions ?? []).slice().reverse()]) {
+      const citation = answer.citations.find(c => (c.kind === 'document' || c.kind === 'selection')
+        && c.versionId !== reading.source.versionId && c.anchor?.pageUrl && normalizeUrl(c.anchor.pageUrl) === root);
+      if (citation) return citation.versionId;
+    }
+  }
+}
+
 export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function WebLiveViewer(
   {
     locale, initialUrl, rootUrl, annotations, hasOfflineArchive, savingSnapshot,
-    onToolbar, onOpenAnnotation, onSaveSnapshot, onSwitchToArchive, onOpenExternal, onNotice,
+    onToolbar, onOpenAnnotation, onSaveSnapshot, onSwitchToArchive, onRestoreOffline, onOpenExternal, onNotice,
     onAskImage, canCaptureRect, onCaptureRect,
   },
   ref,
@@ -74,8 +88,8 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
   const [url, setUrl] = useState(initialUrl);
   const [urlDraft, setUrlDraft] = useState(initialUrl);
   const [editingUrl, setEditingUrl] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [failedUrl, setFailedUrl] = useState('');
   const [canBack, setCanBack] = useState(false);
   const [canForward, setCanForward] = useState(false);
   const [ready, setReady] = useState(false);
@@ -133,7 +147,8 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
     onToolbar(null);
     setUrl(targetUrl);
     try {
-      void wv.loadURL(targetUrl);
+      // did-fail-load handles navigation failures, including redirects.
+      void wv.loadURL(targetUrl).catch(() => {});
     } catch {
       wv.src = targetUrl;
     }
@@ -180,6 +195,8 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       } catch { /* ignore */ }
     };
 
+    let locateTimer: number | undefined;
+    let navHighlightTimer: number | undefined;
     const onStartLoading = () => setLoading(true);
     const onStopLoading = () => {
       setLoading(false);
@@ -188,7 +205,9 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       if (pendingLocateRef.current) {
         const queued = pendingLocateRef.current;
         pendingLocateRef.current = null;
-        window.setTimeout(() => {
+        if (locateTimer !== undefined) window.clearTimeout(locateTimer);
+        locateTimer = window.setTimeout(() => {
+          locateTimer = undefined;
           try { wv.send('pellucid:locate', queued); } catch { /* ignore */ }
         }, 280);
       }
@@ -198,11 +217,28 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       syncNav();
       pushHighlights();
     };
-    const onNavigate = (e: Event & { url?: string }) => {
-      if (e.url && /^https?:\/\//i.test(e.url)) setUrl(e.url);
+    const onFail = (event: Event) => {
+      const { isMainFrame, errorCode, validatedURL } = event as Event & { isMainFrame: boolean; errorCode: number; validatedURL: string };
+      if (!isMainFrame || errorCode === -3) return;
+      const failed = /^https?:\/\//i.test(validatedURL) ? validatedURL : urlRef.current;
+      setFailedUrl(failed);
+      setUrl(failed);
+      setLoading(false);
+      setReady(false);
+    };
+    const onNavigate = (e: Event & { url?: string; httpResponseCode?: number; isMainFrame?: boolean }) => {
+      if (e.isMainFrame === false) return;
+      if (e.url && /^https?:\/\//i.test(e.url)) {
+        setUrl(e.url);
+        if (e.type === 'did-navigate' && (e.httpResponseCode ?? 0) > 0) setFailedUrl('');
+      }
       onToolbar(null);
       syncNav();
-      window.setTimeout(pushHighlights, 160);
+      if (navHighlightTimer !== undefined) window.clearTimeout(navHighlightTimer);
+      navHighlightTimer = window.setTimeout(() => {
+        navHighlightTimer = undefined;
+        pushHighlights();
+      }, 160);
     };
 
     const onIpc = (e: Event & { channel?: string; args?: unknown[] }) => {
@@ -280,15 +316,21 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
 
     wv.addEventListener('did-start-loading', onStartLoading);
     wv.addEventListener('did-stop-loading', onStopLoading);
+    wv.addEventListener('did-fail-load', onFail);
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-navigate', onNavigate as EventListener);
     wv.addEventListener('did-navigate-in-page', onNavigate as EventListener);
     wv.addEventListener('ipc-message', onIpc as EventListener);
     return () => {
+      if (locateTimer !== undefined) window.clearTimeout(locateTimer);
+      if (navHighlightTimer !== undefined) window.clearTimeout(navHighlightTimer);
+      for (const resolvePending of pendingExtractRef.current.values()) resolvePending(null);
+      pendingExtractRef.current.clear();
       setInternalDragActive(false);
       setWebviewImageDrag(null);
       wv.removeEventListener('did-start-loading', onStartLoading);
       wv.removeEventListener('did-stop-loading', onStopLoading);
+      wv.removeEventListener('did-fail-load', onFail);
       wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-navigate', onNavigate as EventListener);
       wv.removeEventListener('did-navigate-in-page', onNavigate as EventListener);
@@ -323,13 +365,6 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       }
     } catch { /* ignore invalid URL */ }
     onNotice?.(L(locale, '请输入有效的 http:// 或 https:// 网址', 'Enter a valid http:// or https:// URL'));
-  };
-
-  const handleCopyUrl = () => {
-    void navigator.clipboard?.writeText(url).then(() => {
-      setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 1500);
-    }).catch(() => {});
   };
 
   const canBackHome = canBack || normalizeUrl(url) !== normalizeUrl(rootUrl);
@@ -377,19 +412,16 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
                 }
               }}
             />
-            <button
-              type="button"
-              className="icon-btn xs"
-              title={copiedUrl ? L(locale, '已复制链接', 'Copied URL') : L(locale, '复制当前链接', 'Copy current URL')}
-              aria-label={L(locale, '复制当前链接', 'Copy current URL')}
-              onMouseDown={e => e.preventDefault()}
-              onClick={handleCopyUrl}
-            >
-              {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
-            </button>
+            <CopyLinkButton url={url} locale={locale} className="icon-btn xs" iconOnly />
           </form>
         </div>
         <div className="subbar-group">
+          {onRestoreOffline && normalizeUrl(failedUrl || url) === normalizeUrl(rootUrl) && (
+            <button type="button" className="tool-btn" disabled={savingSnapshot} onClick={onRestoreOffline}
+              title={L(locale, '将收录页上次问答时保存的正文恢复为离线归档', 'Restore the saved text of the original page for offline reading')}>
+              <FileText size={13} /> {L(locale, '恢复离线正文', 'Restore offline text')}
+            </button>
+          )}
           {hasOfflineArchive && (
             <div className="seg-group">
               <button type="button" className="seg-btn" aria-pressed="true">
@@ -417,7 +449,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
           <button
             type="button"
             className="tool-btn"
-            disabled={savingSnapshot}
+            disabled={savingSnapshot || !!failedUrl || !ready}
             title={L(locale, '将当前浏览的这一页及图片保存到本地离线归档', 'Save current page and images to local offline archive')}
             onClick={() => void handleSaveCurrent()}
           >
@@ -442,6 +474,14 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
           src: initialUrl,
           partition: 'persist:pellucid-web',
         })}
+        {failedUrl && (
+          <div className="reader-load-message web-load-message" role="status">
+            <span>{L(locale, '原网页暂时无法加载', 'The original page could not be loaded')}</span>
+            <button type="button" className="tool-btn" onClick={() => navigate(failedUrl)}>
+              <RefreshCw size={14} /> {L(locale, '重试', 'Retry')}
+            </button>
+          </div>
+        )}
         <RegionCaptureOverlay
           locale={locale}
           active={captureMode}

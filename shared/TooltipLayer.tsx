@@ -7,7 +7,7 @@ interface TooltipState {
 }
 
 /**
- * Global unified rounded tooltip layer.
+ * Global unified rounded tooltip layer shared by desktop and browser extension.
  * Intercepts native HTML `title` attributes across the app, migrates them to
  * `data-tooltip`, and renders consistent rounded, high-contrast tooltips instead
  * of sharp rectangular OS/Chromium tooltips.
@@ -73,7 +73,7 @@ export function TooltipLayer() {
       const target = e.target;
       if (!(target instanceof Element)) return;
       const trigger = target.closest<HTMLElement>('[title], [data-tooltip]');
-      if (!trigger) {
+      if (!trigger || trigger.tagName === 'IFRAME') {
         if (activeElRef.current) hide();
         return;
       }
@@ -93,7 +93,7 @@ export function TooltipLayer() {
       const target = e.target;
       if (!(target instanceof Element)) return;
       const trigger = target.closest<HTMLElement>('[title], [data-tooltip]');
-      if (!trigger) return;
+      if (!trigger || trigger.tagName === 'IFRAME') return;
       // Avoid popping tooltips simply from mouse clicks
       if (typeof trigger.matches === 'function' && !trigger.matches(':focus-visible')) return;
       scheduleShow(trigger, true);

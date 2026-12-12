@@ -8,7 +8,7 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const isMac = process.platform === 'darwin';
@@ -26,7 +26,8 @@ const WORKBENCH = 'pellucid://workbench/';
 const dist = resolve(here, '../dist');
 const brandIcon = size => join(dist, 'assets', `pellucid-${size}.png`);
 const hubBundle = resolve(here, '../dist-hub/hub.mjs');
-const desktopCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+const LAB_FRAME = new URL('assets/reading-lab.html', WORKBENCH).href;
+const desktopCsp = `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; worker-src 'self' blob:; object-src 'none'; frame-src ${LAB_FRAME}; frame-ancestors 'none'; base-uri 'none'`;
 const moduleTypes = new Set(['.js', '.mjs']);
 const fontTypes = { '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' };
 
@@ -37,6 +38,7 @@ protocol.registerSchemesAsPrivileged([{
 let mainWindow = null;
 let tray = null;
 let hubProcess = null;
+let startingHub;
 let quitting = false;
 
 function readToken() {
@@ -187,7 +189,12 @@ function buildHubPath(currentPath = process.env.PATH || '') {
   return merged.join(delimiter);
 }
 
-async function ensureHub() {
+function ensureHub() {
+  startingHub ??= startHub().finally(() => { startingHub = undefined; });
+  return startingHub;
+}
+
+async function startHub() {
   if (await isHubUp()) return;
   const proxyEnv = await resolveSystemProxyEnv();
   const hubPathEnv = buildHubPath();
@@ -207,7 +214,7 @@ async function ensureHub() {
   hubProcess = child;
   let failed = false;
   child.once('error', () => { failed = true; });
-  child.once('exit', () => { hubProcess = null; });
+  child.once('exit', () => { if (hubProcess === child) hubProcess = null; });
   for (let i = 0; i < 40; i++) {
     if (await isHubUp()) return;
     if (failed || child.exitCode !== null) break;
@@ -233,7 +240,16 @@ async function serveWorkbench(incoming) {
         return Response.json({ message: '设置权限尚不可用，请重启本地 Hub' }, { status: 403 });
       }
       const body = incoming.body ? Buffer.from(await incoming.arrayBuffer()) : undefined;
-      hub = await connectHub(AbortSignal.any([incoming.signal, AbortSignal.timeout(2000)]), settingsToken);
+      const verify = () => connectHub(AbortSignal.any([incoming.signal, AbortSignal.timeout(5000)]), settingsToken);
+      try {
+        hub = await verify();
+      } catch (error) {
+        // Recover before sending the request so writes are never replayed.
+        if (quitting || incoming.signal.aborted) throw error;
+        if (error.code === 'ECONNREFUSED') await ensureHub();
+        else if (error.code !== 'ECONNRESET') throw error;
+        hub = await verify();
+      }
       const endpoint = new URL(HUB_URL);
       endpoint.pathname = url.pathname;
       endpoint.search = url.search;
@@ -247,13 +263,20 @@ async function serveWorkbench(incoming) {
         },
       });
       response.once('close', hub.close);
-      return new Response(Readable.toWeb(response), {
+      const noBody = [204, 205, 304].includes(response.statusCode);
+      if (noBody) response.resume();
+      return new Response(noBody ? null : Readable.toWeb(response), {
         status: response.statusCode,
         headers: { 'Content-Type': response.headers['content-type'] ?? 'application/octet-stream', 'Cache-Control': 'no-store' },
       });
-    } catch {
+    } catch (error) {
       hub?.close();
-      return Response.json({ message: '无法连接到已验证的 Pellucid 本地核心' }, { status: 502 });
+      const unavailable = error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET';
+      const timedOut = error.name === 'TimeoutError' || error.cause?.name === 'TimeoutError';
+      const message = unavailable ? '本地核心连接已断开，请重试'
+        : timedOut ? '本地核心响应超时，请重试'
+        : hub ? '读取本地核心响应失败，请重试' : error.message;
+      return Response.json({ message }, { status: 502 });
     }
   }
   const asset = /^\/assets\/([a-z\d_-][a-z\d._-]*\.[a-z\d]+)$/i.exec(url.pathname);
@@ -263,8 +286,12 @@ async function serveWorkbench(incoming) {
   const headers = new Headers(response.headers);
   const ext = extname(file);
   if (moduleTypes.has(ext)) headers.set('Content-Type', 'text/javascript; charset=utf-8');
+  else if (ext === '.json') headers.set('Content-Type', 'application/json; charset=utf-8');
   else if (fontTypes[ext]) headers.set('Content-Type', fontTypes[ext]);
-  headers.set('Content-Security-Policy', desktopCsp);
+  if (url.href === LAB_FRAME) {
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    headers.set('Content-Security-Policy', "sandbox allow-scripts; frame-ancestors pellucid://workbench");
+  } else headers.set('Content-Security-Policy', desktopCsp);
   headers.set('X-Content-Type-Options', 'nosniff');
   return new Response(response.body, { status: response.status, headers });
 }
@@ -425,11 +452,12 @@ function createWindow() {
     params.partition = 'persist:pellucid-web';
   });
 
-  nativeTheme.on('updated', () => {
+  const onThemeUpdated = () => {
     if (!isMac && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setTitleBarOverlay?.(overlayColors(nativeTheme.shouldUseDarkColors));
     }
-  });
+  };
+  nativeTheme.on('updated', onThemeUpdated);
 
   mainWindow.once('ready-to-show', () => {
     syncDisplayScale(true);
@@ -440,6 +468,15 @@ function createWindow() {
   mainWindow.on('maximize', scheduleDisplaySync);
   mainWindow.on('unmaximize', scheduleDisplaySync);
   screen.on('display-metrics-changed', scheduleDisplaySync);
+  mainWindow.on('closed', () => {
+    nativeTheme.off('updated', onThemeUpdated);
+    screen.off('display-metrics-changed', scheduleDisplaySync);
+    if (displaySyncTimer) {
+      clearTimeout(displaySyncTimer);
+      displaySyncTimer = null;
+    }
+    mainWindow = null;
+  });
   mainWindow.webContents.on('did-finish-load', () => syncDisplayScale(true));
   mainWindow.on('close', event => {
     if (!quitting && tray) {
@@ -448,11 +485,24 @@ function createWindow() {
     }
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-frame-navigate', event => { event.preventDefault(); });
+  mainWindow.webContents.on('will-frame-navigate', event => {
+    if (event.isMainFrame || event.url !== LAB_FRAME) event.preventDefault();
+  });
   mainWindow.webContents.on('will-redirect', event => { event.preventDefault(); });
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   mainWindow.webContents.session.setPermissionCheckHandler(() => false);
   return mainWindow.loadURL(WORKBENCH);
+}
+
+async function copyPairingToken() {
+  try {
+    const token = readToken();
+    if (!token) return false;
+    await clipboard.writeText(token);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function createTray() {
@@ -460,7 +510,7 @@ function createTray() {
   tray.setToolTip('Pellucid · 本地阅读与知识提炼工作台');
   const menu = Menu.buildFromTemplate([
     { label: '打开 Pellucid', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-    { label: '复制配对令牌', click: () => { const t = readToken(); if (t) clipboard.writeText(t); } },
+    { label: '复制配对令牌', click: copyPairingToken },
     { type: 'separator' },
     { label: '退出 Pellucid', click: () => { quitting = true; app.quit(); } },
   ]);
@@ -510,17 +560,22 @@ if (!singleLock) {
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  handle('copy-token', () => {
-    const t = readToken();
-    if (t) clipboard.writeText(t);
-    return Boolean(t);
+  handle('copy-token', copyPairingToken);
+  handle('copy-text', async text => {
+    if (typeof text !== 'string' || !text.length) throw new Error('缺少要复制的内容');
+    await clipboard.writeText(text);
+    const written = await clipboard.readText();
+    if (written.replaceAll('\r\n', '\n') !== text.replaceAll('\r\n', '\n')) {
+      throw new Error('剪贴板写入失败');
+    }
   });
-  handle('copy-image', dataUrl => {
+  handle('copy-image', async dataUrl => {
     if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return false;
     try {
       const img = nativeImage.createFromDataURL(dataUrl);
       if (img.isEmpty()) return false;
-      clipboard.writeImage(img);
+      const png = new Blob([img.toPNG()], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': png })]);
       return true;
     } catch {
       return false;
@@ -567,7 +622,7 @@ if (!singleLock) {
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() !== 'webview') return;
     contents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) void contents.loadURL(url);
+      if (/^https?:\/\//i.test(url)) void contents.loadURL(url).catch(() => { /* handled by did-fail-load */ });
       return { action: 'deny' };
     });
     contents.on('will-navigate', (event, url) => {
@@ -609,6 +664,10 @@ if (!singleLock) {
 
   app.on('before-quit', () => {
     quitting = true;
+    if (displaySyncTimer) {
+      clearTimeout(displaySyncTimer);
+      displaySyncTimer = null;
+    }
     if (hubProcess) {
       hubProcess.kill();
       hubProcess = null;

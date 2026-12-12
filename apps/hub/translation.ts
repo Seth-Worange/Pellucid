@@ -54,9 +54,12 @@ async function cloudTranslation(request: typeof fetch, config: TranslationConfig
   }
   try {
     const res = await request(url, { method: 'POST', body, headers, redirect: 'error', signal });
-    if ([429,456].includes(res.status)) throw new HttpError(429, '翻译请求受限，请检查服务商额度或稍后重试');
-    if ([401,403].includes(res.status)) throw new HttpError(403, '翻译服务未授权，请检查密钥、区域和服务开通状态');
-    if (!res.ok) throw new Error();
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      if ([429,456].includes(res.status)) throw new HttpError(429, '翻译请求受限，请检查服务商额度或稍后重试');
+      if ([401,403].includes(res.status)) throw new HttpError(403, '翻译服务未授权，请检查密钥、区域和服务开通状态');
+      throw new Error();
+    }
     const data = await res.json();
     if (data.Response?.Error) throw new HttpError(502, '腾讯翻译返回错误：' + String(data.Response.Error.Code).slice(0,100));
     const result = config.provider === 'google' ? data.data?.translations?.[0]?.translatedText
@@ -194,9 +197,11 @@ export function createSelectionTranslator(request: typeof fetch = fetch) {
   // The public demo rate-limits bursts, including consecutive parts of the same selection.
   let nextYoudaoRequest = 0;
   const pacedYoudao: typeof fetch = async (url, init) => {
-    while (Date.now() < nextYoudaoRequest) await delay(nextYoudaoRequest - Date.now(), undefined, { signal: init?.signal ?? undefined });
+    const now = Date.now();
+    const slot = Math.max(now, nextYoudaoRequest);
+    nextYoudaoRequest = slot + 1_500;
+    if (slot > now) await delay(slot - now, undefined, { signal: init?.signal ?? undefined });
     init?.signal?.throwIfAborted();
-    nextYoudaoRequest = Date.now() + 1_500;
     return request(url, init);
   };
   return async (text: string, signal: AbortSignal, config: TranslationConfig): Promise<TranslationResult> => {
@@ -246,8 +251,11 @@ export function createSelectionTranslator(request: typeof fetch = fetch) {
       url.searchParams.set('q', part);
       try {
         const response = await request(url, { signal, redirect: 'error' });
-        if (response.status === 429) throw new HttpError(429, '免费翻译额度已用完，请稍后再试');
-        if (!response.ok) throw new Error();
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          if (response.status === 429) throw new HttpError(429, '免费翻译额度已用完，请稍后再试');
+          throw new Error();
+        }
         const data = await response.json();
         if (data.quotaFinished || Number(data.responseStatus) === 429) throw new HttpError(429, '免费翻译额度已用完，请稍后再试');
         const value = data.responseData?.translatedText;

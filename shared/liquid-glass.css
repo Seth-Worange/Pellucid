@@ -1,0 +1,348 @@
+/* ============================================================================
+   Glasswork / Lumno 6-Layer Liquid Glass Material System for Pellucid
+   Inspired by kubai087/glasswork (glass.css + lens.js + adapt.js):
+
+     Layer 1 (Shadow):        crisp 0.5px outline + soft volumetric elevation
+     Layer 2 (Blur & Tone):   2px blur + saturate(180%/160%) + brightness(1.06/0.80)
+     Layer 3 (Refraction):    9-slice 44px rim, 1.1x offset, ±15% RGB dispersion
+                              evaluated per-element via `var(--glass-lens,)` last
+     Layer 4 (Adaptive Tint): light white 6%–22% / dark rgb(20 20 24) 16%–38%
+                              modulated per-element by --lg-density / --lg-floor
+     Layer 5 (Rim Light):     top-left + bottom-right sharp catch + recessed inner bevel
+     Layer 6 (Ink Blending):  multiply on light glass / plus-lighter on dark glass,
+                              auto-flipping when sampled background luminance < 0.5
+   ============================================================================ */
+
+/* Theme-level base tokens (light default) */
+:root {
+  --lg-tint-color: #ffffff;
+  --lg-thin: 0.06;
+  --lg-dense: 0.22;
+  --lg-sat: 1.8;
+  --lg-bri: 1.06;
+  --lg-catch: 1;
+  --lg-bevel: 1;
+  --lg-shadow-k: 1;
+  --lg-ink: rgba(0, 0, 0, 0.86);
+  --lg-ink-2: rgba(60, 60, 67, 0.72);
+  --lg-blend: multiply;
+  --lg-rim-top-a: 1;
+  --lg-rim-bot-a: 0.6;
+  --lg-rim-hair-a: 0.32;
+  --lg-rim-off: 1.5px;
+  --lg-rim-blur: 1px;
+  --lg-rim-spread: -1px;
+  --lg-out-hair-a: 0.12;
+  --lg-out-glow-a: 0.10;
+  --lg-out-deep-a: 0.18;
+  --lg-bev-top-a: 0.50;
+  --lg-bev-left-a: 0.22;
+  --lg-bev-right-a: 0.12;
+  --lg-bev-bot-a: 0.06;
+  --lg-sheen: none;
+  --lg-sheen-pill: none;
+  --lg-rim: transparent;
+  --lg-rim-subtle: transparent;
+  --lg-shadow-pill:
+    inset 1px 1px 0.75px -0.5px rgb(255 255 255 / 0.9),
+    inset -1px -1px 0.75px -0.5px rgb(255 255 255 / 0.45),
+    0 0 0 0.5px rgb(0 0 0 / 0.08),
+    0 2px 8px rgb(0 0 0 / 0.09);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --lg-tint-color: rgb(20 20 24);
+    --lg-thin: 0.16;
+    --lg-dense: 0.38;
+    --lg-sat: 1.6;
+    --lg-bri: 0.8;
+    --lg-ink: rgba(255, 255, 255, 0.94);
+    --lg-ink-2: rgba(235, 235, 245, 0.66);
+    --lg-blend: plus-lighter;
+    --lg-rim-top-a: 0.46;
+    --lg-rim-bot-a: 0.18;
+    --lg-rim-hair-a: 0.08;
+    --lg-rim-off: 1px;
+    --lg-rim-blur: 0.5px;
+    --lg-rim-spread: -0.5px;
+    --lg-out-hair-a: 0.28;
+    --lg-out-glow-a: 0.22;
+    --lg-out-deep-a: 0.54;
+    --lg-bev-top-a: 0.18;
+    --lg-bev-left-a: 0.07;
+    --lg-bev-right-a: 0.04;
+    --lg-bev-bot-a: 0.08;
+    --lg-shadow-pill:
+      inset 1px 1px 0.5px -0.5px rgb(255 255 255 / 0.34),
+      inset -1px -1px 0.5px -0.5px rgb(255 255 255 / 0.12),
+      0 0 0 0.5px rgb(0 0 0 / 0.24),
+      0 2px 8px rgb(0 0 0 / 0.40);
+  }
+}
+
+:root[data-theme='dark'] {
+  --lg-tint-color: rgb(20 20 24);
+  --lg-thin: 0.16;
+  --lg-dense: 0.38;
+  --lg-sat: 1.6;
+  --lg-bri: 0.8;
+  --lg-ink: rgba(255, 255, 255, 0.94);
+  --lg-ink-2: rgba(235, 235, 245, 0.66);
+  --lg-blend: plus-lighter;
+  --lg-rim-top-a: 0.46;
+  --lg-rim-bot-a: 0.18;
+  --lg-rim-hair-a: 0.08;
+  --lg-rim-off: 1px;
+  --lg-rim-blur: 0.5px;
+  --lg-rim-spread: -0.5px;
+  --lg-out-hair-a: 0.28;
+  --lg-out-glow-a: 0.22;
+  --lg-out-deep-a: 0.54;
+  --lg-bev-top-a: 0.18;
+  --lg-bev-left-a: 0.07;
+  --lg-bev-right-a: 0.04;
+  --lg-bev-bot-a: 0.08;
+  --lg-shadow-pill:
+    inset 1px 1px 0.5px -0.5px rgb(255 255 255 / 0.34),
+    inset -1px -1px 0.5px -0.5px rgb(255 255 255 / 0.12),
+    0 0 0 0.5px rgb(0 0 0 / 0.24),
+    0 2px 8px rgb(0 0 0 / 0.40);
+}
+
+/* Per-surface adaptive luminance override (auto-switches when backdrop luminance < 0.5) */
+[data-glass-kind='light'] {
+  --lg-tint-color: #ffffff;
+  --lg-thin: 0.06;
+  --lg-dense: 0.22;
+  --lg-sat: 1.8;
+  --lg-bri: 1.06;
+  --lg-ink: rgba(0, 0, 0, 0.86);
+  --lg-ink-2: rgba(60, 60, 67, 0.72);
+  --lg-blend: multiply;
+  --lg-rim-top-a: 1;
+  --lg-rim-bot-a: 0.6;
+  --lg-rim-hair-a: 0.32;
+  --lg-rim-off: 1.5px;
+  --lg-rim-blur: 1px;
+  --lg-rim-spread: -1px;
+  --lg-out-hair-a: 0.12;
+  --lg-out-glow-a: 0.10;
+  --lg-out-deep-a: 0.18;
+  --lg-bev-top-a: 0.50;
+  --lg-bev-left-a: 0.22;
+  --lg-bev-right-a: 0.12;
+  --lg-bev-bot-a: 0.06;
+}
+
+[data-glass-kind='dark'] {
+  --lg-tint-color: rgb(20 20 24);
+  --lg-thin: 0.16;
+  --lg-dense: 0.38;
+  --lg-sat: 1.6;
+  --lg-bri: 0.8;
+  --lg-ink: rgba(255, 255, 255, 0.94);
+  --lg-ink-2: rgba(235, 235, 245, 0.66);
+  --lg-blend: plus-lighter;
+  --lg-rim-top-a: 0.46;
+  --lg-rim-bot-a: 0.18;
+  --lg-rim-hair-a: 0.08;
+  --lg-rim-off: 1px;
+  --lg-rim-blur: 0.5px;
+  --lg-rim-spread: -0.5px;
+  --lg-out-hair-a: 0.28;
+  --lg-out-glow-a: 0.22;
+  --lg-out-deep-a: 0.54;
+  --lg-bev-top-a: 0.18;
+  --lg-bev-left-a: 0.07;
+  --lg-bev-right-a: 0.04;
+  --lg-bev-bot-a: 0.08;
+}
+
+/* ============================================================================
+   Per-Surface Material Evaluation (must live on the element, NOT :root, so
+   per-element --glass-lens, --lg-density, --lg-keep, --lg-floor & data-glass-kind
+   recompute live!)
+   ============================================================================ */
+.glass-modal,
+.glass-preview-panel,
+.pdf-markup-menu,
+.custom-select-menu,
+.layout-popover,
+.composer-model-popover,
+.effort-popover,
+.cap-popover,
+.nd-toolbar,
+.chat-scroll-bottom-btn,
+.app-tooltip,
+.glass-toolbar,
+.glass-preview-pill,
+[data-liquid-glass] {
+  --lg-alpha-src: var(--glass-alpha, 0.14);
+  --lg-blur-src: var(--glass-blur, 2px);
+  --lg-k: calc(var(--lg-alpha-src) / 0.14);
+  --lg-veil-k: min(1, var(--lg-k));
+  --lg-tint-a: min(
+    0.94,
+    max(
+      calc(var(--lg-floor, 0) * var(--lg-veil-k) * 0.65),
+      calc((var(--lg-thin) + (var(--lg-dense) - var(--lg-thin)) * var(--lg-density, 0.5)) * var(--lg-k))
+    )
+  );
+  --lg-base-filter:
+    blur(var(--lg-blur-src))
+    saturate(var(--lg-sat))
+    brightness(calc(1 + (var(--lg-bri) - 1) * var(--lg-veil-k)))
+    saturate(var(--lg-keep, 1));
+
+  isolation: isolate;
+  corner-shape: superellipse(1);
+  background: color-mix(in srgb, var(--lg-tint-color) calc(var(--lg-tint-a) * 100%), transparent);
+  -webkit-backdrop-filter: var(--lg-base-filter);
+  backdrop-filter: var(--lg-base-filter) var(--glass-lens,);
+  box-shadow:
+    inset var(--lg-rim-off) var(--lg-rim-off) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / calc(var(--lg-rim-top-a) * var(--lg-catch))),
+    inset calc(-1 * var(--lg-rim-off)) calc(-1 * var(--lg-rim-off)) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / calc(var(--lg-rim-bot-a) * var(--lg-catch))),
+    inset 0 0 0 0.5px rgb(255 255 255 / calc(var(--lg-rim-hair-a) * var(--lg-catch))),
+    0 0 0 0.5px rgb(0 0 0 / calc(var(--lg-out-hair-a) * var(--lg-shadow-k))),
+    0 4px 16px rgb(0 0 0 / calc(var(--lg-out-glow-a) * var(--lg-shadow-k))),
+    0 16px 40px -10px rgb(0 0 0 / calc(var(--lg-out-deep-a) * var(--lg-shadow-k))),
+    inset 0 6px 8px -6px rgb(255 255 255 / calc(var(--lg-bev-top-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset 4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-left-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset -4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-right-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset 0 -6px 8px -6px rgb(0 0 0 / calc(var(--lg-bev-bot-a) * var(--lg-veil-k) * var(--lg-bevel)));
+}
+
+/* Modal gets deeper volumetric elevation shadow */
+.glass-modal,
+.chat-ui-modal-glass {
+  box-shadow:
+    inset var(--lg-rim-off) var(--lg-rim-off) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / calc(var(--lg-rim-top-a) * var(--lg-catch))),
+    inset calc(-1 * var(--lg-rim-off)) calc(-1 * var(--lg-rim-off)) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / calc(var(--lg-rim-bot-a) * var(--lg-catch))),
+    inset 0 0 0 0.5px rgb(255 255 255 / calc(var(--lg-rim-hair-a) * var(--lg-catch))),
+    0 0 0 0.5px rgb(0 0 0 / calc(var(--lg-out-hair-a) * var(--lg-shadow-k))),
+    0 4px 16px rgb(0 0 0 / calc(var(--lg-out-glow-a) * var(--lg-shadow-k))),
+    0 24px 62px -14px rgb(0 0 0 / calc(var(--lg-out-deep-a) * var(--lg-shadow-k))),
+    inset 0 6px 8px -6px rgb(255 255 255 / calc(var(--lg-bev-top-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset 4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-left-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset -4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-right-a) * var(--lg-veil-k) * var(--lg-bevel))),
+    inset 0 -6px 8px -6px rgb(0 0 0 / calc(var(--lg-bev-bot-a) * var(--lg-veil-k) * var(--lg-bevel)));
+}
+
+/* Selection toolbar & pill preview read dedicated toolbar sliders */
+.glass-toolbar,
+.glass-preview-pill {
+  --lg-alpha-src: var(--toolbar-glass-alpha, 0.14);
+  --lg-blur-src: var(--toolbar-glass-blur, 2px);
+}
+
+/* Popover menus keep a clean readable minimum density */
+.pdf-markup-menu,
+.custom-select-menu,
+.layout-popover,
+.composer-model-popover,
+.effort-popover,
+.cap-popover {
+  --lg-tint-a: min(
+    0.94,
+    max(
+      calc(max(var(--lg-floor, 0), 0.16) * var(--lg-veil-k)),
+      calc((var(--lg-thin) + (var(--lg-dense) - var(--lg-thin)) * var(--lg-density, 0.55)) * var(--lg-k))
+    )
+  );
+}
+
+/* True capsules stay circular (avoid superellipse flattening on round ends) */
+[data-pill] {
+  corner-shape: round;
+}
+
+/* Remove legacy ::before border rings that double-painted over Glasswork's inset rim lights */
+.glass-modal::before,
+.glass-toolbar::before,
+.glass-preview-panel::before,
+.glass-preview-pill::before,
+.nd-toolbar::before,
+.chat-stage button.chat-scroll-bottom-btn::before {
+  display: none;
+}
+
+/* Layer 6: Text & icon ink blending (multiply on light glass, plus-lighter on dark glass) */
+.glass-ink,
+.glass-preview-panel strong,
+.glass-preview-panel span,
+.glass-preview-pill > span:not(.preview-dot):not(.preview-sep),
+.settings-sidebar-head h2,
+.settings-content-head h3,
+.glass-toolbar .glass-action svg,
+.nd-summary .nd-stat-label {
+  color: var(--lg-ink);
+  mix-blend-mode: var(--lg-blend);
+}
+.glass-ink-2,
+.glass-preview-panel span {
+  color: var(--lg-ink-2);
+}
+
+/* Subtle interactive pointer sheen (only on pointer hover, zero idle fog) */
+.glass-modal::after,
+.glass-toolbar::after,
+.glass-preview-panel::after,
+.glass-preview-pill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 19;
+  opacity: calc(var(--lg-hover-glow, 0) * 0.55);
+  transition: opacity 240ms ease;
+  background: radial-gradient(
+    220px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
+    rgba(255, 255, 255, 0.15) 0%,
+    rgba(255, 255, 255, 0.03) 38%,
+    transparent 70%
+  );
+  mix-blend-mode: overlay;
+}
+.glass-toolbar::after,
+.glass-preview-pill::after {
+  z-index: 3;
+  background: radial-gradient(
+    120px circle at var(--lg-mx, 50%) var(--lg-my, 50%),
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.05) 44%,
+    transparent 72%
+  );
+}
+
+/* Accessibility fallbacks */
+@media (prefers-reduced-transparency: reduce) {
+  .glass-modal,
+  .glass-toolbar,
+  .glass-preview-panel,
+  .glass-preview-pill,
+  .pdf-markup-menu,
+  .custom-select-menu,
+  .layout-popover,
+  .composer-model-popover,
+  .effort-popover,
+  .cap-popover,
+  .nd-toolbar,
+  .chat-scroll-bottom-btn,
+  .app-tooltip,
+  [data-liquid-glass] {
+    background: color-mix(in srgb, var(--lg-tint-color) 96%, transparent) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass-modal::after,
+  .glass-toolbar::after,
+  .glass-preview-panel::after,
+  .glass-preview-pill::after {
+    display: none;
+  }
+}

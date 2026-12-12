@@ -1,7 +1,7 @@
 import { parseChatFlow } from '../../../shared/chat-flow.ts';
+import { renderAnswerFigures } from '../../../shared/AnswerFigures.tsx';
+import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
-import { parseChatComparison } from '../../../shared/chat-comparison.ts';
-import { ChatComparisonView } from '../../../shared/ChatComparisonView.tsx';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import katex from 'katex';
@@ -12,6 +12,32 @@ import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } 
 import { AssetImage } from './PdfViewer.tsx';
 
 const remoteImgCache = new Map<string, string>();
+const remoteImgInflight = new Map<string, { promise: Promise<string>; controller: AbortController; refs: number }>();
+const katexHtmlCache = new Map<string, string>();
+const KATEX_CACHE_MAX = 500;
+
+function renderKatexCached(expr: string, display: boolean): string {
+  const clean = expr.trim();
+  const key = `${display ? 'D' : 'I'}:${clean}`;
+  const hit = katexHtmlCache.get(key);
+  if (hit !== undefined) {
+    katexHtmlCache.delete(key);
+    katexHtmlCache.set(key, hit);
+    return hit;
+  }
+  const html = katex.renderToString(clean, {
+    displayMode: display,
+    throwOnError: false,
+    strict: false,
+    trust: false,
+  });
+  katexHtmlCache.set(key, html);
+  if (katexHtmlCache.size > KATEX_CACHE_MAX) {
+    const oldest = katexHtmlCache.keys().next().value;
+    if (oldest !== undefined) katexHtmlCache.delete(oldest);
+  }
+  return html;
+}
 
 function RemoteImage({
   src, alt, token, referer, locale = 'zh', onOpenExternal,
@@ -39,31 +65,50 @@ function RemoteImage({
       return;
     }
     let alive = true;
-    const params = new URLSearchParams({ url: src });
-    if (referer && /^https?:\/\//i.test(referer)) params.set('referer', referer);
-    fetch(`/v1/web/image?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => {
-        if (!res.ok) throw new Error(String(res.status));
-        return res.blob();
+    let entry = retryCount === 0 ? remoteImgInflight.get(src) : undefined;
+    if (!entry) {
+      const controller = new AbortController();
+      const params = new URLSearchParams({ url: src });
+      if (referer && /^https?:\/\//i.test(referer)) params.set('referer', referer);
+      const promise = fetch(`/v1/web/image?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
       })
-      .then(blob => {
-        if (!alive) return;
-        const objectUrl = URL.createObjectURL(blob);
-        if (remoteImgCache.size > 160) {
-          const oldest = remoteImgCache.keys().next().value;
-          if (oldest) {
-            const oldUrl = remoteImgCache.get(oldest);
-            if (oldUrl) URL.revokeObjectURL(oldUrl);
-            remoteImgCache.delete(oldest);
+        .then(res => {
+          if (!res.ok) throw new Error(String(res.status));
+          return res.blob();
+        })
+        .then(blob => {
+          const existing = remoteImgCache.get(src);
+          if (existing) return existing;
+          const objectUrl = URL.createObjectURL(blob);
+          if (remoteImgCache.size >= 160) {
+            const oldest = remoteImgCache.keys().next().value;
+            if (oldest) remoteImgCache.delete(oldest);
           }
-        }
-        remoteImgCache.set(src, objectUrl);
-        setBlobUrl(objectUrl);
-      })
-      .catch(() => {
-        if (alive) setFailed(true);
-      });
-    return () => { alive = false; };
+          remoteImgCache.set(src, objectUrl);
+          return objectUrl;
+        })
+        .finally(() => {
+          if (remoteImgInflight.get(src)?.promise === promise) remoteImgInflight.delete(src);
+        });
+      entry = { promise, controller, refs: 0 };
+      remoteImgInflight.set(src, entry);
+    }
+    entry.refs += 1;
+    const activeEntry = entry;
+    activeEntry.promise.then(
+      url => { if (alive) setBlobUrl(url); },
+      () => { if (alive) setFailed(true); },
+    );
+    return () => {
+      alive = false;
+      activeEntry.refs -= 1;
+      if (activeEntry.refs <= 0 && remoteImgInflight.get(src) === activeEntry) {
+        activeEntry.controller.abort();
+        remoteImgInflight.delete(src);
+      }
+    };
   }, [referer, retryCount, src, token]);
 
   if (failed) {
@@ -126,17 +171,12 @@ function InteractiveImage({
   );
 }
 
-function MathBlock({ expr, display }: { expr: string; display: boolean }) {
-  const html = katex.renderToString(expr.trim(), {
-    displayMode: display,
-    throwOnError: false,
-    strict: false,
-    trust: false,
-  });
+export const MathBlock = memo(function MathBlock({ expr, display }: { expr: string; display: boolean }) {
+  const html = renderKatexCached(expr, display);
   return display
     ? <div className="math-block" dangerouslySetInnerHTML={{ __html: html }} />
     : <span className="math-inline" dangerouslySetInnerHTML={{ __html: html }} />;
-}
+});
 
 function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {
   const [copied, setCopied] = useState(false);
@@ -148,7 +188,7 @@ function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; 
           type="button"
           className="code-copy-btn"
           onClick={() => {
-            void navigator.clipboard?.writeText(code).then(() => {
+            void writeClipboardText(code).then(() => {
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);
             }).catch(() => {});
@@ -176,9 +216,10 @@ function renderInline(
     onOpenExternal?: (url: string) => void;
     onAskImage?: (payload: DraggedImagePayload) => void;
     allowRemoteImages?: boolean;
+    normalized?: boolean;
   } = {},
 ): ReactNode[] {
-  const text = normalizeMathDelimiters(raw);
+  const text = options.normalized ? raw : normalizeMathDelimiters(raw);
   const pattern = /(\[(?:E|W)\d+\]|\[!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\]\(https?:\/\/[^)\s]+\)|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|`[^`\n]+`|\$\$[^$\n]+?\$\$|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
   return text.split(pattern).map((part, idx) => {
     if (!part) return null;
@@ -326,6 +367,7 @@ function renderBlocks(
     onOpenLink: options.onOpenLink,
     onOpenExternal: options.onOpenExternal,
     allowRemoteImages: options.allowRemoteImages,
+    normalized: true,
   };
   let i = 0;
 
@@ -344,11 +386,9 @@ function renderBlocks(
       const closed = i < lines.length;
       i++;
       const joined = code.join('\n');
-      const flow = closed && options.copyableCode && !options.headingIds && parseChatFlow(lang, joined);
-      const compare = closed && options.citations && options.copyableCode && !options.headingIds && parseChatComparison(lang, joined);
+      const flow = closed && options.copyableCode && parseChatFlow(lang, joined);
       blocks.push(
-        compare ? <ChatComparisonView key={'compare-' + i} comparison={compare} citations={options.citations} onCite={options.onCite} en={locale === 'en'} />
-          : flow ? <ChatFlowView key={'flow-' + i} stages={flow} code={joined} en={locale === 'en'} /> : options.copyableCode
+        flow ? <ChatFlowView key={'flow-' + i} stages={flow} code={joined} inline={value => renderInline(value, options)} en={locale === 'en'} /> : options.copyableCode
           ? <CodeBlock key={`code-${i}`} lang={lang} code={joined} locale={locale} />
           : <pre key={`code-${i}`}>{joined}</pre>,
       );
@@ -462,23 +502,27 @@ function renderBlocks(
       continue;
     }
 
-    // Bullet / Task / Ordered list
-    if (/^(?:[-*]|\d+\.)\s+/.test(trimmed)) {
+    // Bullet / Task / Ordered list (preserving up to 2 levels of nested indentation)
+    if (/^(?:[-*+]|\d+\.)\s+/.test(trimmed)) {
       const isOrdered = /^\d+\.\s+/.test(trimmed);
       const items: ReactNode[] = [];
-      while (i < lines.length && /^(?:[-*]|\d+\.)\s+/.test(lines[i]!.trim())) {
-        const rawItem = lines[i]!.trim().replace(/^(?:[-*]|\d+\.)\s+/, '');
+      while (i < lines.length && /^(?:[-*+]|\d+\.)\s+/.test(lines[i]!.trim())) {
+        const rawLine = lines[i]!;
+        const indentSpaces = (rawLine.match(/^(\s*)/)?.[1] ?? '').replace(/\t/g, '  ').length;
+        const depth = Math.min(2, Math.floor(indentSpaces / 2));
+        const depthClass = depth > 0 ? `md-nested-${depth}` : '';
+        const rawItem = rawLine.trim().replace(/^(?:[-*+]|\d+\.)\s+/, '');
         const task = rawItem.match(/^\[( |x|X)\]\s+(.*)$/);
         if (task) {
           const checked = task[1]!.toLowerCase() === 'x';
           items.push(
-            <li key={`li-${i}`} className="md-task">
+            <li key={`li-${i}`} className={`md-task${depthClass ? ` ${depthClass}` : ''}`}>
               <input type="checkbox" readOnly checked={checked} aria-label={checked ? L(locale, '已完成', 'Completed') : L(locale, '未完成', 'Incomplete')} />
               <span>{renderInline(task[2]!, inlineOpts)}</span>
             </li>,
           );
         } else {
-          items.push(<li key={`li-${i}`}>{renderInline(rawItem, inlineOpts)}</li>);
+          items.push(<li key={`li-${i}`} className={depthClass || undefined}>{renderInline(rawItem, inlineOpts)}</li>);
         }
         i++;
       }
@@ -542,12 +586,12 @@ export const DocumentMarkdown = memo(function DocumentMarkdown({
   return <>{rendered}</>;
 });
 
-export const RichText = memo(function RichText({ text, citations, onCite, locale = 'zh' }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale }) {
+export const RichText = memo(function RichText({ text, citations, onCite, locale = 'zh', streaming = false }: { text: string; citations: Citation[]; onCite: (c: Citation) => void; locale?: Locale; streaming?: boolean }) {
   const onCiteRef = useRef(onCite);
   onCiteRef.current = onCite;
-  const rendered = useMemo(
-    () => renderBlocks(text, { locale, citations, onCite: c => onCiteRef.current(c), copyableCode: true }),
-    [text, citations, locale],
-  );
+  const rendered = useMemo(() => {
+    const options = { locale, citations, onCite: (c: Citation) => onCiteRef.current(c), copyableCode: true };
+    return renderAnswerFigures(text, md => renderBlocks(md, options), value => renderInline(value, options), locale === 'en', streaming);
+  }, [text, citations, locale, streaming]);
   return <div className="markdown">{rendered}</div>;
 });

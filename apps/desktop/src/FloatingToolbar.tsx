@@ -1,4 +1,5 @@
 import { AnnotationToolbar } from '../../../shared/annotation-toolbar.tsx';
+import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { useEffect, useState } from 'react';
 import type { Anchor, Annotation, HighlightColor, TranslationResult } from '../../../shared/protocol.ts';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
@@ -56,7 +57,7 @@ export function FloatingToolbar({ locale, state: liveState, translationToken, on
       {reason !== 'no-entry' && reason !== 'verification' && <button className="translation-lookup" type="button" onClick={() => setAttempt(n => n + 1)}>{L(locale, '重试', 'Retry')}</button>}
       <button className="translation-lookup" type="button" onClick={async () => {
       if (link.copy && !result.copyFailed) {
-        try { await navigator.clipboard.writeText(text); }
+        try { await writeClipboardText(text); }
         catch { setResult(current => current === result ? { ...current, copyFailed: true } : current); return; }
       }
       onOpenExternal(link.url);

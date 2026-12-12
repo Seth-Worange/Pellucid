@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, Crop, Eraser, Hand, ListTree,
@@ -14,6 +14,7 @@ import 'pdfjs-dist/web/pdf_viewer.css';
 import { MAX_QUOTE_CHARS, PDF_INDEX_BATCH, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '../../../shared/protocol.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
+import { locateFuzzyTextInRoot } from '../../../shared/text-anchor.ts';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
@@ -283,7 +284,10 @@ interface PdfViewerProps {
   onError: (message: string) => void;
 }
 
-export function PdfViewer({
+const EMPTY_ANNOTATIONS: Annotation[] = [];
+const EMPTY_DRAWINGS: PageDrawing[] = [];
+
+export const PdfViewer = memo(function PdfViewer({
   locale, active = true, sourceId, token, annotations,
   activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
@@ -962,27 +966,33 @@ export function PdfViewer({
     };
   }, [active, activeAnnotationId, annotations, deleteDrawing, fitWidth, redoDrawing, selectedDrawingId, showFind, showToolbar, tool, undoDrawing, zoomTo]);
 
+  const scrollFrameRef = useRef(0);
+  useEffect(() => () => { if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current); }, []);
   const handleScroll = useCallback(() => {
     if (!suppressScrollRef.current) {
       onToolbar(null);
       setDraftSelection(null);
     }
-    const scroller = scrollerRef.current;
-    if (!scroller || !numPages) return;
-    const mid = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
-    let best = currentPageRef.current;
-    let bestDist = Infinity;
-    for (const [p, el] of pageRefs.current) {
-      const r = el.getBoundingClientRect();
-      const dist = Math.abs((r.top + r.bottom) / 2 - mid);
-      if (dist < bestDist) { bestDist = dist; best = p; }
-    }
-    if (best !== currentPageRef.current) {
-      currentPageRef.current = best;
-      setCurrentPage(best);
-      setPageInput(String(best));
-      localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(best));
-    }
+    if (scrollFrameRef.current) return;
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = 0;
+      const scroller = scrollerRef.current;
+      if (!scroller || !numPages) return;
+      const mid = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
+      let best = currentPageRef.current;
+      let bestDist = Infinity;
+      for (const [p, el] of pageRefs.current) {
+        const r = el.getBoundingClientRect();
+        const dist = Math.abs((r.top + r.bottom) / 2 - mid);
+        if (dist < bestDist) { bestDist = dist; best = p; }
+      }
+      if (best !== currentPageRef.current) {
+        currentPageRef.current = best;
+        setCurrentPage(best);
+        setPageInput(String(best));
+        localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(best));
+      }
+    });
   }, [numPages, onToolbar, sourceId]);
 
   const matches = useMemo(() => {
@@ -994,6 +1004,8 @@ export function PdfViewer({
     });
     return list;
   }, [findQuery, pageTexts]);
+
+  const matchSet = useMemo(() => new Set(matches), [matches]);
 
   useEffect(() => {
     setMatchIndex(0);
@@ -1016,6 +1028,34 @@ export function PdfViewer({
     setDraftSelection(draft);
     onToolbar(state);
   }, [onToolbar]);
+
+  const handleShapeStarted = useCallback((id: string, rect: FloatingToolbarState['rect']) => {
+    pendingShape.current = { id, rect };
+  }, []);
+
+  const pageVisCallbacksRef = useRef(new Map<Element, (visible: boolean) => void>());
+  const pageObserverRef = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      const map = pageVisCallbacksRef.current;
+      for (const entry of entries) map.get(entry.target)?.(entry.isIntersecting);
+    }, { root: scrollerRef.current, rootMargin: '600px 0px' });
+    pageObserverRef.current = observer;
+    for (const el of pageVisCallbacksRef.current.keys()) observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (pageObserverRef.current === observer) pageObserverRef.current = null;
+    };
+  }, [doc]);
+
+  const observePageVisibility = useCallback((el: HTMLElement, onChange: (visible: boolean) => void) => {
+    pageVisCallbacksRef.current.set(el, onChange);
+    pageObserverRef.current?.observe(el);
+    return () => {
+      pageVisCallbacksRef.current.delete(el);
+      pageObserverRef.current?.unobserve(el);
+    };
+  }, []);
 
   const registerPage = useCallback((page: number, el: HTMLDivElement | null) => {
     if (el) pageRefs.current.set(page, el);
@@ -1366,17 +1406,18 @@ export function PdfViewer({
               didPanRef={didPanRef}
               scrollerRef={scrollerRef}
               token={token}
-              annotations={byPage.get(pageNum) ?? []}
-              drawings={drawingsByPage.get(pageNum) ?? []}
+              annotations={byPage.get(pageNum) ?? EMPTY_ANNOTATIONS}
+              drawings={drawingsByPage.get(pageNum) ?? EMPTY_DRAWINGS}
               onAddDrawings={addDrawings}
               activeAnnotationId={activeAnnotationId}
               draftRects={draftSelection?.mode === 'create' && draftSelection.page === pageNum ? draftSelection.rects : undefined}
               citeHighlight={activeCite?.page === pageNum ? activeCite : null}
-              isSearchHit={matches.includes(pageNum)}
+              isSearchHit={matchSet.has(pageNum)}
               linkTarget={linkTarget?.page === pageNum ? linkTarget : undefined}
               onLink={followLink}
               registerRef={registerPage}
-              onShapeStarted={(id, rect) => { pendingShape.current = { id, rect }; }}
+              observeVisibility={observePageVisibility}
+              onShapeStarted={handleShapeStarted}
               onSelect={handlePageSelect}
               onOpenAnnotation={onOpenAnnotation}
               onNotice={onNotice}
@@ -1396,158 +1437,7 @@ export function PdfViewer({
       </div>
     </div>
   </div>;
-}
-
-function normalizePdfMatchChar(ch: string): string {
-  if (!ch || /\s/.test(ch) || ch === '\u00ad' || ch === '\u200b' || ch === '\u200c' || ch === '\u200d' || ch === '\ufeff') return '';
-  switch (ch) {
-    case '\u2018':
-    case '\u2019':
-      return "'";
-    case '\u201c':
-    case '\u201d':
-      return '"';
-    case '\u2013':
-    case '\u2014':
-    case '\u2212':
-      return '-';
-    case '\uff0c':
-      return ',';
-    case '\uff1a':
-      return ':';
-    case '\uff1b':
-      return ';';
-    case '\uff08':
-      return '(';
-    case '\uff09':
-      return ')';
-    case '\u3002':
-      return '.';
-    case '\uff1f':
-      return '?';
-    case '\uff01':
-      return '!';
-    default:
-      return ch.toLowerCase();
-  }
-}
-
-function normalizePdfMatchText(s: string): string {
-  let out = '';
-  for (const ch of s) out += normalizePdfMatchChar(ch);
-  return out;
-}
-
-function stripMarkdownForCite(raw: string): string {
-  return raw
-    .replace(/^##\s*第\s*\d+\s*页\s*\n+/, '')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
-    .replace(/(^|\n)\s*>\s?/g, '$1')
-    .replace(/(^|\n)\s*[-*+]\s+/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function findTextRangeInLayer(root: HTMLElement, query: string): Range | null {
-  const cleaned = stripMarkdownForCite(query);
-  const needle = normalizePdfMatchText(cleaned);
-  if (needle.length < 4) return null;
-
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const map: Array<{ node: Text; offset: number }> = [];
-  let compact = '';
-  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
-    const data = n.data;
-    if (!data) continue;
-    for (let i = 0; i < data.length; i++) {
-      const nch = normalizePdfMatchChar(data[i]!);
-      if (nch) {
-        for (let k = 0; k < nch.length; k++) {
-          compact += nch[k];
-          map.push({ node: n, offset: i });
-        }
-      }
-    }
-  }
-  if (!compact.length) return null;
-
-  const makeSpan = (startIdx: number, endIdx: number): Range | null => {
-    if (startIdx < 0 || endIdx <= startIdx || endIdx > map.length) return null;
-    const first = map[startIdx]!;
-    const last = map[endIdx - 1]!;
-    try {
-      const range = document.createRange();
-      range.setStart(first.node, first.offset);
-      range.setEnd(last.node, Math.min(last.node.data.length, last.offset + 1));
-      return range;
-    } catch {
-      return null;
-    }
-  };
-
-  // 1. Full normalized passage match
-  const fullPos = compact.indexOf(needle);
-  if (fullPos >= 0) return makeSpan(fullPos, fullPos + needle.length);
-
-  // 2. Start-anchor + end-anchor full span match (with prefix/suffix tolerance)
-  for (const probeLen of [32, 22, 14]) {
-    if (needle.length < probeLen) continue;
-    let startPos = -1;
-    for (const headSkip of [0, 8, 16]) {
-      if (headSkip + probeLen > needle.length) break;
-      const head = needle.slice(headSkip, headSkip + probeLen);
-      const pos = compact.indexOf(head);
-      if (pos >= 0) { startPos = pos; break; }
-    }
-    if (startPos < 0) continue;
-
-    const minTailStart = startPos + Math.min(probeLen, Math.floor(needle.length * 0.3));
-    const maxEnd = Math.min(compact.length, startPos + Math.max(Math.round(needle.length * 1.45), needle.length + 180));
-    let matchedEnd = -1;
-    for (const tailBack of [0, 8, 16, 28]) {
-      const endSlice = needle.length - tailBack;
-      if (endSlice < probeLen) break;
-      const tail = needle.slice(endSlice - probeLen, endSlice);
-      const tailPos = compact.indexOf(tail, minTailStart);
-      if (tailPos >= 0 && tailPos + tail.length <= maxEnd) {
-        matchedEnd = tailPos + tail.length;
-        break;
-      }
-    }
-    if (matchedEnd > startPos) return makeSpan(startPos, matchedEnd);
-    return makeSpan(startPos, Math.min(compact.length, startPos + needle.length));
-  }
-
-  // 3. Multi-sentence union fallback
-  const sentences = cleaned.split(/(?<=[.!?。！？])\s*/).map(s => s.trim()).filter(Boolean);
-  const hits: Array<{ start: number; end: number; len: number }> = [];
-  for (const sent of sentences) {
-    const sNeedle = normalizePdfMatchText(sent);
-    if (sNeedle.length < 8) continue;
-    const pos = compact.indexOf(sNeedle);
-    if (pos >= 0) hits.push({ start: pos, end: pos + sNeedle.length, len: sNeedle.length });
-  }
-  if (hits.length > 0) {
-    hits.sort((a, b) => a.start - b.start);
-    const maxSpan = Math.max(Math.round(needle.length * 1.6), needle.length + 220);
-    const firstHit = hits[0]!;
-    let mergedEnd = firstHit.end;
-    for (let i = 1; i < hits.length; i++) {
-      if (hits[i]!.end - firstHit.start <= maxSpan) mergedEnd = Math.max(mergedEnd, hits[i]!.end);
-    }
-    if (mergedEnd > firstHit.end) return makeSpan(firstHit.start, mergedEnd);
-    const longest = hits.reduce((best, cur) => (cur.len > best.len ? cur : best));
-    return makeSpan(longest.start, longest.end);
-  }
-  return null;
-}
+});
 
 type PdfViewport = ReturnType<PDFPageProxy['getViewport']>;
 
@@ -1563,10 +1453,10 @@ function renderPdfRegion(page: PDFPageProxy, viewport: PdfViewport, rect: PdfRec
   return { canvas, task };
 }
 
-function PdfPageView({
+const PdfPageView = memo(function PdfPageView({
   locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
   selectedDrawingId, onSelectDrawing, onDeleteDrawing, didPanRef, scrollerRef, token,
-  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
+  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, observeVisibility, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
   locale: Locale;
   doc: PDFDocumentProxy;
@@ -1595,12 +1485,14 @@ function PdfPageView({
   linkTarget?: { x: number; y: number; seq: number };
   onLink: (link: PdfLink) => void;
   registerRef: (page: number, el: HTMLDivElement | null) => void;
+  observeVisibility: (el: HTMLElement, onChange: (visible: boolean) => void) => () => void;
   onOpenAnnotation: (id: string) => void;
   onShapeStarted: (id: string, rect: FloatingToolbarState['rect']) => void;
   onSelect: (state: FloatingToolbarState | null, draft: DraftSelection | null) => void;
   onNotice?: (message: string) => void;
   onError: (message: string) => void;
 }) {
+  const markerPrefix = useId().replace(/:/g, '');
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tileCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1636,13 +1528,9 @@ function PdfPageView({
     const el = wrapRef.current;
     registerRef(pageNum, el);
     if (!el) return;
-    const observer = new IntersectionObserver(
-      entries => setVisible(entries[entries.length - 1]!.isIntersecting),
-      { root: scrollerRef.current, rootMargin: '600px 0px' },
-    );
-    observer.observe(el);
-    return () => { observer.disconnect(); registerRef(pageNum, null); };
-  }, [registerRef, pageNum, scrollerRef]);
+    const unobserve = observeVisibility(el, setVisible);
+    return () => { unobserve(); registerRef(pageNum, null); };
+  }, [registerRef, observeVisibility, pageNum]);
 
   useEffect(() => {
     if (!visible || pdfPage) return;
@@ -1689,7 +1577,18 @@ function PdfPageView({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!pdfPage || !unit || !visible || !canvas) return;
+    if (!canvas) return;
+    if (!visible) {
+      // Release offscreen page bitmap buffers after a short grace period so long PDFs don't bloat RAM.
+      if (!canvas.width && !canvas.height) return;
+      const releaseTimer = window.setTimeout(() => {
+        canvas.width = 0;
+        canvas.height = 0;
+        lastPreview.current = null;
+      }, 4500);
+      return () => clearTimeout(releaseTimer);
+    }
+    if (!pdfPage || !unit) return;
     const hideTileIfReady = () => {
       if (!tiled && tileCanvasRef.current) tileCanvasRef.current.style.display = 'none';
     };
@@ -1915,6 +1814,7 @@ function PdfPageView({
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if ((!erasingRef.current || tool !== 'eraser') && !liveStroke && !drag) return;
     if (!wrapRef.current) return;
     const box = wrapRef.current.getBoundingClientRect();
     if (erasingRef.current && tool === 'eraser') {
@@ -2056,7 +1956,7 @@ function PdfPageView({
       setMatchedCiteRects([]);
       return;
     }
-    const range = findTextRangeInLayer(textLayerRef.current, citeHighlight.text);
+    const range = locateFuzzyTextInRoot(textLayerRef.current, citeHighlight.text);
     if (!range) { setMatchedCiteRects([]); return; }
     const box = wrapRef.current.getBoundingClientRect();
     const extracted = extractContinuousRects(range, textLayerRef.current, box, rotation);
@@ -2112,7 +2012,7 @@ function PdfPageView({
       <svg className="pdf-draw-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
         <defs>
           {DRAW_COLORS.map(c => (
-            <marker key={c} id={`arrow-${c.slice(1)}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <marker key={c} id={`${markerPrefix}-arrow-${c.slice(1)}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill={c} />
             </marker>
           ))}
@@ -2154,7 +2054,7 @@ function PdfPageView({
             );
           }
           if (item.kind === 'arrow' && item.line) {
-            const markerId = `url(#arrow-${item.color.replace('#', '')})`;
+            const markerId = `url(#${markerPrefix}-arrow-${item.color.replace('#', '')})`;
             return (
               <line
                 key={item.id}
@@ -2224,7 +2124,7 @@ function PdfPageView({
             y2={(drag.y1 / height) * 1000}
             stroke={drawColor}
             strokeWidth={strokeWidth}
-            markerEnd={`url(#arrow-${drawColor.replace('#', '')})`}
+            markerEnd={`url(#${markerPrefix}-arrow-${drawColor.replace('#', '')})`}
             vectorEffect="non-scaling-stroke"
           />
         )}
@@ -2315,4 +2215,4 @@ function PdfPageView({
     <div ref={textLayerRef} className="textLayerHost" />
     <span className="pdf-page-num mono tabular">{pageNum}</span>
   </div>;
-}
+});

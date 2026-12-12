@@ -1,0 +1,1411 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; font-src data:; img-src data:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<style>
+  :root {
+    --ui-font: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+    --ui-font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', ui-monospace, Consolas, monospace;
+    --card-bg: #ffffff;
+    --subbar-bg: #fafbfc;
+    --input-bg: #ffffff;
+    --surface: color-mix(in srgb, var(--ink) 2.8%, var(--card-bg));
+    --surface-2: color-mix(in srgb, var(--ink) 5%, var(--card-bg));
+    --ink: #111827;
+    --ink-secondary: #334155;
+    --ink-muted: #525d6e;
+    --divider: rgba(15, 23, 42, 0.10);
+    --track: rgba(15, 23, 42, 0.06);
+    --hover: rgba(15, 23, 42, 0.055);
+    --sky: #2b88eb;
+    --primary: #181c24;
+    --primary-ink: #ffffff;
+    --positive: #15803d;
+    --amber: #e69d1e;
+    --rose: #e45c70;
+    --sage: #24a168;
+    --violet: #7c5ce0;
+    font-family: var(--ui-font);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ink);
+    background: var(--card-bg);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: 'cv11', 'ss03', 'calt';
+    font-optical-sizing: auto;
+  }
+  * { box-sizing: border-box; scrollbar-width: none; }
+  *::-webkit-scrollbar { display: none; width: 0; height: 0; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--card-bg); color: var(--ink);
+    overflow: hidden;
+  }
+  #lab {
+    display: flow-root;
+    padding: 13px 15px 15px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  h2,h3,h4,p,figure,ul,ol,dl { margin: 0; }
+  h2 { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+  h3 { font-size: 13px; font-weight: 600; color: var(--ink); }
+
+  /* ========== Kinetic Visual-First Primitives ========== */
+  .ui-shell, .stack, .ui-stack { display: grid; gap: 10px; min-width: 0; }
+  .ui-bar {
+    display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0;
+  }
+  .ui-seg {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2.5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--track) 88%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--divider) 78%, transparent);
+  }
+  .ui-seg > button {
+    min-height: 26px; padding: 3px 11px; border: 0; border-radius: 999px;
+    background: transparent; color: var(--ink-secondary);
+    font-size: 12px; font-weight: 500; box-shadow: none;
+  }
+  .ui-seg > button:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
+  .ui-seg > button.is-active,
+  .ui-seg > button[aria-pressed="true"],
+  .ui-seg > button[data-active="true"] {
+    background: var(--card-bg);
+    color: var(--ink); font-weight: 600;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10), 0 0 0 0.5px color-mix(in srgb, var(--divider) 90%, transparent);
+  }
+  .ui-play {
+    width: 30px; height: 30px; min-height: 30px; padding: 0; flex: none;
+    display: inline-grid; place-items: center; border-radius: 999px;
+    font-size: 12px; line-height: 1;
+  }
+  .ui-scrub { flex: 1 1 110px; min-width: 78px; }
+  .ui-canvas-wrap {
+    position: relative; min-width: 0;
+    border-radius: 12px; overflow: hidden;
+    background: color-mix(in srgb, var(--ink) 2.2%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--divider) 78%, transparent);
+  }
+  .ui-canvas-wrap > canvas { display: block; width: 100%; border-radius: 0; }
+  .ui-canvas-wrap > svg { display: block; width: 100%; max-height: 460px; height: auto; margin-inline: auto; }
+  .ui-eq {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+    gap: 6px 14px; padding: 8px 13px; border-radius: 10px; min-height: 38px;
+    background: color-mix(in srgb, var(--ink) 2.4%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--divider) 74%, transparent);
+    color: var(--ink); font-size: 13.5px; line-height: 1.45;
+  }
+  .ui-eq-term {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 8px;
+    border: 1px solid transparent;
+    color: var(--ink-secondary);
+    transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease, opacity 200ms ease, transform 200ms ease;
+  }
+  .ui-eq-term.is-lit, .ui-eq-term[data-active="true"] {
+    background: color-mix(in srgb, var(--sky) 11%, var(--card-bg));
+    border-color: color-mix(in srgb, var(--sky) 46%, var(--divider));
+    color: var(--ink);
+  }
+  .ui-eq-term.is-dim { opacity: 0.42; }
+  .ui-meters {
+    display: grid; gap: 8px 12px;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  }
+  .ui-meter {
+    display: grid; gap: 5px; padding: 8px 11px; border-radius: 9px;
+    background: color-mix(in srgb, var(--track) 56%, transparent);
+    border: 1px solid color-mix(in srgb, var(--divider) 72%, transparent);
+  }
+  .ui-meter-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--ink-muted);
+  }
+  .ui-meter-val {
+    font-family: var(--ui-font-mono); font-size: 12.5px; font-weight: 600;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .ui-meter-track {
+    height: 6px; border-radius: 999px; overflow: hidden;
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+  .ui-meter-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: var(--sky);
+    transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+  }
+  .ui-tag {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500;
+    background: color-mix(in srgb, var(--ink) 5%, transparent);
+    color: var(--ink-secondary);
+  }
+  .ui-dot { width: 7px; height: 7px; border-radius: 999px; flex: none; background: var(--sky); }
+
+  /* ========== Direct-Manipulation Interactive Primitives ========== */
+  .ui-params {
+    display: grid; gap: 8px 12px;
+    grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
+  }
+  .ui-param {
+    display: grid; gap: 4px; padding: 7px 10px 6px; border-radius: 9px;
+    background: color-mix(in srgb, var(--track) 52%, transparent);
+    border: 1px solid color-mix(in srgb, var(--divider) 72%, transparent);
+  }
+  .ui-param-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.8px; color: var(--ink-secondary);
+  }
+  .ui-param-name { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; }
+  .ui-param-val {
+    font-family: var(--ui-font-mono); font-size: 12px; font-weight: 600;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .ui-param input[type=range] { height: 18px; min-height: 18px; }
+  .ui-hit {
+    cursor: pointer;
+    transition: opacity 160ms ease, filter 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), stroke-width 160ms ease, fill 160ms ease, stroke 160ms ease;
+  }
+  .ui-hit:hover { filter: brightness(1.03); }
+  svg .ui-hit:hover > rect:first-of-type,
+  svg .ui-hit:hover > circle:first-of-type,
+  svg rect.ui-hit:hover,
+  svg circle.ui-hit:hover,
+  svg path.ui-hit:hover {
+    stroke: color-mix(in srgb, var(--sky) 68%, var(--ink));
+  }
+  svg .ui-hit.is-selected > rect:first-of-type,
+  svg .ui-hit[aria-pressed="true"] > rect:first-of-type,
+  svg .ui-hit.is-active > rect:first-of-type,
+  svg rect.ui-hit.is-selected,
+  svg rect.ui-hit[aria-pressed="true"],
+  svg rect.ui-hit.is-active {
+    stroke: var(--sky);
+    stroke-width: 1.8;
+  }
+  .ui-hit.is-dim { opacity: 0.36; }
+  .ui-handle {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: filter 140ms ease, stroke-width 140ms ease;
+  }
+  .ui-handle:hover {
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--sky) 44%, transparent));
+  }
+  .ui-handle.is-dragging {
+    cursor: grabbing;
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--sky) 58%, transparent));
+  }
+  .ui-tip {
+    position: absolute;
+    top: 0; left: 0;
+    z-index: 20;
+    width: max-content;
+    max-width: min(252px, calc(100% - 16px));
+    padding: 5px 9px;
+    border-radius: 8px;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--card-bg) 96%, var(--ink));
+    border: 1px solid color-mix(in srgb, var(--divider) 90%, var(--ink) 10%);
+    box-shadow: 0 6px 20px -4px rgba(15, 23, 42, 0.18), 0 1px 3px rgba(15, 23, 42, 0.08);
+    color: var(--ink);
+    font-size: 12.2px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    opacity: 0;
+    transform: translate3d(var(--tip-x, 0px), calc(var(--tip-y, 0px) + 4px), 0);
+    transition: opacity 110ms ease, transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .ui-tip.is-open {
+    opacity: 1;
+    transform: translate3d(var(--tip-x, 0px), var(--tip-y, 0px), 0);
+  }
+  .ui-tip .katex { font-size: 1.04em; }
+
+  /* ========== Legacy / General Generative UI Primitives ========== */
+  .stage, .ui-stage {
+    position: relative;
+    display: grid; gap: 12px;
+    background: color-mix(in srgb, var(--ink) 2.6%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--divider) 78%, transparent);
+    padding: 14px; border-radius: 12px;
+  }
+  .toolbar, .legend, .ui-pills, .ui-controls {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+  }
+  .legend, .muted, small { color: var(--ink-secondary); font-size: 12px; }
+  .grid, .ui-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(136px,100%), 1fr)); }
+  .ui-node {
+    padding: 10px 12px; border-radius: 10px;
+    background: var(--card-bg);
+    border: 1px solid var(--divider);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease, opacity 180ms ease, background-color 180ms ease;
+  }
+  .ui-node[role="button"], button.ui-node { cursor: pointer; text-align: left; }
+  .ui-node.is-active, .ui-node[data-active="true"] {
+    border-color: color-mix(in srgb, var(--sky) 68%, var(--divider));
+    background: color-mix(in srgb, var(--sky) 7%, var(--card-bg));
+    box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--sky) 28%, transparent), 0 0 0 1px color-mix(in srgb, var(--sky) 24%, transparent);
+    transform: translateY(-1px);
+  }
+  .ui-node.is-dim { opacity: 0.48; }
+  .ui-kpi {
+    padding: 9px 11px; border-radius: 9px;
+    background: color-mix(in srgb, var(--track) 56%, transparent);
+    border: 1px solid color-mix(in srgb, var(--divider) 72%, transparent);
+  }
+  .ui-kpi-label { font-size: 11.5px; font-weight: 500; color: var(--ink-muted); }
+  .readout, .ui-kpi-value {
+    color: var(--ink); font-family: var(--ui-font); font-weight: 600; font-size: 18px; line-height: 1.25;
+    letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+  }
+  .readout small, .ui-kpi-value small { font-size: 11px; font-weight: 500; color: var(--ink-muted); letter-spacing: 0; }
+  .ui-detail {
+    padding: 10px 13px; border-radius: 10px;
+    background: color-mix(in srgb, var(--subbar-bg) 72%, var(--card-bg));
+    border: 1px solid color-mix(in srgb, var(--divider) 76%, transparent);
+    color: var(--ink-secondary); font-size: 12.8px; line-height: 1.62;
+  }
+  .ui-detail strong { color: var(--ink); font-weight: 600; }
+
+  /* ========== Math (KaTeX) Integration ========== */
+  .ui-math { display: inline-block; vertical-align: baseline; color: inherit; }
+  .ui-math-display { display: block; text-align: center; margin: 4px 0; color: inherit; overflow-x: auto; overflow-y: hidden; }
+  #lab .katex { font-size: 1.06em; color: inherit; }
+  #lab .katex-display { margin: 0.25em 0; }
+  #lab .ui-eq .katex-display { margin: 0; }
+
+  label { display: grid; gap: 5px; min-width: 0; color: var(--ink-secondary); font-size: 12.5px; font-weight: 500; }
+  label.ui-inline-label { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  input,select,button,output { font-family: inherit; font-size: inherit; color: inherit; }
+  output { font-variant-numeric: tabular-nums; }
+  input:not([type=radio],[type=checkbox]),select { display: block; min-width: 0; width: 100%; }
+  input:is([type=text],[type=number]),select {
+    min-height: 31px; padding: 5px 9px; border: 1px solid var(--divider); border-radius: 8px;
+    background: var(--input-bg); color: var(--ink); transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+  input:is([type=text],[type=number]):focus,select:focus {
+    outline: none; border-color: color-mix(in srgb, var(--sky) 65%, var(--divider));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--sky) 16%, transparent);
+  }
+  button {
+    min-height: 29px; padding: 4px 11px; border: 1px solid var(--divider); border-radius: 999px;
+    background: var(--card-bg); color: var(--ink-secondary); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+  }
+  button:hover { background: var(--hover); color: var(--ink); }
+  button:active { transform: translateY(0.5px); }
+  button[aria-pressed="true"], button[data-active="true"], button.is-active {
+    background: color-mix(in srgb, var(--sky) 13%, var(--card-bg));
+    border-color: color-mix(in srgb, var(--sky) 58%, var(--divider));
+    color: var(--ink); font-weight: 600;
+    box-shadow: 0 1px 4px color-mix(in srgb, var(--sky) 18%, transparent);
+  }
+  [data-output][data-active="true"] {
+    border-color: color-mix(in srgb, var(--sky) 55%, var(--divider));
+    background-color: color-mix(in srgb, var(--sky) 11%, var(--card-bg));
+  }
+  input:is([type=radio],[type=checkbox]) { accent-color: var(--sky); }
+  input[type=range] {
+    appearance: none; -webkit-appearance: none;
+    margin: 0; height: 22px; min-height: 22px; padding: 0; border: 0;
+    background: transparent; cursor: pointer; accent-color: var(--param-color, var(--sky));
+  }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 4px; border-radius: 999px;
+    background: linear-gradient(to right, var(--param-color, var(--sky)) var(--range-progress, 0%), var(--track) var(--range-progress, 0%));
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+    border: 2px solid var(--param-color, var(--sky)); background: var(--card-bg);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+    transition: box-shadow 140ms ease, transform 140ms ease;
+  }
+  input[type=range]:hover::-webkit-slider-thumb,
+  input[type=range]:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--param-color, var(--sky)) 22%, transparent);
+    transform: scale(1.06);
+  }
+  :focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+  input[type=range]:focus-visible { outline: 0; }
+  svg { display: block; max-width: 100%; height: auto; font-family: var(--ui-font); }
+  svg text { font-family: var(--ui-font); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; max-width: 100%; border-radius: 8px; }
+  code, pre { font-family: var(--ui-font-mono); }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  th { font-weight: 600; color: var(--ink-muted); font-size: 12px; }
+  th,td { padding: 6px 8px; border-bottom: 1px solid var(--divider); text-align: start; }
+
+  @keyframes uiFlowDash {
+    from { stroke-dashoffset: 24; }
+    to { stroke-dashoffset: 0; }
+  }
+  .ui-flow-line {
+    stroke-dasharray: 6 6;
+    animation: uiFlowDash 0.9s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,*::before,*::after { animation: none !important; transition: none !important; }
+  }
+</style>
+<style id="katex-css"></style>
+<style id="custom"></style>
+<main id="lab"></main>
+<script>
+  'use strict';
+  const lab = document.getElementById('lab');
+  const katexStyle = document.getElementById('katex-css');
+  const custom = document.getElementById('custom');
+  const ns = 'http://www.w3.org/2000/svg';
+  const htmlTags = new Set('div section header footer figure figcaption h2 h3 p span strong em small output label input select option button ul ol li dl dt dd table thead tbody tr th td'.split(' '));
+  const svgTags = new Set('svg g defs clippath rect circle ellipse path line polyline polygon text tspan title desc lineargradient radialgradient stop marker'.split(' '));
+  const globalAttrs = new Set('id class role title aria-label aria-labelledby aria-describedby aria-live aria-pressed data-input data-output'.split(' '));
+  const fieldAttrs = new Set('value type min max step checked selected disabled placeholder maxlength for'.split(' '));
+  const svgAttrs = new Set('viewBox width height x y x1 x2 y1 y2 cx cy rx ry r d points fill stroke opacity fill-opacity stroke-opacity stroke-width stroke-linecap stroke-linejoin stroke-dasharray text-anchor dominant-baseline offset stop-color stop-opacity clip-path transform preserveAspectRatio marker-end marker-start refX refY markerWidth markerHeight orient'.split(' '));
+  const patchAttrs = new Set('x y x1 x2 y1 y2 cx cy rx ry r width height d points opacity fill-opacity stroke-opacity stroke-width'.split(' '));
+  const chartAttrs = /^[0-9. eE,+-]+$/;
+  const pathAttrs = /^[0-9a-zA-Z. ,+\-\r\n]+$/;
+  const safeKey = /^[a-zA-Z][\w-]{0,39}$/;
+  const colorKey = /^[\w#% (),.+-]{1,100}$/;
+  const fontKey = /^[\w\s,'"()-]{1,420}$/;
+  const colorTokens = ['card-bg','subbar-bg','input-bg','ink','ink-secondary','ink-muted','divider','track','hover','sky','primary','primary-ink','positive','amber','rose','sage','violet'];
+  const fieldTypes = new Set(['range','text','number','checkbox','radio']);
+
+  let runner, workerUrl, timeout, current, wired, sequence = 0, busy = false, pending = false, frame = 0, failed = false, hasResult = false;
+  let activeMode = 'none';
+  let uiCleanups = [];
+  let uiObserver;
+  let katexReady = false;
+  let renderingMath = false;
+  let mathScanQueued = false;
+  const mathCache = new Map();
+
+  /* ========== Offline KaTeX Loader & Auto-Typesetting Engine ========== */
+  function ensureKatex(bundle) {
+    if (katexReady || !bundle || typeof bundle.js !== 'string' || typeof bundle.css !== 'string') return;
+    try {
+      katexStyle.textContent = bundle.css;
+      const init = new Function(bundle.js);
+      init.call(window);
+      katexReady = Boolean(window.katex && typeof window.katex.renderToString === 'function');
+    } catch {
+      katexReady = false;
+    }
+  }
+
+  const TEX_SYM = {
+    '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\delta': 'δ', '\\epsilon': 'ε', '\\varepsilon': 'ε',
+    '\\zeta': 'ζ', '\\eta': 'η', '\\theta': 'θ', '\\vartheta': 'ϑ', '\\iota': 'ι', '\\kappa': 'κ',
+    '\\lambda': 'λ', '\\mu': 'μ', '\\nu': 'ν', '\\xi': 'ξ', '\\pi': 'π', '\\rho': 'ρ',
+    '\\sigma': 'σ', '\\tau': 'τ', '\\upsilon': 'υ', '\\phi': 'φ', '\\varphi': 'φ', '\\chi': 'χ',
+    '\\psi': 'ψ', '\\omega': 'ω', '\\Gamma': 'Γ', '\\Delta': 'Δ', '\\Theta': 'Θ', '\\Lambda': 'Λ',
+    '\\Xi': 'Ξ', '\\Pi': 'Π', '\\Sigma': 'Σ', '\\Phi': 'Φ', '\\Psi': 'Ψ', '\\Omega': 'Ω',
+    '\\ell': 'ℓ', '\\times': '×', '\\cdot': '·', '\\cdots': '⋯', '\\dots': '…', '\\ldots': '…',
+    '\\to': '→', '\\rightarrow': '→', '\\leftarrow': '←', '\\leftrightarrow': '↔', '\\Rightarrow': '⇒',
+    '\\le': '≤', '\\leq': '≤', '\\ge': '≥', '\\geq': '≥', '\\neq': '≠', '\\ne': '≠',
+    '\\approx': '≈', '\\equiv': '≡', '\\sim': '∼', '\\propto': '∝', '\\infty': '∞', '\\pm': '±',
+    '\\mp': '∓', '\\partial': '∂', '\\nabla': '∇', '\\sum': '∑', '\\prod': '∏', '\\int': '∫',
+    '\\sqrt': '√', '\\in': '∈', '\\notin': '∉', '\\subset': '⊂', '\\cup': '∪', '\\cap': '∩',
+    '\\forall': '∀', '\\exists': '∃', '\\top': '⊤', '\\bot': '⊥', '\\|': '‖', '\\,': ' ', '\\;': ' ', '\\:': ' ', '\\!': '',
+  };
+
+  function simplifyTexText(raw) {
+    let s = String(raw || '').trim();
+    s = s.replace(/\\(?:text|mathrm|operatorname|mathbf|mathit|mathsf|mathcal)\s*\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '$1/$2');
+    s = s.replace(/\\tilde\s*\{?([A-Za-z0-9\\]+)\}?/g, '$1\u0303');
+    s = s.replace(/\\hat\s*\{?([A-Za-z0-9\\]+)\}?/g, '$1\u0302');
+    s = s.replace(/\\bar\s*\{?([A-Za-z0-9\\]+)\}?/g, '$1\u0304');
+    s = s.replace(/\\(?:left|right)\s*/g, '');
+    s = s.replace(/\\[A-Za-z]+|\\[,;:!|]/g, tok => (Object.hasOwn(TEX_SYM, tok) ? TEX_SYM[tok] : tok.slice(1)));
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function renderTexHtml(tex, display = false) {
+    const clean = String(tex ?? '').trim();
+    if (!clean) return '';
+    const key = (display ? 'D:' : 'I:') + clean;
+    const hit = mathCache.get(key);
+    if (hit !== undefined) return hit;
+    let html;
+    if (katexReady && window.katex) {
+      try {
+        html = window.katex.renderToString(clean, {
+          displayMode: Boolean(display),
+          throwOnError: false,
+          strict: false,
+          trust: false,
+        });
+      } catch {
+        html = '';
+      }
+    }
+    if (!html) {
+      const esc = simplifyTexText(clean).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      html = `<span class="ui-math-fallback">${esc}</span>`;
+    }
+    if (mathCache.size > 400) mathCache.clear();
+    mathCache.set(key, html);
+    return html;
+  }
+
+  function tokenizeMath(text) {
+    // Matches $$...$$, \[...\], \(...\), or inline $...$ (excluding currency like $100 or space-padded $ x $)
+    const re = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<!\\)\$(?!\$)(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?!\$)(?!\d)/g;
+    const parts = [];
+    let last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      const expr = m[1] ?? m[2] ?? m[3] ?? m[4];
+      const display = m[1] !== undefined || m[2] !== undefined;
+      if (!expr || !expr.trim()) continue;
+      // Extra guard against currency pairs like "$12 and $34"
+      if (!display && m[4] !== undefined && /^\d[\d,.\s]*(?:USD|RMB|CNY|元|美元)?$/i.test(expr.trim())) continue;
+      if (m.index > last) parts.push({ type: 'text', value: text.slice(last, m.index) });
+      parts.push({ type: 'math', value: expr.trim(), display });
+      last = m.index + m[0].length;
+    }
+    if (!parts.length) return null;
+    if (last < text.length) parts.push({ type: 'text', value: text.slice(last) });
+    return parts;
+  }
+
+  function appendSvgTexTspans(parentEl, tex) {
+    const clean = simplifyTexText(tex);
+    const tokRe = /([_^])(?:\{([^{}]+)\}|([A-Za-z0-9α-ωΑ-Ωℓ+\-*′']+))/g;
+    let last = 0, m;
+    while ((m = tokRe.exec(clean)) !== null) {
+      if (m.index > last) {
+        parentEl.appendChild(document.createTextNode(clean.slice(last, m.index)));
+      }
+      const kind = m[1];
+      const body = m[2] ?? m[3] ?? '';
+      const sub = document.createElementNS(ns, 'tspan');
+      sub.setAttribute('font-size', '0.72em');
+      sub.setAttribute('dy', kind === '_' ? '0.28em' : '-0.38em');
+      sub.textContent = body;
+      parentEl.appendChild(sub);
+      const reset = document.createElementNS(ns, 'tspan');
+      reset.setAttribute('dy', kind === '_' ? '-0.28em' : '0.38em');
+      reset.textContent = '\u200B';
+      parentEl.appendChild(reset);
+      last = m.index + m[0].length;
+    }
+    if (last < clean.length) {
+      parentEl.appendChild(document.createTextNode(clean.slice(last)));
+    }
+  }
+
+  const MATH_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'NOSCRIPT']);
+
+  function renderMathInTree(target = lab) {
+    if (renderingMath || !target) return;
+    renderingMath = true;
+    try {
+      const htmlNodes = [];
+      const svgTextNodes = [];
+      const walk = node => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const val = node.nodeValue;
+          if (!val || (!val.includes('$') && !val.includes('\\(') && !val.includes('\\['))) return;
+          const parent = node.parentElement;
+          if (!parent) return;
+          if (parent.namespaceURI === ns) {
+            if (parent.localName === 'text' || parent.localName === 'tspan') svgTextNodes.push(node);
+            return;
+          }
+          htmlNodes.push(node);
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node;
+        if (el.namespaceURI !== ns) {
+          if (MATH_SKIP_TAGS.has(el.tagName)) return;
+          if (el.hasAttribute('data-no-math')) return;
+          if (el.classList && (el.classList.contains('katex') || el.classList.contains('ui-math') || el.classList.contains('ui-math-display'))) return;
+        }
+        for (let child = el.firstChild; child; child = child.nextSibling) walk(child);
+      };
+      walk(target);
+
+      for (const textNode of htmlNodes) {
+        const parts = tokenizeMath(textNode.nodeValue || '');
+        if (!parts) continue;
+        const frag = document.createDocumentFragment();
+        for (const part of parts) {
+          if (part.type === 'text') {
+            frag.appendChild(document.createTextNode(part.value));
+          } else {
+            const box = document.createElement(part.display ? 'div' : 'span');
+            box.className = part.display ? 'ui-math-display' : 'ui-math';
+            box.innerHTML = renderTexHtml(part.value, part.display);
+            frag.appendChild(box);
+          }
+        }
+        textNode.replaceWith(frag);
+      }
+
+      for (const svgNode of svgTextNodes) {
+        const parts = tokenizeMath(svgNode.nodeValue || '');
+        if (!parts) continue;
+        const frag = document.createDocumentFragment();
+        for (const part of parts) {
+          if (part.type === 'text') {
+            frag.appendChild(document.createTextNode(part.value));
+          } else {
+            const wrap = document.createElementNS(ns, 'tspan');
+            appendSvgTexTspans(wrap, part.value);
+            frag.appendChild(wrap);
+          }
+        }
+        svgNode.replaceWith(frag);
+      }
+    } finally {
+      renderingMath = false;
+    }
+  }
+
+  function scheduleMathScan() {
+    if (mathScanQueued || renderingMath) return;
+    mathScanQueued = true;
+    queueMicrotask(() => {
+      mathScanQueued = false;
+      if (activeMode === 'ui') {
+        renderMathInTree(lab);
+        size();
+      }
+    });
+  }
+
+  /* ========== Theme & Colors ========== */
+  function readColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const get = k => cs.getPropertyValue('--' + k).trim();
+    const dark = document.documentElement.dataset.theme === 'dark';
+    return {
+      bg: get('card-bg') || (dark ? '#181c24' : '#ffffff'),
+      subbar: get('subbar-bg') || (dark ? '#1e2430' : '#fafbfc'),
+      surface: get('surface') || (dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.03)'),
+      ink: get('ink') || (dark ? '#f1f5f9' : '#111827'),
+      secondary: get('ink-secondary') || (dark ? '#cbd5e1' : '#334155'),
+      muted: get('ink-muted') || (dark ? '#94a3b8' : '#525d6e'),
+      divider: get('divider') || (dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)'),
+      track: get('track') || (dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)'),
+      hover: get('hover') || (dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.055)'),
+      sky: get('sky') || '#2b88eb',
+      sage: get('sage') || '#24a168',
+      amber: get('amber') || '#e69d1e',
+      rose: get('rose') || '#e45c70',
+      violet: get('violet') || '#7c5ce0',
+      positive: get('positive') || '#15803d',
+      primary: get('primary') || '#181c24',
+      dark,
+    };
+  }
+
+  function applyColors(colors, font, mono) {
+    for (const key of colorTokens) {
+      const value = colors?.[key];
+      if (typeof value === 'string' && colorKey.test(value) && CSS.supports('color', value))
+        document.documentElement.style.setProperty('--' + key, value);
+    }
+    if (typeof font === 'string' && fontKey.test(font)) document.documentElement.style.setProperty('--ui-font', font);
+    if (typeof mono === 'string' && fontKey.test(mono)) document.documentElement.style.setProperty('--ui-font-mono', mono);
+    const background = getComputedStyle(document.documentElement).backgroundColor;
+    const rgb = background.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+    const dark = rgb && rgb.reduce((a, b) => a + b, 0) < 325;
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    if (activeMode === 'ui') {
+      lab.dispatchEvent(new CustomEvent('pellucid-theme', { detail: { dark, colors: readColors() } }));
+    }
+  }
+
+  function paintRanges() {
+    for (const field of lab.querySelectorAll('input[type=range]')) {
+      const min = Number(field.min || 0), max = Number(field.max || 100), val = Number(field.value);
+      const pct = max > min && Number.isFinite(val) ? Math.max(0, Math.min(100, (val - min) / (max - min) * 100)) : 0;
+      field.style.setProperty('--range-progress', pct.toFixed(2) + '%');
+    }
+  }
+
+  function size() {
+    if (!hasResult || failed) return;
+    const rect = lab.getBoundingClientRect();
+    const measured = Math.ceil(Math.max(lab.scrollHeight, lab.offsetHeight, rect.height));
+    parent.postMessage({ type: 'pellucid-lab-size', height: measured }, '*');
+  }
+  new ResizeObserver(size).observe(lab);
+
+  function halt() {
+    runner?.terminate();
+    runner = undefined;
+    if (workerUrl) URL.revokeObjectURL(workerUrl);
+    workerUrl = undefined;
+    clearTimeout(timeout);
+    cancelAnimationFrame(frame);
+    uiObserver?.disconnect();
+    uiObserver = undefined;
+    for (const fn of uiCleanups) { try { fn(); } catch {} }
+    uiCleanups = [];
+    busy = pending = false;
+  }
+  function fail() { failed = true; halt(); parent.postMessage({ type: 'pellucid-lab-error' }, '*'); }
+
+  /* ========== Built-in Kinetic Motion & Math Micro-Runtime (`P`) ========== */
+  function createRuntime(safeRAF, safeCancelRAF) {
+    const prefersReduced = () => Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const ease = {
+      linear: t => t,
+      inOut: t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2,
+      out: t => 1 - Math.pow(1 - t, 3),
+      in: t => t * t * t,
+      quadInOut: t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2,
+      spring: t => {
+        const x = Math.max(0, Math.min(1, t));
+        return x === 0 || x === 1 ? x : 1 - Math.exp(-6.5 * x) * Math.cos(8.5 * x);
+      },
+    };
+    const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const remap = (x, a, b, c = 0, d = 1) => {
+      const p = b === a ? 0 : clamp((x - a) / (b - a), 0, 1);
+      return c + (d - c) * p;
+    };
+
+    function mathApi(elOrTex, tex, display) {
+      if (elOrTex instanceof Element) {
+        const expr = String(tex ?? '');
+        const key = (display ? 'D:' : 'I:') + expr;
+        if (elOrTex.dataset.uiTex === key) return elOrTex;
+        elOrTex.dataset.uiTex = key;
+        renderingMath = true;
+        try {
+          elOrTex.innerHTML = renderTexHtml(expr, Boolean(display));
+        } finally {
+          renderingMath = false;
+        }
+        return elOrTex;
+      }
+      return renderTexHtml(String(elOrTex ?? ''), Boolean(tex));
+    }
+
+    function svgPt(pathOrSelector, t) {
+      const path = typeof pathOrSelector === 'string' ? lab.querySelector(pathOrSelector) : pathOrSelector;
+      if (!path || typeof path.getTotalLength !== 'function') return { x: 0, y: 0, angle: 0 };
+      const total = path.getTotalLength();
+      const clamped = clamp(t, 0, 1) * total;
+      const p = path.getPointAtLength(clamped);
+      const p2 = path.getPointAtLength(Math.min(total, clamped + Math.max(0.5, total * 0.005)));
+      const p1 = path.getPointAtLength(Math.max(0, clamped - Math.max(0.5, total * 0.005)));
+      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x) * (180 / Math.PI);
+      return { x: p.x, y: p.y, angle };
+    }
+
+    function canvas(target, drawFn) {
+      const el = typeof target === 'string' ? lab.querySelector(target) : target;
+      if (!(el instanceof HTMLCanvasElement)) return null;
+      const ctx = el.getContext('2d');
+      if (!ctx) return null;
+      let w = 300, h = 180;
+      const syncSize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const rect = el.getBoundingClientRect();
+        const cssW = Math.max(120, Math.round(rect.width || el.clientWidth || Number(el.getAttribute('width')) || 480));
+        const cssH = Math.max(80, Math.round(rect.height || el.clientHeight || Number(el.getAttribute('height')) || 220));
+        w = cssW;
+        h = cssH;
+        const bw = Math.round(cssW * dpr);
+        const bh = Math.round(cssH * dpr);
+        if (el.width !== bw || el.height !== bh) {
+          el.width = bw;
+          el.height = bh;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      const redraw = (...extra) => {
+        syncSize();
+        if (typeof drawFn === 'function') drawFn(ctx, w, h, readColors(), ...extra);
+      };
+      const ro = new ResizeObserver(() => redraw());
+      ro.observe(el);
+      const onTheme = () => redraw();
+      lab.addEventListener('pellucid-theme', onTheme);
+      uiCleanups.push(() => {
+        ro.disconnect();
+        lab.removeEventListener('pellucid-theme', onTheme);
+      });
+      syncSize();
+      return {
+        redraw,
+        get ctx() { return ctx; },
+        get width() { return w; },
+        get height() { return h; },
+      };
+    }
+
+    function loop(fn, { autoplay = true } = {}) {
+      let active = Boolean(autoplay) && !prefersReduced();
+      let rafId = 0;
+      let lastTs = 0;
+      let elapsed = 0;
+      const step = ts => {
+        if (!active) return;
+        if (!lastTs) lastTs = ts;
+        const dt = document.hidden ? 0 : Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+        lastTs = ts;
+        elapsed += dt;
+        try { fn(dt, elapsed); } catch {}
+        if (active) rafId = safeRAF(step);
+      };
+      const play = () => {
+        if (active) return;
+        active = true;
+        lastTs = 0;
+        rafId = safeRAF(step);
+      };
+      const pause = () => {
+        active = false;
+        if (rafId) { safeCancelRAF(rafId); rafId = 0; }
+      };
+      const toggle = () => { if (active) pause(); else play(); return active; };
+      const onVis = () => { if (!document.hidden && active) lastTs = 0; };
+      document.addEventListener('visibilitychange', onVis);
+      uiCleanups.push(() => {
+        pause();
+        document.removeEventListener('visibilitychange', onVis);
+      });
+      if (active) rafId = safeRAF(step);
+      else { try { fn(0, 0); } catch {} }
+      return { play, pause, toggle, playing: () => active };
+    }
+
+    function timeline({ duration = 6, autoplay = true, loop: shouldLoop = true, onUpdate, playBtn, scrub } = {}) {
+      let dur = Math.max(0.5, Number(duration) || 6);
+      let t = prefersReduced() ? 0.35 : 0;
+      let playing = Boolean(autoplay) && !prefersReduced();
+      const btnEl = typeof playBtn === 'string' ? lab.querySelector(playBtn) : playBtn;
+      const scrubEl = typeof scrub === 'string' ? lab.querySelector(scrub) : scrub;
+
+      const syncControls = () => {
+        if (btnEl) {
+          btnEl.textContent = playing ? '⏸' : '▶';
+          btnEl.setAttribute('aria-pressed', String(playing));
+          btnEl.setAttribute('aria-label', playing ? '暂停动画' : '播放动画');
+        }
+        if (scrubEl) {
+          scrubEl.value = t.toFixed(4);
+          paintRanges();
+        }
+      };
+
+      const emit = () => {
+        syncControls();
+        if (typeof onUpdate === 'function') {
+          try { onUpdate(t, dur); } catch {}
+        }
+      };
+
+      const runnerLoop = loop(dt => {
+        if (!playing || dt <= 0) return;
+        t += dt / dur;
+        if (t >= 1) {
+          if (shouldLoop) t %= 1;
+          else { t = 1; playing = false; runnerLoop.pause(); }
+        }
+        emit();
+      }, { autoplay: playing });
+
+      const api = {
+        get t() { return t; },
+        isPlaying: () => playing,
+        play() {
+          if (t >= 1 && !shouldLoop) t = 0;
+          playing = true;
+          runnerLoop.play();
+          syncControls();
+        },
+        pause() {
+          playing = false;
+          runnerLoop.pause();
+          syncControls();
+        },
+        toggle() {
+          if (playing) api.pause(); else api.play();
+          return playing;
+        },
+        seek(nextT) {
+          t = clamp(Number(nextT) || 0, 0, 1);
+          emit();
+        },
+        setDuration(nextDur) {
+          dur = Math.max(0.5, Number(nextDur) || dur);
+        },
+      };
+
+      if (btnEl) {
+        const onClick = () => api.toggle();
+        btnEl.addEventListener('click', onClick);
+        uiCleanups.push(() => btnEl.removeEventListener('click', onClick));
+      }
+      if (scrubEl) {
+        const onInput = () => {
+          if (playing) api.pause();
+          api.seek(Number(scrubEl.value));
+        };
+        scrubEl.addEventListener('input', onInput);
+        uiCleanups.push(() => scrubEl.removeEventListener('input', onInput));
+      }
+
+      emit();
+      return api;
+    }
+
+    function resolveTargets(targetOrSel) {
+      if (!targetOrSel) return [];
+      if (typeof targetOrSel === 'string') return Array.from(lab.querySelectorAll(targetOrSel));
+      if (targetOrSel instanceof Element) return [targetOrSel];
+      if (typeof targetOrSel[Symbol.iterator] === 'function') return Array.from(targetOrSel).filter(el => el instanceof Element);
+      return [];
+    }
+
+    function clientToLocal(clientX, clientY, svgEl, hostEl) {
+      if (svgEl) {
+        try {
+          const ctm = typeof svgEl.getScreenCTM === 'function' ? svgEl.getScreenCTM() : null;
+          if (ctm && typeof DOMPoint === 'function') {
+            const pt = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
+            if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) return { x: pt.x, y: pt.y };
+          }
+        } catch {}
+        const rect = svgEl.getBoundingClientRect();
+        const vb = svgEl.viewBox?.baseVal;
+        if (rect.width > 0 && rect.height > 0 && vb && vb.width > 0 && vb.height > 0) {
+          return {
+            x: vb.x + ((clientX - rect.left) / rect.width) * vb.width,
+            y: vb.y + ((clientY - rect.top) / rect.height) * vb.height,
+          };
+        }
+      }
+      const rect = (hostEl || lab).getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+
+    function drag(targetOrSel, optsOrFn) {
+      const opts = typeof optsOrFn === 'function' ? { onDrag: optsOrFn } : (optsOrFn || {});
+      const targets = resolveTargets(targetOrSel);
+      const explicitSvg = typeof opts.svg === 'string' ? lab.querySelector(opts.svg) : opts.svg;
+      const cleanups = [];
+
+      for (const el of targets) {
+        el.classList.add('ui-handle');
+        el.style.touchAction = 'none';
+        const svgEl = explicitSvg || (el instanceof SVGElement ? (el.ownerSVGElement || (el.tagName.toLowerCase() === 'svg' ? el : null)) : null);
+        const hostEl = svgEl || el.closest('.ui-canvas-wrap, .ui-stage, .stage') || el;
+        let dragging = false;
+        let activePointer = null;
+        let startPt = { x: 0, y: 0 };
+
+        const readPt = e => {
+          const raw = clientToLocal(e.clientX, e.clientY, svgEl, hostEl);
+          return {
+            x: Array.isArray(opts.xRange) ? clamp(raw.x, opts.xRange[0], opts.xRange[1]) : raw.x,
+            y: Array.isArray(opts.yRange) ? clamp(raw.y, opts.yRange[0], opts.yRange[1]) : raw.y,
+          };
+        };
+
+        const onMove = e => {
+          if (!dragging || (activePointer != null && e.pointerId != null && e.pointerId !== activePointer)) return;
+          const pt = readPt(e);
+          if (typeof opts.onDrag === 'function') {
+            try { opts.onDrag({ x: pt.x, y: pt.y, dx: pt.x - startPt.x, dy: pt.y - startPt.y, startX: startPt.x, startY: startPt.y, el, event: e }); } catch {}
+          }
+        };
+
+        const finish = e => {
+          if (!dragging || (activePointer != null && e.pointerId != null && e.pointerId !== activePointer)) return;
+          dragging = false;
+          const pt = readPt(e);
+          el.classList.remove('is-dragging');
+          if (activePointer != null) { try { el.releasePointerCapture(activePointer); } catch {} }
+          activePointer = null;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          if (typeof opts.onEnd === 'function') {
+            try { opts.onEnd({ x: pt.x, y: pt.y, dx: pt.x - startPt.x, dy: pt.y - startPt.y, startX: startPt.x, startY: startPt.y, el, event: e }); } catch {}
+          }
+        };
+
+        const onDown = e => {
+          if (typeof e.button === 'number' && e.button > 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          dragging = true;
+          activePointer = e.pointerId ?? null;
+          startPt = readPt(e);
+          el.classList.add('is-dragging');
+          if (activePointer != null) { try { el.setPointerCapture(activePointer); } catch {} }
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', finish);
+          window.addEventListener('pointercancel', finish);
+          if (typeof opts.onStart === 'function') {
+            try { opts.onStart({ x: startPt.x, y: startPt.y, dx: 0, dy: 0, startX: startPt.x, startY: startPt.y, el, event: e }); } catch {}
+          }
+          if (opts.fireOnStart !== false && typeof opts.onDrag === 'function') {
+            try { opts.onDrag({ x: startPt.x, y: startPt.y, dx: 0, dy: 0, startX: startPt.x, startY: startPt.y, el, event: e }); } catch {}
+          }
+        };
+
+        el.addEventListener('pointerdown', onDown);
+        cleanups.push(() => {
+          el.removeEventListener('pointerdown', onDown);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+        });
+      }
+
+      const destroy = () => { for (const fn of cleanups) { try { fn(); } catch {} } };
+      uiCleanups.push(destroy);
+      return { destroy };
+    }
+
+    function tip(targetOrSel, contentOrFn, opts = {}) {
+      const targets = resolveTargets(targetOrSel);
+      const explicitContainer = typeof opts.container === 'string' ? lab.querySelector(opts.container) : opts.container;
+      const cleanups = [];
+      let activeTip = null;
+
+      const ensureTip = container => {
+        if (window.getComputedStyle(container).position === 'static') container.style.position = 'relative';
+        let tipEl = container.querySelector(':scope > [data-ui-tip="1"]');
+        if (!tipEl) {
+          tipEl = document.createElement('div');
+          tipEl.className = 'ui-tip';
+          tipEl.dataset.uiTip = '1';
+          tipEl.setAttribute('aria-hidden', 'true');
+          container.appendChild(tipEl);
+        }
+        return tipEl;
+      };
+
+      const positionTip = (tipEl, container, el, event) => {
+        const cRect = container.getBoundingClientRect();
+        let ax = 0, ay = 0;
+        if (event && (event.clientX || event.clientY)) {
+          ax = event.clientX - cRect.left;
+          ay = event.clientY - cRect.top;
+        } else {
+          const eRect = el.getBoundingClientRect();
+          ax = eRect.left - cRect.left + eRect.width / 2;
+          ay = eRect.top - cRect.top;
+        }
+        const tw = tipEl.offsetWidth || 120;
+        const th = tipEl.offsetHeight || 28;
+        const pad = 8;
+        const x = clamp(ax - tw / 2, pad, Math.max(pad, cRect.width - tw - pad));
+        let y = ay - th - 12;
+        if (y < pad) y = Math.min(Math.max(pad, cRect.height - th - pad), ay + 14);
+        tipEl.style.setProperty('--tip-x', x.toFixed(1) + 'px');
+        tipEl.style.setProperty('--tip-y', y.toFixed(1) + 'px');
+      };
+
+      const show = (el, html, event) => {
+        const container = explicitContainer || el.closest('.ui-canvas-wrap, .ui-stage, .stage') || lab;
+        const tipEl = ensureTip(container);
+        activeTip = tipEl;
+        const text = String(html ?? '').trim();
+        if (!text) { tipEl.classList.remove('is-open'); return; }
+        if (tipEl.dataset.tipRaw !== text) {
+          tipEl.dataset.tipRaw = text;
+          tipEl.innerHTML = text;
+          renderMathInTree(tipEl);
+        }
+        positionTip(tipEl, container, el, event);
+        tipEl.classList.add('is-open');
+      };
+
+      const hide = () => {
+        if (activeTip) activeTip.classList.remove('is-open');
+      };
+
+      for (const el of targets) {
+        const update = event => {
+          let html = '';
+          try { html = typeof contentOrFn === 'function' ? contentOrFn(el, event) : contentOrFn; } catch { return; }
+          if (!html) { hide(); return; }
+          show(el, html, event);
+        };
+        el.addEventListener('pointerenter', update);
+        el.addEventListener('pointermove', update);
+        el.addEventListener('pointerleave', hide);
+        el.addEventListener('focus', update);
+        el.addEventListener('blur', hide);
+        cleanups.push(() => {
+          el.removeEventListener('pointerenter', update);
+          el.removeEventListener('pointermove', update);
+          el.removeEventListener('pointerleave', hide);
+          el.removeEventListener('focus', update);
+          el.removeEventListener('blur', hide);
+        });
+      }
+
+      const destroy = () => {
+        hide();
+        for (const fn of cleanups) { try { fn(); } catch {} }
+      };
+      uiCleanups.push(destroy);
+      return { show, hide, destroy };
+    }
+
+    function spring(initial = 0, { stiffness = 14, damping = 1, snap = 0.0005 } = {}) {
+      let value = Number(initial) || 0;
+      let target = value;
+      let velocity = 0;
+      const k = Math.max(1, Number(stiffness) || 14);
+      const d = Math.max(0.15, Number(damping) || 1);
+      return {
+        get value() { return value; },
+        get target() { return target; },
+        set(next) { target = Number.isFinite(Number(next)) ? Number(next) : target; return target; },
+        jump(next) {
+          const v = Number.isFinite(Number(next)) ? Number(next) : target;
+          value = target = v;
+          velocity = 0;
+          return value;
+        },
+        step(dt) {
+          if (prefersReduced() || dt <= 0) {
+            if (prefersReduced()) { value = target; velocity = 0; }
+            return value;
+          }
+          if (d >= 1) {
+            const alpha = 1 - Math.exp(-k * dt);
+            value += (target - value) * alpha;
+            velocity = 0;
+          } else {
+            const omega = Math.sqrt(k * 12);
+            const acc = (target - value) * omega * omega - 2 * d * omega * velocity;
+            velocity += acc * dt;
+            value += velocity * dt;
+          }
+          if (Math.abs(target - value) < snap && Math.abs(velocity) < snap) {
+            value = target;
+            velocity = 0;
+          }
+          return value;
+        },
+        settled() { return Math.abs(target - value) < snap && Math.abs(velocity) < snap; },
+      };
+    }
+
+    return {
+      colors: readColors,
+      math: mathApi,
+      renderMath: (el = lab) => renderMathInTree(el),
+      ease,
+      clamp,
+      lerp,
+      remap,
+      svgPt,
+      canvas,
+      drag,
+      tip,
+      spring,
+      loop,
+      timeline,
+    };
+  }
+
+  /* ========== Mode A: Full Sandboxed Generative UI (`reading-ui`) ========== */
+  function loadUi(ui) {
+    halt();
+    activeMode = 'ui';
+    failed = false;
+    hasResult = false;
+    current = { ui };
+    try {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = ui.html;
+      // Strip disallowed external-resource tags defensively (CSP enforces as well)
+      for (const bad of tpl.content.querySelectorAll('iframe,object,embed,base,meta,link[href],script[src]')) bad.remove();
+
+      const styles = [];
+      for (const st of tpl.content.querySelectorAll('style')) {
+        styles.push(st.textContent || '');
+        st.remove();
+      }
+      const scripts = [];
+      for (const sc of tpl.content.querySelectorAll('script')) {
+        scripts.push(sc.textContent || '');
+        sc.remove();
+      }
+
+      custom.textContent = styles.join('\n');
+      lab.replaceChildren(tpl.content);
+      paintRanges();
+      renderMathInTree(lab);
+
+      // Track timers & RAFs created by generated script so reset/unmount cleans them cleanly
+      const timers = new Set();
+      const intervals = new Set();
+      const rafs = new Set();
+      const safeSetTimeout = (fn, ms, ...args) => {
+        const id = window.setTimeout((...a) => { timers.delete(id); try { fn(...a); } catch {} }, ms, ...args);
+        timers.add(id);
+        return id;
+      };
+      const safeClearTimeout = id => { timers.delete(id); window.clearTimeout(id); };
+      const safeSetInterval = (fn, ms, ...args) => {
+        const id = window.setInterval((...a) => { try { fn(...a); } catch {} }, Math.max(16, Number(ms) || 16), ...args);
+        intervals.add(id);
+        return id;
+      };
+      const safeClearInterval = id => { intervals.delete(id); window.clearInterval(id); };
+      const safeRAF = fn => {
+        const id = window.requestAnimationFrame(ts => { rafs.delete(id); try { fn(ts); } catch {} });
+        rafs.add(id);
+        return id;
+      };
+      const safeCancelRAF = id => { rafs.delete(id); window.cancelAnimationFrame(id); };
+      uiCleanups.push(() => {
+        timers.forEach(id => window.clearTimeout(id));
+        intervals.forEach(id => window.clearInterval(id));
+        rafs.forEach(id => window.cancelAnimationFrame(id));
+      });
+
+      const P = createRuntime(safeRAF, safeCancelRAF);
+      const mathHelper = (tex, display = false) => renderTexHtml(tex, display);
+      const renderMathHelper = (el = lab) => renderMathInTree(el);
+
+      for (const code of scripts) {
+        if (!code.trim()) continue;
+        const run = new Function(
+          'root', 'P', 'math', 'renderMath', 'katex',
+          'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame',
+          'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'open', 'parent', 'top',
+          '"use strict";\n' + code
+        );
+        run(
+          lab, P, mathHelper, renderMathHelper, window.katex,
+          safeSetTimeout, safeClearTimeout, safeSetInterval, safeClearInterval, safeRAF, safeCancelRAF,
+          undefined, undefined, undefined, undefined, undefined, undefined, undefined
+        );
+      }
+
+      paintRanges();
+      renderMathInTree(lab);
+      hasResult = true;
+      uiObserver = new MutationObserver(mutations => {
+        if (renderingMath) return;
+        let hasNewText = false;
+        let onlyTip = true;
+        for (const m of mutations) {
+          const targetEl = m.target.nodeType === Node.ELEMENT_NODE ? m.target : m.target.parentElement;
+          if (targetEl?.closest?.('[data-ui-tip="1"]')) continue;
+          if (m.type === 'childList' && m.addedNodes.length === 1 && m.removedNodes.length === 0 && m.addedNodes[0]?.dataset?.uiTip === '1') continue;
+          onlyTip = false;
+          if (m.type === 'characterData') { hasNewText = true; break; }
+          if (m.type === 'childList' && m.addedNodes.length) {
+            for (const n of m.addedNodes) {
+              if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && !n.classList?.contains('katex') && !n.classList?.contains('ui-math') && !n.dataset?.uiTip)) {
+                hasNewText = true;
+                break;
+              }
+            }
+          }
+          if (hasNewText) break;
+        }
+        if (onlyTip) return;
+        paintRanges();
+        if (hasNewText) scheduleMathScan();
+        else size();
+      });
+      uiObserver.observe(lab, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+      size();
+      window.setTimeout(size, 60);
+      window.setTimeout(size, 220);
+    } catch {
+      fail();
+    }
+  }
+
+  /* ========== Mode B: Legacy `reading-lab` JSON + Worker ========== */
+  function sanitize(html) {
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    let nodes = 0;
+    function copy(children, dest, depth) {
+      for (const child of children) {
+        if (++nodes > 320 || depth > 14) throw Error('markup limit');
+        if (child.nodeType === Node.TEXT_NODE) { dest.append(document.createTextNode(child.textContent)); continue; }
+        if (!(child instanceof Element)) continue;
+        const tag = child.localName.toLowerCase();
+        const svg = child.namespaceURI === ns;
+        if (svg ? !svgTags.has(tag) : !htmlTags.has(tag)) continue;
+        const item = svg ? document.createElementNS(ns, child.localName) : document.createElement(tag);
+        for (const attr of child.attributes) {
+          if (attr.value.length > 1600 || attr.namespaceURI) continue;
+          if (globalAttrs.has(attr.name) || (svg && svgAttrs.has(attr.name)) || (!svg && fieldAttrs.has(attr.name))) {
+            if (attr.name.startsWith('data-') && !safeKey.test(attr.value)) continue;
+            if (attr.name === 'type' && (tag !== 'input' || !fieldTypes.has(attr.value))) continue;
+            item.setAttribute(attr.name, attr.value);
+          }
+        }
+        if (tag === 'button') item.type = 'button';
+        if (tag === 'input' && item.type === 'text') item.maxLength = 180;
+        copy(child.childNodes, item, depth + 1);
+        dest.append(item);
+      }
+    }
+    const result = document.createDocumentFragment();
+    copy(template.content.childNodes, result, 0);
+    return result;
+  }
+
+  function calculate() {
+    frame = 0;
+    if (activeMode !== 'lab' || !runner || busy) { pending = busy; return; }
+    const values = Object.create(null);
+    for (const field of lab.querySelectorAll('input[data-input],select[data-input],button[data-input]')) {
+      const key = field.dataset.input;
+      if (field.type === 'radio' && !field.checked) continue;
+      values[key] = field.type === 'checkbox' ? field.checked : /^(time|number|range)$/.test(field.type)
+        ? (Number.isFinite(field.valueAsNumber) ? field.valueAsNumber : 0) : field.value.slice(0, 180);
+    }
+    Object.assign(values, current.buttons);
+    busy = true;
+    runner.postMessage({ type: 'calculate', id: ++sequence, values });
+    timeout = setTimeout(fail, 750);
+  }
+  function schedule() { if (activeMode === 'lab' && !frame) frame = requestAnimationFrame(calculate); }
+
+  function render(result) {
+    let updates = 0;
+    for (const [name, items] of wired) {
+      if (!Object.hasOwn(result, name)) continue;
+      const patch = result[name];
+      const object = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : null;
+      for (const item of items) {
+        const value = object ? object.text : patch;
+        if (typeof value === 'string' && value.length <= 800 || typeof value === 'number' && Number.isFinite(value)) {
+          item.textContent = String(value);
+          updates++;
+        }
+        if (typeof object?.active === 'boolean') {
+          item.dataset.active = String(object.active);
+          updates++;
+        }
+        if (typeof object?.level === 'number' && Number.isFinite(object.level)) {
+          item.style.setProperty('--level', String(Math.min(1, Math.max(0, object.level))));
+          updates++;
+        }
+        if (!(item instanceof SVGElement) || !object?.attrs || typeof object.attrs !== 'object') continue;
+        for (const attr of patchAttrs) {
+          const out = object.attrs[attr];
+          if (typeof out === 'number' && Number.isFinite(out) && Math.abs(out) <= 1e6
+            || typeof out === 'string' && out.length <= 2400 && (attr === 'd' ? pathAttrs : chartAttrs).test(out)) {
+            item.setAttribute(attr, String(out));
+            updates++;
+          }
+        }
+      }
+    }
+    return updates;
+  }
+
+  function load(lesson) {
+    halt();
+    activeMode = 'lab';
+    failed = false;
+    hasResult = false;
+    current = { lesson, buttons: Object.create(null) };
+    try {
+      lab.replaceChildren(sanitize(lesson.html));
+      custom.textContent = lesson.css || '';
+      wired = new Map();
+      for (const element of lab.querySelectorAll('[data-output]')) {
+        const key = element.dataset.output;
+        wired.set(key, [...(wired.get(key) || []), element]);
+      }
+      if (!wired.size || !lab.querySelector('input[data-input],select[data-input],button[data-input]')) throw Error('missing controls');
+      const bootstrap = `'use strict';
+        const send = self.postMessage.bind(self);
+        const update = new Function('values', '"use strict";\\n' + ${JSON.stringify(lesson.script)});
+        for (const key of ['Worker','SharedWorker','importScripts','fetch','XMLHttpRequest','WebSocket','BroadcastChannel','indexedDB'])
+          Object.defineProperty(self,key,{value:undefined});
+        self.onmessage = ({data}) => {
+          try {
+            if (data.type !== 'calculate') return;
+            const output = JSON.stringify(update(Object.freeze(data.values)));
+            if (typeof output !== 'string' || output.length > 32000) throw Error('result');
+            send({id:data.id,output});
+          } catch { send({error:true}); }
+        };`;
+      workerUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'text/javascript' }));
+      runner = new Worker(workerUrl);
+      runner.onerror = fail;
+      runner.onmessage = ({ data }) => {
+        if (!busy || data?.id !== sequence || typeof data.output !== 'string' || data.output.length > 32000) { fail(); return; }
+        clearTimeout(timeout);
+        busy = false;
+        try {
+          const result = JSON.parse(data.output);
+          if (!result || typeof result !== 'object' || Array.isArray(result) || !render(result)) throw Error('binding');
+        } catch { fail(); return; }
+        renderMathInTree(lab);
+        hasResult = true;
+        size();
+        if (pending) { pending = false; schedule(); }
+      };
+      for (const btn of lab.querySelectorAll('button[data-input][aria-pressed="true"]')) {
+        current.buttons[btn.dataset.input] = btn.value.slice(0, 180);
+      }
+      paintRanges();
+      calculate();
+    } catch { fail(); }
+  }
+
+  lab.addEventListener('input', () => { paintRanges(); schedule(); });
+  lab.addEventListener('change', () => { paintRanges(); schedule(); });
+  lab.addEventListener('click', event => {
+    if (activeMode !== 'lab') return;
+    const button = event.target.closest('button[data-input]');
+    if (!button || !current) return;
+    current.buttons[button.dataset.input] = button.value.slice(0, 180);
+    for (const candidate of lab.querySelectorAll('button[data-input]')) {
+      if (candidate.dataset.input === button.dataset.input) candidate.setAttribute('aria-pressed', String(candidate === button));
+    }
+    schedule();
+  });
+
+  addEventListener('message', ({ source, data }) => {
+    if (source !== parent || !data) return;
+    if (data.katex) ensureKatex(data.katex);
+    if (data.type === 'pellucid-lab-theme') applyColors(data.colors, data.font, data.mono);
+    if (data.type === 'pellucid-ui-load') {
+      document.documentElement.lang = data.en ? 'en' : 'zh';
+      applyColors(data.colors, data.font, data.mono);
+      loadUi(data.ui);
+    }
+    if (data.type === 'pellucid-lab-load') {
+      document.documentElement.lang = data.en ? 'en' : 'zh';
+      applyColors(data.colors, data.font, data.mono);
+      load(data.lab);
+    }
+    if (data.type === 'pellucid-lab-reset' && current) {
+      if (activeMode === 'ui' && current.ui) loadUi(current.ui);
+      else if (activeMode === 'lab' && current.lesson) load(current.lesson);
+    }
+  });
+  parent.postMessage({ type: 'pellucid-lab-ready' }, '*');
+</script>
+</html>

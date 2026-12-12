@@ -1,6 +1,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
+import { LiquidGlassController } from '../../../shared/liquid-glass-engine.ts';
 import type { TranslationResult } from '../../../shared/protocol.ts';
 import { HIGHLIGHT_COLORS, MAX_QUOTE_CHARS, sourceUrl } from '../../../shared/protocol.ts';
 import type { Annotation, AppearanceSettings, BackgroundRequest, HighlightColor, ReaderRequest, RequestResult } from '../../../shared/protocol.ts';
@@ -82,48 +83,98 @@ export default defineContentScript({
     shadow.append(toolbar, tooltip);
     document.body.append(element);
 
+    const lgController = new LiquidGlassController(shadow, 'ext-lg', false);
+    lgController.attach(toolbar, 'toolbar');
+    lgController.attach(tooltip, 'chip');
+
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(`
       :host {
         all: initial;
-        --glass-alpha: 0.62;
-        --glass-blur: 16px;
+        --glass-alpha: 0.14;
+        --glass-blur: 2px;
+        --toolbar-glass-blur: 2px;
       }
       @keyframes popIn {
-        from { opacity: 0; transform: translateY(4px) scale(0.96); }
+        from { opacity: 0; transform: translateY(5px) scale(0.95); }
         to { opacity: 1; transform: translateY(0) scale(1); }
       }
       @keyframes tipIn {
         from { opacity: 0; transform: translateY(3px); }
         to { opacity: 1; transform: none; }
       }
+      .bar,
+      .ext-tooltip {
+        --lg-tint-color: #ffffff;
+        --lg-thin: 0.06;
+        --lg-dense: 0.22;
+        --lg-sat: 1.8;
+        --lg-bri: 1.06;
+        --lg-ink: rgba(0, 0, 0, 0.86);
+        --lg-blend: multiply;
+        --lg-rim-top-a: 1;
+        --lg-rim-bot-a: 0.6;
+        --lg-rim-hair-a: 0.30;
+        --lg-rim-off: 1.5px;
+        --lg-rim-blur: 1px;
+        --lg-rim-spread: -1px;
+        --lg-out-hair-a: 0.12;
+        --lg-out-glow-a: 0.12;
+        --lg-out-deep-a: 0.14;
+        --lg-bev-top-a: 0.50;
+        --lg-bev-left-a: 0.22;
+        --lg-bev-right-a: 0.12;
+        --lg-bev-bot-a: 0.06;
+        --lg-k: calc(var(--glass-alpha, 0.14) / 0.14);
+        --lg-veil-k: min(1, var(--lg-k));
+        --lg-tint-a: min(
+          0.94,
+          max(
+            calc(var(--lg-floor, 0) * var(--lg-veil-k) * 0.65),
+            calc((var(--lg-thin) + (var(--lg-dense) - var(--lg-thin)) * var(--lg-density, 0.5)) * var(--lg-k))
+          )
+        );
+        --lg-base-filter:
+          blur(var(--glass-blur, 2px))
+          saturate(var(--lg-sat))
+          brightness(calc(1 + (var(--lg-bri) - 1) * var(--lg-veil-k)))
+          saturate(var(--lg-keep, 1));
+        isolation: isolate;
+        background: color-mix(in srgb, var(--lg-tint-color) calc(var(--lg-tint-a) * 100%), transparent);
+        -webkit-backdrop-filter: var(--lg-base-filter);
+        backdrop-filter: var(--lg-base-filter) var(--glass-lens,);
+        box-shadow:
+          inset var(--lg-rim-off) var(--lg-rim-off) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-top-a)),
+          inset calc(-1 * var(--lg-rim-off)) calc(-1 * var(--lg-rim-off)) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-bot-a)),
+          inset 0 0 0 0.5px rgb(255 255 255 / var(--lg-rim-hair-a)),
+          0 0 0 0.5px rgb(0 0 0 / var(--lg-out-hair-a)),
+          0 4px 16px rgb(0 0 0 / var(--lg-out-glow-a)),
+          0 16px 38px -8px rgb(0 0 0 / var(--lg-out-deep-a)),
+          inset 0 6px 8px -6px rgb(255 255 255 / calc(var(--lg-bev-top-a) * var(--lg-veil-k))),
+          inset 4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-left-a) * var(--lg-veil-k))),
+          inset -4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-right-a) * var(--lg-veil-k))),
+          inset 0 -6px 8px -6px rgb(0 0 0 / calc(var(--lg-bev-bot-a) * var(--lg-veil-k)));
+        color: var(--lg-ink);
+      }
       .bar {
         position: fixed; z-index: 2147483647; display: flex; align-items: center; gap: 4px;
-        padding: 6px 8px; border-radius: 999px;
-        background: rgba(255, 255, 255, var(--glass-alpha));
-        -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(190%);
-        backdrop-filter: blur(var(--glass-blur)) saturate(190%);
-        border: 1px solid rgba(255, 255, 255, 0.70);
-        box-shadow:
-          0 12px 30px rgba(15, 23, 42, 0.14),
-          0 2px 6px rgba(15, 23, 42, 0.07),
-          0 0 0 0.5px rgba(15, 23, 42, 0.08),
-          inset 0 1px 0 rgba(255, 255, 255, 0.92),
-          inset 0 -1px 1px rgba(15, 23, 42, 0.06);
-        color: #111827;
+        padding: 6px 8px; border-radius: 999px; border: 0;
         font: 500 13px/1.35 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         text-rendering: optimizeLegibility;
         font-feature-settings: 'cv11', 'ss03', 'calt';
-        animation: popIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
+        animation: popIn 160ms cubic-bezier(0.22, 1.28, 0.36, 1);
       }
       .bar::after {
-        content: ''; position: absolute; left: 10px; right: 10px; top: 1px; height: 42%; border-radius: 999px; pointer-events: none;
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 100%);
+        content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 3;
+        opacity: calc(var(--lg-hover-glow, 0) * 0.55); transition: opacity 240ms ease;
+        background: radial-gradient(120px circle at var(--lg-mx, 50%) var(--lg-my, 50%), rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.05) 44%, transparent 72%);
+        mix-blend-mode: overlay;
       }
       .bar > * { position: relative; z-index: 1; }
+      .bar .action svg { mix-blend-mode: var(--lg-blend); }
       .bar[hidden], .action[hidden] { display: none; }
-      .bar:has(.translation:not([hidden])) { box-sizing: border-box; width: min(350px, calc(100vw - 16px)); flex-wrap: wrap; border-radius: 14px; }
+      .bar:has(.translation:not([hidden])) { box-sizing: border-box; width: min(350px, calc(100vw - 16px)); flex-wrap: wrap; border-radius: 18px; padding: 7px 10px; }
       .bar:has(.translation:not([hidden])) .swatches { margin-inline-end: auto; }
       .bar:has(.translation:not([hidden])) .divider, .status:empty { display: none; }
       .translation { flex: 0 0 100%; box-sizing: border-box; padding: 7px 4px 3px; border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); max-height: min(30vh, 12rem); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 14px; line-height: 1.55; }
@@ -177,12 +228,9 @@ export default defineContentScript({
         position: fixed;
         z-index: 2147483647;
         pointer-events: none;
-        padding: 6px 10px;
-        border-radius: 9px;
-        background: #ffffff;
-        color: #111827;
-        border: 1px solid rgba(15, 23, 42, 0.10);
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        padding: 6px 11px;
+        border-radius: 10px;
+        border: 0;
         font: 500 12px/1.4 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         white-space: nowrap;
@@ -190,76 +238,114 @@ export default defineContentScript({
       }
       .ext-tooltip[hidden] { display: none; }
 
-      .bar[data-theme='dark'] {
-        background: rgba(24, 27, 35, var(--glass-alpha));
-        border-color: rgba(255, 255, 255, 0.15);
-        box-shadow:
-          0 14px 36px rgba(0, 0, 0, 0.50),
-          0 0 0 0.5px rgba(255, 255, 255, 0.08),
-          inset 0 1px 0 rgba(255, 255, 255, 0.22),
-          inset 0 -1px 1px rgba(0, 0, 0, 0.30);
-        color: #f1f5f9;
+      .bar[data-theme='dark'],
+      .bar[data-glass-kind='dark'],
+      .ext-tooltip[data-theme='dark'],
+      .ext-tooltip[data-glass-kind='dark'] {
+        --lg-tint-color: rgb(20 20 24);
+        --lg-thin: 0.16;
+        --lg-dense: 0.38;
+        --lg-sat: 1.6;
+        --lg-bri: 0.8;
+        --lg-ink: rgba(255, 255, 255, 0.94);
+        --lg-blend: plus-lighter;
+        --lg-rim-top-a: 0.46;
+        --lg-rim-bot-a: 0.18;
+        --lg-rim-hair-a: 0.08;
+        --lg-rim-off: 1px;
+        --lg-rim-blur: 0.5px;
+        --lg-rim-spread: -0.5px;
+        --lg-out-hair-a: 0.28;
+        --lg-out-glow-a: 0.26;
+        --lg-out-deep-a: 0.48;
+        --lg-bev-top-a: 0.18;
+        --lg-bev-left-a: 0.07;
+        --lg-bev-right-a: 0.04;
+        --lg-bev-bot-a: 0.08;
       }
-      .bar[data-theme='dark']::after {
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 100%);
+      .bar[data-glass-kind='light'],
+      .ext-tooltip[data-glass-kind='light'] {
+        --lg-tint-color: #ffffff;
+        --lg-thin: 0.06;
+        --lg-dense: 0.22;
+        --lg-sat: 1.8;
+        --lg-bri: 1.06;
+        --lg-ink: rgba(0, 0, 0, 0.86);
+        --lg-blend: multiply;
+        --lg-rim-top-a: 1;
+        --lg-rim-bot-a: 0.6;
+        --lg-rim-hair-a: 0.30;
+        --lg-rim-off: 1.5px;
+        --lg-rim-blur: 1px;
+        --lg-rim-spread: -1px;
+        --lg-out-hair-a: 0.12;
+        --lg-out-glow-a: 0.12;
+        --lg-out-deep-a: 0.14;
+        --lg-bev-top-a: 0.50;
+        --lg-bev-left-a: 0.22;
+        --lg-bev-right-a: 0.12;
+        --lg-bev-bot-a: 0.06;
       }
-      .bar[data-theme='dark'] .divider { background: rgba(255, 255, 255, 0.16); }
-      .bar[data-theme='dark'] .swatch[aria-pressed='true'] {
+      .bar[data-theme='dark'] .divider,
+      .bar[data-glass-kind='dark'] .divider { background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.20) 25%, rgba(255, 255, 255, 0.20) 75%, transparent); }
+      .bar[data-theme='dark'] .swatch[aria-pressed='true'],
+      .bar[data-glass-kind='dark'] .swatch[aria-pressed='true'] {
         box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
       }
-      .bar[data-theme='dark'] .action.comment:hover:not(:disabled) {
-        background: rgba(240, 180, 41, 0.22);
+      .bar[data-theme='dark'] .action.comment:hover:not(:disabled),
+      .bar[data-glass-kind='dark'] .action.comment:hover:not(:disabled) {
+        background: rgba(240, 180, 41, 0.24);
         color: #fde08d;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.40);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42);
       }
-      .bar[data-theme='dark'] .action.ai:hover:not(:disabled) {
-        background: rgba(56, 161, 255, 0.22);
+      .bar[data-theme='dark'] .action.ai:hover:not(:disabled),
+      .bar[data-glass-kind='dark'] .action.ai:hover:not(:disabled) {
+        background: rgba(56, 161, 255, 0.24);
         color: #93d0ff;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.40);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42);
       }
-      .bar[data-theme='dark'] .status { color: rgba(235, 240, 248, 0.76); }
-      .ext-tooltip[data-theme='dark'] {
-        background: #1a1a1a;
-        color: #efefef;
-        border-color: rgba(255, 255, 255, 0.11);
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-      }
+      .bar[data-theme='dark'] .status,
+      .bar[data-glass-kind='dark'] .status { color: rgba(235, 240, 248, 0.76); }
 
       @media (prefers-color-scheme: dark) {
-        .bar:not([data-theme='light']) {
-          background: rgba(24, 27, 35, var(--glass-alpha));
-          border-color: rgba(255, 255, 255, 0.15);
-          box-shadow:
-            0 14px 36px rgba(0, 0, 0, 0.50),
-            0 0 0 0.5px rgba(255, 255, 255, 0.08),
-            inset 0 1px 0 rgba(255, 255, 255, 0.22),
-            inset 0 -1px 1px rgba(0, 0, 0, 0.30);
-          color: #f1f5f9;
+        .bar:not([data-theme='light']):not([data-glass-kind='light']),
+        .ext-tooltip:not([data-theme='light']):not([data-glass-kind='light']) {
+          --lg-tint-color: rgb(20 20 24);
+          --lg-thin: 0.16;
+          --lg-dense: 0.38;
+          --lg-sat: 1.6;
+          --lg-bri: 0.8;
+          --lg-ink: rgba(255, 255, 255, 0.94);
+          --lg-blend: plus-lighter;
+          --lg-rim-top-a: 0.46;
+          --lg-rim-bot-a: 0.18;
+          --lg-rim-hair-a: 0.08;
+          --lg-rim-off: 1px;
+          --lg-rim-blur: 0.5px;
+          --lg-rim-spread: -0.5px;
+          --lg-out-hair-a: 0.28;
+          --lg-out-glow-a: 0.26;
+          --lg-out-deep-a: 0.48;
+          --lg-bev-top-a: 0.18;
+          --lg-bev-left-a: 0.07;
+          --lg-bev-right-a: 0.04;
+          --lg-bev-bot-a: 0.08;
         }
-        .bar:not([data-theme='light'])::after {
-          background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 100%);
-        }
-        .bar:not([data-theme='light']) .divider { background: rgba(255, 255, 255, 0.16); }
-        .bar:not([data-theme='light']) .swatch[aria-pressed='true'] {
+        .bar:not([data-theme='light']):not([data-glass-kind='light']) .divider { background: rgba(255, 255, 255, 0.18); }
+        .bar:not([data-theme='light']):not([data-glass-kind='light']) .swatch[aria-pressed='true'] {
           box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
         }
-        .bar:not([data-theme='light']) .action.comment:hover:not(:disabled) {
-          background: rgba(240, 180, 41, 0.22);
+        .bar:not([data-theme='light']):not([data-glass-kind='light']) .action.comment:hover:not(:disabled) {
+          background: rgba(240, 180, 41, 0.24);
           color: #fde08d;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.40);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42);
         }
-        .bar:not([data-theme='light']) .action.ai:hover:not(:disabled) {
-          background: rgba(56, 161, 255, 0.22);
+        .bar:not([data-theme='light']):not([data-glass-kind='light']) .action.ai:hover:not(:disabled) {
+          background: rgba(56, 161, 255, 0.24);
           color: #93d0ff;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.40);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42);
         }
-        .bar:not([data-theme='light']) .status { color: rgba(235, 240, 248, 0.76); }
-        .ext-tooltip:not([data-theme='light']) {
-          background: #1a1a1a;
-          color: #efefef;
-          border-color: rgba(255, 255, 255, 0.11);
-          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
-        }
+        .bar:not([data-theme='light']):not([data-glass-kind='light']) .status { color: rgba(235, 240, 248, 0.76); }
       }
     `);
     shadow.adoptedStyleSheets = [sheet];
@@ -270,6 +356,7 @@ export default defineContentScript({
       ::highlight(pellucid-sage)  { background-color: rgba(96, 194, 134, 0.36); color: inherit; }
       ::highlight(pellucid-sky)   { background-color: rgba(96, 174, 245, 0.36); color: inherit; }
       ::highlight(pellucid-rose)  { background-color: rgba(238, 126, 144, 0.36); color: inherit; }
+      ::highlight(pellucid-cite)  { background-color: rgba(43, 136, 235, 0.40); color: inherit; }
     `);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, highlightSheet];
 
@@ -290,6 +377,9 @@ export default defineContentScript({
     let busy = false;
     let redrawTimer: number | undefined;
     let statusTimer: number | undefined;
+    let locateTimer: number | undefined;
+    let scrollFrame = 0;
+    let lastHref = location.href;
     let translateSelection = false;
     let translationText = '';
     let translationTimer: number | undefined;
@@ -367,6 +457,7 @@ export default defineContentScript({
         const top = above >= 8 ? Math.round(above) : Math.round(Math.min(innerHeight - box.height - 8, rect.bottom + 8));
         tooltip.style.left = `${left}px`;
         tooltip.style.top = `${top}px`;
+        lgController.updateSurface(tooltip);
       }, 180);
     };
     toolbar.addEventListener('pointerover', event => {
@@ -387,6 +478,7 @@ export default defineContentScript({
       if (!translateSelection) updateTranslation('');
       element.style.setProperty('--glass-alpha', String(next.opacity));
       element.style.setProperty('--glass-blur', `${next.blur}px`);
+      element.style.setProperty('--toolbar-glass-blur', `${next.blur}px`);
       if (next.theme === 'light' || next.theme === 'dark') {
         toolbar.dataset.theme = next.theme;
         tooltip.dataset.theme = next.theme;
@@ -394,6 +486,7 @@ export default defineContentScript({
         toolbar.removeAttribute('data-theme');
         tooltip.removeAttribute('data-theme');
       }
+      lgController.refreshAll();
     }
 
     function redraw() {
@@ -432,7 +525,7 @@ export default defineContentScript({
       }
     }
 
-    function positionAt(rect: DOMRect) {
+    function positionAt(rect: DOMRect, refreshGlass = true) {
       hideTooltip();
       if (!rect.width || rect.bottom < 0 || rect.top >= innerHeight) {
         toolbar.hidden = true;
@@ -447,6 +540,7 @@ export default defineContentScript({
       const top = above >= 8 ? above : Math.max(8, Math.min(rect.bottom + 8, innerHeight - toolbar.offsetHeight - 8));
       toolbar.style.left = `${left}px`;
       toolbar.style.top = `${top}px`;
+      if (refreshGlass) lgController.updateSurface(toolbar);
     }
 
     function setMode(entry: Annotation | null) {
@@ -594,13 +688,27 @@ export default defineContentScript({
     });
     askBtn.addEventListener('click', event => { if (event.isTrusted) void saveNew({ open: 'ask' }); });
 
-    const onScroll = () => { if (selected) showSelection(); else if (activeEntry) toolbar.hidden = true; };
+    const onScroll = () => {
+      if (activeEntry) { toolbar.hidden = true; return; }
+      if (!selected || scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (!selected || busy) return;
+        const selection = window.getSelection();
+        const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+        if (!range) { selected = null; toolbar.hidden = true; return; }
+        positionAt(range.getBoundingClientRect(), false);
+      });
+    };
     document.addEventListener('selectionchange', showSelection);
     document.addEventListener('click', onDocumentClick);
     window.addEventListener('scroll', onScroll, { passive: true });
-    ctx.addEventListener(window, 'wxt:locationchange', () => { void refresh(); });
+    ctx.addEventListener(window, 'wxt:locationchange', () => { lastHref = location.href; void refresh(); });
     const observer = new MutationObserver(() => {
-      if (sourceUrl(location.href) !== page) void refresh();
+      if (location.href !== lastHref) {
+        lastHref = location.href;
+        if (sourceUrl(lastHref) !== page) void refresh();
+      }
       if (!entries.length || redrawTimer !== undefined) return;
       redrawTimer = window.setTimeout(() => { redrawTimer = undefined; redraw(); }, 250);
     });
@@ -617,7 +725,9 @@ export default defineContentScript({
         const range = locator(textIndex())(value.anchor);
         if (!range) return false;
         range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        highlightSets.get('amber')?.add(range);
+        CSS.highlights.set('pellucid-cite', new Highlight(range));
+        clearTimeout(locateTimer);
+        locateTimer = window.setTimeout(() => { CSS.highlights.delete('pellucid-cite'); }, 4200);
         return true;
       }
       return respond(handle(), sendResponse);
@@ -631,11 +741,15 @@ export default defineContentScript({
       document.removeEventListener('click', onDocumentClick);
       window.removeEventListener('scroll', onScroll);
       observer.disconnect();
+      cancelAnimationFrame(scrollFrame);
       clearTimeout(redrawTimer);
       clearTimeout(statusTimer);
+      clearTimeout(locateTimer);
+      lgController.dispose();
       element.remove();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(value => value !== highlightSheet);
       for (const color of HIGHLIGHT_COLORS) CSS.highlights.delete(`pellucid-${color}`);
+      CSS.highlights.delete('pellucid-cite');
     });
     void message<AppearanceSettings>({ type: 'page:appearance' }).then(applyAppearance).catch(() => {});
     void refresh();

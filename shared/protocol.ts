@@ -16,14 +16,16 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface AppearanceSettings {
   translateSelection?: boolean;
+  interactiveVisuals?: boolean;
   opacity: number;
   blur: number;
   theme?: ThemeMode;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  opacity: 0.62,
-  blur: 16,
+  interactiveVisuals: true,
+  opacity: 0.14,
+  blur: 2,
   theme: 'system',
 };
 
@@ -367,6 +369,9 @@ export interface Question {
   includeLibrary?: boolean;
   webSearch?: boolean;
   mode?: 'qa' | 'synthesize' | 'distill';
+  presentation?: 'scene';
+  interactiveVisuals?: boolean;
+  sceneSource?: { version: string; temporaryExcerpt?: string };
   model?: string;
   reasoningEffort?: ReasoningEffort;
   ephemeral?: boolean;
@@ -505,6 +510,7 @@ export interface HubStatus {
   aiReasoningEffort?: ReasoningEffort;
   aiVisionModel?: string;
   aiFavoriteModels?: ModelOption[];
+  interactiveVisuals?: boolean;
 }
 
 export type WebSearchProvider = 'auto' | 'tavily' | 'brave';
@@ -551,6 +557,7 @@ export interface HubSettingsView {
   parserUrl: string;
   searchProvider?: WebSearchProvider;
   hasSearchApiKey?: boolean;
+  interactiveVisuals: boolean;
 }
 
 export interface HubSettingsPatch {
@@ -576,6 +583,7 @@ export interface HubSettingsPatch {
   parserUrl?: string;
   searchProvider?: WebSearchProvider;
   searchApiKey?: string;
+  interactiveVisuals?: boolean;
 }
 
 // Normalize LaTeX \(...\) and \[...\] into $...$ and $$...$$ while skipping code spans/fences.
@@ -591,6 +599,7 @@ export function normalizeMathDelimiters(input: string): string {
 }
 
 export interface ContextPreview {
+  sceneExcerpt?: string;
   previousNote?: string;
   basisKey?: string;
   hash: string;

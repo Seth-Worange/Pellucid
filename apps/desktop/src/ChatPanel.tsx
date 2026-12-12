@@ -1,5 +1,10 @@
+import type { ChatPreview } from '../../../shared/chat-preview.ts';
+import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
+import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
+import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { writeClipboardText } from '../../../shared/clipboard.ts';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
@@ -93,11 +98,11 @@ function evidenceLabel(locale: Locale, kind: Citation['kind']): string {
 function suggestedPrompts(locale: Locale, kind: SourceKind, hasAnnotations: boolean) {
   if (kind === 'pdf') {
     return locale === 'en' ? [
-      'Summarize the core problem, method, and key conclusions of this paper',
+      'Walk me through the method. Which results support the conclusion?',
       'Explain the key equations, variables, and derivation logic',
       hasAnnotations ? 'Connect my highlights and notes into a structured thread' : 'List the main assumptions, limitations, and potential improvements',
     ] : [
-      '梳理这篇论文的核心问题、方法与主要结论',
+      '分步讲解这篇论文的方法，哪些实验结果支持了结论？',
       '解释文中的核心公式、变量含义与推导逻辑',
       hasAnnotations ? '结合我已标注的重点，串联出关键脉络' : '列出本文的主要假设、实验局限与潜在改进点',
     ];
@@ -105,11 +110,11 @@ function suggestedPrompts(locale: Locale, kind: SourceKind, hasAnnotations: bool
   return locale === 'en' ? [
     'Distill the main thesis and key takeaways of this document',
     hasAnnotations ? 'Synthesize the most valuable insights from my highlights and notes' : 'Point out subtle details or hidden assumptions easy to miss',
-    'Suggest structured follow-up questions worth exploring next',
+    'Walk me through how the author reaches the conclusion',
   ] : [
     '提炼这篇文档的核心观点与关键结论',
     hasAnnotations ? '结合我的高亮和批注，总结最值得记住的洞察' : '指出文中容易忽略的关键细节或前提假设',
-    '用结构化要点列出我可以进一步追问的问题',
+    '分步讲解作者是怎样得出结论的',
   ];
 }
 
@@ -293,7 +298,7 @@ interface ChatPanelProps {
   focusComposerSeq?: number;
   replacingTurnId?: string;
   onEditTurn: (turn: Turn, nextQuestion: string) => void;
-  onRegenerateTurn: (turn: Turn) => void;
+  onRegenerateTurn: (turn: Turn, presentation?: Question['presentation']) => void;
   onSwitchTurnRevision: (turnId: string, index: number) => void;
   onWithdrawPending?: () => void;
   onDeleteTurn: (turnId: string) => void;
@@ -308,9 +313,7 @@ interface ChatPanelProps {
   streaming: boolean;
   pendingQuestion?: string;
   pendingSelection?: Anchor;
-  partialThinking: string;
-  thinkingSeconds: number;
-  partial: string;
+  preview: ChatPreview;
   queuedQuestions: QueuedQuestion[];
   onRemoveQueued: (id: string) => void;
   onStartQueued: (item: QueuedQuestion) => void;
@@ -350,7 +353,7 @@ export function ChatPanel({
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
   activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
-  partialThinking, thinkingSeconds, partial, queuedQuestions, onRemoveQueued, onStartQueued,
+  preview, queuedQuestions, onRemoveQueued, onStartQueued,
   distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
   onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
@@ -359,16 +362,12 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(active, Boolean(streaming && replacingTurnId));
   const [copiedPending, setCopiedPending] = useState(false);
   const [imageDropActive, setImageDropActive] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
-  const pinnedToBottomRef = useRef(true);
-  const lastScrollTopRef = useRef(0);
-  const programmaticScrollRef = useRef(false);
   const prevStreamingRef = useRef(streaming);
 
   useEffect(() => {
@@ -397,80 +396,12 @@ export function ChatPanel({
     });
   }, [focusComposerSeq]);
 
-  const scrollToBottom = useCallback((smooth = false) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    pinnedToBottomRef.current = true;
-    setShowScrollBottom(false);
-    programmaticScrollRef.current = true;
-    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    else el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-    window.setTimeout(() => { programmaticScrollRef.current = false; }, smooth ? 320 : 40);
-  }, []);
-
-  const handleStreamScroll = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (!programmaticScrollRef.current) {
-      if (el.scrollTop < lastScrollTopRef.current - 2) {
-        pinnedToBottomRef.current = false;
-      } else if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) {
-        pinnedToBottomRef.current = true;
-      }
-    }
-    lastScrollTopRef.current = el.scrollTop;
-    setShowScrollBottom(!pinnedToBottomRef.current && el.scrollHeight - el.clientHeight > 80);
-  }, []);
-
   useEffect(() => {
     if (streaming && !prevStreamingRef.current && !replacingTurnId) {
-      pinnedToBottomRef.current = true;
-      setShowScrollBottom(false);
+      follow();
     }
     prevStreamingRef.current = streaming;
-  }, [replacingTurnId, streaming]);
-
-  const scrollDirtyRef = useRef(false);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || (replacingTurnId && streaming)) return;
-    if (!active) {
-      scrollDirtyRef.current = true;
-      return;
-    }
-    if (pinnedToBottomRef.current) {
-      const raf = requestAnimationFrame(() => {
-        const node = scrollRef.current;
-        if (!node || !pinnedToBottomRef.current) return;
-        programmaticScrollRef.current = true;
-        node.scrollTop = node.scrollHeight;
-        lastScrollTopRef.current = node.scrollTop;
-        requestAnimationFrame(() => { programmaticScrollRef.current = false; });
-        setShowScrollBottom(false);
-      });
-      return () => cancelAnimationFrame(raf);
-    } else {
-      setShowScrollBottom(el.scrollHeight - el.clientHeight > 80);
-    }
-  }, [turns.length, partial, partialThinking, replacingTurnId, streaming, streamStatus, distillPartial, distillCard, chatError]);
-
-  useEffect(() => {
-    if (!active || !scrollDirtyRef.current) return;
-    scrollDirtyRef.current = false;
-    if (!pinnedToBottomRef.current) return;
-    const raf = requestAnimationFrame(() => {
-      const node = scrollRef.current;
-      if (!node || !pinnedToBottomRef.current) return;
-      programmaticScrollRef.current = true;
-      node.scrollTop = node.scrollHeight;
-      lastScrollTopRef.current = node.scrollTop;
-      requestAnimationFrame(() => { programmaticScrollRef.current = false; });
-      setShowScrollBottom(false);
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [active]);
+  }, [replacingTurnId, streaming, follow]);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -522,7 +453,7 @@ export function ChatPanel({
   const stableSave = useCallback((turn: Turn, text: string) => turnActionsRef.current.onSaveInsight(turn, text), []);
   const stableCollect = useCallback((turn: Turn, excerpt?: string) => turnActionsRef.current.onCollectTurn?.(turn, excerpt), []);
   const stableEdit = useCallback((turn: Turn, nextQ: string) => turnActionsRef.current.onEditTurn(turn, nextQ), []);
-  const stableRegenerate = useCallback((turn: Turn) => turnActionsRef.current.onRegenerateTurn(turn), []);
+  const stableRegenerate = useCallback((turn: Turn, presentation?: Question['presentation']) => turnActionsRef.current.onRegenerateTurn(turn, presentation), []);
   const stableSwitchRevision = useCallback((turnId: string, idx: number) => turnActionsRef.current.onSwitchTurnRevision(turnId, idx), []);
   const stableDelete = useCallback((turnId: string) => turnActionsRef.current.onDeleteTurn(turnId), []);
   const stableOpenSaved = useCallback(() => turnActionsRef.current.onOpenSavedTab(), []);
@@ -530,8 +461,7 @@ export function ChatPanel({
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
     if ((!text && !selection?.imageAsset) || !hubStatus.aiEnabled || (busy && !streaming)) return;
-    pinnedToBottomRef.current = true;
-    setShowScrollBottom(false);
+    follow();
     onSubmitQuestion(text);
   };
 
@@ -736,7 +666,7 @@ export function ChatPanel({
       )}
 
       <div className="chat-stage">
-        <div ref={scrollRef} className="chat-stream" onScroll={handleStreamScroll}>
+        <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">
           {!aiEnabled && (
             <div className="chat-empty-state">
               <h3>{L(locale, '配置问答模型', 'Configure an AI Model')}</h3>
@@ -775,6 +705,7 @@ export function ChatPanel({
                   turn={turn}
                   savedCount={savedCountByTurnId.get(turn.id) ?? 0}
                   busy={busy}
+                  canRegenerate={aiEnabled}
                   ephemeral={ephemeralMode}
                   canCollect={!ephemeralMode && Boolean(onCollectTurn)}
                   canOpenWebUrl={Boolean(onOpenWebCitationUrl)}
@@ -782,9 +713,7 @@ export function ChatPanel({
                   liveQuestion={isReplacing ? pendingQuestion : undefined}
                   streamStatus={isReplacing ? streamStatus : undefined}
                   streamSteps={isReplacing ? streamSteps : undefined}
-                  partialThinking={isReplacing ? partialThinking : undefined}
-                  thinkingSeconds={isReplacing ? thinkingSeconds : undefined}
-                  partial={isReplacing ? partial : undefined}
+                  preview={isReplacing ? preview : undefined}
                   onCite={stableCite}
                   onLocate={stableLocate}
                   onOpenWebUrl={stableOpenWebUrl}
@@ -817,7 +746,7 @@ export function ChatPanel({
                         type="button"
                         className="chat-action-btn"
                         onClick={() => {
-                          void navigator.clipboard?.writeText(pendingQuestion).then(() => {
+                          void writeClipboardText(pendingQuestion).then(() => {
                             setCopiedPending(true);
                             setTimeout(() => setCopiedPending(false), 1500);
                           }).catch(() => {});
@@ -844,9 +773,7 @@ export function ChatPanel({
                   locale={locale}
                   streamStatus={streamStatus}
                   streamSteps={streamSteps}
-                  partialThinking={partialThinking}
-                  thinkingSeconds={thinkingSeconds}
-                  partial={partial}
+                  preview={preview}
                 />
               </div>
             </div>
@@ -869,6 +796,7 @@ export function ChatPanel({
               <RichText
                 locale={locale}
                 text={distillPartial ?? distillCard?.text ?? ''}
+                streaming={distillPartial !== undefined}
                 citations={distillPartial === undefined ? distillCard?.provenance.citations ?? [] : []}
                 onCite={onSelectCitation}
               />
@@ -897,10 +825,7 @@ export function ChatPanel({
                 )}
               </div>
               <p className="chat-error-text">{chatError}</p>
-              {partial && !streaming && <details className="chat-interrupted-answer" open>
-                <summary>{L(locale, '已收到的回复', 'Partial reply')}</summary>
-                <RichText locale={locale} text={partial} citations={[]} onCite={() => {}} />
-              </details>}
+              {!streaming && <InterruptedReply preview={preview} locale={locale} />}
               {onRetryError && !busy && (
                 <div className="actions">
                   <button type="button" className="chat-action-btn" onClick={onRetryError}>
@@ -910,19 +835,18 @@ export function ChatPanel({
               )}
             </div>
           )}
-        </div>
+        </div></div>
 
-        <Presence show={showScrollBottom}>{showScrollBottom && (
           <button
+            ref={jumpRef}
             type="button"
-            className="chat-scroll-bottom-btn"
-            onClick={() => scrollToBottom(true)}
+            className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
+            onClick={jump}
             aria-label={L(locale, '回到底部', 'Jump to bottom')}
             title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
           >
-            <ArrowDown size={16} aria-hidden="true" />
+            <ArrowDown size={15.5} strokeWidth={2} aria-hidden="true" />
           </button>
-        )}</Presence>
       </div>
 
       {aiEnabled && (
@@ -1177,16 +1101,26 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
   );
 }
 
+const liveCitations: Citation[] = [];
+const ignoreCitation = () => {};
+
+function InterruptedReply({ preview, locale }: { preview: ChatPreview; locale: Locale }) {
+  const { text } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  return text && <details className="chat-interrupted-answer" open>
+    <summary>{L(locale, '已收到的回复', 'Partial reply')}</summary>
+    <RichText locale={locale} text={text} citations={liveCitations} onCite={ignoreCitation} streaming />
+  </details>;
+}
+
 function StreamingReplyBody({
-  locale, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
+  locale, streamStatus, streamSteps, preview,
 }: {
   locale: Locale;
   streamStatus?: string;
   streamSteps?: string[];
-  partialThinking?: string;
-  thinkingSeconds?: number;
-  partial?: string;
+  preview: ChatPreview;
 }) {
+  const { text: partial, thinking: partialThinking, seconds: thinkingSeconds } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
   return (
     <div className="chat-ai-body">
       {(streamSteps?.length || streamStatus) ? (
@@ -1225,7 +1159,7 @@ function StreamingReplyBody({
       )}
       {partial ? (
         <>
-          <RichText locale={locale} text={partial} citations={[]} onCite={() => {}} />
+          <RichText locale={locale} text={partial} citations={liveCitations} onCite={ignoreCitation} streaming />
           <span className="stream-cursor" aria-hidden="true" />
         </>
       ) : !partialThinking && !streamStatus ? (
@@ -1239,14 +1173,15 @@ function StreamingReplyBody({
 }
 
 const ChatTurnItem = memo(function ChatTurnItem({
-  locale, turn, savedCount, busy, ephemeral, canCollect, canOpenWebUrl,
-  isReplacing, liveQuestion, streamStatus, streamSteps, partialThinking, thinkingSeconds, partial,
+  locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
+  isReplacing, liveQuestion, streamStatus, streamSteps, preview,
   onCite, onLocate, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   locale: Locale;
   turn: Turn;
   savedCount: number;
   busy: boolean;
+  canRegenerate: boolean;
   ephemeral?: boolean;
   canCollect?: boolean;
   canOpenWebUrl?: boolean;
@@ -1254,31 +1189,47 @@ const ChatTurnItem = memo(function ChatTurnItem({
   liveQuestion?: string;
   streamStatus?: string;
   streamSteps?: string[];
-  partialThinking?: string;
-  thinkingSeconds?: number;
-  partial?: string;
+  preview?: ChatPreview;
   onCite: (c: Citation) => void;
   onLocate: (c: Citation) => void;
   onOpenWebUrl: (url: string) => void;
   onSave: (turn: Turn, text: string) => void;
   onCollect: (turn: Turn, excerpt?: string) => void;
   onEdit: (turn: Turn, nextQuestion: string) => void;
-  onRegenerate: (turn: Turn) => void;
+  onRegenerate: (turn: Turn, presentation?: Question['presentation']) => void;
   onSwitchRevision: (turnId: string, index: number) => void;
   onDelete: (turnId: string) => void;
   onOpenSaved: () => void;
 }) {
   const answerRef = useRef<HTMLDivElement>(null);
+  const editInputRef = useRef<HTMLTextAreaElement>(null);
   const [copiedQuestion, setCopiedQuestion] = useState(false);
   const [copied, setCopied] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [showRefs, setShowRefs] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(turn.question);
+  const recoverScene = useMemo(() => canRecoverChatScene(turn.question, turn.answer), [turn.question, turn.answer]);
 
   useEffect(() => {
-    if (!editing) setEditDraft(turn.question);
+    if (!editing) {
+      setEditDraft(turn.question);
+      return;
+    }
+    const el = editInputRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
   }, [editing, turn.question]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = editInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(36, Math.min(200, el.scrollHeight))}px`;
+  }, [editing, editDraft]);
 
   const totalRevisions = turn.revisions?.length ?? 0;
   const activeRevision = totalRevisions > 1
@@ -1298,13 +1249,13 @@ const ChatTurnItem = memo(function ChatTurnItem({
   return (
     <div className="chat-turn">
       <div className="chat-user-row">
-        <div className="chat-user-stack">
+        <div className={`chat-user-stack${editing ? ' is-editing' : ''}`}>
           {editing ? (
             <div className="chat-user-edit-box">
               <textarea
+                ref={editInputRef}
                 className="chat-user-edit-input"
-                rows={2}
-                autoFocus
+                rows={1}
                 value={editDraft}
                 aria-label={L(locale, '编辑问题', 'Edit question')}
                 onChange={e => setEditDraft(e.target.value)}
@@ -1322,7 +1273,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
               <div className="chat-user-edit-actions">
                 <button
                   type="button"
-                  className="chat-action-btn"
+                  className="chat-user-edit-cancel"
                   onClick={() => {
                     setEditing(false);
                     setEditDraft(turn.question);
@@ -1336,7 +1287,8 @@ const ChatTurnItem = memo(function ChatTurnItem({
                   disabled={busy || !editDraft.trim()}
                   onClick={submitEdit}
                 >
-                  {L(locale, '发送', 'Send')}
+                  <ArrowUp size={13} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{L(locale, '发送', 'Send')}</span>
                 </button>
               </div>
             </div>
@@ -1348,7 +1300,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                   type="button"
                   className="chat-action-btn"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(displayedQuestion).then(() => {
+                    void writeClipboardText(displayedQuestion).then(() => {
                       setCopiedQuestion(true);
                       setTimeout(() => setCopiedQuestion(false), 1500);
                     }).catch(() => {});
@@ -1377,18 +1329,17 @@ const ChatTurnItem = memo(function ChatTurnItem({
       </div>
 
       <div className="chat-ai-row">
-        {isReplacing ? (
+        {isReplacing && preview ? (
           <StreamingReplyBody
             locale={locale}
             streamStatus={streamStatus}
             streamSteps={streamSteps}
-            partialThinking={partialThinking}
-            thinkingSeconds={thinkingSeconds}
-            partial={partial}
+            preview={preview}
           />
         ) : (
           <div className="chat-ai-body">
             {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
+            {canRegenerate && recoverScene && <ChatRecoveryAction busy={busy} en={locale === 'en'} onClick={() => onRegenerate(turn, 'scene')} />}
             <div ref={answerRef}><ChatPassage turn={turn} part="answer">
               <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />
             </ChatPassage></div>
@@ -1406,7 +1357,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                 type="button"
                 className="chat-action-btn"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(turn.answer).then(() => {
+                  void writeClipboardText(turn.answer).then(() => {
                     setCopied(true);
                     setTimeout(() => setCopied(false), 1500);
                   }).catch(() => {});
@@ -1415,7 +1366,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                 {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
               </button>
 
-              <button
+              {canRegenerate && !recoverScene && <button
                 type="button"
                 className="chat-action-btn"
                 disabled={busy}
@@ -1423,7 +1374,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                 title={L(locale, '使用当前模型重新生成此轮回答', 'Regenerate reply with current model')}
               >
                 <RefreshCw size={12} /> {L(locale, '重新生成', 'Regenerate')}
-              </button>
+              </button>}
 
               <button
                 type="button"
@@ -1629,7 +1580,7 @@ export function SavedInsightCard({
             type="button"
             className="chat-action-btn"
             onClick={() => {
-              void navigator.clipboard?.writeText(insightMarkdown(item, turns)).then(() => {
+              void writeClipboardText(insightMarkdown(item, turns)).then(() => {
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1400);
               }).catch(() => {});

@@ -232,20 +232,6 @@ export function createNoteEditor(
   };
 }
 
-export function insertCandidateSelection(note: HTMLTextAreaElement, candidate: HTMLTextAreaElement, edit: (body: string) => void) {
-  const selected = candidate.value.slice(candidate.selectionStart, candidate.selectionEnd);
-  if (!selected.trim()) throw new Error('请先选中候选稿中要采纳的文字');
-  const position = note.selectionEnd;
-  const before = note.value.slice(0, position);
-  const after = note.value.slice(position);
-  const inserted = (before && !before.endsWith('\n') ? '\n\n' : '') + selected;
-  edit(before + inserted + (after && !after.startsWith('\n') ? '\n\n' : '') + after);
-  requestAnimationFrame(() => {
-    if (!note.isConnected) return;
-    note.focus();
-    note.setSelectionRange(position + inserted.length, position + inserted.length);
-  });
-}
 export async function insertNoteImage(editor: ReturnType<typeof createNoteEditor>, asset: string, caption: string, comment?: string) {
   const image = '![' + caption + '](assets/' + asset + ')';
   return appendNoteText(editor, image + (comment ? '\n\n' + comment : ''));

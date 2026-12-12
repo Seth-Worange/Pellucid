@@ -310,15 +310,26 @@ export function htmlToMarkdown(rawHtml: string, pageUrl: string): { title: strin
     .replace(/<(script|style|noscript|template|svg|iframe|canvas|form)\b[\s\S]*?<\/\1>/gi, '')
     .replace(/<(meta|link|base|input|button)\b[^>]*\/?>/gi, '');
 
-  const candidates = [
-    extractBalancedTag(cleaned, /<(article)\b[^>]*>/i),
-    extractBalancedTag(cleaned, /<(main)\b[^>]*>/i),
-    extractBalancedTag(cleaned, /<(div)\b[^>]*role=["']main["'][^>]*>/i),
-    extractBalancedTag(cleaned, /<(div|section)\b[^>]*(?:class|id)=["'][^"']*(?:markdown-body|article-content|post-content|entry-content|rich_media_content|mw-parser-output|prose)[^"']*["'][^>]*>/i),
-    extractBalancedTag(cleaned, /<(body)\b[^>]*>/i),
-  ].filter((c): c is string => Boolean(c && stripTags(c).length >= 120));
+  const candidatePatterns = [
+    /<(article)\b[^>]*>/i,
+    /<(main)\b[^>]*>/i,
+    /<(div)\b[^>]*role=["']main["'][^>]*>/i,
+    /<(div|section)\b[^>]*(?:class|id)=["'][^"']*(?:markdown-body|article-content|post-content|entry-content|rich_media_content|mw-parser-output|prose)[^"']*["'][^>]*>/i,
+    /<(body)\b[^>]*>/i,
+  ];
+  let matchedBody: string | null = null;
+  let fallbackBody: string | null = null;
+  for (const pattern of candidatePatterns) {
+    const extracted = extractBalancedTag(cleaned, pattern);
+    if (!extracted) continue;
+    if (pattern.source.includes('(body)')) fallbackBody = extracted;
+    if (stripTags(extracted).length >= 120) {
+      matchedBody = extracted;
+      break;
+    }
+  }
 
-  let body = candidates[0] ?? extractBalancedTag(cleaned, /<(body)\b[^>]*>/i) ?? cleaned;
+  let body = matchedBody ?? fallbackBody ?? extractBalancedTag(cleaned, /<(body)\b[^>]*>/i) ?? cleaned;
   // Remove layout chrome inside body
   body = body.replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, '');
 
@@ -483,10 +494,10 @@ export type WebMetadataResult =
   | { kind: 'link'; url: string; title: string }
   | { kind: 'pdf'; url: string; title: string; base64: string };
 
-export async function fetchWebMetadata(rawUrl: string, fetchImpl?: typeof fetch): Promise<WebMetadataResult> {
+export async function fetchWebMetadata(rawUrl: string, fetchImpl?: typeof fetch, parentSignal?: AbortSignal): Promise<WebMetadataResult> {
   let current = validatePublicUrl(rawUrl);
   let res: Response | null = null;
-  const signal = AbortSignal.timeout(8_000);
+  const signal = parentSignal ? AbortSignal.any([parentSignal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000);
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       res = await requestPage(current, {
@@ -526,13 +537,14 @@ export async function fetchWebMetadata(rawUrl: string, fetchImpl?: typeof fetch)
     const title = decodeHtmlEntities((ogTitle || htmlTitle || h1Title || '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
     return { kind: 'link', url: current.href, title: (title || fallbackTitleFromUrl(current.href)).slice(0, 400) };
   } catch (err) {
+    parentSignal?.throwIfAborted();
     if (err instanceof HttpError && err.status === 400) throw err;
     return { kind: 'link', url: current.href, title: fallbackTitleFromUrl(current.href) };
   }
 }
 
-export async function fetchWebImage(rawUrl: string, referer?: string, fetchImpl?: typeof fetch): Promise<{ buffer: Buffer; mime: string }> {
-  const signal = AbortSignal.timeout(15_000);
+export async function fetchWebImage(rawUrl: string, referer?: string, fetchImpl?: typeof fetch, parentSignal?: AbortSignal): Promise<{ buffer: Buffer; mime: string }> {
+  const signal = parentSignal ? AbortSignal.any([parentSignal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000);
   const doFetch = async (sendReferer: boolean) => {
     let current = validatePublicUrl(rawUrl);
     let res: Response | null = null;
@@ -563,19 +575,23 @@ export async function fetchWebImage(rawUrl: string, referer?: string, fetchImpl?
       }
       break;
     }
-    return res;
+    return { res, finalUrl: res?.url || current.href };
   };
 
   let res: Response | null;
   let finalUrl = rawUrl;
   try {
-    res = await doFetch(true);
+    let fetched = await doFetch(true);
+    res = fetched.res;
+    finalUrl = fetched.finalUrl;
     if (res && (res.status === 401 || res.status === 403 || res.status === 404)) {
       await res.body?.cancel().catch(() => {});
-      res = await doFetch(false);
+      fetched = await doFetch(false);
+      res = fetched.res;
+      finalUrl = fetched.finalUrl;
     }
-    if (res?.url) finalUrl = res.url;
   } catch (err) {
+    parentSignal?.throwIfAborted();
     if (err instanceof HttpError) throw err;
     const msg = err instanceof Error ? err.message : '图片请求失败';
     throw new HttpError(502, `无法获取远程图片：${msg}`);
@@ -597,6 +613,7 @@ export async function cacheMarkdownImages(
   saveAsset: (dataUrl: string) => string,
   fetchImpl?: typeof fetch,
   maxImages = 40,
+  parentSignal?: AbortSignal,
 ): Promise<string> {
   const imgPattern = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)(?:\s+"[^"]*")?\)/g;
   const matches = [...markdown.matchAll(imgPattern)];
@@ -605,9 +622,10 @@ export async function cacheMarkdownImages(
   const replaced = new Map<string, string>();
   const batchSize = 5;
   for (let i = 0; i < uniqueUrls.length; i += batchSize) {
+    parentSignal?.throwIfAborted();
     await Promise.all(uniqueUrls.slice(i, i + batchSize).map(async imgUrl => {
       try {
-        const { buffer, mime } = await fetchWebImage(imgUrl, pageUrl, fetchImpl);
+        const { buffer, mime } = await fetchWebImage(imgUrl, pageUrl, fetchImpl, parentSignal);
         if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp') return;
         const assetName = saveAsset(`data:${mime};base64,${buffer.toString('base64')}`);
         replaced.set(imgUrl, `assets/${assetName}`);

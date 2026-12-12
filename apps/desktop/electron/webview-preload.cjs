@@ -38,6 +38,7 @@ function buildTextIndex(root) {
       if (!parent) return NodeFilter.FILTER_REJECT;
       const tag = parent.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return NodeFilter.FILTER_REJECT;
+      if (parent.id === 'pellucid-img-ask-btn' || parent.closest?.('[data-pellucid-ui]')) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });
@@ -61,6 +62,16 @@ function makeAnchor(range) {
   for (const seg of segments) {
     if (seg.node === range.startContainer) start = seg.start + range.startOffset;
     if (seg.node === range.endContainer) end = seg.start + range.endOffset;
+  }
+  // Support Element-boundary ranges (e.g. triple-click selecting a whole paragraph)
+  if (start < 0 || end < 0) {
+    for (const seg of segments) {
+      if (!range.intersectsNode(seg.node)) continue;
+      const segStart = seg.node === range.startContainer ? seg.start + range.startOffset : seg.start;
+      const segEnd = seg.node === range.endContainer ? seg.start + range.endOffset : seg.end;
+      if (start < 0) start = segStart;
+      end = segEnd;
+    }
   }
   if (start < 0 || end <= start) return null;
   const raw = text.slice(start, end);
@@ -417,6 +428,7 @@ function extractCurrentPage() {
 }
 
 let mouseUpTimer = null;
+let hasActiveSelection = false;
 
 window.addEventListener('mouseup', event => {
   if (event.button !== 0) return;
@@ -427,33 +439,46 @@ window.addEventListener('mouseup', event => {
     if (range && event.detail < 2) {
       const anchor = makeAnchor(range);
       if (anchor) {
+        hasActiveSelection = true;
         ipcRenderer.sendToHost('pellucid:selection', { anchor, rect: tightRect(range) });
         return;
       }
     }
-    const { clientX, clientY } = event;
-    const batch = {};
-    for (const ann of currentAnnotations) {
-      if (!matchesCurrentPage(ann, currentRootUrl)) continue;
-      const located = locateInPage(ann.anchor, undefined, batch);
-      if (!located) continue;
-      const hit = Array.from(located.getClientRects()).some(
-        r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
-      );
-      if (hit) {
-        ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: ann.id, rect: tightRect(located), open: event.detail >= 2 });
-        return;
+    if (currentAnnotations.length > 0) {
+      const { clientX, clientY } = event;
+      const batch = {};
+      for (const ann of currentAnnotations) {
+        if (!matchesCurrentPage(ann, currentRootUrl)) continue;
+        const located = locateInPage(ann.anchor, undefined, batch);
+        if (!located) continue;
+        const hit = Array.from(located.getClientRects()).some(
+          r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
+        );
+        if (hit) {
+          hasActiveSelection = true;
+          ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: ann.id, rect: tightRect(located), open: event.detail >= 2 });
+          return;
+        }
       }
     }
     if (range && event.detail >= 2) {
       const anchor = makeAnchor(range);
-      if (anchor) { ipcRenderer.sendToHost('pellucid:selection', { anchor, rect: tightRect(range) }); return; }
+      if (anchor) {
+        hasActiveSelection = true;
+        ipcRenderer.sendToHost('pellucid:selection', { anchor, rect: tightRect(range) });
+        return;
+      }
     }
-    ipcRenderer.sendToHost('pellucid:clear-selection');
+    if (hasActiveSelection) {
+      hasActiveSelection = false;
+      ipcRenderer.sendToHost('pellucid:clear-selection');
+    }
   }, 15);
 }, true);
 
 window.addEventListener('scroll', () => {
+  if (!hasActiveSelection) return;
+  hasActiveSelection = false;
   ipcRenderer.sendToHost('pellucid:clear-selection');
 }, { passive: true, capture: true });
 
@@ -464,6 +489,7 @@ ipcRenderer.on('pellucid:render-highlights', (_event, payload) => {
 });
 
 ipcRenderer.on('pellucid:clear-native-selection', () => {
+  hasActiveSelection = false;
   window.getSelection()?.removeAllRanges();
 });
 
@@ -502,18 +528,6 @@ function reportLocationIfChanged() {
   }
 }
 
-const origPush = history.pushState;
-history.pushState = function (...args) {
-  const ret = origPush.apply(this, args);
-  reportLocationIfChanged();
-  return ret;
-};
-const origReplace = history.replaceState;
-history.replaceState = function (...args) {
-  const ret = origReplace.apply(this, args);
-  reportLocationIfChanged();
-  return ret;
-};
 window.addEventListener('popstate', reportLocationIfChanged);
 window.addEventListener('hashchange', reportLocationIfChanged);
 window.addEventListener('DOMContentLoaded', () => {
@@ -580,6 +594,7 @@ function ensureImgHoverBtn() {
   if (imgHoverBtn && imgHoverBtn.isConnected) return imgHoverBtn;
   const btn = document.createElement('button');
   btn.id = 'pellucid-img-ask-btn';
+  btn.dataset.pellucidUi = '1';
   btn.type = 'button';
   btn.textContent = '问 AI';
   btn.title = '附带此图片向 AI 提问（也可直接拖入右侧聊天框）';

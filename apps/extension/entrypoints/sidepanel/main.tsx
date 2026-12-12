@@ -1,17 +1,23 @@
+import { createChatPreview, type ChatPreview } from '../../../../shared/chat-preview.ts';
+import { canRecoverChatScene, sceneSource } from '../../../../shared/chat-recovery.ts';
+import { ChatRecoveryAction } from '../../../../shared/ChatRecoveryAction.tsx';
+import { useChatScroll } from '../../../../shared/use-chat-scroll.ts';
 import { parseChatFlow } from '../../../../shared/chat-flow.ts';
+import { renderAnswerFigures } from '../../../../shared/AnswerFigures.tsx';
 import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
 import { parseChatComparison } from '../../../../shared/chat-comparison.ts';
 import { ChatComparisonView } from '../../../../shared/ChatComparisonView.tsx';
 import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
-import { cleanNoteReferences, noteDiff } from '../../../../shared/note-sections.ts';
+import { cleanNoteReferences } from '../../../../shared/note-sections.ts';
 import { NoteSources } from '../../../../shared/NoteSources.tsx';
+import { NoteUpdateView } from '../../../../shared/NoteUpdateView.tsx';
 import '../../../../shared/note-diff.css';
 import { refineChatExcerpt, generateReadingNote, acceptNoteUpdate } from '../../../../shared/reading-note-client.ts';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronRight, Copy,
+  ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Copy,
   ExternalLink, Eye, FileText, Highlighter, Layers, Library, ListPlus, MapPin, MessageSquare,
   Monitor, Moon, PanelRight, Pencil, PenLine, RefreshCw, Search, Settings2, Sparkles, Square, Sun, Trash2, X,
 } from 'lucide-react';
@@ -25,7 +31,8 @@ import type {
 } from '../../../../shared/protocol.ts';
 import { api, errorMessage, request, storedToken, unwrap } from '../../lib/api';
 import { clampOverlayWidth, normalizePanelMode, normalizeThemeMode, OVERLAY_WIDTH_KEY, PANEL_MODE_KEY, type PanelMode } from '../../lib/overlay';
-import { TooltipLayer } from './TooltipLayer';
+import { TooltipLayer } from '../../../../shared/TooltipLayer.tsx';
+import { LiquidGlassFilters } from '../../../../shared/LiquidGlassFilters.tsx';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './panel.css';
@@ -39,7 +46,7 @@ const LABELS: Record<Citation['kind'], string> = { selection: '选区原文', do
 
 const STARTER_PROMPTS = [
   '总结这篇文章的核心观点与结论',
-  '梳理文中的关键论据与逻辑脉络',
+  '分步讲解作者是怎样得出结论的',
   '这篇文章有哪些值得注意的细节或局限？',
 ];
 
@@ -126,6 +133,8 @@ function Panel() {
     const root = document.documentElement;
     root.style.setProperty('--glass-alpha', String(appearance.opacity));
     root.style.setProperty('--glass-blur', `${appearance.blur}px`);
+    root.style.setProperty('--toolbar-glass-alpha', String(appearance.opacity));
+    root.style.setProperty('--toolbar-glass-blur', `${appearance.blur}px`);
     if (themeMode === 'system') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', themeMode);
     if (IS_FLOATING) {
@@ -216,7 +225,15 @@ function Panel() {
     void browser.storage.local.get(['appearance', PANEL_MODE_KEY, OVERLAY_WIDTH_KEY]).then(saved => {
       let resolvedTheme = normalizeThemeMode(DEFAULT_APPEARANCE.theme);
       if (saved.appearance && typeof saved.appearance === 'object') {
-        const merged = { ...DEFAULT_APPEARANCE, ...(saved.appearance as Partial<AppearanceSettings>) };
+        const rawSaved = saved.appearance as Partial<AppearanceSettings>;
+        const isLegacyDefault =
+          (rawSaved.opacity === 0.64 && rawSaved.blur === 20)
+          || (rawSaved.opacity === 0.38 && rawSaved.blur === 12);
+        const merged = {
+          ...DEFAULT_APPEARANCE,
+          ...rawSaved,
+          ...(isLegacyDefault ? { opacity: DEFAULT_APPEARANCE.opacity, blur: DEFAULT_APPEARANCE.blur } : {}),
+        };
         setAppearance(merged);
         resolvedTheme = normalizeThemeMode(merged.theme);
       }
@@ -414,6 +431,19 @@ function Panel() {
             <span className="toggle-knob" />
           </button>
         </div>
+        <div className="section-head" style={{ paddingTop: 2 }}>
+          <label htmlFor="interactive-visuals" title="开启后讲解默认结合可交互图解；关闭后需明确要求交互或可视化时触发">交互图解讲解</label>
+          <button
+            id="interactive-visuals"
+            type="button"
+            role="switch"
+            className="toggle-switch"
+            aria-checked={appearance.interactiveVisuals !== false}
+            onClick={() => updateAppearance({ interactiveVisuals: appearance.interactiveVisuals === false })}
+          >
+            <span className="toggle-knob" />
+          </button>
+        </div>
       </section>
 
       <section className="card stack">
@@ -466,9 +496,9 @@ function Panel() {
           <input
             id="glass-opacity"
             type="range"
-            min={0.28}
+            min={0}
             max={0.92}
-            step={0.02}
+            step={0.01}
             value={appearance.opacity}
             onChange={event => updateAppearance({ opacity: Number(event.target.value) })}
           />
@@ -481,9 +511,9 @@ function Panel() {
           <input
             id="glass-blur"
             type="range"
-            min={6}
-            max={28}
-            step={1}
+            min={0}
+            max={20}
+            step={0.5}
             value={appearance.blur}
             onChange={event => updateAppearance({ blur: Number(event.target.value) })}
           />
@@ -515,9 +545,9 @@ function Panel() {
     </div>}
 
     {connected && view === 'page' && (pinnedSourceId ? (
-      <ReadingPanel key={`source:${pinnedSourceId}`} sourceId={pinnedSourceId} page={page} token={token} ai={ai} onBack={() => setPinnedSourceId(null)} />
+      <ReadingPanel key={`source:${pinnedSourceId}`} sourceId={pinnedSourceId} page={page} token={token} ai={ai} interactiveVisuals={appearance.interactiveVisuals !== false} onBack={() => setPinnedSourceId(null)} />
     ) : page ? (
-      <ReadingPanel key={`${page.id}:${page.url}`} page={page} token={token} ai={ai} />
+      <ReadingPanel key={`${page.id}:${page.url}`} page={page} token={token} ai={ai} interactiveVisuals={appearance.interactiveVisuals !== false} />
     ) : (
       <div className="body fade-in">
         <section className="card stack empty-state">
@@ -530,6 +560,7 @@ function Panel() {
         </section>
       </div>
     ))}
+    <LiquidGlassFilters />
     <TooltipLayer />
   </div>;
 }
@@ -541,15 +572,18 @@ function LibraryView({ token, onSelect }: { token: string; onSelect: (id: string
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setLoading(true);
       setError('');
       const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-      void api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token)
-        .then(data => setSources(data.sources), failure => setError(errorMessage(failure)))
-        .finally(() => setLoading(false));
+      void api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token, undefined, 'GET', controller.signal)
+        .then(data => { if (!controller.signal.aborted) setSources(data.sources); }, failure => {
+          if (!controller.signal.aborted) setError(errorMessage(failure));
+        })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 150);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); controller.abort(); };
   }, [query, token]);
 
   return <section className="stack" aria-label="本地资料库">
@@ -577,8 +611,8 @@ function LibraryView({ token, onSelect }: { token: string; onSelect: (id: string
   </section>;
 }
 
-function ReadingPanel({ page, sourceId, token, ai, onBack }: {
-  page: ActivePage | null; sourceId?: string; token: string; ai: boolean; onBack?: () => void;
+function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }: {
+  page: ActivePage | null; sourceId?: string; token: string; ai: boolean; interactiveVisuals: boolean; onBack?: () => void;
 }) {
   const [reading, setReading] = useState<Reading | null>(null);
   const [enabled, setEnabled] = useState(false);
@@ -590,10 +624,11 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const [selection, setSelection] = useState<Anchor>();
   const [question, setQuestion] = useState('');
   const [pendingQuestion, setPendingQuestion] = useState('');
+  const [replacingTurnId, setReplacingTurnId] = useState<string>();
   const [pendingSelection, setPendingSelection] = useState<Anchor>();
   const [askStatus, setAskStatus] = useState('');
-  const [partial, setPartial] = useState('');
-  useEffect(() => setPartial(''), [reading?.source.id]);
+  const [preview] = useState(createChatPreview);
+  useEffect(() => { preview.finish(); }, [preview, reading?.source.id]);
   const [basis, setBasis] = useState<ReadingOrganizer>();
   const [destination, setDestination] = useState<NoteDestination>('local');
   const [materialsOpen, setMaterialsOpen] = useState(false);
@@ -609,18 +644,13 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const [evidence, setEvidence] = useState<Citation>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(section === 'questions', Boolean(replacingTurnId));
 
   const pendingStream = useRef<AbortController | null>(null);
   const latestLoad = useRef(0);
-  const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
-  const pinnedToBottomRef = useRef(true);
-  const lastScrollTopRef = useRef(0);
-  const programmaticScrollRef = useRef(false);
-  const scrollDirtyRef = useRef(false);
-
   const isLiveTab = Boolean(!sourceId && page);
   const matchesActiveTab = Boolean(page && (!sourceId || reading?.source.url === page.url));
   const selectionKey = page ? `selection:${page.id}` : '';
@@ -636,11 +666,12 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const note = noteView.body;
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const streaming = Boolean(askStatus || pendingStream.current);
+  const chatBusy = busy || streaming;
 
   useEffect(() => noteEditor.activate(), [noteEditor]);
   useEffect(() => {
     if (reading) noteEditor.load({ body: reading.note ?? '', revision: reading.noteRevision });
-  }, [noteEditor, reading]);
+  }, [noteEditor, reading?.note, reading?.noteRevision]);
 
   useEffect(() => {
     if (!notice) return;
@@ -724,65 +755,23 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   }, [question]);
 
-  const scrollChatToBottom = useCallback((smooth = false) => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    pinnedToBottomRef.current = true;
-    setShowScrollBottom(false);
-    programmaticScrollRef.current = true;
-    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    else el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-    window.setTimeout(() => { programmaticScrollRef.current = false; }, smooth ? 320 : 40);
-  }, []);
-
-  const handleChatScroll = useCallback(() => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    if (!programmaticScrollRef.current) {
-      if (el.scrollTop < lastScrollTopRef.current - 2) pinnedToBottomRef.current = false;
-      else if (el.scrollHeight - el.scrollTop - el.clientHeight <= 24) pinnedToBottomRef.current = true;
-    }
-    lastScrollTopRef.current = el.scrollTop;
-    setShowScrollBottom(!pinnedToBottomRef.current && el.scrollHeight - el.clientHeight > 80);
-  }, []);
-
-  useEffect(() => {
-    const el = chatScrollRef.current;
-    if (!el) return;
-    if (section !== 'questions') {
-      scrollDirtyRef.current = true;
-      return;
-    }
-    if (pinnedToBottomRef.current) {
-      const raf = requestAnimationFrame(() => {
-        const node = chatScrollRef.current;
-        if (!node || !pinnedToBottomRef.current) return;
-        programmaticScrollRef.current = true;
-        node.scrollTop = node.scrollHeight;
-        lastScrollTopRef.current = node.scrollTop;
-        requestAnimationFrame(() => { programmaticScrollRef.current = false; });
-        setShowScrollBottom(false);
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [visibleTurns.length, partial, askStatus]);
-
-  useEffect(() => {
-    if (section !== 'questions' || !scrollDirtyRef.current) return;
-    scrollDirtyRef.current = false;
-    if (!pinnedToBottomRef.current) return;
-    const raf = requestAnimationFrame(() => scrollChatToBottom(false));
-    return () => cancelAnimationFrame(raf);
-  }, [section, scrollChatToBottom]);
-
   async function perform(action: () => Promise<unknown>) {
     setError('');
     setNotice('');
+    busyCountRef.current += 1;
     setBusy(true);
     try { await action(); }
     catch (failure) { setError(errorMessage(failure)); }
-    finally { setBusy(false); }
+    finally {
+      busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+      if (busyCountRef.current === 0) setBusy(false);
+    }
+  }
+
+  async function runAnnotationAction(action: () => Promise<unknown>) {
+    setError('');
+    try { await action(); }
+    catch (failure) { setError(errorMessage(failure)); }
   }
 
   function syncTabHighlights() {
@@ -812,9 +801,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       const revision = turn?.revisions?.findIndex(r => chatVersion(r[part]) === version) ?? -1;
       if (!turn || (chatVersion(turn[part]) !== version && revision < 0)) { setNotice('原对话或版本已移除，摘录已保留'); return; }
       setChatTarget({ ...anchor }); setSection('questions');
-      if (chatVersion(turn[part]) !== version) void perform(async () => {
-        setReading((await api<{ reading: Reading }>(path + '/turns/' + turnId + '/revision', token, { index: revision }, 'PUT')).reading);
-      });
+      if (chatVersion(turn[part]) !== version) switchRevision(turnId, revision);
       return;
     }
     if (!matchesActiveTab || !page) { setNotice('当前正在查看其他归档，请打开对应网页定位'); return; }
@@ -825,20 +812,38 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     });
   }
 
-  function sendQuestion(overrideText?: string, overrideSelection?: Anchor) {
+  function switchRevision(turnId: string, index: number) {
+    if (chatBusy || pendingStream.current) return;
+    void perform(async () => {
+      const next = (await api<{ reading: Reading }>(path + '/turns/' + turnId + '/revision', token, { index }, 'PUT')).reading;
+      setReading(current => current?.source.id === next.source.id ? next : current);
+    });
+  }
+
+  function regenerate(turn: Turn, presentation?: Question['presentation']) {
+    sendQuestion(turn.question, turn.selection ?? undefined, { replaceTurnId: turn.id, sessionId: turn.sessionId, presentation,
+      ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer) } : {}) });
+  }
+
+  function sendQuestion(overrideText?: string, overrideSelection?: Anchor,
+    revision?: Pick<Question, 'replaceTurnId' | 'sessionId' | 'presentation' | 'sceneSource'>) {
     const clean = (overrideText ?? question).trim();
-    if (busy || pendingStream.current || !clean || !ai) return;
+    const askedSourceId = reading?.source.id;
+    if (chatBusy || pendingStream.current || !clean || !ai || !askedSourceId) return;
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
-    const input: Question = { id: crypto.randomUUID(), question: clean, selection: usedSelection, mode: 'qa' };
-    pinnedToBottomRef.current = true;
-    setQuestion('');
+    const input: Question = { id: crypto.randomUUID(), question: clean, selection: usedSelection, mode: 'qa', interactiveVisuals, ...revision };
+    if (!revision) { follow(); setQuestion(''); }
+    setReplacingTurnId(revision?.replaceTurnId);
     setPendingQuestion(clean);
     setPendingSelection(usedSelection);
-    void perform(async () => {
+    setError('');
+    setNotice('');
+    void (async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
       setAskStatus('正在思考…');
-      setPartial('');
+      preview.finish();
+      let showingAnswer = false;
       let finished = false;
       try {
         const response = await request(`${path}/ask`, token, {
@@ -847,8 +852,11 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
         await consumeSSE<AnswerEvent>(response, event => {
           controller.signal.throwIfAborted();
           if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'status') setAskStatus(event.text);
-          if (event.type === 'delta') { setAskStatus('正在回答…'); setPartial(text => text + event.text); }
+          if (event.type === 'status') { showingAnswer = false; setAskStatus(event.text); }
+          if (event.type === 'delta') {
+            if (!showingAnswer) { showingAnswer = true; setAskStatus('正在回答…'); }
+            preview.append('delta', event.text);
+          }
           if (event.type === 'done') {
             if (event.note) {
               const saved = event.note;
@@ -856,7 +864,12 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
               setReading(current => current && { ...current, note: saved.body, noteRevision: saved.revision });
               setNotice('已加入阅读笔记');
             }
-            setReading(current => current && { ...current, turns: [...current.turns.filter(turn => turn.id !== event.turn.id), event.turn] });
+            setReading(current => current?.source.id === askedSourceId ? {
+              ...current,
+              turns: current.turns.some(turn => turn.id === event.turn.id)
+                ? current.turns.map(turn => turn.id === event.turn.id ? event.turn : turn)
+                : [...current.turns, event.turn],
+            } : current);
             finished = true;
             return false;
           }
@@ -875,16 +888,17 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       } catch (failure) {
         if (overrideText === undefined) setQuestion(current => current.trim() ? current : clean);
         if (!controller.signal.aborted) {
-          throw failure;
+          setError(errorMessage(failure));
         }
       } finally {
         pendingStream.current = null;
         setAskStatus('');
         setPendingQuestion('');
+        setReplacingTurnId(undefined);
         setPendingSelection(undefined);
-        if (finished || controller.signal.aborted) setPartial('');
+        preview.finish(!finished && !controller.signal.aborted);
       }
-    });
+    })();
   }
 
   function ask(event: FormEvent<HTMLFormElement>) {
@@ -958,7 +972,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const prepareRef = useRef(prepareNote);
   prepareRef.current = prepareNote;
   useEffect(() => {
-    if (!basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || busy || generating || !ai || !canEditNote || noteView.conflict) return;
+    if (!basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || chatBusy || generating || !ai || !canEditNote || noteView.conflict) return;
     const key = basis.basisKey;
     const timer = window.setTimeout(() => {
       if (autoAttempt.current === key) return;
@@ -966,11 +980,11 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
       prepareRef.current(true);
     }, 25_000);
     return () => window.clearTimeout(timer);
-  }, [basis, update, busy, generating, ai, canEditNote, noteView.conflict]);
+  }, [basis, update, chatBusy, generating, ai, canEditNote, noteView.conflict]);
 
-  const chatActionRef = useRef({
+  const chatActions = {
     open: (id: string) => { setSection('annotations'); setFocusAnnotationId(id); },
-    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
+    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void runAnnotationAction(async () => {
       const { annotations } = await saveChatAnnotation(api, path, token, change);
       setReading(current => current && { ...current, annotations });
       if (change.action === 'create' && change.openComment) {
@@ -1004,50 +1018,10 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
     deleteTurn: (turnId: string) => void perform(async () => {
       setReading((await api<{ reading: Reading }>(`${path}/turns/${turnId}`, token, undefined, 'DELETE')).reading);
     }),
-    regenerate: (turn: Turn) => {
-      sendQuestion(turn.question, turn.selection ?? undefined);
-    },
-  });
-  chatActionRef.current = {
-    open: (id: string) => { setSection('annotations'); setFocusAnnotationId(id); },
-    change: (change: Parameters<typeof saveChatAnnotation>[3]) => void perform(async () => {
-      const { annotations } = await saveChatAnnotation(api, path, token, change);
-      setReading(current => current && { ...current, annotations });
-      if (change.action === 'create' && change.openComment) {
-        setFocusAnnotationId(change.id);
-        setSection('annotations');
-      }
-    }),
-    ask: (anchor: Anchor) => {
-      setSelection(anchor);
-      setSection('questions');
-      requestAnimationFrame(() => chatInputRef.current?.focus());
-    },
-    insert: (text: string, part: 'question' | 'answer') => void perform(async () => {
-      if (excerptRequest.current || !text.trim()) return;
-      const controller = new AbortController();
-      excerptRequest.current = controller;
-      try {
-        if (ai && part === 'answer') setNotice('正在整理选段…');
-        const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, 'zh', controller.signal, request, consumeSSE) : text;
-        controller.signal.throwIfAborted();
-        await appendNoteText(noteEditor, passage);
-        setNotice('已加入阅读笔记');
-      } finally { excerptRequest.current = null; }
-      setSection('note');
-      setReviewingUpdate(false);
-    }),
-    saveInsight: (turn: Turn, text: string) => void perform(async () => {
-      setReading((await api<{ reading: Reading }>(`${path}/insights`, token, { turnId: turn.id, text, createdAt: turn.createdAt })).reading);
-      setNotice('已收藏到精选问答');
-    }),
-    deleteTurn: (turnId: string) => void perform(async () => {
-      setReading((await api<{ reading: Reading }>(`${path}/turns/${turnId}`, token, undefined, 'DELETE')).reading);
-    }),
-    regenerate: (turn: Turn) => {
-      sendQuestion(turn.question, turn.selection ?? undefined);
-    },
+    regenerate, switchRevision,
   };
+  const chatActionRef = useRef(chatActions);
+  chatActionRef.current = chatActions;
 
   const canInsertNote = Boolean(!busy && canEditNote && !noteView.conflict);
   const chatPassagesValue = useMemo(() => ({
@@ -1064,7 +1038,8 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
   const stableSave = useCallback((turn: Turn, text: string) => chatActionRef.current.saveInsight(turn, text), []);
   const stableInsert = useCallback((text: string) => chatActionRef.current.insert(text, 'answer'), []);
   const stableDelete = useCallback((turnId: string) => chatActionRef.current.deleteTurn(turnId), []);
-  const stableRegenerate = useCallback((turn: Turn) => chatActionRef.current.regenerate(turn), []);
+  const stableRegenerate = useCallback((turn: Turn, presentation?: Question['presentation']) => chatActionRef.current.regenerate(turn, presentation), []);
+  const stableSwitchRevision = useCallback((turnId: string, index: number) => chatActionRef.current.switchRevision(turnId, index), []);
 
   const activeUrl = reading?.source.url ?? page?.url ?? '';
   const hostname = (() => { try { return new URL(activeUrl).hostname; } catch { return activeUrl; } })();
@@ -1199,13 +1174,13 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                       }) : undefined}
                       canLocate={matchesActiveTab || !!item.anchor.chat}
                       locate={() => locate(item.anchor)}
-                      update={patch => void perform(async () => {
+                      update={patch => void runAnnotationAction(async () => {
                         const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
                         setReading(current => current && { ...current, annotations: value.annotations });
                         if (patch.color) syncTabHighlights();
                         if (patch.comment !== undefined) setNotice('批注已保存');
                       })}
-                      remove={() => void perform(async () => {
+                      remove={() => void runAnnotationAction(async () => {
                         if (item.anchor.chat && !confirmChatAnnotationRemoval(item)) return;
                         const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
                         setReading(current => current && { ...current, annotations: value.annotations });
@@ -1259,7 +1234,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
               )}
 
               <div className="chat-stage">
-                <div ref={chatScrollRef} className="chat-stream" onScroll={handleChatScroll}>
+                <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">
                   {!ai && (
                     <div className="empty-inline">
                       <Sparkles size={19} strokeWidth={1.6} aria-hidden />
@@ -1276,7 +1251,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                             key={prompt}
                             type="button"
                             className="chat-starter-chip"
-                            disabled={busy}
+                            disabled={chatBusy}
                             onClick={() => sendQuestion(prompt, selection)}
                           >
                             <span>{prompt}</span>
@@ -1290,55 +1265,39 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                   <ChatPassages.Provider value={chatPassagesValue}>
                     {visibleTurns.map(turn => (
                       <div key={turn.id} className="chat-turn-slot">
-                        <ChatTurnCard
+                        {replacingTurnId === turn.id
+                          ? <PanelLiveReply preview={preview} streaming={streaming} pendingQuestion={turn.question}
+                            pendingSelection={pendingSelection} askStatus={askStatus} onCite={stableCite} />
+                          : <ChatTurnCard
                           turn={turn}
                           savedCount={savedCountByTurnId.get(turn.id) ?? 0}
-                          busy={busy}
+                          busy={chatBusy}
                           canInsert={canInsertNote}
                           canRegenerate={ai}
                           onCite={stableCite}
                           onSave={stableSave}
                           onInsert={stableInsert}
                           onRegenerate={stableRegenerate}
+                          onSwitchRevision={stableSwitchRevision}
                           onDelete={stableDelete}
-                        />
+                        />}
                       </div>
                     ))}
                   </ChatPassages.Provider>
 
-                  {(streaming || partial) && (
-                    <div className="chat-turn">
-                      {pendingQuestion && (
-                        <div className="chat-user-row">
-                          <div className="chat-user-stack">
-                            {pendingSelection && <div className="chat-user-quote">{pendingSelection.exact}</div>}
-                            <div className="chat-user-bubble">{pendingQuestion}</div>
-                          </div>
-                        </div>
-                      )}
-                      <div className="chat-ai-row">
-                        {askStatus && (
-                          <div className="chat-live-status" role="status">
-                            <span className="ai-live-dot" aria-hidden="true" />
-                            <span className="ai-shimmer-text">{askStatus}</span>
-                          </div>
-                        )}
-                        {partial && <MarkdownText text={partial} citations={[]} onCite={stableCite} />}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                  {!replacingTurnId && <PanelLiveReply preview={preview} streaming={streaming} pendingQuestion={pendingQuestion}
+                    pendingSelection={pendingSelection} askStatus={askStatus} onCite={stableCite} />}
+                </div></div>
 
-                {showScrollBottom && (
                   <button
+                    ref={jumpRef}
                     type="button"
-                    className="chat-scroll-bottom-btn"
+                    className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
                     aria-label="滚动到底部"
-                    onClick={() => scrollChatToBottom(true)}
+                    onClick={jump}
                   >
-                    <ArrowDown size={14} />
+                    <ArrowDown size={15.5} strokeWidth={2} aria-hidden="true" />
                   </button>
-                )}
               </div>
 
               {ai && (
@@ -1393,7 +1352,7 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                         <button
                           type="submit"
                           className="primary chat-send-btn"
-                          disabled={busy || !question.trim()}
+                          disabled={chatBusy || !question.trim()}
                           aria-label="发送"
                         >
                           <ArrowUp size={15} />
@@ -1537,63 +1496,36 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
 
                   <div className="organizer-draft-body">
                     {showUpdateTab && reviewingUpdate && update ? (
-                      <div className="note-updates">
-                        {update.changes ? update.changes.map(change => (
-                          <div key={change.heading} className="note-update-item">
-                            <label>
-                              <input
-                                type="checkbox"
-                                disabled={change.isTitle}
-                                checked={!skipped.includes(change.heading)}
-                                onChange={event => setSkipped(event.target.checked
-                                  ? skipped.filter(key => key !== change.heading)
-                                  : [...skipped, change.heading])}
-                              />
-                              <span>
-                                {change.heading || '开篇'}
-                                <span className="muted">
-                                  {!change.after ? ' · 移除此节' : change.protected ? ' · 涉及手写' : change.before ? ' · 修订' : ' · 新增'}
-                                </span>
-                              </span>
-                            </label>
-                            <div className="note-diff">
-                              {noteDiff(change.before, change.after).map((run, i) => (
-                                <div key={i} className={run.kind}>
-                                  <span aria-hidden="true">{run.kind === 'added' ? '+' : run.kind === 'removed' ? '−' : ''}</span>
-                                  {run.kind === 'added' ? <ins>{run.text.trimEnd()}</ins>
-                                    : run.kind === 'removed' ? <del>{run.text.trimEnd()}</del>
-                                      : <span>{run.text.trimEnd()}</span>}
-                                </div>
-                              ))}
-                            </div>
-                            <NoteSources citations={update.citations?.filter(c => change.evidenceIds?.includes(c.id))}
-                              onCite={openCitationSource} />
-                          </div>
-                        )) : <p style={{ whiteSpace: 'pre-wrap' }}>{update.body}</p>}
-                        <div className="actions">
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => c.isTitle || skipped.includes(c.heading))}
-                            onClick={() => void perform(() =>
-                              applyUpdate(update, update.changes?.filter(c => !skipped.includes(c.heading)).map(c => c.heading)))}
-                          >
-                            采用所选更新
-                          </button>
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={busy}
-                            onClick={() => void perform(async () => {
-                              await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
-                              setUpdate(undefined);
-                              setReviewingUpdate(false);
-                            })}
-                          >
-                            忽略
-                          </button>
+                      update.changes ? (
+                        <NoteUpdateView
+                          currentNote={note}
+                          changes={update.changes}
+                          citations={update.citations}
+                          isSelected={heading => !skipped.includes(heading)}
+                          onToggle={(heading, checked) => setSkipped(checked
+                            ? skipped.filter(key => key !== heading)
+                            : [...skipped, heading])}
+                          onCiteEvidence={openCitationSource}
+                          renderers={{
+                            renderCitation: id => {
+                              const citation = update.citations?.find(c => c.id === id);
+                              return citation ? (
+                                <button type="button" className="reference" onClick={() => { setEvidence(citation); setSection('questions'); }} aria-label={`查看引用 ${id}`}>
+                                  {id}
+                                </button>
+                              ) : `[${id}]`;
+                            },
+                          }}
+                        />
+                      ) : (
+                        <div className="note-preview">
+                          <MarkdownText
+                            text={cleanNoteReferences(update.body, new Set((update.citations ?? []).map(c => c.id)))}
+                            citations={update.citations ?? []}
+                            onCite={citation => { setEvidence(citation); setSection('questions'); }}
+                          />
                         </div>
-                      </div>
+                      )
                     ) : notePreview && !noteView.conflict ? (
                       <div className="note-preview">
                         <MarkdownText
@@ -1628,7 +1560,36 @@ function ReadingPanel({ page, sourceId, token, ai, onBack }: {
                     )}
                   </div>
 
-                  {!reviewingUpdate && (
+                  {showUpdateTab && reviewingUpdate && update ? (
+                    <footer className="organizer-draft-footer">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={busy}
+                        title="忽略更新"
+                        aria-label="忽略更新"
+                        onClick={() => {
+                          if (!window.confirm('忽略这次建议的更新？')) return;
+                          void perform(async () => {
+                            await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
+                            setUpdate(undefined);
+                            setReviewingUpdate(false);
+                          });
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => c.isTitle || skipped.includes(c.heading))}
+                        onClick={() => void perform(() =>
+                          applyUpdate(update, update.changes?.filter(c => !skipped.includes(c.heading)).map(c => c.heading)))}
+                      >
+                        采用所选更新
+                      </button>
+                    </footer>
+                  ) : (
                     <footer className="organizer-draft-footer">
                       <div className="note-status-inline" role="status">
                         <span>
@@ -1837,7 +1798,7 @@ const AnnotationCard = memo(function AnnotationCard({
 });
 
 const ChatTurnCard = memo(function ChatTurnCard({
-  turn, savedCount, busy, canInsert, canRegenerate, onCite, onSave, onInsert, onRegenerate, onDelete,
+  turn, savedCount, busy, canInsert, canRegenerate, onCite, onSave, onInsert, onRegenerate, onSwitchRevision, onDelete,
 }: {
   turn: Turn;
   savedCount: number;
@@ -1847,13 +1808,17 @@ const ChatTurnCard = memo(function ChatTurnCard({
   onCite: (item: Citation) => void;
   onSave: (turn: Turn, text: string) => void;
   onInsert: (text: string) => void;
-  onRegenerate: (turn: Turn) => void;
+  onRegenerate: (turn: Turn, presentation?: Question['presentation']) => void;
+  onSwitchRevision: (turnId: string, index: number) => void;
   onDelete: (turnId: string) => void;
 }) {
   const answerRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [showRefs, setShowRefs] = useState(false);
+  const recoverScene = useMemo(() => canRecoverChatScene(turn.question, turn.answer), [turn.question, turn.answer]);
+  const versions = turn.revisions?.length ?? 0;
+  const activeVersion = turn.activeRevision ?? versions - 1;
 
   const selectedAnswerText = () => {
     const sel = window.getSelection();
@@ -1874,9 +1839,10 @@ const ChatTurnCard = memo(function ChatTurnCard({
 
     <div className="chat-ai-row">
       <div className="chat-ai-body">
+        {canRegenerate && recoverScene && <ChatRecoveryAction busy={busy} onClick={() => onRegenerate(turn, 'scene')} />}
         <div ref={answerRef}>
           <ChatPassage turn={turn} part="answer">
-            <MarkdownText text={turn.answer} citations={turn.citations} onCite={onCite} />
+            <MarkdownText text={turn.answer} citations={turn.citations} onCite={onCite} figures />
           </ChatPassage>
         </div>
 
@@ -1905,7 +1871,7 @@ const ChatTurnCard = memo(function ChatTurnCard({
           >
             {copied ? <><Check size={12} /> 已复制</> : <><Copy size={12} /> 复制</>}
           </button>
-          {canRegenerate && (
+          {canRegenerate && !recoverScene && (
             <button
               type="button"
               className="chat-action-btn"
@@ -1947,6 +1913,13 @@ const ChatTurnCard = memo(function ChatTurnCard({
           >
             <Trash2 size={12} />
           </button>
+          {versions > 1 && <div className="turn-revision-control" role="group" aria-label="切换回答版本">
+            <button type="button" className="chat-action-btn" disabled={busy || activeVersion <= 0}
+              aria-label="上一次回答" onClick={() => onSwitchRevision(turn.id, activeVersion - 1)}><ChevronLeft size={12} /></button>
+            <span>{activeVersion + 1} / {versions}</span>
+            <button type="button" className="chat-action-btn" disabled={busy || activeVersion >= versions - 1}
+              aria-label="下一次回答" onClick={() => onSwitchRevision(turn.id, activeVersion + 1)}><ChevronRight size={12} /></button>
+          </div>}
         </div>
 
         {showRefs && turn.citations.length > 0 && (
@@ -2007,26 +1980,67 @@ function renderInline(line: string, citations: Citation[], onCite: (item: Citati
   });
 }
 
-const MarkdownText = memo(function MarkdownText({ text, citations, onCite }: {
+const liveCitations: Citation[] = [];
+
+function PanelLiveReply({ preview, streaming, pendingQuestion, pendingSelection, askStatus, onCite }: {
+  preview: ChatPreview; streaming: boolean; pendingQuestion: string; pendingSelection?: Anchor;
+  askStatus: string; onCite: (item: Citation) => void;
+}) {
+  const { text: partial } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  if (!streaming && !partial) return null;
+  return <div className="chat-turn">
+    {pendingQuestion && (
+      <div className="chat-user-row">
+        <div className="chat-user-stack">
+          {pendingSelection && <div className="chat-user-quote">{pendingSelection.exact}</div>}
+          <div className="chat-user-bubble">{pendingQuestion}</div>
+        </div>
+      </div>
+    )}
+    <div className="chat-ai-row">
+      {askStatus && (
+        <div className="chat-live-status" role="status">
+          <span className="ai-live-dot" aria-hidden="true" />
+          <span className="ai-shimmer-text">{askStatus}</span>
+        </div>
+      )}
+      {partial && <MarkdownText text={partial} citations={liveCitations} onCite={onCite} figures streaming />}
+    </div>
+  </div>;
+}
+
+const MarkdownText = memo(function MarkdownText({ text, citations, onCite, figures = false, streaming = false }: {
   text: string;
   citations: Citation[];
   onCite: (item: Citation) => void;
+  figures?: boolean;
+  streaming?: boolean;
 }) {
   const onCiteRef = useRef(onCite);
   onCiteRef.current = onCite;
 
   const blocks = useMemo(() => {
-    const out: ReactNode[] = [];
     const cite = (c: Citation) => onCiteRef.current(c);
+    const prose = (text: string) => renderPanelMarkdown(text, citations, cite);
+    return figures ? renderAnswerFigures(text, prose, value => renderInline(value, citations, cite), false, streaming) : prose(text);
+  }, [text, citations, figures, streaming]);
+
+  return <div className="markdown">{blocks}</div>;
+});
+
+function renderPanelMarkdown(text: string, citations: Citation[], cite: (item: Citation) => void) {
+    const out: ReactNode[] = [];
     const parts = text.split(/(```[\s\S]*?```)/g);
+    const splitRow = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+    const isTableSep = (row: string) => row.includes('|') && /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(row.trim());
     parts.forEach((segment, segIdx) => {
       if (segment.startsWith('```') && segment.endsWith('```')) {
         const code = segment.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '');
         const language = segment.slice(3).split(/\s|`/)[0] ?? '';
         const comparison = parseChatComparison(language, code);
-        if (comparison) { out.push(<ChatComparisonView key={segIdx} comparison={comparison} citations={citations} onCite={cite} />); return; }
+        if (comparison) { out.push(<ChatComparisonView key={segIdx} comparison={comparison} inline={value => renderInline(value, citations, cite)} />); return; }
         const flow = parseChatFlow(language, code);
-        if (flow) { out.push(<ChatFlowView key={segIdx} stages={flow} code={code} />); return; }
+        if (flow) { out.push(<ChatFlowView key={segIdx} stages={flow} code={code} inline={value => renderInline(value, citations, cite)} />); return; }
         out.push(<CodeBlock key={`c-${segIdx}`} code={code} />);
         return;
       }
@@ -2038,39 +2052,91 @@ const MarkdownText = memo(function MarkdownText({ text, citations, onCite }: {
         out.push(ordered ? <ol key={key}>{listItems}</ol> : <ul key={key}>{listItems}</ul>);
         listItems = [];
       };
-      lines.forEach((line, lineIdx) => {
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const line = lines[lineIdx]!;
         const key = `${segIdx}-${lineIdx}`;
         const trimmed = line.trim();
-        if (!trimmed) { flushList(`list-${key}`); return; }
-        if (/^[-*_]{3,}$/.test(trimmed)) { flushList(`list-${key}`); out.push(<hr key={key} />); return; }
-        const ulMatch = trimmed.match(/^[-*]\s+(.+)$/);
+        if (!trimmed) { flushList(`list-${key}`); continue; }
+        if (/^[-*_]{3,}$/.test(trimmed)) { flushList(`list-${key}`); out.push(<hr key={key} />); continue; }
+
+        // GFM Table
+        if (trimmed.includes('|') && lineIdx + 1 < lines.length && isTableSep(lines[lineIdx + 1]!)) {
+          flushList(`list-${key}`);
+          const headers = splitRow(line);
+          lineIdx += 2;
+          const rows: string[][] = [];
+          while (lineIdx < lines.length && lines[lineIdx]!.trim().includes('|') && lines[lineIdx]!.trim()) {
+            rows.push(splitRow(lines[lineIdx]!));
+            lineIdx++;
+          }
+          lineIdx--;
+          out.push(
+            <div key={`tbl-${key}`} className="md-table-wrap">
+              <table className="md-table">
+                <thead>
+                  <tr>{headers.map((h, i) => <th key={i}>{renderInline(h, citations, cite)}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, rIdx) => (
+                    <tr key={rIdx}>{headers.map((_, cIdx) => <td key={cIdx}>{renderInline(row[cIdx] ?? '', citations, cite)}</td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>,
+          );
+          continue;
+        }
+
+        const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
         const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
         if (ulMatch || olMatch) {
+          const indentSpaces = (line.match(/^(\s*)/)?.[1] ?? '').replace(/\t/g, '  ').length;
+          const depth = Math.min(2, Math.floor(indentSpaces / 2));
+          const depthClass = depth > 0 ? `md-nested-${depth}` : '';
           const isOl = Boolean(olMatch);
-          if (listItems.length && ordered !== isOl) flushList(`list-sw-${key}`);
-          ordered = isOl;
-          listItems.push(<li key={key}>{renderInline((ulMatch ?? olMatch)![1]!, citations, cite)}</li>);
-          return;
+          if (depth === 0 && listItems.length && ordered !== isOl) flushList(`list-sw-${key}`);
+          if (depth === 0) ordered = isOl;
+          const body = (ulMatch ?? olMatch)![1]!;
+          const task = body.match(/^\[( |x|X)\]\s+(.*)$/);
+          if (task) {
+            const checked = task[1]!.toLowerCase() === 'x';
+            listItems.push(
+              <li key={key} className={`md-task${depthClass ? ` ${depthClass}` : ''}`}>
+                <input type="checkbox" readOnly checked={checked} aria-label={checked ? '已完成' : '未完成'} />
+                <span>{renderInline(task[2]!, citations, cite)}</span>
+              </li>,
+            );
+          } else {
+            listItems.push(<li key={key} className={depthClass || undefined}>{renderInline(body, citations, cite)}</li>);
+          }
+          continue;
         }
         flushList(`list-${key}`);
-        const headMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+        const headMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
         if (headMatch) {
           const level = headMatch[1]!.length;
           const content = renderInline(headMatch[2]!, citations, cite);
           if (level === 1) out.push(<h1 key={key}>{content}</h1>);
           else if (level === 2) out.push(<h2 key={key}>{content}</h2>);
-          else out.push(<h3 key={key}>{content}</h3>);
-          return;
+          else if (level === 3) out.push(<h3 key={key}>{content}</h3>);
+          else out.push(<h4 key={key}>{content}</h4>);
+          continue;
         }
-        if (trimmed.startsWith('> ')) { out.push(<blockquote key={key}>{renderInline(trimmed.slice(2), citations, cite)}</blockquote>); return; }
+        if (trimmed.startsWith('> ')) {
+          const quote: string[] = [];
+          while (lineIdx < lines.length && lines[lineIdx]!.trim().startsWith('> ')) {
+            quote.push(lines[lineIdx]!.trim().slice(2));
+            lineIdx++;
+          }
+          lineIdx--;
+          out.push(<blockquote key={key}>{renderInline(quote.join(' '), citations, cite)}</blockquote>);
+          continue;
+        }
         out.push(<p key={key}>{renderInline(line, citations, cite)}</p>);
-      });
+      }
       flushList(`list-end-${segIdx}`);
     });
     return out;
-  }, [text, citations]);
-
-  return <div className="markdown">{blocks}</div>;
-});
+}
 
 createRoot(document.getElementById('root')!).render(<Panel />);

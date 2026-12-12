@@ -13,7 +13,7 @@ import {
 export default defineContentScript({
   matches: [],
   registration: 'runtime',
-  main() {
+  main(ctx) {
     if (!document.documentElement || document.querySelector('pellucid-overlay')) return;
 
     const host = document.createElement('pellucid-overlay');
@@ -63,12 +63,12 @@ export default defineContentScript({
         width: min(var(--panel-w), calc(100vw - 24px));
         z-index: 2147483646;
         display: flex;
-        border-radius: 16px;
+        border-radius: 18px;
         background: #f7f8fa;
         box-shadow:
-          0 22px 54px rgba(15, 23, 42, 0.22),
-          0 6px 18px rgba(15, 23, 42, 0.10),
-          0 0 0 1px rgba(15, 23, 42, 0.11);
+          0 0 0 0.5px rgba(15, 23, 42, 0.10),
+          0 12px 32px -4px rgba(15, 23, 42, 0.18),
+          0 28px 68px -12px rgba(15, 23, 42, 0.24);
         transform: translateX(calc(100% + 28px));
         opacity: 0;
         pointer-events: none;
@@ -96,11 +96,26 @@ export default defineContentScript({
         pointer-events: none;
       }
       .frame-wrap {
+        position: relative;
         flex: 1;
         min-width: 0;
         height: 100%;
-        border-radius: 16px;
+        border-radius: 18px;
         overflow: hidden;
+      }
+      .drawer::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        padding: 1px;
+        background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.45) 26%, rgba(15, 23, 42, 0.08) 54%, rgba(255, 255, 255, 0.65) 100%);
+        -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+        mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+        -webkit-mask-composite: xor;
+        mask-composite: exclude;
+        pointer-events: none;
+        z-index: 6;
       }
       .panel-frame {
         width: 100%;
@@ -144,12 +159,19 @@ export default defineContentScript({
         transform: translateY(-50%);
         pointer-events: none;
         white-space: nowrap;
-        padding: 6px 10px;
-        border-radius: 9px;
-        background: #ffffff;
+        padding: 6px 11px;
+        border-radius: 10px;
+        border: 0;
+        background:
+          linear-gradient(152deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.12) 100%),
+          rgba(255, 255, 255, 0.78);
+        -webkit-backdrop-filter: blur(18px) saturate(190%);
+        backdrop-filter: blur(18px) saturate(190%);
         color: #111827;
-        border: 1px solid rgba(15, 23, 42, 0.10);
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        box-shadow:
+          0 0 0 0.5px rgba(15, 23, 42, 0.09),
+          0 8px 24px rgba(15, 23, 42, 0.14),
+          inset 0 1px 1px rgba(255, 255, 255, 0.88);
         font: 500 12px/1.4 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         animation: tipIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -160,9 +182,12 @@ export default defineContentScript({
       .drawer[data-theme='dark'] {
         background: #111111;
         box-shadow:
-          0 24px 64px rgba(0, 0, 0, 0.62),
-          0 6px 20px rgba(0, 0, 0, 0.36),
-          0 0 0 1px rgba(255, 255, 255, 0.12);
+          0 0 0 0.5px rgba(0, 0, 0, 0.62),
+          0 14px 36px -4px rgba(0, 0, 0, 0.54),
+          0 32px 76px -12px rgba(0, 0, 0, 0.68);
+      }
+      .drawer[data-theme='dark']::before {
+        background: linear-gradient(135deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0.14) 26%, rgba(255, 255, 255, 0.03) 54%, rgba(255, 255, 255, 0.24) 100%);
       }
       .drawer[data-theme='dark'] .resize-handle::after {
         background: rgba(255, 255, 255, 0.24);
@@ -289,7 +314,7 @@ export default defineContentScript({
       handle.addEventListener('pointercancel', onUp);
     });
 
-    window.addEventListener('message', event => {
+    const onWindowMessage = (event: MessageEvent) => {
       if (event.origin !== extOrigin || event.source !== iframe.contentWindow) return;
       if (!event.data || typeof event.data !== 'object') return;
       if (event.data.type === 'pellucid:overlay:close') {
@@ -298,9 +323,10 @@ export default defineContentScript({
         if (event.data.theme !== undefined) applyTheme(event.data.theme as ThemeMode);
         if (event.data.width !== undefined) applyWidth(event.data.width);
       }
-    });
+    };
+    window.addEventListener('message', onWindowMessage);
 
-    browser.runtime.onMessage.addListener((msg: OverlayTabMessage, _sender, sendResponse) => {
+    const onRuntimeMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (msg: OverlayTabMessage, _sender, sendResponse) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'overlay:ping') {
         sendResponse({ ok: true, open });
@@ -326,6 +352,14 @@ export default defineContentScript({
         sendResponse({ ok: true, open: false });
         return true;
       }
+    };
+    browser.runtime.onMessage.addListener(onRuntimeMessage);
+
+    ctx.onInvalidated(() => {
+      hideTip();
+      window.removeEventListener('message', onWindowMessage);
+      browser.runtime.onMessage.removeListener(onRuntimeMessage);
+      host.remove();
     });
   },
 });

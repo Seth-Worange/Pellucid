@@ -42,6 +42,8 @@ export function CustomSelect({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const activeIdxRef = useRef(activeIdx);
+  activeIdxRef.current = activeIdx;
 
   const selected = options.find(opt => opt.value === value) ?? options[0];
 
@@ -49,6 +51,10 @@ export function CustomSelect({
     if (!open) return;
     const idx = options.findIndex(opt => opt.value === value);
     setActiveIdx(idx >= 0 ? idx : 0);
+  }, [open, options, value]);
+
+  useEffect(() => {
+    if (!open) return;
 
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
@@ -73,7 +79,7 @@ export function CustomSelect({
         setActiveIdx(i => (i - 1 + Math.max(1, options.length)) % Math.max(1, options.length));
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        const chosen = options[activeIdx];
+        const chosen = options[activeIdxRef.current];
         if (chosen) onChange(chosen.value);
         setOpen(false);
         triggerRef.current?.focus();
@@ -91,7 +97,7 @@ export function CustomSelect({
       document.removeEventListener('scroll', onResizeOrScroll, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [activeIdx, onChange, open, options, value]);
+  }, [onChange, open, options]);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;

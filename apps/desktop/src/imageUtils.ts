@@ -25,10 +25,6 @@ export function setWebviewImageDrag(payload: DraggedImagePayload | null) {
   activeWebviewImageDrag = payload;
 }
 
-export function getWebviewImageDrag(): DraggedImagePayload | null {
-  return activeWebviewImageDrag;
-}
-
 export function parseImageDragData(dt: DataTransfer): DraggedImagePayload | null {
   try {
     const raw = dt.getData(PELLUCID_IMAGE_MIME);

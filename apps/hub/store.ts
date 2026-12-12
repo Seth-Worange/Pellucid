@@ -446,11 +446,19 @@ export function openStore(directory: string) {
     return source(id);
   }
 
+  function escapeLike(value: string) {
+    return value.replace(/[\\%_]/g, ch => `\\${ch}`);
+  }
+
   function listSources(query?: string, kind?: string, fullLibrary = false): SourceSummary[] {
     const term = query?.trim();
     const where: string[] = ['s.deleted_at IS NULL'];
     const params: string[] = [];
-    if (term) { where.push('(s.title LIKE ? OR s.url LIKE ?)'); params.push(`%${term}%`, `%${term}%`); }
+    if (term) {
+      const like = `%${escapeLike(term)}%`;
+      where.push("(s.title LIKE ? ESCAPE '\\' OR s.url LIKE ? ESCAPE '\\')");
+      params.push(like, like);
+    }
     if (kind && ['web', 'pdf', 'markdown'].includes(kind)) { where.push('s.kind = ?'); params.push(kind); }
     const sql = `
       SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pdf_metadata_title AS pdfMetadataTitle, s.pinned, s.collection, s.updated_at AS updatedAt,
@@ -696,7 +704,8 @@ export function openStore(directory: string) {
     try {
       const { annotation } = input;
       const saved = annotation && db.prepare('SELECT source_id FROM annotations WHERE id = ?').get(annotation.id);
-      const existingRow = db.prepare('SELECT id, deleted_at FROM sources WHERE url = ?').get(url) as { id: string; deleted_at: string | null } | undefined;
+      const existingRow = db.prepare('SELECT id, title, versionId, deleted_at FROM sources WHERE url = ?').get(url) as
+        { id: string; title: string; versionId: string | null; deleted_at: string | null } | undefined;
       const oldId = existingRow?.id;
       if (oldId && !existingRow?.deleted_at && input.markdown === WEB_LIVE_ARCHIVE && !annotation) {
         const current = source(oldId);
@@ -715,8 +724,9 @@ export function openStore(directory: string) {
 
       const id = oldId ?? randomUUID();
       db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title) VALUES (?, ?, ?, ?)').run(id, 'web', url, input.title);
-      const versionId = upsertVersion(id, input.markdown);
-      db.prepare('UPDATE sources SET versionId = ?, title = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, input.title, id);
+      const retained = input.markdown === WEB_LIVE_ARCHIVE ? existingRow : undefined;
+      const versionId = retained?.versionId ?? upsertVersion(id, input.markdown);
+      db.prepare('UPDATE sources SET versionId = ?, title = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, retained?.title ?? input.title, id);
       if (annotation) {
         db.prepare('INSERT INTO annotations (id, source_id, versionId, anchor, color) VALUES (?, ?, ?, ?, ?)')
           .run(annotation.id, id, versionId, JSON.stringify(annotation.anchor), annotation.color ?? 'amber');
@@ -962,30 +972,72 @@ export function openStore(directory: string) {
     return source(id);
   }
 
+  function collectOwnedFiles(id: string) {
+    const hashes = (db.prepare('SELECT DISTINCT hash FROM versions WHERE source_id = ?').all(id) as Array<{ hash: string }>)
+      .map(r => r.hash);
+    const src = db.prepare('SELECT url FROM sources WHERE id = ?').get(id) as { url?: string } | undefined;
+    const pdfUrls = src?.url && src.url.startsWith('local://pdf/') ? [src.url] : [];
+    return { hashes, pdfUrls };
+  }
+
+  function reclaimUnreferencedFiles(hashes: Set<string>, pdfUrls: Set<string>) {
+    for (const digest of hashes) {
+      if (!/^[a-f0-9]{64}$/.test(digest)) continue;
+      const stillUsed = db.prepare('SELECT 1 FROM versions WHERE hash = ? LIMIT 1').get(digest);
+      if (!stillUsed) {
+        try { rmSync(join(archiveDir, `${digest}.md`), { force: true }); } catch { /* ignore */ }
+      }
+    }
+    for (const url of pdfUrls) {
+      const name = url.slice('local://pdf/'.length);
+      if (!/^[a-f0-9]{64}\.pdf$/.test(name)) continue;
+      const stillUsed = db.prepare('SELECT 1 FROM sources WHERE url = ? LIMIT 1').get(url);
+      if (!stillUsed) {
+        try { rmSync(join(pdfsDir, name), { force: true }); } catch { /* ignore */ }
+      }
+    }
+  }
+
   function purgeSource(id: string) {
     const row = sourceRowAny(id);
     if (!row) throw new HttpError(404, '找不到此来源');
+    const hashes = new Set<string>();
+    const pdfUrls = new Set<string>();
     db.exec('BEGIN IMMEDIATE');
     try {
+      const owned = collectOwnedFiles(id);
+      for (const h of owned.hashes) hashes.add(h);
+      for (const u of owned.pdfUrls) pdfUrls.add(u);
       removeSourcePermanent(id);
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+    reclaimUnreferencedFiles(hashes, pdfUrls);
   }
 
   function emptyTrash(): number {
+    const hashes = new Set<string>();
+    const pdfUrls = new Set<string>();
+    let count = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
       const ids = db.prepare('SELECT id FROM sources WHERE deleted_at IS NOT NULL').all() as Array<{ id: string }>;
-      for (const row of ids) removeSourcePermanent(row.id);
+      count = ids.length;
+      for (const row of ids) {
+        const owned = collectOwnedFiles(row.id);
+        for (const h of owned.hashes) hashes.add(h);
+        for (const u of owned.pdfUrls) pdfUrls.add(u);
+        removeSourcePermanent(row.id);
+      }
       db.exec('COMMIT');
-      return ids.length;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+    reclaimUnreferencedFiles(hashes, pdfUrls);
+    return count;
   }
 
   function deleteSource(id: string) {
@@ -1079,9 +1131,15 @@ export function openStore(directory: string) {
   }
 
   function retrieve(versionId: string, terms: string[], rawQuery = '') {
-    const query = terms.filter(term => [...term].length >= 3).map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ');
+    const longTerms = terms.filter(term => [...term].length >= 3);
+    const hasShortTerms = terms.some(term => [...term].length > 0 && [...term].length < 3);
+    const query = longTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ');
     const ftsMatches = query ? db.prepare(`SELECT text FROM passages WHERE version_id = ? AND passages MATCH ?
-      ORDER BY rank LIMIT 8`).all(versionId, query).map(row => String(row.text)) : [];
+      ORDER BY rank LIMIT 24`).all(versionId, query).map(row => String(row.text)) : [];
+    if (ftsMatches.length >= 6 && !hasShortTerms) {
+      const ranked = rankPassagesByRelevance([...new Set(ftsMatches)], terms, rawQuery, 8);
+      if (ranked.length > 0) return ranked;
+    }
     const all = db.prepare('SELECT text FROM passages WHERE version_id = ? ORDER BY rowid').all(versionId).map(row => String(row.text));
     const pool = [...new Set([...ftsMatches, ...all])];
     const ranked = rankPassagesByRelevance(pool, terms, rawQuery, 8);
@@ -1519,13 +1577,13 @@ export function openStore(directory: string) {
   function searchAll(rawQuery: string): SearchHit[] {
     const term = rawQuery.trim();
     if (!term) return [];
-    const like = `%${term}%`;
+    const like = `%${escapeLike(term)}%`;
     const hits: SearchHit[] = [];
 
     const annRows = db.prepare(`
       SELECT a.id AS annotationId, a.source_id AS sourceId, a.anchor, a.comment, s.title, s.kind
       FROM annotations a JOIN sources s ON s.id = a.source_id
-      WHERE s.deleted_at IS NULL AND (a.anchor LIKE ? OR a.comment LIKE ?)
+      WHERE s.deleted_at IS NULL AND (json_extract(a.anchor, '$.exact') LIKE ? ESCAPE '\\' OR a.comment LIKE ? ESCAPE '\\')
       ORDER BY s.updated_at DESC LIMIT 12
     `).all(like, like) as Array<{ annotationId: string; sourceId: string; anchor: string; comment: string; title: string; kind: Source['kind'] }>;
     for (const row of annRows) {
@@ -1540,7 +1598,7 @@ export function openStore(directory: string) {
     const noteRows = db.prepare(`
       SELECT n.source_id AS sourceId, n.body, s.title, s.kind
       FROM notes n JOIN sources s ON s.id = n.source_id
-      WHERE s.deleted_at IS NULL AND n.body LIKE ?
+      WHERE s.deleted_at IS NULL AND n.body LIKE ? ESCAPE '\\'
       ORDER BY s.updated_at DESC LIMIT 8
     `).all(like) as Array<{ sourceId: string; body: string; title: string; kind: Source['kind'] }>;
     for (const row of noteRows) {
