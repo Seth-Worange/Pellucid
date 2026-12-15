@@ -24,7 +24,7 @@ import {
 } from './imageUtils.ts';
 import { RichText } from './MarkdownView.tsx';
 import { Presence } from './motion.tsx';
-import { AssetImage } from './PdfViewer.tsx';
+import { AssetImage } from './AssetImage.tsx';
 
 function protocolBadge(locale: Locale, protocol: AiProtocol): string {
   const map: Record<AiProtocol, [string, string]> = {
@@ -35,6 +35,7 @@ function protocolBadge(locale: Locale, protocol: AiProtocol): string {
     'codex-cli': ['Codex 登录态', 'Codex CLI'],
     'claude-cli': ['Claude CLI', 'Claude CLI'],
     'codebuddy-cli': ['WorkBuddy Code', 'WorkBuddy Code'],
+    'dsh-cli': ['DeepSeek Harness', 'DeepSeek Harness'],
     'doubao-cli': ['豆包工作', 'Doubao Work'],
   };
   return locale === 'en' ? map[protocol][1] : map[protocol][0];

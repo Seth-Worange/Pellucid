@@ -55,8 +55,8 @@ export function hasInteractiveAnswer(answer: string): boolean {
 /** Normalize provider JSON and report a concrete repair hint for the next model turn. */
 export function validateWidgetAnswer(answer: string): { answer: string } | { error: string } {
   const blocks = splitAnswerFigures(answer);
-  const uiBlock = blocks.find(block => block.kind === 'ui');
-  if (uiBlock && uiBlock.kind === 'ui') {
+  for (const uiBlock of blocks) {
+    if (uiBlock.kind !== 'ui') continue;
     const qualityError = auditChatUiQuality(uiBlock.ui);
     if (qualityError) return { error: qualityError };
   }

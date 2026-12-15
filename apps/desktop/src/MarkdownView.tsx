@@ -2,42 +2,12 @@ import { parseChatFlow } from '../../../shared/chat-flow.ts';
 import { renderAnswerFigures } from '../../../shared/AnswerFigures.tsx';
 import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
-import { AssetImage } from './PdfViewer.tsx';
-
-const remoteImgCache = new Map<string, string>();
-const remoteImgInflight = new Map<string, { promise: Promise<string>; controller: AbortController; refs: number }>();
-const katexHtmlCache = new Map<string, string>();
-const KATEX_CACHE_MAX = 500;
-
-function renderKatexCached(expr: string, display: boolean): string {
-  const clean = expr.trim();
-  const key = `${display ? 'D' : 'I'}:${clean}`;
-  const hit = katexHtmlCache.get(key);
-  if (hit !== undefined) {
-    katexHtmlCache.delete(key);
-    katexHtmlCache.set(key, hit);
-    return hit;
-  }
-  const html = katex.renderToString(clean, {
-    displayMode: display,
-    throwOnError: false,
-    strict: false,
-    trust: false,
-  });
-  katexHtmlCache.set(key, html);
-  if (katexHtmlCache.size > KATEX_CACHE_MAX) {
-    const oldest = katexHtmlCache.keys().next().value;
-    if (oldest !== undefined) katexHtmlCache.delete(oldest);
-  }
-  return html;
-}
+import { AssetImage, useReaderImage } from './AssetImage.tsx';
 
 function RemoteImage({
   src, alt, token, referer, locale = 'zh', onOpenExternal,
@@ -49,67 +19,10 @@ function RemoteImage({
   locale?: Locale;
   onOpenExternal?: (url: string) => void;
 }) {
-  const [blobUrl, setBlobUrl] = useState<string>(() => remoteImgCache.get(src) || '');
-  const [failed, setFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-
-  useEffect(() => {
-    setFailed(false);
-    const cached = retryCount === 0 ? remoteImgCache.get(src) : undefined;
-    if (cached) {
-      setBlobUrl(cached);
-      return;
-    }
-    if (!token) {
-      setBlobUrl(src);
-      return;
-    }
-    let alive = true;
-    let entry = retryCount === 0 ? remoteImgInflight.get(src) : undefined;
-    if (!entry) {
-      const controller = new AbortController();
-      const params = new URLSearchParams({ url: src });
-      if (referer && /^https?:\/\//i.test(referer)) params.set('referer', referer);
-      const promise = fetch(`/v1/web/image?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      })
-        .then(res => {
-          if (!res.ok) throw new Error(String(res.status));
-          return res.blob();
-        })
-        .then(blob => {
-          const existing = remoteImgCache.get(src);
-          if (existing) return existing;
-          const objectUrl = URL.createObjectURL(blob);
-          if (remoteImgCache.size >= 160) {
-            const oldest = remoteImgCache.keys().next().value;
-            if (oldest) remoteImgCache.delete(oldest);
-          }
-          remoteImgCache.set(src, objectUrl);
-          return objectUrl;
-        })
-        .finally(() => {
-          if (remoteImgInflight.get(src)?.promise === promise) remoteImgInflight.delete(src);
-        });
-      entry = { promise, controller, refs: 0 };
-      remoteImgInflight.set(src, entry);
-    }
-    entry.refs += 1;
-    const activeEntry = entry;
-    activeEntry.promise.then(
-      url => { if (alive) setBlobUrl(url); },
-      () => { if (alive) setFailed(true); },
-    );
-    return () => {
-      alive = false;
-      activeEntry.refs -= 1;
-      if (activeEntry.refs <= 0 && remoteImgInflight.get(src) === activeEntry) {
-        activeEntry.controller.abort();
-        remoteImgInflight.delete(src);
-      }
-    };
-  }, [referer, retryCount, src, token]);
+  const params = new URLSearchParams({ url: src });
+  if (referer && /^https?:\/\//i.test(referer)) params.set('referer', referer);
+  const { src: blobUrl, failed, setFailed } = useReaderImage(token ? '/v1/web/image?' + params : src, token, retryCount);
 
   if (failed) {
     return (
@@ -171,11 +84,12 @@ function InteractiveImage({
   );
 }
 
+const MathContent = lazy(() => import('./MathContent.tsx'));
+
 export const MathBlock = memo(function MathBlock({ expr, display }: { expr: string; display: boolean }) {
-  const html = renderKatexCached(expr, display);
-  return display
-    ? <div className="math-block" dangerouslySetInnerHTML={{ __html: html }} />
-    : <span className="math-inline" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <Suspense fallback={<span aria-busy="true">{expr}</span>}>
+    <MathContent expr={expr} display={display} />
+  </Suspense>;
 });
 
 function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {

@@ -230,6 +230,8 @@ async function serveWorkbench(incoming) {
     if (!['GET', 'POST', 'PUT', 'DELETE'].includes(incoming.method)) return new Response(null, { status: 405 });
     let hub;
     try {
+      // Static assets can load alongside the Hub. Keep API requests behind its verified startup.
+      if (startingHub) await startingHub;
       const needsSettingsToken = (incoming.method === 'PUT' && url.pathname === '/v1/settings')
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
         || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
@@ -650,10 +652,9 @@ if (!singleLock) {
       if (isMac && !isPackaged && existsSync(brandIcon(256))) {
         app.dock?.setIcon(brandIcon(256));
       }
-      await ensureHub();
       protocol.handle('pellucid', serveWorkbench);
       if (!existsSync(join(dist, 'index.html'))) throw new Error('请先构建 Pellucid 桌面工作台');
-      await createWindow();
+      await Promise.all([ensureHub(), createWindow()]);
       createTray();
     } catch (error) {
       dialog.showErrorBox('Pellucid 启动失败', error instanceof Error ? error.message : String(error));

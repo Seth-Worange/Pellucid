@@ -104,6 +104,7 @@ const PROTOCOL_OPTIONS: Array<{ id: AiProtocol; label: string; labelEn: string; 
   { id: 'codex-cli', label: '本机 Codex 登录态', labelEn: 'Local Codex Login', badge: '免 Key CLI', badgeEn: 'No-key CLI' },
   { id: 'claude-cli', label: '本机 Claude CLI', labelEn: 'Local Claude CLI', badge: '免 Key CLI', badgeEn: 'No-key CLI' },
   { id: 'codebuddy-cli', label: 'WorkBuddy Code CLI', labelEn: 'WorkBuddy Code CLI', badge: '本机 CLI', badgeEn: 'Local CLI' },
+  { id: 'dsh-cli', label: 'DeepSeek Harness', labelEn: 'DeepSeek Harness', badge: '本机 CLI', badgeEn: 'Local CLI' },
   { id: 'doubao-cli', label: '豆包工作 CLI', labelEn: 'Doubao Work CLI', badge: '本机 CLI', badgeEn: 'Local CLI' },
 ];
 
@@ -315,7 +316,7 @@ export function SettingsModal({
 
   async function fetchModels() {
     if (!hasDesktopBridge) return;
-    if (aiProtocol === 'doubao-cli') setModelTarget('primary');
+    if (aiProtocol === 'doubao-cli' || aiProtocol === 'dsh-cli') setModelTarget('primary');
     setLoadingModels(true);
     setErrMsg('');
     setSavedMsg('');
@@ -340,7 +341,7 @@ export function SettingsModal({
   }
 
   const isCliMode = isCliProtocol(aiProtocol);
-  const textOnlyCli = aiProtocol === 'codebuddy-cli' || aiProtocol === 'doubao-cli';
+  const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
   const navIndex = Math.max(0, NAV_ITEMS.findIndex(n => n.id === tab));
 
@@ -477,7 +478,7 @@ export function SettingsModal({
                   <div className="settings-card setting-row">
                     <span className="field-title-row">
                       <label className="field-title" htmlFor="interactive-visuals">{L(locale, '交互图解讲解', 'Interactive visual explanations')}</label>
-                      <InfoTip text={L(locale, '开启后讲解默认结合可交互图解；关闭后需在提问中明确要求交互或可视化时触发。', 'Automatically includes interactive visual explanations during Q&A; when off, triggers only when requested.')} />
+                      <InfoTip text={L(locale, '让模型按问题选择图解。关闭后仅在明确要求时使用。', 'Uses visuals when helpful; when off, triggers only when requested.')} />
                     </span>
                     <button
                       id="interactive-visuals"
@@ -493,7 +494,7 @@ export function SettingsModal({
                           void savePatch(
                             { interactiveVisuals: next },
                             next
-                              ? L(locale, '已开启常态交互图解讲解', 'Interactive visual explanations enabled')
+                              ? L(locale, '已开启自动图解', 'Interactive visual explanations enabled')
                               : L(locale, '已改为按需触发交互图解', 'Interactive visuals now trigger on demand'),
                           );
                         }
@@ -775,8 +776,9 @@ export function SettingsModal({
                             className={`protocol-chip${aiProtocol === opt.id ? ' active' : ''}`}
                             onClick={() => {
                               const prevDefaults = new Set(PROTOCOL_OPTIONS.map(o => o.defaultUrl).filter(Boolean));
-                              if (opt.id !== aiProtocol && (opt.id === 'codebuddy-cli' || opt.id === 'doubao-cli')) {
+                              if (opt.id !== aiProtocol && (isCliProtocol(opt.id) || isCliMode)) {
                                 setAiModel('');
+                                setAiVisionModel('');
                                 setAiReasoningEffort('auto');
                                 setModelTarget('primary');
                               }
@@ -855,7 +857,9 @@ export function SettingsModal({
                           {locale === 'en' ? PROTOCOL_OPTIONS.find(item => item.id === aiProtocol)?.labelEn
                             : PROTOCOL_OPTIONS.find(item => item.id === aiProtocol)?.label}
                         </span>
-                        <InfoTip text={L(locale, '使用已登录的官方 CLI。留空模型名可沿用 CLI 默认模型。', 'Uses the signed-in official CLI. Leave the model blank to use its default.')} />
+                        <InfoTip text={aiProtocol === 'dsh-cli'
+                          ? L(locale, '使用 dsh 已配置的账号或 DEEPSEEK_API_KEY，沿用 Harness 默认模型，仅支持文字。', 'Uses your dsh account or DEEPSEEK_API_KEY and the Harness default model. Text only.')
+                          : L(locale, '使用已登录的官方 CLI。留空模型名可沿用 CLI 默认模型。', 'Uses the signed-in official CLI. Leave the model blank to use its default.')} />
                       </div>
                     </div>
                   )}
@@ -874,6 +878,7 @@ export function SettingsModal({
                   )}
 
                   <div className="settings-card settings-stack">
+                    {aiProtocol !== 'dsh-cli' && <>
                     <div className="section-head">
                       <span className="field-title">{L(locale, '模型选择', 'Model Selection')}</span>
                       {aiProtocol !== 'codebuddy-cli' && <button
@@ -1142,6 +1147,7 @@ export function SettingsModal({
                       </div>
                     )}
                     {capHover && <CapabilityPopover model={capHover.model} rect={capHover.rect} />}
+                    </>}
 
                     <div className="setting-slider">
                       <div className="section-head">

@@ -392,6 +392,7 @@ export const CLI_PROVIDER_LABELS = {
   'claude-cli': 'Claude CLI',
   'codebuddy-cli': 'WorkBuddy Code CLI',
   'doubao-cli': '豆包工作 CLI',
+  'dsh-cli': 'DeepSeek Harness',
 } as const;
 export type CliProtocol = keyof typeof CLI_PROVIDER_LABELS;
 export type AiProtocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | CliProtocol;
@@ -400,10 +401,11 @@ export const CLI_DEFAULT_MODEL_LABELS: Record<CliProtocol, string> = {
   'claude-cli': 'Claude 默认',
   'codebuddy-cli': 'WorkBuddy 默认',
   'doubao-cli': '豆包工作默认',
+  'dsh-cli': 'DeepSeek Harness 默认',
 };
 
 export const AI_PROTOCOLS: readonly AiProtocol[] = [
-  'openai', 'openai-responses', 'anthropic', 'gemini', 'codex-cli', 'claude-cli', 'codebuddy-cli', 'doubao-cli',
+  'openai', 'openai-responses', 'anthropic', 'gemini', 'codex-cli', 'claude-cli', 'codebuddy-cli', 'doubao-cli', 'dsh-cli',
 ];
 
 export function isCliProtocol(protocol: AiProtocol | undefined): protocol is CliProtocol {

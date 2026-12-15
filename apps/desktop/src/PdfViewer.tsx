@@ -10,7 +10,6 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import 'pdfjs-dist/web/pdf_viewer.css';
 import { MAX_QUOTE_CHARS, PDF_INDEX_BATCH, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '../../../shared/protocol.ts';
 import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
@@ -44,38 +43,6 @@ async function readPdfTitle(doc: PDFDocumentProxy) {
     if (title && title.length <= 400 && !/^(?:untitled(?: document)?|unknown|无标题|未命名(?:文档)?|Microsoft Word|\S+\.(?:docx?|tex|dvi|pdf))$/i.test(title)) return title;
   }
   return '';
-}
-
-const assetUrlCache = new Map<string, string>();
-
-export function AssetImage({ asset, token, locale = 'zh', alt, onLoad }: {
-  asset: string; token: string; locale?: Locale; alt?: string; onLoad?: () => void;
-}) {
-  const [src, setSrc] = useState(() => assetUrlCache.get(asset) || '');
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    setFailed(false);
-    const cached = assetUrlCache.get(asset);
-    if (cached) { setSrc(cached); return; }
-    let active = true;
-    fetch(`/v1/assets/${asset}`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(res => (res.ok ? res.blob() : Promise.reject(new Error('load failed'))))
-      .then(blob => {
-        const url = URL.createObjectURL(blob);
-        assetUrlCache.set(asset, url);
-        if (active) setSrc(url);
-      })
-      .catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [asset, token]);
-  if (failed || !src) {
-    return (
-      <div className="asset-placeholder muted">
-        {failed ? L(locale, '截图加载失败，请重新预览', 'Failed to load snapshot') : L(locale, '加载截图中…', 'Loading snapshot…')}
-      </div>
-    );
-  }
-  return <img className="asset-thumb" src={src} alt={alt || L(locale, 'PDF 区域截图', 'PDF region snapshot')} onLoad={onLoad} onError={() => setFailed(true)} />;
 }
 
 function extractContinuousRects(range: Range, root: HTMLElement, box: DOMRect, rotation: number) {

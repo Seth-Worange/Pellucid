@@ -133,3 +133,47 @@ else if (args[0] === '-p') {
   assert.equal(await readReply(runWorkCli('doubao-cli', 'test', 'doubao-current', signal, 'off')), '豆包答复');
   await assert.rejects(() => readReply(runWorkCli('doubao-cli', 'logout', undefined, signal)), /doubao login/);
 });
+
+test('DeepSeek Harness uses isolated headless sessions and only trusts the final answer', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid dsh fixture '));
+  const windows = process.platform === 'win32';
+  const before = process.env.PATH!;
+  process.env.PATH = [dir, before].join(delimiter);
+  t.after(async () => {
+    process.env.PATH = before;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const script = join(dir, windows ? 'dsh.cjs' : 'dsh');
+  await writeFile(script, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const patch = JSON.parse(require('node:fs').readFileSync(args[args.indexOf('--patch') + 1]));
+if (!args.includes('headless') || !args.includes('--json') || !args.includes('read-only') || !args.includes('never')
+  || args.at(-1) !== '-' || args.join('').includes('真实问题')
+  || require('node:path').relative(process.cwd(), patch.find(x=>x.id === 'session-persistence-jsonl').config.root) !== 'sessions'
+  || !patch.find(x=>x.id === 'session-log-deepseek').disabled || !patch.find(x=>x.id === 'tool-bash').disabled
+  || process.env.DSH_TELEMETRY_DISABLED !== '1' || process.env.PELLUCID_DATA_DIR) process.exit(9);
+const send = x => console.log(JSON.stringify(x));
+let q = '';
+process.stdin.setEncoding('utf8').on('data',c=>q+=c).on('end',()=>{
+  send({type:'thinking',text:'private'});
+  send({type:'text',text:'partial'});
+  if(q==='cancel') return setTimeout(()=>{},10000);
+  if(q==='login') return send({type:'error',message:'missing DEEPSEEK_API_KEY'});
+  if(q==='incomplete') return;
+  send({type:'final',reason:{kind:'completed'},text:'完整回复'});
+});
+`, { mode: 0o755 });
+  if (windows) await writeFile(join(dir, 'dsh.cmd'), '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n');
+  const reply = async (input: string, signal = AbortSignal.timeout(8000)) => {
+    let out = '';
+    for await (const part of runWorkCli('dsh-cli', input, undefined, signal)) out += part;
+    return out;
+  };
+  assert.deepEqual(await listAvailableModels({ protocol: 'dsh-cli' }, AbortSignal.timeout(2000)), []);
+  assert.equal(await reply('真实问题 & | %'), '完整回复');
+  await assert.rejects(reply('login'), /授权不可用/);
+  await assert.rejects(reply('incomplete'), /未完成回复/);
+  const start = Date.now();
+  await assert.rejects(reply('cancel', AbortSignal.timeout(600)), { name: 'TimeoutError' });
+  assert.ok(Date.now() - start < 6000, 'cancel must not wait for the model to finish');
+});

@@ -7,7 +7,7 @@ import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -32,8 +32,9 @@ import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
 import { DocumentMarkdown, MathBlock, RichText } from './MarkdownView.tsx';
-import { AssetImage, PdfViewer, type PdfCiteFlash } from './PdfViewer.tsx';
-import { SettingsModal, type ColorPalette } from './SettingsModal.tsx';
+import { AssetImage } from './AssetImage.tsx';
+import type { PdfCiteFlash } from './PdfViewer.tsx';
+import type { ColorPalette } from './SettingsModal.tsx';
 import { NotionPublishDialog } from './NotionPublishDialog.tsx';
 import { TooltipLayer } from '../../../shared/TooltipLayer.tsx';
 import { LiquidGlassFilters } from '../../../shared/LiquidGlassFilters.tsx';
@@ -53,7 +54,11 @@ import {
 import { L, t, type Locale } from './i18n.ts';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
+import 'pdfjs-dist/web/pdf_viewer.css';
 import './desktop.css';
+
+const SettingsModal = lazy(() => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal })));
+const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
 type Section = 'annotations' | 'questions' | 'note';
 type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
@@ -528,9 +533,10 @@ function App() {
   }, [connected, query, token]);
 
   useEffect(() => {
+    if (!query.trim()) { void loadSources(); return; }
     const timer = window.setTimeout(() => { void loadSources(); }, 100);
     return () => clearTimeout(timer);
-  }, [loadSources]);
+  }, [loadSources, query]);
 
   const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive'): Promise<boolean> => {
     const target = rawUrl.trim();
@@ -912,6 +918,9 @@ function App() {
     };
   }, [connected, showLeft, leftWidth, displayedSources, visibleTrash, collections, kindFilter, query]);
 
+  if (!connected && desktopBridge && !authError) {
+    return <div className="auth-page" aria-busy="true"><Brand /></div>;
+  }
   if (!connected) {
     return <div className="auth-page">
       <section className="modal-card stack auth-card">
@@ -1732,7 +1741,7 @@ function App() {
       setSelectedId(source.id);
     }}/>}
     <Presence show={showSettings}>{showSettings && (
-      <SettingsModal
+      <Suspense fallback={null}><SettingsModal
         translateSelection={translateSelection}
         setTranslateSelection={value => {
           setTranslateSelection(value);
@@ -1779,7 +1788,7 @@ function App() {
         onStatusChange={setHubStatus}
         onClose={() => setShowSettings(false)}
         apiFetch={api}
-      />
+      /></Suspense>
     )}</Presence>
     <LiquidGlassFilters />
     <TooltipLayer />
@@ -2999,6 +3008,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           {loadError && <button type="button" className="tool-btn" onClick={openReading}><RefreshCw size={14} /> {L(locale, '重试', 'Retry')}</button>}
         </div>
       ) : isPdf ? (
+        <Suspense fallback={<div className="muted" aria-busy="true">{L(locale, '加载 PDF…', 'Loading PDF…')}</div>}>
         <PdfViewer
           active={active}
           locale={locale}
@@ -3018,6 +3028,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
           onNotice={setNotice}
           onError={setError}
         />
+        </Suspense>
       ) : inLiveWeb && reading ? (
         <WebLiveViewer
           ref={webLiveRef}

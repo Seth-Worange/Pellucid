@@ -32,3 +32,16 @@ export function loadKatexSandbox(): Promise<KatexSandboxPayload | null> {
   }
   return cached;
 }
+
+export function readHostTheme(view: HTMLElement) {
+  const style = getComputedStyle(view);
+  const rootStyle = getComputedStyle(document.documentElement);
+  const keys = [
+    'card-bg', 'subbar-bg', 'input-bg', 'ink', 'ink-secondary', 'ink-muted',
+    'divider', 'track', 'hover', 'sky', 'primary', 'primary-ink', 'positive', 'amber', 'rose', 'sage', 'violet',
+  ];
+  const colors = Object.fromEntries(keys.map(key => [key, style.getPropertyValue('--' + key).trim()]));
+  const font = rootStyle.fontFamily.trim();
+  const mono = rootStyle.getPropertyValue('--ui-font-mono').trim();
+  return { colors, font, mono };
+}

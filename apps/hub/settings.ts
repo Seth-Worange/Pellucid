@@ -106,8 +106,10 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const aiProtocol = parseProtocol(settings.aiProtocol ?? envProtocol);
     const fallbackUrl = defaultBaseUrlForProtocol(aiProtocol);
     const aiBaseUrl = (settings.aiBaseUrl ?? (aiProtocol === envProtocol ? envEndpoint : fallbackUrl)).trim() || fallbackUrl;
-    const aiModel = (settings.aiModel ?? env.PELLUCID_AI_MODEL ?? '').trim();
-    const aiVisionModel = (settings.aiVisionModel ?? env.PELLUCID_AI_VISION_MODEL ?? '').trim();
+    const aiModel = aiProtocol === 'dsh-cli' ? '' :
+      (settings.aiModel ?? (aiProtocol === envProtocol ? env.PELLUCID_AI_MODEL : undefined) ?? '').trim();
+    const aiVisionModel = isCliProtocol(aiProtocol) && aiProtocol !== 'codex-cli' ? '' :
+      (settings.aiVisionModel ?? (aiProtocol === envProtocol ? env.PELLUCID_AI_VISION_MODEL : undefined) ?? '').trim();
     const aiFavoriteModels: ModelOption[] = Array.isArray(settings.aiFavoriteModels)
       ? settings.aiFavoriteModels.map(m => ({
           id: m.id,
@@ -278,7 +280,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function status(): HubStatus {
     const cliModels = active.aiProtocol === 'codex-cli' ? knownCodexModels()
       : active.aiProtocol === 'doubao-cli' ? knownDoubaoModels()
-      : active.aiProtocol === 'codebuddy-cli' ? [] : undefined;
+      : active.aiProtocol === 'codebuddy-cli' || active.aiProtocol === 'dsh-cli' ? [] : undefined;
     const currentCliModel = cliModels?.find(model => model.id === active.aiModel);
     const favorites = cliModels ? active.aiFavoriteModels.flatMap(favorite =>
       cliModels.find(model => model.id === favorite.id) ?? []) : active.aiFavoriteModels;

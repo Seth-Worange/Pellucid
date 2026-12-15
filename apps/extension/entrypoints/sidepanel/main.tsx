@@ -432,7 +432,7 @@ function Panel() {
           </button>
         </div>
         <div className="section-head" style={{ paddingTop: 2 }}>
-          <label htmlFor="interactive-visuals" title="开启后讲解默认结合可交互图解；关闭后需明确要求交互或可视化时触发">交互图解讲解</label>
+          <label htmlFor="interactive-visuals" title="让模型按问题选择图解。关闭后仅在明确要求时使用。">交互图解讲解</label>
           <button
             id="interactive-visuals"
             type="button"

@@ -57,7 +57,7 @@ export async function findCliBinary(name: string): Promise<string | null> {
 }
 
 export const CLAUDE_CLI_RECOMMENDED_MODELS = ['sonnet', 'opus', 'haiku'];
-type WorkCli = 'codebuddy-cli' | 'doubao-cli';
+type WorkCli = 'codebuddy-cli' | 'doubao-cli' | 'dsh-cli';
 
 function readEfforts(values: unknown[]) {
   return [...new Set(values.map(value => value === 'none' ? 'off' : value)
@@ -65,6 +65,7 @@ function readEfforts(values: unknown[]) {
 }
 
 async function findWorkCli(protocol: WorkCli) {
+  if (protocol === 'dsh-cli') return findCliBinary('dsh');
   if (protocol === 'codebuddy-cli') return await findCliBinary('codebuddy') ?? await findCliBinary('cbc');
   const bin = await findCliBinary('doubao');
   const parent = process.platform === 'win32' ? process.env.LOCALAPPDATA
@@ -77,6 +78,14 @@ async function findWorkCli(protocol: WorkCli) {
 function spawnCli(bin: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
   const common = { ...options, windowsHide: true };
   if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(bin)) return spawn(bin, args, common);
+  // Launch npm's dsh entry directly so cancellation targets Node, not an intermediate shell.
+  if (basename(bin).toLowerCase() === 'dsh.cmd') {
+    const dir = dirname(bin);
+    const modules = basename(dir) === '.bin' ? dirname(dir) : join(dir, 'node_modules');
+    const entry = join(modules, '@deepseek-ai', 'dsh', 'lib', 'bin.js');
+    const node = join(dir, 'node.exe');
+    if (existsSync(entry)) return spawn(existsSync(node) ? node : 'node.exe', [entry, ...args], common);
+  }
   const parts = [bin, ...args];
   if (parts.some(part => /["%\r\n]/.test(part))) throw new HttpError(502, '无法通过批处理启动本机 CLI，请改用原生可执行文件');
   return spawn(process.env.ComSpec || 'cmd.exe',
@@ -84,12 +93,44 @@ function spawnCli(bin: string, args: string[], options: { cwd?: string; env?: No
     { ...common, windowsVerbatimArguments: true });
 }
 
-async function cliEnv() {
-  const proxy = await resolveLiveProxyUrl();
+// A Windows npm command runs behind cmd.exe. Stopping just the shell leaves its
+// model process (and the stdout pipe) alive even after the user cancelled.
+const stopping = new WeakSet<ReturnType<typeof spawnCli>>();
+function stopCli(child: ReturnType<typeof spawnCli>) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null || stopping.has(child)) return;
+  stopping.add(child);
+  child.stdin.destroy();
+  child.stdout.destroy();
+  child.stderr.destroy();
+  if (process.platform === 'win32' && /cmd\.exe$/i.test(child.spawnfile)) {
+    execFile(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+      ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, timeout: 2500 }, err => {
+        if (err && child.exitCode === null) child.kill();
+      });
+  } else {
+    child.kill();
+    if (process.platform !== 'win32') {
+      const force = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 2000);
+      force.unref();
+      child.once('exit', () => clearTimeout(force));
+    }
+  }
+}
+
+function cleanCliEnv() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^PELLUCID_/i.test(key) || proxy && /^https?_proxy$/i.test(key)) delete env[key];
+    if (/^(?:PELLUCID_|ELECTRON_|NODE_OPTIONS$|DSH_CUA_CONSENT$)/i.test(key)) delete env[key];
   }
+  return env;
+}
+
+async function cliEnv() {
+  const proxy = await resolveLiveProxyUrl();
+  const env = cleanCliEnv();
+  if (proxy) for (const key of Object.keys(env)) if (/^https?_proxy$/i.test(key)) delete env[key];
   return proxy ? { ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy } : env;
 }
 
@@ -122,8 +163,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
       lines.close();
-      child.stdin.destroy();
-      child.kill();
+      stopCli(child);
       if (error) reject(error);
       else resolve({ models: loggedIn ? [...models.values()] : [], loggedIn: loggedIn === true, defaultModel, modelError });
     };
@@ -269,7 +309,17 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
     };
   };
 
-  const scanWork = async (protocol: WorkCli): Promise<LocalAiProvider> => {
+  const scanDsh = async (): Promise<LocalAiProvider> => {
+    const available = Boolean(await findCliBinary('dsh'));
+    return {
+      id: 'dsh-cli', protocol: 'dsh-cli', kind: 'cli', name: CLI_PROVIDER_LABELS['dsh-cli'],
+      available, loggedIn: false, models: [],
+      detail: available ? '已检测到 dsh · 使用 Harness 的账号或 API Key，首次问答时验证'
+        : '安装 DeepSeek Harness 命令行工具 dsh 后重新扫描',
+    };
+  };
+
+  const scanWork = async (protocol: Exclude<WorkCli, 'dsh-cli'>): Promise<LocalAiProvider> => {
     const bin = await findWorkCli(protocol);
     const workBuddy = protocol === 'codebuddy-cli';
     const login = bin && !workBuddy ? await spawnCheck(bin, ['auth', 'status'], 4000).catch(() => undefined) : undefined;
@@ -373,14 +423,14 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
     };
   };
 
-  return Promise.all([scanCodex(), scanClaude(), scanWork('codebuddy-cli'), scanWork('doubao-cli'), scanOllama(), scanLmStudio(), scanOpenCode()]);
+  return Promise.all([scanCodex(), scanClaude(), scanDsh(), scanWork('codebuddy-cli'), scanWork('doubao-cli'), scanOllama(), scanLmStudio(), scanOpenCode()]);
 }
 
 function spawnCheck(bin: string, args: string[], timeoutMs: number, options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     const { signal, env } = options;
     signal?.throwIfAborted();
-    const child = spawnCli(bin, args, { env });
+    const child = spawnCli(bin, args, { cwd: homedir(), env: env ?? cleanCliEnv() });
     child.stdin.on('error', () => {});
     child.stdin.end();
     let stdout = '';
@@ -390,7 +440,7 @@ function spawnCheck(bin: string, args: string[], timeoutMs: number, options: { e
       signal?.removeEventListener('abort', stop);
       resolve({ ok, stdout, stderr });
     };
-    const stop = () => { child.kill(); finish(false); };
+    const stop = () => { stopCli(child); finish(false); };
     const timer = setTimeout(stop, timeoutMs);
     signal?.addEventListener('abort', stop, { once: true });
     child.stdout.setEncoding('utf8').on('data', d => { stdout += String(d).slice(0, 512_000 - stdout.length); });
@@ -466,8 +516,7 @@ export async function* runCodexCli(
     const lines = createInterface({ input: child.stdout });
     const onAbort = () => {
       lines.close();
-      child.stdin.destroy();
-      child.kill();
+      stopCli(child);
     };
     signal.addEventListener('abort', onAbort, { once: true });
     child.stdin.on('error', () => { /* Read the CLI failure from stderr and exit status. */ });
@@ -566,10 +615,7 @@ export async function* runClaudeCli(
 
     const onAbort = () => {
       state.done = true;
-      try { child.kill(); } catch { /* ignore */ }
-      try { child.stdin.destroy(); } catch { /* ignore */ }
-      try { child.stdout.destroy(); } catch { /* ignore */ }
-      try { child.stderr.destroy(); } catch { /* ignore */ }
+      try { stopCli(child); } catch { /* ignore */ }
       wake();
     };
     signal.addEventListener('abort', onAbort, { once: true });
@@ -650,11 +696,30 @@ export async function* runClaudeCli(
       }
     } finally {
       signal.removeEventListener('abort', onAbort);
-      if (child.exitCode === null) child.kill();
+      if (child.exitCode === null) stopCli(child);
     }
   } finally {
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+}
+
+// The shipped headless profile defaults to workspace-write, persisted sessions and
+// log uploads. Use a per-invocation overlay without editing the user's dsh profile.
+function prepareHarness(cwd: string, env: NodeJS.ProcessEnv) {
+  env.DSH_TELEMETRY_DISABLED = '1';
+  env.DSH_PERMISSION_MODE = 'read-only';
+  const disabled = ['session-log-deepseek', 'session-title-llm', 'tool-bash', 'tool-pwsh', 'tool-fs',
+    'tool-fs-search', 'tool-web', 'tool-todo', 'tool-goal', 'tool-skill', 'tool-jobs', 'tool-workflow', 'tool-agent-team',
+    'tool-subagent', 'tool-subagent-control', 'tool-subagent-fork', 'agent-instructions'];
+  const patch = [
+    ...disabled.map(id => ({ id, disabled: true })),
+    ...['credentials', 'authorization', 'deepseek-account'].map(id => ({ id, disabled: false })),
+    { id: 'session-persistence-jsonl', config: { root: join(cwd, 'sessions') } },
+    { id: 'system-prompt', config: { personaPrefix: 'You are a reading assistant. Answer from the supplied material without using tools.' } },
+  ];
+  // JSON is a YAML subset. No query text or credential belongs in the patch or argv.
+  writeFileSync(join(cwd, 'reading.yml'), JSON.stringify(patch), { mode: 0o600 });
+  return ['--profile', 'headless', '--patch', './reading.yml', '--json', '--permission-mode', 'read-only', '--approval-policy', 'never', '-'];
 }
 
 export async function* runWorkCli(protocol: WorkCli, prompt: string, model: string | undefined, signal: AbortSignal,
@@ -662,14 +727,15 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
   const name = CLI_PROVIDER_LABELS[protocol];
   const bin = await findWorkCli(protocol);
   if (!bin) throw new HttpError(502, `未找到本机 ${name}，请安装官方 CLI 后重新扫描`);
-  const cleanModel = model?.trim();
+  const cleanModel = protocol === 'dsh-cli' ? undefined : model?.trim();
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, '本机模型名称格式无效');
   const env = await cliEnv();
   signal.throwIfAborted();
   const cwd = mkdtempSync(join(tmpdir(), 'pellucid-work-cli-'));
   try {
     const workBuddy = protocol === 'codebuddy-cli';
-    const args = workBuddy
+    const harness = protocol === 'dsh-cli';
+    const args = harness ? prepareHarness(cwd, env) : workBuddy
       ? ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config',
           '--permission-mode', 'dontAsk', '--max-turns', '1', '--no-session-persistence']
       : ['-p', '-', '--output-format', 'stream-json', '--permission-mode', 'ask_always'];
@@ -679,7 +745,7 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
       args.push('--settings', settings);
     }
     if (cleanModel) args.push('--model', cleanModel);
-    if (!workBuddy && cleanModel && reasoningEffort) {
+    if (protocol === 'doubao-cli' && cleanModel && reasoningEffort) {
       const models = doubaoCatalog ?? await listDoubaoModels(signal, bin).catch(() => []);
       if (models.find(option => option.id === cleanModel)?.capabilities?.reasoningEfforts?.includes(reasoningEffort)) {
         args.push('--effort', reasoningEffort === 'off' ? 'none' : reasoningEffort);
@@ -695,7 +761,7 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
       child.once('close', resolve);
     });
     const lines = createInterface({ input: child.stdout });
-    const stop = () => { lines.close(); child.stdin.destroy(); child.kill(); };
+    const stop = () => { lines.close(); stopCli(child); };
     signal.addEventListener('abort', stop, { once: true });
     child.stdin.on('error', () => {});
     child.stderr.setEncoding('utf8').on('data', chunk => { warning = (warning + chunk).slice(-2800); });
@@ -708,6 +774,19 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
         signal.throwIfAborted();
         let event;
         try { event = JSON.parse(line); } catch { continue; }
+        if (harness) {
+          // dsh reports intermediate assistant/tool turns and possibly truncated text.
+          // Only the terminal event contains the complete, authoritative answer.
+          if (event?.type === 'final') {
+            failed = event.reason?.kind !== 'completed';
+            if (typeof event.text === 'string') final = event.text;
+            if (failed) warning += String(event.reason?.error?.message ?? '').slice(0, 500);
+          } else if (event?.type === 'error') {
+            failed = true;
+            warning += String(event.message ?? '').slice(0, 500);
+          }
+          continue;
+        }
         if (event?.type === 'result') {
           failed = Boolean(event.is_error);
           const answer = event.result;
@@ -726,6 +805,12 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
       const code = await exited;
       signal.throwIfAborted();
       if (startupError || code !== 0 || failed || !final.trim()) {
+        if (harness) {
+          const auth = /api[_ -]?key|credential|unauthorized|authentication|401|登录|授权/i.test(warning);
+          throw new HttpError(502, auth
+            ? 'DeepSeek Harness 授权不可用，请先登录 Harness 或配置 DEEPSEEK_API_KEY'
+            : 'DeepSeek Harness 未完成回复，请在终端检查 dsh headless --help 与 Node.js 版本');
+        }
         const detail = (startupError?.message || (failed && final) || warning).replace(/\s+/g, ' ').trim().slice(0, 220);
         const signIn = workBuddy ? '请打开 codebuddy 并完成 /login' : '请在终端运行 doubao login';
         throw new HttpError(502, /login|未登录|需要登录|not authenticated/i.test(detail)
@@ -736,7 +821,10 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
       else if (final.startsWith(streamed) && final.length > streamed.length) yield final.slice(streamed.length);
     } finally {
       signal.removeEventListener('abort', stop);
-      if (child.exitCode === null) stop();
+      if (child.exitCode === null) {
+        stop();
+        await exited;
+      }
     }
   } finally {
     try { rmSync(cwd, { recursive: true, force: true }); } catch { /* Temporary CLI files may still be closing on Windows. */ }

@@ -199,7 +199,7 @@ test('default interactive mode guides explanations automatically while off mode 
   const plainChunks: AnswerChunk[] = [];
   for await (const chunk of autoModel({ id: 'auto-2', question: '只用文字讲解原理' }, context, new AbortController().signal)) plainChunks.push(chunk);
   assert.equal(autoReq.length, 2);
-  assert.doesNotMatch(autoReq[1]!, /交互图解讲解：默认开启/);
+  assert.doesNotMatch(autoReq[1]!, /交互图解讲解：默认开启|P\.drag|reading-widget/);
 
   // When disabled via setting -> instructs on-demand mode, while explicit trigger still enters verified visual loop
   const offReq: string[] = [];
@@ -307,4 +307,28 @@ test('reading-ui sandboxed HTML visuals parse titles, stream loading skeletons, 
   assert.deepEqual(validateWidgetAnswer(html + '\n\n' + uiBlock), { answer: uiBlock });
   assert.ok('error' in validateWidgetAnswer('```reading-ui\n<div class="ui-stage"><button>仅文字卡片</button></div>\n```'));
   assert.ok('error' in validateWidgetAnswer('```reading-ui\n<iframe src="x"></iframe>\n```'));
+});
+
+test('automatic diagrams stream prose and repair inert controls once without repeating the answer', async () => {
+  const bad = ['```reading-ui', '<svg viewBox="0 0 100 40"></svg><button>无效按钮</button>', '```'].join('\n');
+  const parts = [['正文 [E1]\n', '``', '`read', 'ing-ui\n', bad.split('\n').slice(1).join('\n'), '\n结论。'], ['正文 [E1]\n', visual]];
+  let calls = 0;
+  const model = modelFromConfig({
+    baseUrl: 'http://localhost:9000/v1', model: 'kimi-k3.1-pro', interactiveVisuals: true,
+    fetchImpl: async (_url, init) => {
+      if (calls) assert.match(String(init?.body), /缺少交互事件/);
+      const events = parts[calls++]!.map((content, i, all) => 'data: ' + JSON.stringify({
+        choices: [{ delta: { content }, finish_reason: i === all.length - 1 ? 'stop' : null }],
+      }) + '\n\n').join('');
+      return new Response(events + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const chunks: AnswerChunk[] = [];
+  for await (const chunk of model({ id: 'auto-repair', question: '解释这个过程' }, context, new AbortController().signal)) {
+    chunks.push(chunk);
+    if (visible(chunks) === '正文 [E1]\n' && chunks.length === 1) assert.equal(calls, 1);
+  }
+  assert.equal(calls, 2);
+  assert.equal(visible(chunks), '正文 [E1]\n' + visual + '\n结论。');
+  assert.ok('error' in validateWidgetAnswer(visual + '\n' + bad));
 });

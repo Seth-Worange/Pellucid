@@ -136,5 +136,13 @@ export function auditChatUiQuality(ui: ChatUi): string | null {
     return '检测到图解仅为被动自动播放动画，缺少可由用户直接操作的交互（请增加可点击的 SVG/Canvas 元素 .ui-hit、可拖拽手柄 P.drag、悬停读数 P.tip，或参数滑块/方案对比切换，避免做成只能观看的视频）';
   }
 
+  if (!/\b(?:addEventListener|P\s*\.\s*(?:drag|tip|timeline))\s*\(|\bon(?:click|change|input|key\w+|mouse\w+|pointer\w+|touch\w+|focus)\s*=/i.test(scripts + '\n' + markupNoScript)
+      && !/:(?:checked|hover|focus)\b/.test(html)) {
+    return '控件缺少交互事件，请让点击或输入实际改变图形与读数';
+  }
+  if (/<svg\b(?![^>]*\bviewBox\s*=)[^>]*\bwidth\s*=\s*["']?(?:[4-9]\d{2}|\d{4,})(?:px)?["'\s>]/i.test(markupNoScript)) {
+    return '固定宽度 SVG 缺少 viewBox，窄栏会裁切；请提供 viewBox 并使用自适应宽度';
+  }
+
   return null;
 }

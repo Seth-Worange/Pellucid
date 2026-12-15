@@ -36,16 +36,17 @@
     font-feature-settings: 'cv11', 'ss03', 'calt';
     font-optical-sizing: auto;
   }
-  * { box-sizing: border-box; scrollbar-width: none; }
-  *::-webkit-scrollbar { display: none; width: 0; height: 0; }
+  * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--divider) transparent; }
   html, body {
     margin: 0; padding: 0;
-    background: var(--card-bg); color: var(--ink);
-    overflow: hidden;
+    background: transparent; color: var(--ink);
+    overflow-wrap: anywhere;
   }
   #lab {
     display: flow-root;
-    padding: 13px 15px 15px;
+    padding: 4px 1px 6px;
+    max-width: 100%;
+    overflow-x: auto;
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -54,18 +55,19 @@
   h3 { font-size: 13px; font-weight: 600; color: var(--ink); }
 
   /* ========== Kinetic Visual-First Primitives ========== */
-  .ui-shell, .stack, .ui-stack { display: grid; gap: 10px; min-width: 0; }
+  .ui-shell, .stack, .ui-stack { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
   .ui-bar {
     display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0;
   }
   .ui-seg {
-    display: inline-flex; align-items: center; gap: 2px; padding: 2.5px;
-    border-radius: 999px;
+    display: inline-flex; align-items: stretch; gap: 3px; padding: 3px;
+    max-width: 100%; min-width: 0; flex-wrap: wrap; border-radius: 12px;
     background: color-mix(in srgb, var(--track) 88%, var(--card-bg));
     border: 1px solid color-mix(in srgb, var(--divider) 78%, transparent);
   }
   .ui-seg > button {
-    min-height: 26px; padding: 3px 11px; border: 0; border-radius: 999px;
+    min-height: 28px; padding: 4px 10px; border: 0; border-radius: 9px;
+    flex: 1 1 auto; white-space: normal; text-wrap: balance;
     background: transparent; color: var(--ink-secondary);
     font-size: 12px; font-weight: 500; box-shadow: none;
   }
@@ -85,17 +87,14 @@
   .ui-scrub { flex: 1 1 110px; min-width: 78px; }
   .ui-canvas-wrap {
     position: relative; min-width: 0;
-    border-radius: 12px; overflow: hidden;
-    background: color-mix(in srgb, var(--ink) 2.2%, var(--card-bg));
-    border: 1px solid color-mix(in srgb, var(--divider) 78%, transparent);
+    border-radius: 12px; overflow: auto;
+    background: var(--surface);
   }
   .ui-canvas-wrap > canvas { display: block; width: 100%; border-radius: 0; }
   .ui-canvas-wrap > svg { display: block; width: 100%; max-height: 460px; height: auto; margin-inline: auto; }
   .ui-eq {
     display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
-    gap: 6px 14px; padding: 8px 13px; border-radius: 10px; min-height: 38px;
-    background: color-mix(in srgb, var(--ink) 2.4%, var(--card-bg));
-    border: 1px solid color-mix(in srgb, var(--divider) 74%, transparent);
+    gap: 6px 14px; padding: 4px 0; min-height: 32px;
     color: var(--ink); font-size: 13.5px; line-height: 1.45;
   }
   .ui-eq-term {
@@ -152,9 +151,7 @@
     grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
   }
   .ui-param {
-    display: grid; gap: 4px; padding: 7px 10px 6px; border-radius: 9px;
-    background: color-mix(in srgb, var(--track) 52%, transparent);
-    border: 1px solid color-mix(in srgb, var(--divider) 72%, transparent);
+    display: grid; gap: 4px; padding: 3px 2px;
   }
   .ui-param-head {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -336,7 +333,7 @@
   }
   :focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
   input[type=range]:focus-visible { outline: 0; }
-  svg { display: block; max-width: 100%; height: auto; font-family: var(--ui-font); }
+  svg:not(.katex *) { display: block; max-width: 100%; height: auto; font-family: var(--ui-font); }
   svg text { font-family: var(--ui-font); font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
   canvas { display: block; max-width: 100%; border-radius: 8px; }
   code, pre { font-family: var(--ui-font-mono); }
@@ -358,6 +355,46 @@
 </style>
 <style id="katex-css"></style>
 <style id="custom"></style>
+<style>
+  /* The selection outline belongs to a shape. SVG also inherits it on glyphs. */
+  #lab svg :is(text, tspan) { stroke: none !important; stroke-width: 0 !important; }
+  :where(#lab svg text:not([fill])) { fill: var(--ink); }
+  :root[data-theme="dark"] #lab svg text:is([fill="black" i], [fill="#000"], [fill="#000000"]) { fill: var(--ink); }
+  #lab svg text[fill="currentColor"] { color: var(--ink); }
+  #lab :where(.ui-shell, .ui-bar, .ui-stack, .ui-eq, .ui-seg, .ui-params, .ui-param, .ui-canvas-wrap, .ui-meter, .ui-meters),
+  #lab :where(.ui-shell, .ui-bar, .ui-stack, .ui-eq, .ui-seg, .ui-params, .ui-param) > * {
+    min-width: 0; max-width: 100%;
+  }
+  #lab .ui-bar, #lab .ui-seg { flex-wrap: wrap; }
+  #lab .ui-seg > button { white-space: normal; overflow-wrap: anywhere; }
+  #lab .ui-eq { justify-content: safe center; overflow-x: auto; }
+  #lab :is(.ui-math, .ui-math-display, [data-ui-tex], .katex-display) {
+    min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden;
+    padding-block: .16em; vertical-align: middle; text-align: start;
+  }
+  #lab .katex-display { margin: 0; }
+  #lab .katex-display > .katex { white-space: normal; }
+  #lab .katex-display > .katex > .katex-html {
+    display: flex; justify-content: safe center; align-items: baseline; flex-wrap: wrap; row-gap: .38em;
+  }
+  #lab .katex-display .katex-newline { flex-basis: 100%; }
+  #lab .katex-display .katex-base { flex: none; }
+  #lab .ui-math-display { width: 100%; }
+  #lab .katex { overflow-wrap: normal; }
+  #lab .ui-eq > .katex { max-width: 100%; overflow-x: auto; padding-block: .2em; }
+  html { overflow: hidden; }
+  #lab { max-height: 1600px; overflow: auto; }
+  #lab .ui-canvas-wrap { overflow: auto; }
+  #lab :is(svg, canvas):not(.katex *) { max-width: 100%; }
+  #lab svg[viewBox]:not(.katex *) { height: auto; }
+  #lab button:focus-visible, #lab [tabindex]:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
+  @media (max-width: 360px) {
+    #lab .ui-bar { gap: 7px; }
+    #lab .ui-seg { flex: 1 1 100%; }
+    #lab .ui-seg > button { padding-inline: 6px; }
+    #lab .ui-inline-label { white-space: normal; flex-wrap: wrap; }
+  }
+</style>
 <main id="lab"></main>
 <script>
   'use strict';
@@ -385,6 +422,7 @@
   let uiObserver;
   let katexReady = false;
   let renderingMath = false;
+  const mathTargets = new Set();
   let mathScanQueued = false;
   const mathCache = new Map();
 
@@ -430,7 +468,10 @@
   }
 
   function renderTexHtml(tex, display = false) {
-    const clean = String(tex ?? '').trim();
+    let clean = String(tex ?? '').trim();
+    // P.math sometimes receives a complete delimited expression.
+    const wrapped = /^(?:\$\$([\s\S]+)\$\$|\$([^$]+)\$|\\\(([\s\S]+)\\\)|\\\[([\s\S]+)\\\])$/.exec(clean);
+    if (wrapped) clean = wrapped.slice(1).find(Boolean).trim();
     if (!clean) return '';
     const key = (display ? 'D:' : 'I:') + clean;
     const hit = mathCache.get(key);
@@ -440,7 +481,8 @@
       try {
         html = window.katex.renderToString(clean, {
           displayMode: Boolean(display),
-          throwOnError: false,
+          throwOnError: true,
+          maxSize: 24,
           strict: false,
           trust: false,
         });
@@ -458,16 +500,15 @@
   }
 
   function tokenizeMath(text) {
-    // Matches $$...$$, \[...\], \(...\), or inline $...$ (excluding currency like $100 or space-padded $ x $)
-    const re = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<!\\)\$(?!\$)(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?!\$)(?!\d)/g;
+    // A closing dollar immediately followed by a digit starts another price, not math.
+    const re = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?![\d$])/g;
     const parts = [];
     let last = 0, m;
     while ((m = re.exec(text)) !== null) {
       const expr = m[1] ?? m[2] ?? m[3] ?? m[4];
       const display = m[1] !== undefined || m[2] !== undefined;
       if (!expr || !expr.trim()) continue;
-      // Extra guard against currency pairs like "$12 and $34"
-      if (!display && m[4] !== undefined && /^\d[\d,.\s]*(?:USD|RMB|CNY|元|美元)?$/i.test(expr.trim())) continue;
+      if (m[4] && /^\d[\d,.]*\s+[^+*/=^-]/.test(expr) && /\s$/.test(expr)) continue;
       if (m.index > last) parts.push({ type: 'text', value: text.slice(last, m.index) });
       parts.push({ type: 'math', value: expr.trim(), display });
       last = m.index + m[0].length;
@@ -572,19 +613,18 @@
     }
   }
 
-  function scheduleMathScan() {
-    if (mathScanQueued || renderingMath) return;
+  function scheduleMathScan(target) {
+    if (!target || target.closest('.katex, [data-ui-tip]')) return;
+    mathTargets.add(target);
+    if (mathScanQueued) return;
     mathScanQueued = true;
     queueMicrotask(() => {
       mathScanQueued = false;
-      if (activeMode === 'ui') {
-        renderMathInTree(lab);
-        size();
-      }
+      for (const el of mathTargets) if (el.isConnected) renderMathInTree(el);
+      mathTargets.clear();
     });
   }
 
-  /* ========== Theme & Colors ========== */
   function readColors() {
     const cs = getComputedStyle(document.documentElement);
     const get = k => cs.getPropertyValue('--' + k).trim();
@@ -632,19 +672,41 @@
     for (const field of lab.querySelectorAll('input[type=range]')) {
       const min = Number(field.min || 0), max = Number(field.max || 100), val = Number(field.value);
       const pct = max > min && Number.isFinite(val) ? Math.max(0, Math.min(100, (val - min) / (max - min) * 100)) : 0;
-      field.style.setProperty('--range-progress', pct.toFixed(2) + '%');
+      const progress = pct.toFixed(2) + '%';
+      if (field.style.getPropertyValue('--range-progress') !== progress) field.style.setProperty('--range-progress', progress);
     }
   }
 
+  // Preserve outlying axis labels on generated diagrams. Measure once after fonts
+  // settle; never recompute the viewBox during a drag or animation.
+  function fitDiagrams() {
+    for (const svg of lab.querySelectorAll('svg[viewBox]:not(.katex *, svg *)')) {
+      const vb = svg.viewBox.baseVal;
+      if (!vb.width || !vb.height || !svg.clientWidth || !svg.querySelector('text')) continue;
+      const bounds = svg.getBBox();
+      const x = Math.min(vb.x, bounds.x - 3), y = Math.min(vb.y, bounds.y - 3);
+      const right = Math.max(vb.x + vb.width, bounds.x + bounds.width + 3);
+      const bottom = Math.max(vb.y + vb.height, bounds.y + bounds.height + 3);
+      // Ignore deliberately clipped backgrounds, hidden slides and off-stage animation paths.
+      if (right - x > vb.width * 1.25 || bottom - y > vb.height * 1.25) continue;
+      if (x < vb.x || y < vb.y || right > vb.x + vb.width || bottom > vb.y + vb.height) {
+        svg.setAttribute('viewBox', [x, y, right - x, bottom - y].join(' '));
+      }
+    }
+  }
+
+  let lastHeight = -1;
   function size() {
     if (!hasResult || failed) return;
-    const rect = lab.getBoundingClientRect();
-    const measured = Math.ceil(Math.max(lab.scrollHeight, lab.offsetHeight, rect.height));
+    const measured = Math.ceil(lab.getBoundingClientRect().height);
+    if (measured === lastHeight) return;
+    lastHeight = measured;
     parent.postMessage({ type: 'pellucid-lab-size', height: measured }, '*');
   }
   new ResizeObserver(size).observe(lab);
 
   function halt() {
+    lastHeight = -1;
     runner?.terminate();
     runner = undefined;
     if (workerUrl) URL.revokeObjectURL(workerUrl);
@@ -754,10 +816,12 @@
     function loop(fn, { autoplay = true } = {}) {
       let active = Boolean(autoplay) && !prefersReduced();
       let rafId = 0;
+      let visible = true;
       let lastTs = 0;
       let elapsed = 0;
       const step = ts => {
-        if (!active) return;
+        rafId = 0;
+        if (!active || !visible) return;
         if (!lastTs) lastTs = ts;
         const dt = document.hidden ? 0 : Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
         lastTs = ts;
@@ -776,10 +840,21 @@
         if (rafId) { safeCancelRAF(rafId); rafId = 0; }
       };
       const toggle = () => { if (active) pause(); else play(); return active; };
-      const onVis = () => { if (!document.hidden && active) lastTs = 0; };
+      let inViewport = true;
+      const onVis = () => {
+        visible = inViewport && !document.hidden;
+        lastTs = 0;
+        if (visible && active && !rafId) rafId = safeRAF(step);
+      };
+      const visibility = new IntersectionObserver(([entry]) => {
+        inViewport = entry.isIntersecting;
+        onVis();
+      });
+      visibility.observe(lab);
       document.addEventListener('visibilitychange', onVis);
       uiCleanups.push(() => {
         pause();
+        visibility.disconnect();
         document.removeEventListener('visibilitychange', onVis);
       });
       if (active) rafId = safeRAF(step);
@@ -1205,34 +1280,24 @@
       renderMathInTree(lab);
       hasResult = true;
       uiObserver = new MutationObserver(mutations => {
-        if (renderingMath) return;
-        let hasNewText = false;
-        let onlyTip = true;
         for (const m of mutations) {
-          const targetEl = m.target.nodeType === Node.ELEMENT_NODE ? m.target : m.target.parentElement;
-          if (targetEl?.closest?.('[data-ui-tip="1"]')) continue;
-          if (m.type === 'childList' && m.addedNodes.length === 1 && m.removedNodes.length === 0 && m.addedNodes[0]?.dataset?.uiTip === '1') continue;
-          onlyTip = false;
-          if (m.type === 'characterData') { hasNewText = true; break; }
-          if (m.type === 'childList' && m.addedNodes.length) {
-            for (const n of m.addedNodes) {
-              if (n.nodeType === Node.TEXT_NODE || (n.nodeType === Node.ELEMENT_NODE && !n.classList?.contains('katex') && !n.classList?.contains('ui-math') && !n.dataset?.uiTip)) {
-                hasNewText = true;
-                break;
-              }
+          if (m.type === 'characterData') {
+            if (/[$\\]/.test(m.target.data)) scheduleMathScan(m.target.parentElement);
+            continue;
+          }
+          for (const node of m.addedNodes) {
+            if (node.nodeType === Node.TEXT_NODE) {
+              if (/[$\\]/.test(node.data)) scheduleMathScan(node.parentElement);
+            } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches('.katex, .katex-display, .ui-math, .ui-math-display')) {
+              if (/[$\\]/.test(node.textContent)) scheduleMathScan(node);
+              if (node.matches('input[type=range]') || node.querySelector('input[type=range]')) paintRanges();
             }
           }
-          if (hasNewText) break;
         }
-        if (onlyTip) return;
-        paintRanges();
-        if (hasNewText) scheduleMathScan();
-        else size();
       });
-      uiObserver.observe(lab, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+      uiObserver.observe(lab, { childList: true, subtree: true, characterData: true });
+      fitDiagrams();
       size();
-      window.setTimeout(size, 60);
-      window.setTimeout(size, 220);
     } catch {
       fail();
     }
@@ -1397,6 +1462,7 @@
       loadUi(data.ui);
     }
     if (data.type === 'pellucid-lab-load') {
+      lab.style.maxHeight = '870px';
       document.documentElement.lang = data.en ? 'en' : 'zh';
       applyColors(data.colors, data.font, data.mono);
       load(data.lab);
