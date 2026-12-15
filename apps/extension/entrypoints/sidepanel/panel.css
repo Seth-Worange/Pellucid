@@ -140,7 +140,7 @@ body {
   overflow: hidden;
 }
 body[data-mode='floating'] {
-  background: var(--sidebar-bg);
+  background: transparent;
 }
 
 ::selection { background: color-mix(in srgb, var(--sky) 28%, transparent); }
@@ -162,23 +162,21 @@ body[data-mode='floating'] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--sidebar-bg);
+  background: radial-gradient(ellipse 130% 38% at 18% 0%, color-mix(in srgb, var(--sky) 8%, transparent), transparent), var(--sidebar-bg);
 }
 body[data-mode='floating'] .shell {
-  background: var(--sidebar-bg);
+  background: linear-gradient(transparent 48px, var(--sidebar-bg) 125px);
 }
 
 /* Header */
 .masthead {
   flex-shrink: 0;
-  height: 46px;
+  height: 50px;
   padding: 0 10px 0 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  background: var(--subbar-bg);
-  border-bottom: 1px solid var(--divider);
 }
 .brand { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .brand-symbol { width: 20px; height: 20px; border-radius: 5px; display: block; flex-shrink: 0; }
@@ -1365,4 +1363,14 @@ button.reference:hover:not(:disabled) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.masthead-actions .icon-btn { width: 29px; height: 29px; min-height: 29px; }
+.source-strip { padding-top: 3px; }
+.footer .icon-btn, .masthead-actions .icon-btn { border-radius: 50%; }
+@media (max-width: 313px) {
+  .masthead .brand-wordmark { display: none; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .shell, body[data-mode='floating'] .shell { background: var(--sidebar-bg); }
 }

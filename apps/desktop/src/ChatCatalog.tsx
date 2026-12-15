@@ -96,7 +96,7 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
     </form>;
   }
 
-  return <dialog ref={dialog} className="chat-catalog" aria-labelledby="chat-catalog-title"
+  return <dialog ref={dialog} data-liquid-glass="modal" className="chat-catalog" aria-labelledby="chat-catalog-title"
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="chat-catalog-header">
       <h2 id="chat-catalog-title">{L(locale, '历史会话', 'Conversations')}</h2>
@@ -153,7 +153,7 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
         </section>;
       })}
     </div>
-    {removing && <dialog ref={confirmation} className="modal-card chat-delete-dialog" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-body"
+    {removing && <dialog ref={confirmation} data-liquid-glass="modal" className="modal-card chat-delete-dialog" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-body"
       onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) cancelRemoval(); }}>
       <h2 id="chat-delete-title">{L(locale, '删除会话？', 'Delete conversation?')}</h2>
       <p id="chat-delete-body">{L(locale,

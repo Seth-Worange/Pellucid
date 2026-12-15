@@ -1,0 +1,170 @@
+/* Permanent controls sit over a known app surface. Paint their transmission
+   and edge light without turning their ancestors into backdrop roots. This
+   keeps fixed menus, expanded notes and the PDF viewport in window space. */
+:root {
+  --chrome-alpha: clamp(0, calc(var(--glass-alpha, .14) / .14), 1.5);
+  --chrome-key: rgb(255 255 255 / calc(.82 * var(--chrome-alpha)));
+  --chrome-fill: rgb(255 255 255 / calc(.38 * var(--chrome-alpha)));
+  --chrome-tint: color-mix(in srgb, var(--sky) 5%, var(--sidebar-bg));
+  --chrome-edge: color-mix(in srgb, var(--ink) 10%, transparent);
+  --chrome-cast: rgb(22 39 64 / 9%);
+  --chrome-glint: rgb(255 255 255 / calc(.39 * var(--chrome-alpha)));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) { color-scheme: dark; }
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+@supports (color: light-dark(black,white)) {
+  :root {
+    --chrome-key: light-dark(rgb(255 255 255 / calc(.82 * var(--chrome-alpha))), rgb(255 255 255 / calc(.19 * var(--chrome-alpha))));
+    --chrome-fill: light-dark(rgb(255 255 255 / calc(.38 * var(--chrome-alpha))), rgb(255 255 255 / calc(.045 * var(--chrome-alpha))));
+    --chrome-edge: light-dark(rgb(46 55 79 / 20%), rgb(0 0 0 / 36%));
+    --chrome-cast: light-dark(rgb(35 43 71 / 8%), rgb(0 0 0 / 24%));
+    --chrome-glint: light-dark(rgb(255 255 255 / calc(.39 * var(--chrome-alpha))), rgb(255 255 255 / calc(.055 * var(--chrome-alpha))));
+  }
+}
+:root {
+  --chrome-depth: light-dark(rgb(81 91 125 / 9%), rgb(0 0 0 / 12%));
+  --chrome-rim:
+    inset 0 1px 0 var(--chrome-key),
+    inset 1px 0 0 var(--chrome-fill), inset -1px 0 0 var(--chrome-fill),
+    inset 0 -1px 0 var(--chrome-fill);
+  --chrome-shadow: var(--chrome-rim), inset 0 -3px 5px -3px var(--chrome-depth),
+    0 0 0 .6px var(--chrome-edge), 0 2px 3px -2px var(--chrome-cast), 0 6px 14px -6px var(--chrome-cast);
+  --chrome-surface:
+    linear-gradient(165deg, var(--chrome-glint), transparent 48%, var(--chrome-fill)),
+    linear-gradient(to bottom, var(--chrome-fill), transparent 28% 68%, var(--chrome-glint)),
+    color-mix(in srgb, var(--chrome-tint) 35%, color-mix(in srgb, var(--card-bg) 55%, transparent));
+  --chrome-selection:
+    linear-gradient(160deg, var(--chrome-glint), transparent 68%),
+    color-mix(in srgb, var(--pill-active) 93%, white);
+  --chrome-well: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+/* One outline per group. Highlight the current position inside the well. */
+[data-liquid-glass="navigation"] { position: relative; }
+[data-lg-reflect="navigation"]::before {
+  opacity: calc(.25 + .46 * var(--lg-hover-glow));
+}
+:is(.titlebar-tools, .titlebar-right, .masthead-actions) {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--chrome-surface);
+  box-shadow: var(--chrome-shadow);
+}
+:is(.titlebar-tools, .titlebar-right, .masthead-actions, .chat-header, .reader-subbar, .home-capture-actions) :is(button.icon-btn, button.tool-btn) {
+  border-radius: 999px;
+  box-shadow: none;
+  border-color: transparent;
+}
+:is(.titlebar-tools, .chat-header, .reader-subbar, .home-capture-actions) button.tool-btn:not(:hover, [aria-pressed='true']) {
+  background: transparent;
+}
+:is(.titlebar-tools, .titlebar-right, .masthead-actions) button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--sky) 13%, transparent);
+  color: var(--sky);
+}
+:is(.titlebar-tools, .titlebar-right, .masthead-actions, .chat-header, .reader-subbar) button:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: -2px;
+}
+:is(.tabs, .seg-control, .seg-group, .home-mode-switch, .home-layout-switch, .home-view-tabs, .anim-seg) {
+  border-radius: 18px;
+  border-color: transparent;
+  background: var(--chrome-well);
+  box-shadow: inset 0 .5px 1px var(--chrome-edge), 0 .5px 0 var(--chrome-fill);
+}
+:is(.tabs, .seg-control, .seg-group, .home-mode-switch, .home-layout-switch, .home-view-tabs, .anim-seg) > button {
+  border-radius: 999px;
+}
+.tab-pill, .sliding-pill, .anim-seg-pill,
+.seg-group .seg-btn[aria-pressed='true'],
+.seg-control .seg-btn[aria-pressed='true'] {
+  border-radius: 999px;
+  background: var(--chrome-selection);
+  box-shadow: var(--chrome-shadow);
+}
+.tabs {
+  padding: 3px; border-radius: 999px;
+  background: var(--chrome-surface);
+  box-shadow: var(--chrome-shadow);
+}
+.tabs .tab-pill {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: inset 0 .5px 1px var(--chrome-depth);
+}
+.tabs button[aria-pressed="true"] { color: color-mix(in srgb, var(--sky) 66%, var(--ink)); }
+.tabs .tab-pill { inset-block: 3px; left: 3px; width: calc((100% - 6px) / 3); }
+.chat-composer-wrap { background: transparent; }
+.chat-composer {
+  border-radius: 19px;
+  background: var(--chrome-surface);
+  border-color: var(--chrome-edge);
+  box-shadow: var(--chrome-rim), 0 3px 12px var(--chrome-cast);
+}
+.chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--sky) 58%, transparent);
+  box-shadow: var(--chrome-rim), var(--focus-ring), 0 4px 14px var(--chrome-cast);
+}
+.chat-composer .composer-send { border-radius: 50%; }
+.organizer-draft-footer, .shell > .footer {
+  background: linear-gradient(180deg, var(--chrome-fill), transparent);
+  border-top-color: var(--divider);
+  box-shadow: inset 0 1px 0 var(--chrome-fill);
+}
+:is(.chat-ui > dialog:modal) .chat-ui-head {
+  background: color-mix(in srgb, var(--card-bg) 86%, transparent);
+  backdrop-filter: blur(var(--glass-blur, 2px)) saturate(135%);
+}
+
+.glass-adjustments { display: grid; gap: 12px 24px; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
+.glass-adjustments label {
+  display: grid; grid-template-columns: 1fr auto; gap: 4px; align-items: center;
+  font-size: .9rem; font-weight: 500;
+}
+.glass-adjustments .tabular { font-weight: 400; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.glass-adjustments input { grid-column: 1 / -1; }
+.shell .glass-adjustments { grid-template-columns: 1fr; font-size: 14px; }
+@media (forced-colors: none) {
+  :is(.settings-shell, .shell) .glass-adjustments input[type='range'] {
+    appearance: none; height: 24px; width: 100%;
+    margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none;
+    cursor: pointer;
+    background: linear-gradient(var(--sky), var(--sky)) left center no-repeat,
+      linear-gradient(var(--divider), var(--divider)) left center no-repeat;
+  }
+  .glass-adjustments input::-webkit-slider-thumb {
+    appearance: none; width: 19px; height: 19px; border-radius: 50%;
+    background: linear-gradient(#fff, #f6f7fa);
+    box-shadow: 0 0 0 .5px #0002, 0 1px 4px #0003, inset 0 1px 1px #fff;
+    transition: transform 180ms var(--spring);
+  }
+  .glass-adjustments input:active::-webkit-slider-thumb { transform: scale(1.12); }
+  .glass-adjustments input:focus-visible { outline: 2px solid var(--sky); outline-offset: 1px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .glass-adjustments input::-webkit-slider-thumb { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root {
+    --chrome-depth: transparent;
+    --chrome-surface: var(--card-bg);
+    --chrome-selection: var(--pill-active);
+    --chrome-well: var(--sidebar-bg);
+    --chrome-rim: inset 0 0 0 1px var(--divider);
+    --chrome-shadow: var(--chrome-rim);
+    --chrome-fill: transparent;
+    --chrome-glint: transparent;
+  }
+  .chat-ui > dialog:modal .chat-ui-head { background: var(--card-bg); backdrop-filter: none; }
+}
+@media (forced-colors: active) {
+  :is(.tab-pill, .sliding-pill, .anim-seg-pill, .source-tab.active, .seg-btn[aria-pressed='true']) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

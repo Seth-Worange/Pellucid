@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { listAvailableModels } from './ai.ts';
-import { runCodexCli, runWorkCli, scanLocalAiProviders } from './local-ai.ts';
+import { knownCodexModels, runCodexCli, runWorkCli, scanLocalAiProviders } from './local-ai.ts';
 
 test('Codex discovery follows the executable on PATH and shares its model catalog with settings', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid codex fixture '));
@@ -22,16 +22,27 @@ test('Codex discovery follows the executable on PATH and shares its model catalo
 const { createInterface } = require('node:readline');
 const send = (value) => console.log(JSON.stringify(value));
 if (process.argv[2] === 'app-server') {
+  let authenticated = false;
+  const mode = require('node:fs').readFileSync(require('node:path').join(__dirname, 'mode'), 'utf8');
   createInterface({ input: process.stdin }).on('line', line => {
     const request = JSON.parse(line);
     if (request.method === 'initialize') send({ id: request.id, result: {} });
-    if (request.method === 'account/read') send({ id: request.id, result: { account: { type: 'chatgpt' } } });
+    if (request.method === 'account/read') setTimeout(() => {
+      authenticated = true;
+      send({ id: request.id, result: { account: { type: 'chatgpt' } } });
+    }, 25);
     if (request.method === 'model/list') {
+      if (mode === 'legacy' && request.params.modelProvider) return send({ id: request.id, error: { code: -32602 } });
+      if (!authenticated || (mode !== 'legacy' && request.params.modelProvider !== 'openai')) {
+        return send({ id: request.id, result: { data: [{ id: 'wrong-provider' }] } });
+      }
       const next = request.params.cursor === 'next';
       const one = { id: 'menu-item', model: 'codex-actual-a', displayName: 'Fixture A', isDefault: true,
         inputModalities: ['text'], supportedReasoningEfforts: [{ reasoningEffort: 'low' }] };
       const two = { id: 'codex-actual-b', model: 'codex-actual-b', inputModalities: ['text', 'image'] };
-      send({ id: request.id, result: { data: next ? [two] : [one, { id: 'hidden-model', hidden: true }], nextCursor: next ? null : 'next' } });
+      const extra = Array.from({length: 7}, (_, i) => ({id: 'model-' + i}));
+      const more = ['gpt-6-sol','gpt-6.2-sol','gpt-6.3-astra'].map(id => ({id}));
+      send({ id: request.id, result: { data: next ? [two, one, ...more] : [one, ...extra, { id: 'hidden-model', hidden: true }], nextCursor: next && mode !== 'loop' ? null : 'next' } });
     }
   });
 } else if (process.argv[2] === 'exec') {
@@ -55,26 +66,35 @@ if (process.argv[2] === 'app-server') {
 }
 `, { mode: 0o755 });
   if (windows) await writeFile(join(dir, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${path}" %*\r\n`);
+  await writeFile(join(dir, 'mode'), 'normal');
 
   const scan = await scanLocalAiProviders(async () => new Response(null, { status: 503 }));
   const codex = scan.find(provider => provider.id === 'codex-cli');
   assert.ok(codex);
   assert.equal(codex.loggedIn, true);
   assert.equal(codex.defaultModel, 'codex-actual-a');
-  assert.deepEqual(codex.models, ['codex-actual-a', 'codex-actual-b']);
+  assert.deepEqual(codex.models, ['codex-actual-a', ...Array.from({length: 7}, (_, i) => 'model-' + i),
+    'codex-actual-b', 'gpt-6-sol', 'gpt-6.2-sol', 'gpt-6.3-astra']);
   const list = await listAvailableModels({ protocol: 'codex-cli' }, AbortSignal.timeout(15_000));
   assert.deepEqual(list.map(item => item.id), codex.models);
   assert.deepEqual(list[0]?.capabilities?.reasoningEfforts, ['low']);
   assert.equal(list[0]?.capabilities?.vision, false);
+  await writeFile(join(dir, 'mode'), 'legacy');
+  const legacy = await listAvailableModels({ protocol: 'codex-cli' }, AbortSignal.timeout(15_000));
+  assert.deepEqual(legacy, list);
 
   let text = '';
   for await (const chunk of runCodexCli('answer', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) {
     if (typeof chunk !== 'string' && chunk.kind === 'text') text += chunk.text;
   }
   assert.equal(text, '第一段\n\n第二段');
+  for await (const _ of runCodexCli('answer', undefined, AbortSignal.timeout(15_000), undefined, 'low')) { /* CLI default also supports low */ }
   await assert.rejects(async () => {
     for await (const _ of runCodexCli('fail', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) { /* consume */ }
   }, /模型/);
+  await writeFile(join(dir, 'mode'), 'loop');
+  await assert.rejects(listAvailableModels({ protocol: 'codex-cli' }, AbortSignal.timeout(15_000)), /分页异常/);
+  assert.equal(knownCodexModels(), undefined);
 });
 
 test('WorkBuddy and Doubao use the local CLI integrations and surface login failures', async t => {

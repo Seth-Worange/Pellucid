@@ -51,7 +51,7 @@ export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenP
   const publishing = state.phase === 'publishing';
   const target = state.phase === 'ready' || state.phase === 'publishing' ? state.review.target : undefined;
   return (
-    <dialog ref={dialog} className="modal-card notion-publish-dialog" aria-labelledby={titleId} onCancel={event => {
+    <dialog ref={dialog} data-liquid-glass="modal" className="modal-card notion-publish-dialog" aria-labelledby={titleId} onCancel={event => {
       event.preventDefault();
       if (!publishing) onClose();
     }}>

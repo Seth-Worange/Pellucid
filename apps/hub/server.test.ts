@@ -21,7 +21,7 @@ import { createChatPreview } from '../../shared/chat-preview.ts';
 import { parseChatComparison } from '../../shared/chat-comparison.ts';
 import { splitAnswerFigures } from '../../shared/answer-figures.ts';
 import { parseChatScene } from '../../shared/chat-scene.ts';
-import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
+import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
 
 test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-index-'));
@@ -145,6 +145,27 @@ test('PDF zoom moves by twenty percentage points from any percentage within its 
   assert.equal(stepZoom(63.97, 1), 64);
   assert.equal(stepZoom(.25, -1), .25);
   assert.equal(stepZoom(64, 1), 64);
+});
+
+test('PDF page lookup matches a linear scan on mixed sizes and stays logarithmic', () => {
+  let top = -1800;
+  const pages = Array.from({ length: 600 }, (_, i) => {
+    const box = { top, bottom: top + [470, 831, 1320][i % 3]! };
+    top = box.bottom + 16;
+    return box;
+  });
+  for (const mode of ['center', 'bounds'] as const) {
+    for (const y of [-2000, -1800, -1322, -1120, 0, 550, 8211, 125000, top - 80, top + 30]) {
+      let reads = 0;
+      const result = nearestPdfPage(pages.length, y, mode, page => { reads++; return pages[page - 1]; });
+      const distances = pages.map(box => mode === 'bounds' ? Math.max(box.top - y, y - box.bottom, 0)
+        : Math.abs((box.top + box.bottom) / 2 - y));
+      assert.equal(result?.page, 1 + distances.indexOf(Math.min(...distances)));
+      assert.ok(reads <= 10);
+    }
+  }
+  assert.equal(nearestPdfPage(600, 0, 'center', () => ({ top: 0, bottom: 0 })), undefined);
+  assert.equal(nearestPdfPage(0, 0, 'bounds', () => undefined), undefined);
 });
 
 test('PDF detail stays in page coordinates and high zoom reuses a bounded preview', () => {

@@ -7,12 +7,12 @@ import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ChangeEvent, CSSProperties, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Crop, ExternalLink, Eye,
-  FileText, Folder, FolderPlus, Globe, Highlighter, History, Home, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
+  ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Crop, ExternalLink, Eye,
+  FileText, Folder, FolderPlus, Globe, Highlighter, History, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
   Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
@@ -56,8 +56,37 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './desktop.css';
+import '../../../shared/glass-navigation.css';
 
-const SettingsModal = lazy(() => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal })));
+function useGlassPrefs(surface: 'glass' | 'toolbar-glass', key: string) {
+  const storageKey = `pellucid-${surface}-prefs-v3`;
+  const [prefs, setPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(storageKey) || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch { return {}; }
+  });
+  const { alpha = DEFAULT_APPEARANCE.opacity, blur = DEFAULT_APPEARANCE.blur } = prefs[key] ?? {};
+  useLayoutEffect(() => {
+    const style = document.documentElement.style;
+    style.setProperty(`--${surface}-alpha`, String(alpha));
+    style.setProperty(`--${surface}-blur`, `${blur}px`);
+  }, [surface, alpha, blur]);
+  useEffect(() => {
+    localStorage.setItem(storageKey, JSON.stringify(prefs));
+  }, [storageKey, prefs]);
+  const update = (value?: Partial<{ alpha: number; blur: number }>) => setPrefs(prev => {
+    const next = { ...prev };
+    if (value) next[key] = { ...(prev[key] ?? { alpha, blur }), ...value };
+    else delete next[key];
+    return next;
+  });
+  return { alpha, blur, setAlpha: (alpha: number) => update({ alpha }), setBlur: (blur: number) => update({ blur }), reset: () => update() };
+}
+
+const loadSettings = () => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal }));
+const SettingsModal = lazy(loadSettings);
+const warmSettings = () => { void loadSettings().catch(() => {}); };
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
 type Section = 'annotations' | 'questions' | 'note';
@@ -225,67 +254,8 @@ function App() {
   }, []);
   const resolvedMode: 'light' | 'dark' = theme === 'system' ? (sysDark ? 'dark' : 'light') : theme;
   const glassKey = `${resolvedMode}:${palette}`;
-  const defaultToolbarGlass = { alpha: 0.14, blur: 2 };
-  const [glassPrefs, setGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem('pellucid-glass-prefs-v3') || '{}');
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch { return {}; }
-  });
-  const glassAlpha = glassPrefs[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity;
-  const glassBlur = glassPrefs[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur;
-  const setGlassAlpha = (v: number) => {
-    setGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? DEFAULT_APPEARANCE.blur } };
-      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
-  const setGlassBlur = (v: number) => {
-    setGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? DEFAULT_APPEARANCE.opacity, blur: v } };
-      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
-  const resetGlass = () => {
-    setGlassPrefs(prev => {
-      const next = { ...prev };
-      delete next[glassKey];
-      localStorage.setItem('pellucid-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
-  const [toolbarGlassPrefs, setToolbarGlassPrefs] = useState<Record<string, { alpha: number; blur: number }>>(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem('pellucid-toolbar-glass-prefs-v3') || '{}');
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch { return {}; }
-  });
-  const toolbarGlassAlpha = toolbarGlassPrefs[glassKey]?.alpha ?? defaultToolbarGlass.alpha;
-  const toolbarGlassBlur = toolbarGlassPrefs[glassKey]?.blur ?? defaultToolbarGlass.blur;
-  const setToolbarGlassAlpha = (v: number) => {
-    setToolbarGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: v, blur: prev[glassKey]?.blur ?? defaultToolbarGlass.blur } };
-      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
-  const setToolbarGlassBlur = (v: number) => {
-    setToolbarGlassPrefs(prev => {
-      const next = { ...prev, [glassKey]: { alpha: prev[glassKey]?.alpha ?? defaultToolbarGlass.alpha, blur: v } };
-      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
-  const resetToolbarGlass = () => {
-    setToolbarGlassPrefs(prev => {
-      const next = { ...prev };
-      delete next[glassKey];
-      localStorage.setItem('pellucid-toolbar-glass-prefs-v3', JSON.stringify(next));
-      return next;
-    });
-  };
+  const glass = useGlassPrefs('glass', glassKey);
+  const toolbarGlass = useGlassPrefs('toolbar-glass', glassKey);
   useEffect(() => {
     localStorage.setItem('pellucid-locale', locale);
   }, [locale]);
@@ -336,7 +306,7 @@ function App() {
   const [dragTargetKey, setDragTargetKey] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
   const { leftWidth, rightWidth, leftMax, rightMax } = paneWidths(winWidth, leftRatio, rightRatio, showLeft, showRight && Boolean(selectedId), Boolean(selectedId));
-  function resizePane(side: 'left' | 'right', width: number) {
+  const resizePane = useCallback((side: 'left' | 'right', width: number) => {
     const save = (pane: 'left' | 'right', pixels: number) => {
       const ratio = pixels / winWidth;
       (pane === 'left' ? setLeftRatio : setRightRatio)(ratio);
@@ -346,7 +316,9 @@ function App() {
     if (side === 'left' && rightWidth && Math.round(winWidth * rightRatio) > rightWidth) save('right', rightWidth);
     if (side === 'right' && leftWidth && Math.round(winWidth * leftRatio) > leftWidth) save('left', leftWidth);
     save(side, width);
-  }
+  }, [winWidth, leftRatio, rightRatio, leftWidth, rightWidth]);
+  const resizeRight = useCallback((width: number) => resizePane('right', width), [resizePane]);
+  const openRight = useCallback(() => setShowRight(true), []);
   const [openTabs, setOpenTabs] = useState<string[]>(() => {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem('pellucid-open-tabs') || '[]');
@@ -355,7 +327,9 @@ function App() {
   });
   const [visitedTabs, setVisitedTabs] = useState<string[]>(() => selectedId ? [selectedId] : []);
   const initializedTabs = useRef(false);
+  const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
   const tabsRef = useRef<HTMLDivElement>(null);
+  const activeIndex = selectedId ? tabIds.indexOf(selectedId) : -1;
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
   const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
   const [editSourceUrl, setEditSourceUrl] = useState('');
@@ -377,6 +351,7 @@ function App() {
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection'>('general');
+  const openModels = useCallback(() => { setSettingsTab('model'); setShowSettings(true); }, []);
   const importBackdropDownRef = useRef(false);
 
   // Track any drag initiated inside this window so in-page image/text drags never trigger global file import.
@@ -397,8 +372,8 @@ function App() {
     };
   }, []);
 
-  // Sync theme + palette + Liquid Glass CSS variables to documentElement
-  useEffect(() => {
+  // Apply palette and material together before paint.
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (theme === 'system') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', theme);
@@ -406,22 +381,10 @@ function App() {
     void desktopBridge?.setTheme(theme);
   }, [theme]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.setAttribute('data-palette', palette);
     localStorage.setItem('pellucid-palette', palette);
   }, [palette]);
-
-  useEffect(() => {
-    document.documentElement.style.setProperty('--glass-alpha', String(glassAlpha));
-    document.documentElement.style.setProperty('--glass-blur', `${glassBlur}px`);
-    localStorage.setItem('pellucid-glass-alpha', String(glassAlpha));
-    localStorage.setItem('pellucid-glass-blur', String(glassBlur));
-  }, [glassAlpha, glassBlur]);
-
-  useEffect(() => {
-    document.documentElement.style.setProperty('--toolbar-glass-alpha', String(toolbarGlassAlpha));
-    document.documentElement.style.setProperty('--toolbar-glass-blur', `${toolbarGlassBlur}px`);
-  }, [toolbarGlassAlpha, toolbarGlassBlur]);
 
   useEffect(() => {
     const enMap: Record<string, string> = {
@@ -455,9 +418,56 @@ function App() {
       localStorage.setItem('pellucid-last-source', selectedId);
       setOpenTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
       setVisitedTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
-      tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } else localStorage.removeItem('pellucid-last-source');
   }, [selectedId]);
+
+  useLayoutEffect(() => {
+    const strip = tabsRef.current;
+    const bar = strip?.parentElement;
+    if (!strip || !bar) return;
+    const [back, forward] = bar.querySelectorAll<HTMLButtonElement>('.tab-scroll');
+    const syncArrows = () => {
+      if (back) back.disabled = strip.scrollLeft <= 1;
+      if (forward) forward.disabled = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+    };
+    const layout = () => {
+      strip.removeAttribute('data-slide');
+      const tabWidth = 140;
+      const capacity = Math.max(1, Math.floor((bar.clientWidth - 4) / tabWidth));
+      const overflow = strip.childElementCount > capacity;
+      bar.toggleAttribute('data-overflow', overflow);
+      const slots = overflow ? Math.max(1, Math.floor((strip.clientWidth + 2) / tabWidth)) : strip.childElementCount;
+      strip.style.setProperty('--slots', String(slots));
+      if (overflow) strip.querySelector('.source-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      syncArrows();
+    };
+    layout();
+    const observer = new ResizeObserver(layout);
+    observer.observe(bar);
+    strip.addEventListener('scroll', syncArrows, { passive: true });
+    return () => {
+      observer.disconnect();
+      strip.removeEventListener('scroll', syncArrows);
+    };
+  }, [connected, tabIds.length]);
+
+  // Move a single highlight within the scroll strip. A resize or a long jump
+  // should settle immediately instead of sweeping across unrelated tabs.
+  useLayoutEffect(() => {
+    const strip = tabsRef.current;
+    if (!strip) return;
+    const previous = strip.style.getPropertyValue('--tab-index');
+    const slots = Number(strip.style.getPropertyValue('--slots'));
+    const distance = Math.abs(activeIndex - Number(previous));
+    strip.toggleAttribute('data-slide', !!previous && activeIndex >= 0 && distance > 0 && distance < slots && distance <= 3);
+    if (activeIndex < 0) strip.style.removeProperty('--tab-index');
+    else {
+      strip.style.setProperty('--tab-index', String(activeIndex));
+      if (strip.parentElement?.hasAttribute('data-overflow')) {
+        strip.children[activeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+  }, [connected, activeIndex, tabIds.length]);
 
   useEffect(() => { localStorage.setItem('pellucid-open-tabs', JSON.stringify(openTabs)); }, [openTabs]);
 
@@ -526,9 +536,9 @@ function App() {
     setSearchHits(hitData.hits);
     if (!initializedTabs.current) {
       initializedTabs.current = true;
-      const available = allData?.sources ?? data.sources;
-      setOpenTabs(items => items.filter(id => available.some(source => source.id === id)));
-      setSelectedId(current => (current && available.some(source => source.id === current) ? current : null));
+      const available = new Set((allData?.sources ?? data.sources).map(source => source.id));
+      setOpenTabs(items => items.filter(id => available.has(id)));
+      setSelectedId(current => (current && available.has(current) ? current : null));
     }
   }, [connected, query, token]);
 
@@ -784,10 +794,17 @@ function App() {
   }
 
   function closeTab(id: string) {
-    const index = openTabs.indexOf(id);
+    const index = tabIds.indexOf(id);
+    if (index < 0) return;
+    const neighbor = tabIds[index + 1] ?? tabIds[index - 1] ?? null;
+    if (tabsRef.current?.contains(document.activeElement)) {
+      const target = selectedId && selectedId !== id ? selectedId : neighbor;
+      const nextFocus = target ? document.getElementById(`source-tab-${target}`) : document.querySelector<HTMLButtonElement>('.brand-home-btn');
+      nextFocus?.focus({ preventScroll: true });
+    }
     setOpenTabs(items => items.filter(item => item !== id));
     setVisitedTabs(items => items.filter(item => item !== id));
-    setSelectedId(current => current === id ? (openTabs[index + 1] ?? openTabs[index - 1] ?? null) : current);
+    setSelectedId(current => current === id ? neighbor : current);
   }
 
   const refreshChatProjects = useCallback(async () => {
@@ -804,10 +821,10 @@ function App() {
     if (connected) void refreshChatProjects();
   }, [connected, refreshChatProjects]);
 
-  function openChatCatalog(sourceId?: string, sessionId?: string) {
+  const openChatCatalog = useCallback((sourceId?: string, sessionId?: string) => {
     setCatalog({ sourceId, sessionId });
     void refreshChatProjects();
-  }
+  }, [refreshChatProjects]);
 
   async function renameChatTitle(target: ChatTitleTarget, title: string) {
     const path = target.kind === 'project' ? 'chat-project/title' : `chat-sessions/${target.sessionId ?? 'original'}/title`;
@@ -887,6 +904,13 @@ function App() {
       `${statusSource.annotationCount} annotation${statusSource.annotationCount === 1 ? '' : 's'} · ${turnCount} Q&A`)
     : L(locale, `${viewCount} 份资料`, `${viewCount} source${viewCount === 1 ? '' : 's'}`);
 
+  function scrollTabs(direction: number) {
+    const strip = tabsRef.current;
+    const tab = strip?.firstElementChild;
+    if (!strip || !tab) return;
+    strip.scrollBy({ left: direction * (tab.getBoundingClientRect().width + 2) });
+  }
+
   function openSourceInChat(id: string, sessionId?: string) {
     setCatalog(undefined);
     setOpenTabs(previous => previous.includes(id) ? previous : [...previous, id]);
@@ -895,7 +919,9 @@ function App() {
     setOpenSectionHint({ sourceId: id, section: 'questions', seq: Date.now(), conversation: { id: sessionId } });
   }
 
-  const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
+  const sourcesById = useMemo(() => new Map(allSources.map(item => [item.id, item])), [allSources]);
+  const projectsById = useMemo(() => new Map(chatProjects?.map(item => [item.sourceId, item])), [chatProjects]);
+  const visited = useMemo(() => new Set(visitedTabs), [visitedTabs]);
   const sidebarRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
@@ -985,29 +1011,60 @@ function App() {
     }}
   >
     <header className="titlebar">
-      <div className="titlebar-left no-drag">
-        <button type="button" className="brand-home-btn" title={L(locale, '回到开始页', 'Go to Start Page')} onClick={() => setSelectedId(null)}>
+      <div className="titlebar-left">
+        <button type="button" className="brand-home-btn" aria-label={t(locale, 'btn.home')} title={L(locale, '回到开始页', 'Go to Start Page')} onClick={() => setSelectedId(null)}>
           <Brand />
         </button>
-        <span className="titlebar-sep" />
-        <button className="icon-btn sm" aria-pressed={!selectedId} title={t(locale, 'btn.home')} onClick={() => setSelectedId(null)}>
-          <Home size={15} strokeWidth={1.8} />
-        </button>
-        <button className="icon-btn sm" aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
-          <PanelLeft size={16} strokeWidth={1.8} />
-        </button>
-        <button type="button" className="tool-btn" aria-haspopup="dialog" title={L(locale, '历史会话', 'Conversations')}
-          aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
-          <History size={15} strokeWidth={1.8} /> {L(locale, '会话', 'Chats')}
-        </button>
-        <button className="tool-btn" title={L(locale, '导入本地文件或网页链接', 'Import PDF, Markdown, or Web URL')} onClick={() => { setShowImport(true); setImportError(''); }}>
-          <Plus size={14} strokeWidth={2} /> {t(locale, 'btn.import')}
-        </button>
+        <div data-liquid-glass="navigation" className="titlebar-tools">
+          <button className="icon-btn sm" aria-label={L(locale, '资料库侧栏', 'Library sidebar')} aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
+            <PanelLeft size={16} strokeWidth={1.8} />
+          </button>
+          <button type="button" className="icon-btn sm" aria-haspopup="dialog" title={L(locale, '历史会话', 'Conversations')}
+            aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
+            <History size={16} strokeWidth={1.8} />
+          </button>
+          <button className="tool-btn titlebar-import" aria-label={t(locale, 'btn.import')} title={L(locale, '导入本地文件或网页链接', 'Import PDF, Markdown, or Web URL')} onClick={() => { setShowImport(true); setImportError(''); }}>
+            <Plus size={15} strokeWidth={2} /> <span>{t(locale, 'btn.import')}</span>
+          </button>
+        </div>
       </div>
 
-      <div className="titlebar-center" />
+      <div className="titlebar-center">
+        {tabIds.length > 0 && <div className="source-tabs-bar no-drag" data-liquid-glass="navigation"
+          style={{ '--tab-count': tabIds.length } as CSSProperties}>
+          <button className="icon-btn tab-scroll" aria-label={L(locale, '向左滚动标签', 'Scroll tabs left')} onClick={() => scrollTabs(-1)}><ChevronLeft size={14} /></button>
+          <div className="source-tabs" ref={tabsRef} role="tablist" aria-label={L(locale, '打开的资料', 'Open sources')}
+            onWheel={event => {
+              const strip = event.currentTarget;
+              if (event.ctrlKey || event.deltaX || strip.scrollWidth <= strip.clientWidth) return;
+              if (event.deltaY) scrollTabs(Math.sign(event.deltaY));
+            }}>
+            {tabIds.map((id, index) => {
+              const source = sourcesById.get(id);
+              const Icon = source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
+              const active = id === selectedId;
+              const label = source?.title ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
+              return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
+                <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
+                  className="source-tab-select" title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1} onClick={() => setSelectedId(id)} onKeyDown={event => {
+                    const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+                    if (!offset && event.key !== 'Home' && event.key !== 'End') return;
+                    event.preventDefault();
+                    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabIds.length - 1
+                      : (index + offset + tabIds.length) % tabIds.length;
+                    const next = tabIds[nextIndex]!;
+                    setSelectedId(next);
+                    document.getElementById(`source-tab-${next}`)?.focus({ preventScroll: true });
+                  }}><Icon size={14} /><span>{label}</span></button>
+                <button type="button" className="source-tab-close" onClick={() => closeTab(id)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
+              </div>;
+            })}
+          </div>
+          <button className="icon-btn tab-scroll" aria-label={L(locale, '向右滚动标签', 'Scroll tabs right')} onClick={() => scrollTabs(1)}><ChevronRight size={14} /></button>
+        </div>}
+      </div>
 
-      <div className="titlebar-right no-drag">
+      <div data-liquid-glass="navigation" className="titlebar-right no-drag">
         <div className="layout-menu-wrap" ref={layoutMenuRef}>
           <button
             className="icon-btn sm"
@@ -1018,7 +1075,7 @@ function App() {
             <LayoutPanelLeft size={15} strokeWidth={1.8} />
           </button>
           <Presence show={layoutMenuOpen}>{layoutMenuOpen && (
-            <div className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
+            <div data-liquid-glass="popover" className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
               <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
               <button type="button" className={`layout-option${showLeft && showRight && !swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('classic')}>
                 <Columns3 size={14} /> <span>{t(locale, 'layout.classic')}</span> <span className="muted">{t(locale, 'layout.classicDesc')}</span>
@@ -1038,38 +1095,15 @@ function App() {
         <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
         </button>
-        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
+        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
+          onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
           <Settings2 size={16} strokeWidth={1.8} />
         </button>
       </div>
     </header>
 
-    {tabIds.length > 0 && <div className="source-tabs-bar">
-      <div className="source-tabs" ref={tabsRef} role="tablist" aria-label={L(locale, '打开的资料', 'Open sources')}>
-        {tabIds.map((id, index) => {
-          const source = allSources.find(item => item.id === id);
-          const Icon = source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
-          const active = id === selectedId;
-          const label = source?.title ?? chatProjects?.find(project => project.sourceId === id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
-          return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
-            <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
-              className="source-tab-select" title={label} tabIndex={active ? 0 : -1} onClick={() => setSelectedId(id)} onKeyDown={event => {
-                const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
-                if (!offset) return;
-                event.preventDefault();
-                const next = tabIds[(index + offset + tabIds.length) % tabIds.length]!;
-                setSelectedId(next);
-                document.getElementById(`source-tab-${next}`)?.focus();
-              }}><Icon size={14} /><span>{label}</span></button>
-            <button type="button" className="source-tab-close" onClick={() => closeTab(id)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
-          </div>;
-        })}
-      </div>
-      <button type="button" className="icon-btn sm" title={L(locale, '打开文件或链接', 'Open file or link')}
-        aria-label={L(locale, '打开文件或链接', 'Open file or link')} onClick={() => { setShowImport(true); setImportError(''); }}><Plus size={15} /></button>
-    </div>}
-
-    <div className="app-body">
+    <div className="app-body" data-left={showLeft || (selectedId && showRight && swapInspector) ? 'open' : 'closed'}
+      data-right={selectedId && showRight && !swapInspector ? 'open' : 'closed'}>
       <div
         ref={sidebarRef}
         className="sidebar-drawer"
@@ -1078,7 +1112,7 @@ function App() {
         aria-hidden={!showLeft}
         inert={!showLeft}
       >
-        <aside className="library-sidebar" style={{ width: leftWidth }} aria-label={L(locale, '本地资料库', 'Library')}>
+        <aside className="library-sidebar" style={{ width: `calc(${leftWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '本地资料库', 'Library')}>
             <div className="sidebar-controls">
               <div className="sidebar-search-row">
                 <div className="search-field">
@@ -1459,7 +1493,7 @@ function App() {
                     <SourceActivity item={item} locale={locale} />
                     <button type="button" className="icon-btn xs source-more" popoverTarget={actionsId}
                       aria-label={L(locale,'资料操作','Source actions')} onClick={e => e.stopPropagation()}><Ellipsis size={16}/></button>
-                    <div id={actionsId} popover="auto" className="source-action-menu" onClick={e => {
+                    <div id={actionsId} popover="auto" data-liquid-glass="popover" className="source-action-menu" onClick={e => {
                       e.stopPropagation();
                       if ((e.target as Element).closest('button')) e.currentTarget.hidePopover();
                     }}>
@@ -1579,18 +1613,18 @@ function App() {
         />
       )}
 
-      {tabIds.map(id => (id === selectedId || visitedTabs.includes(id)) && (
+      {tabIds.map(id => (id === selectedId || visited.has(id)) && (
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`} hidden={id !== selectedId}>
         <DocumentWorkspace
           sourceId={id}
-          libraryTitle={allSources.find(item => item.id === id)?.title}
+          libraryTitle={sourcesById.get(id)?.title}
           autoPdfTitle={autoPdfTitle}
           translateSelection={translateSelection}
           active={id === selectedId}
           token={token}
           locale={locale}
           hubStatus={hubStatus}
-          chatProject={chatProjects?.find(project => project.sourceId === id)}
+          chatProject={projectsById.get(id)}
           chatRemoval={chatRemoval?.sourceId === id ? chatRemoval : undefined}
           openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
           showRight={showRight}
@@ -1598,13 +1632,13 @@ function App() {
           rightWidth={rightWidth}
           rightMax={rightMax}
           rightDefault={Math.round(winWidth * 0.28)}
-          onRightWidthChange={w => resizePane('right', w)}
-          onOpenRight={() => setShowRight(true)}
-          onOpenHistory={sessionId => openChatCatalog(id, sessionId)}
-          onOpenSource={targetId => setSelectedId(targetId)}
+          onRightWidthChange={resizeRight}
+          onOpenRight={openRight}
+          onOpenHistory={openChatCatalog}
+          onOpenSource={setSelectedId}
           onChatProjectsChanged={refreshChatProjects}
-          onImportWebUrl={url => void importByUrl(url)}
-          onOpenSettings={() => { setSettingsTab('model'); setShowSettings(true); }}
+          onImportWebUrl={importByUrl}
+          onOpenSettings={openModels}
           onStatusChange={setHubStatus}
           onChanged={loadSources}
         />
@@ -1646,7 +1680,7 @@ function App() {
           importBackdropDownRef.current = false;
         }}
       >
-        <section className="modal-card glass-modal stack" onClick={e => e.stopPropagation()} role="dialog" aria-label={L(locale, '导入资料', 'Import Source')}>
+        <section data-liquid-glass="modal" className="modal-card glass-modal stack" onClick={e => e.stopPropagation()} role="dialog" aria-label={L(locale, '导入资料', 'Import Source')}>
           <div className="section-head">
             <h2>{L(locale, '导入资料', 'Import Source')}</h2>
             <button className="icon-btn sm" onClick={() => setShowImport(false)} aria-label={L(locale, '关闭', 'Close')}><X size={16} /></button>
@@ -1763,16 +1797,16 @@ function App() {
         setTheme={setTheme}
         palette={palette}
         setPalette={setPalette}
-        glassAlpha={glassAlpha}
-        setGlassAlpha={setGlassAlpha}
-        glassBlur={glassBlur}
-        setGlassBlur={setGlassBlur}
-        onResetGlass={resetGlass}
-        toolbarGlassAlpha={toolbarGlassAlpha}
-        setToolbarGlassAlpha={setToolbarGlassAlpha}
-        toolbarGlassBlur={toolbarGlassBlur}
-        setToolbarGlassBlur={setToolbarGlassBlur}
-        onResetToolbarGlass={resetToolbarGlass}
+        glassAlpha={glass.alpha}
+        setGlassAlpha={glass.setAlpha}
+        glassBlur={glass.blur}
+        setGlassBlur={glass.setBlur}
+        onResetGlass={glass.reset}
+        toolbarGlassAlpha={toolbarGlass.alpha}
+        setToolbarGlassAlpha={toolbarGlass.setAlpha}
+        toolbarGlassBlur={toolbarGlass.blur}
+        setToolbarGlassBlur={toolbarGlass.setBlur}
+        onResetToolbarGlass={toolbarGlass.reset}
         fontEn={fontEn}
         setFontEn={setFontEn}
         fontZh={fontZh}
@@ -1795,14 +1829,14 @@ function App() {
   </div>;
 }
 
-function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   translateSelection: boolean;
   libraryTitle?: string;
   autoPdfTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
-  onOpenRight: () => void; onOpenHistory: (id?: string) => void; onChatProjectsChanged: () => Promise<void>;
+  onOpenRight: () => void; onOpenHistory: (sourceId: string, id?: string) => void; onChatProjectsChanged: () => Promise<void>;
   onOpenSource: (id: string) => void;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
@@ -1822,10 +1856,16 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const [mdMatchIdx, setMdMatchIdx] = useState(0);
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
-  const [section, setSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
+  const [section, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
+  // Delay rendering the conversation history until first use, then preserve its scroll and draft.
+  const [chatOpened, setChatOpened] = useState(section === 'questions');
+  const setSection = useCallback((next: Section) => {
+    if (next === 'questions') setChatOpened(true);
+    selectSection(next);
+  }, []);
   useEffect(() => {
     if (openSectionHint) setSection(openSectionHint.section);
-  }, [openSectionHint]);
+  }, [openSectionHint, setSection]);
   const [studySubTab, setStudySubTab] = useState<'highlights' | 'saved'>('highlights');
   const [savedFilter, setSavedFilter] = useState<'all' | 'cards' | 'answers'>('all');
   const [ephemeralMode, setEphemeralMode] = useState(false);
@@ -1920,7 +1960,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     queuedRef.current = update(queuedRef.current);
     setQueuedQuestions(queuedRef.current);
   }
-  const citeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const citationCleanup = useRef<() => void>(undefined);
   const [buildingCandidate, setBuildingCandidate] = useState(false);
   const [noteProgress, setNoteProgress] = useState('');
   const [pdfIndex, setPdfIndex] = useState<PdfIndexStatus | null>(null);
@@ -1934,22 +1974,6 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
 
   const articleRef = useRef<HTMLElement>(null);
   const archiveSelectionStarted = useRef(false);
-  const archiveMouseUp = useRef<(event: MouseEvent) => void>(null);
-  archiveMouseUp.current = handleArticleMouseUp;
-  useEffect(() => {
-    const finish = (event: MouseEvent) => {
-      if (event.button !== 0 || !archiveSelectionStarted.current) return;
-      archiveSelectionStarted.current = false;
-      archiveMouseUp.current?.(event);
-    };
-    const cancel = () => { archiveSelectionStarted.current = false; };
-    window.addEventListener('mouseup', finish, true);
-    window.addEventListener('blur', cancel);
-    return () => {
-      window.removeEventListener('mouseup', finish, true);
-      window.removeEventListener('blur', cancel);
-    };
-  }, []);
   const webLiveRef = useRef<WebLiveViewerHandle>(null);
   const [webViewMode, setWebViewMode] = useState<'live' | 'archive'>('archive');
   const [webLiveUrl, setWebLiveUrl] = useState<string>('');
@@ -2109,10 +2133,37 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   const isLinkOnlyWeb = isWeb && markdown === WEB_LIVE_ARCHIVE;
   const savedWebVersion = useMemo(() => reading && isLinkOnlyWeb ? lastSavedPageVersion(reading) : undefined, [reading, isLinkOnlyWeb]);
   const inLiveWeb = Boolean(isWeb && desktopBridge && webViewMode === 'live');
+  const readingArticle = active && !!reading && !isPdf && !inLiveWeb && readerMode === 'read';
+
+  useEffect(() => {
+    if (!active) {
+      setToolbar(null);
+      setMdCaptureMode(false);
+    }
+    return () => citationCleanup.current?.();
+  }, [active]);
+
+  const archiveMouseUp = useEffectEvent(handleArticleMouseUp);
+  useEffect(() => {
+    if (!readingArticle) return;
+    const finish = (event: MouseEvent) => {
+      if (event.button !== 0 || !archiveSelectionStarted.current) return;
+      archiveSelectionStarted.current = false;
+      archiveMouseUp(event);
+    };
+    const cancel = () => { archiveSelectionStarted.current = false; };
+    window.addEventListener('mouseup', finish, true);
+    window.addEventListener('blur', cancel);
+    return () => {
+      cancel();
+      window.removeEventListener('mouseup', finish, true);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [readingArticle]);
 
   // Ctrl+F for Markdown/Web reader
   useEffect(() => {
-    if (isPdf || !active) return;
+    if (!readingArticle) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -2125,11 +2176,11 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, isPdf, showMdFind]);
+  }, [readingArticle, showMdFind]);
 
   // Paint 4-color CSS Custom Highlights inside Markdown/Web reader
   useEffect(() => {
-    if (!active || isPdf || readerMode !== 'read' || !articleRef.current || !reading || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
+    if (!readingArticle || !articleRef.current || !reading?.annotations.length || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
     const root = articleRef.current;
     const sets = new Map<HighlightColor, Highlight>();
     for (const color of HIGHLIGHT_COLORS) {
@@ -2144,9 +2195,12 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       if (range) sets.get(ann.color || 'amber')?.add(range);
     }
     return () => {
-      for (const color of HIGHLIGHT_COLORS) CSS.highlights.delete(`pellucid-${color}`);
+      for (const [color, set] of sets) {
+        const key = `pellucid-${color}`;
+        if (CSS.highlights.get(key) === set) CSS.highlights.delete(key);
+      }
     };
-  }, [active, isPdf, markdown, readerMode, reading?.annotations]);
+  }, [readingArticle, markdown, reading?.annotations]);
 
   const mdMatches = useMemo(() => {
     const q = mdFindQuery.trim().toLowerCase();
@@ -2336,9 +2390,16 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
   function flashReaderRange(range: Range) {
     range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (typeof CSS !== 'undefined' && 'highlights' in CSS) {
-      CSS.highlights.set('pellucid-cite', new Highlight(range));
-      if (citeTimerRef.current) clearTimeout(citeTimerRef.current);
-      citeTimerRef.current = setTimeout(() => { CSS.highlights.delete('pellucid-cite'); }, 4200);
+      citationCleanup.current?.();
+      const highlight = new Highlight(range);
+      CSS.highlights.set('pellucid-cite', highlight);
+      const clear = () => {
+        clearTimeout(timer);
+        if (CSS.highlights.get('pellucid-cite') === highlight) CSS.highlights.delete('pellucid-cite');
+        citationCleanup.current = undefined;
+      };
+      const timer = setTimeout(clear, 4200);
+      citationCleanup.current = clear;
     }
   }
 
@@ -3052,7 +3113,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         />
       ) : (
         <div className="md-shell">
-          <div className="reader-subbar">
+          <div className="reader-subbar" data-liquid-glass="control">
             <div className="subbar-group">
               {isWeb && desktopBridge && (
                 <div className="seg-group">
@@ -3129,7 +3190,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
                 <div className="drawer-label">{L(locale, '文档目录', 'Outline')}</div>
                 {headings.map(item => (
                   <button key={item.id} className={`outline-item level-${item.level}`}
-                    onClick={() => document.getElementById(item.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+                    onClick={() => articleRef.current?.querySelector(`[data-heading="${item.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
                     <span className="outline-text">{item.text}</span>
                   </button>
                 ))}
@@ -3138,7 +3199,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
 
             <div className="md-stage">
               {showMdFind && (
-                <div className="find-bar">
+                <div data-liquid-glass="popover" className="find-bar">
                   <Search size={14} strokeWidth={1.8} />
                   <input
                     ref={mdFindInputRef}
@@ -3203,7 +3264,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               )}
               <RegionCaptureOverlay
                 locale={locale}
-                active={mdCaptureMode && readerMode === 'read'}
+                active={active && mdCaptureMode && readerMode === 'read'}
                 onCancel={() => setMdCaptureMode(false)}
                 onCapture={rect => {
                   setMdCaptureMode(false);
@@ -3224,7 +3285,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
       onOpenExternal={openExternalHref}
       translationToken={translateSelection && active ? token : undefined}
       locale={locale}
-      state={toolbar}
+      state={active ? toolbar : null}
       busy={busy}
       onHighlight={handleToolbarHighlight}
       onComment={handleToolbarComment}
@@ -3253,8 +3314,8 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
         aria-hidden={!showRight}
         inert={!showRight}
       >
-      <aside className="inspector" style={{ width: rightWidth }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
-        <nav className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
+      <aside className="inspector" style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
+        <nav data-liquid-glass="navigation" className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
           <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
           <button aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
             <Highlighter size={14} strokeWidth={1.7} />
@@ -3390,7 +3451,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
             )}
           </section></div>}
 
-          {reading && (
+          {reading && chatOpened && (
             <div
               className="inspector-pane is-chat"
               data-active={section === 'questions'}
@@ -3400,7 +3461,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
               key={chatSessionId ?? 'original'}
-              active={section === 'questions'}
+              active={active && showRight && section === 'questions'}
               locale={locale}
               sourceTitle={libraryTitle ?? reading.source.title}
               sourceKind={reading.source.kind}
@@ -3409,7 +3470,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               sessionTitle={chatProject?.conversations.find(item => item.id === chatSessionId)?.title
                 || (chatSessionId ? L(locale, '新会话', 'New chat') : undefined)}
               onNewSession={createChatSession}
-              onOpenHistory={() => onOpenHistory(chatSessionId)}
+              onOpenHistory={() => onOpenHistory(sourceId, chatSessionId)}
               insights={reading.insights}
               hubStatus={hubStatus}
               token={token}
@@ -3478,7 +3539,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
               onCloseEvidence={() => {
                 setEvidence(undefined);
                 setPdfCiteFlash(null);
-                if (typeof CSS !== 'undefined' && 'highlights' in CSS) CSS.highlights.delete('pellucid-cite');
+                citationCleanup.current?.();
               }}
               onClearSelection={() => setSelection(undefined)}
               onSubmitQuestion={submitQuestion}
@@ -3677,7 +3738,7 @@ function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSele
     {showNotionPublish && <NotionPublishDialog locale={locale} prepare={prepareNotion} publish={publishNotion}
       onClose={() => setShowNotionPublish(false)} onOpenPage={openExternalHref} />}
   </>;
-}
+});
 
 function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: {
   locale: Locale;

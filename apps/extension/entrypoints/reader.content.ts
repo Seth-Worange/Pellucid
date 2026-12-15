@@ -2,6 +2,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
 import { LiquidGlassController } from '../../../shared/liquid-glass-engine.ts';
+import highlights from '../../../shared/glass-highlights.css?inline';
 import type { TranslationResult } from '../../../shared/protocol.ts';
 import { HIGHLIGHT_COLORS, MAX_QUOTE_CHARS, sourceUrl } from '../../../shared/protocol.ts';
 import type { Annotation, AppearanceSettings, BackgroundRequest, HighlightColor, ReaderRequest, RequestResult } from '../../../shared/protocol.ts';
@@ -91,6 +92,8 @@ export default defineContentScript({
     sheet.replaceSync(`
       :host {
         all: initial;
+        --glass-lens: initial;
+        --lg-scatter: 4px;
         --glass-alpha: 0.14;
         --glass-blur: 2px;
         --toolbar-glass-blur: 2px;
@@ -121,10 +124,8 @@ export default defineContentScript({
         --lg-out-hair-a: 0.12;
         --lg-out-glow-a: 0.12;
         --lg-out-deep-a: 0.14;
-        --lg-bev-top-a: 0.50;
-        --lg-bev-left-a: 0.22;
-        --lg-bev-right-a: 0.12;
-        --lg-bev-bot-a: 0.06;
+        --lg-key-a: 0.46;
+        --lg-fill-a: 0.23;
         --lg-k: calc(var(--glass-alpha, 0.14) / 0.14);
         --lg-veil-k: min(1, var(--lg-k));
         --lg-tint-a: min(
@@ -142,7 +143,7 @@ export default defineContentScript({
         isolation: isolate;
         background: color-mix(in srgb, var(--lg-tint-color) calc(var(--lg-tint-a) * 100%), transparent);
         -webkit-backdrop-filter: var(--lg-base-filter);
-        backdrop-filter: var(--lg-base-filter) var(--glass-lens,);
+        backdrop-filter: var(--lg-base-filter) var(--glass-lens, blur(var(--lg-scatter)));
         box-shadow:
           inset var(--lg-rim-off) var(--lg-rim-off) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-top-a)),
           inset calc(-1 * var(--lg-rim-off)) calc(-1 * var(--lg-rim-off)) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-bot-a)),
@@ -150,10 +151,8 @@ export default defineContentScript({
           0 0 0 0.5px rgb(0 0 0 / var(--lg-out-hair-a)),
           0 4px 16px rgb(0 0 0 / var(--lg-out-glow-a)),
           0 16px 38px -8px rgb(0 0 0 / var(--lg-out-deep-a)),
-          inset 0 6px 8px -6px rgb(255 255 255 / calc(var(--lg-bev-top-a) * var(--lg-veil-k))),
-          inset 4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-left-a) * var(--lg-veil-k))),
-          inset -4px 0 8px -6px rgb(255 255 255 / calc(var(--lg-bev-right-a) * var(--lg-veil-k))),
-          inset 0 -6px 8px -6px rgb(0 0 0 / calc(var(--lg-bev-bot-a) * var(--lg-veil-k)));
+          inset 2px 3px 5px -2px rgb(250 252 255 / calc(var(--lg-key-a) * var(--lg-veil-k))),
+          inset -2px -3px 5px -2px rgb(218 237 255 / calc(var(--lg-fill-a) * var(--lg-veil-k)));
         color: var(--lg-ink);
       }
       .bar {
@@ -165,12 +164,7 @@ export default defineContentScript({
         font-feature-settings: 'cv11', 'ss03', 'calt';
         animation: popIn 160ms cubic-bezier(0.22, 1.28, 0.36, 1);
       }
-      .bar::after {
-        content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 3;
-        opacity: calc(var(--lg-hover-glow, 0) * 0.55); transition: opacity 240ms ease;
-        background: radial-gradient(120px circle at var(--lg-mx, 50%) var(--lg-my, 50%), rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.05) 44%, transparent 72%);
-        mix-blend-mode: overlay;
-      }
+      ${highlights}
       .bar > * { position: relative; z-index: 1; }
       .bar .action svg { mix-blend-mode: var(--lg-blend); }
       .bar[hidden], .action[hidden] { display: none; }
@@ -258,10 +252,8 @@ export default defineContentScript({
         --lg-out-hair-a: 0.28;
         --lg-out-glow-a: 0.26;
         --lg-out-deep-a: 0.48;
-        --lg-bev-top-a: 0.18;
-        --lg-bev-left-a: 0.07;
-        --lg-bev-right-a: 0.04;
-        --lg-bev-bot-a: 0.08;
+        --lg-key-a: 0.29;
+        --lg-fill-a: 0.17;
       }
       .bar[data-glass-kind='light'],
       .ext-tooltip[data-glass-kind='light'] {
@@ -281,10 +273,8 @@ export default defineContentScript({
         --lg-out-hair-a: 0.12;
         --lg-out-glow-a: 0.12;
         --lg-out-deep-a: 0.14;
-        --lg-bev-top-a: 0.50;
-        --lg-bev-left-a: 0.22;
-        --lg-bev-right-a: 0.12;
-        --lg-bev-bot-a: 0.06;
+        --lg-key-a: 0.46;
+        --lg-fill-a: 0.23;
       }
       .bar[data-theme='dark'] .divider,
       .bar[data-glass-kind='dark'] .divider { background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.20) 25%, rgba(255, 255, 255, 0.20) 75%, transparent); }
@@ -326,10 +316,8 @@ export default defineContentScript({
           --lg-out-hair-a: 0.28;
           --lg-out-glow-a: 0.26;
           --lg-out-deep-a: 0.48;
-          --lg-bev-top-a: 0.18;
-          --lg-bev-left-a: 0.07;
-          --lg-bev-right-a: 0.04;
-          --lg-bev-bot-a: 0.08;
+          --lg-key-a: 0.29;
+          --lg-fill-a: 0.17;
         }
         .bar:not([data-theme='light']):not([data-glass-kind='light']) .divider { background: rgba(255, 255, 255, 0.18); }
         .bar:not([data-theme='light']):not([data-glass-kind='light']) .swatch[aria-pressed='true'] {
@@ -346,6 +334,17 @@ export default defineContentScript({
           box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42);
         }
         .bar:not([data-theme='light']):not([data-glass-kind='light']) .status { color: rgba(235, 240, 248, 0.76); }
+      }
+      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+        .bar, .ext-tooltip {
+          background: var(--lg-tint-color);
+          backdrop-filter: none;
+          box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+        }
+        .bar .action svg { mix-blend-mode: normal; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar, .ext-tooltip, .bar * { animation: none; transition: none; }
       }
     `);
     shadow.adoptedStyleSheets = [sheet];
@@ -478,6 +477,8 @@ export default defineContentScript({
       if (!translateSelection) updateTranslation('');
       element.style.setProperty('--glass-alpha', String(next.opacity));
       element.style.setProperty('--glass-blur', `${next.blur}px`);
+      // The shadow tree does not inherit the desktop sheet's @property registration.
+      element.style.setProperty('--lg-scatter', `${Math.min(4, next.blur * 2)}px`);
       element.style.setProperty('--toolbar-glass-blur', `${next.blur}px`);
       if (next.theme === 'light' || next.theme === 'dark') {
         toolbar.dataset.theme = next.theme;

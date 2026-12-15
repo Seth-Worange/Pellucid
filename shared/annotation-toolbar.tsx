@@ -67,7 +67,7 @@ export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHigh
     return click && <button type="button" className={'glass-action ' + style} disabled={busy || closing}
       title={label} aria-label={label} onClick={click}><Icon size={16} strokeWidth={1.8} /></button>;
   }
-  return createPortal(<div ref={ref} className={'glass-toolbar' + (translation ? ' has-translation' : '')} role="toolbar" aria-label={en ? 'Highlight and annotation toolbar' : '高亮与批注工具栏'}
+  return createPortal(<div ref={ref} data-liquid-glass="toolbar" className={'glass-toolbar' + (translation ? ' has-translation' : '')} role="toolbar" aria-label={en ? 'Highlight and annotation toolbar' : '高亮与批注工具栏'}
     data-state={closing ? 'closed' : 'open'} style={pos}
     onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }} onMouseUp={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
     {onHighlight && <><div className="glass-swatches">{HIGHLIGHT_COLORS.map(color => {

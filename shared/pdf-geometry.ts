@@ -26,6 +26,31 @@ export function stepZoom(current: number, direction: 1 | -1): number {
   return Math.max(25, Math.min(6400, percent + direction * 20)) / 100;
 }
 
+// The reader stacks pages vertically, including placeholders for unloaded pages.
+// Measure only the candidates on the search path, even with mixed page sizes.
+export function nearestPdfPage<T extends { top: number; bottom: number }>(
+  count: number, y: number, mode: 'center' | 'bounds', measure: (page: number) => T | undefined,
+) {
+  let low = 1, high = count;
+  let nearest: { page: number; box: T } | undefined;
+  let distance = Infinity;
+  while (low <= high) {
+    const page = Math.floor((low + high) / 2);
+    const box = measure(page);
+    if (!box || box.bottom <= box.top) return undefined;
+    const point = mode === 'center' ? (box.top + box.bottom) / 2 : Math.max(box.top, Math.min(y, box.bottom));
+    const delta = Math.abs(point - y);
+    if (delta < distance || (delta === distance && nearest && page < nearest.page)) {
+      nearest = { page, box };
+      distance = delta;
+    }
+    if (point === y) break;
+    if (point < y) low = page + 1;
+    else high = page - 1;
+  }
+  return nearest;
+}
+
 // Express a painted region in page coordinates so its bitmap tracks the page between raster passes.
 export function pdfRectStyle({ x, y, w, h }: PdfRect) {
   return { left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%' };

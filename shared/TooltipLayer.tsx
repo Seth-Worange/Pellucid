@@ -154,7 +154,7 @@ export function TooltipLayer() {
     <div
       ref={tipRef}
       role="tooltip"
-      className={`app-tooltip placement-${pos.placement}`}
+      data-liquid-glass="chip" className={`app-tooltip placement-${pos.placement}`}
       style={{ left: pos.left, top: pos.top }}
     >
       {tip.text}

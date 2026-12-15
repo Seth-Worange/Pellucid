@@ -1,39 +1,19 @@
 /**
- * Glasswork / Lumno 6-Layer Liquid Glass Engine for Pellucid
- *
- * Implements the authentic 6-layer optical architecture from kubai087/glasswork:
- *  - Layer 1 (Shadow), Layer 2 (2px blur + 180%/160% sat + 1.06/0.80 brightness),
- *    Layer 4 (6–22% white / 16–38% dark adaptive tint), Layer 5 (dual rim catch +
- *    recessed inner bevel box-shadows), Layer 6 (multiply / plus-lighter ink) live
- *    in `shared/liquid-glass.css`.
- *  - Layer 3 (Rim Refraction + ±15% Chromatic Dispersion) is synthesized here using
- *    a nine-slice pixel-accurate SVG `<filter filterUnits="userSpaceOnUse">` per
- *    surface (4 corner tiles + 4 edge strips over a neutral rgb(128,128,128) flood):
- *      - Bezel width: 44px (auto-clamped to min(w, h) / 3.5 on compact surfaces)
- *      - Edge offset: 1.1 × bezel width (scale = 2 × 1.1 × bezel)
- *      - Falloff:     (1 - depth) ^ 2.6 with nested contour smoothing
- *      - Dispersion:  ±15% (R = 1.15×, G = 1.00×, B = 0.85×)
- *      - Each surface owns its own `<svg>` host and awaits `img.decode()` before
- *        binding `var(--glass-lens)` so Chromium never drops backdrop blur/lens.
- *  - Adaptive background sampler (5×3 trimmed grid, luminance < 0.5 auto-flip
- *    with ±0.05 hysteresis band, complexity density, saturation keep, WCAG 4.5:1
- *    legibility floor) adjusts `--lg-density`, `--lg-keep`, `--lg-floor`, and
- *    `data-glass-kind` on floating glass surfaces.
+ * Pellucid glass. CSS supplies the filtered backdrop, tint, highlights and ink.
+ * A cached nine-slice map (inspired by kubai087/glasswork) refracts that same
+ * backdrop continuously across the surface. The SVG lives in its own tree scope.
  */
+import { lensLayout, lensTiles } from './glass-optics.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const ROUND_CORNER = 2;
 const LENS_MIN_PX = 24;
 const SETTLE_MS = 140;
 const TILE_CACHE_MAX = 64;
 
-export type LiquidGlassPreset = 'modal' | 'toolbar' | 'popover' | 'chip';
+export type LiquidGlassPreset = 'modal' | 'toolbar' | 'popover' | 'chip' | 'control' | 'navigation';
 
 export interface LiquidGlassPresetConfig {
   rim: number;
-  edge: number;
-  power: number;
-  dispersion: number;
   /** Whether this surface can auto-flip light/dark ink by sampling background luminance < 0.5 */
   autoFlipKind: boolean;
   /** Whether to sample background complexity to modulate density/keep/floor */
@@ -44,66 +24,51 @@ export interface LiquidGlassPresetConfig {
 export const LIQUID_GLASS_PRESETS: Record<LiquidGlassPreset, LiquidGlassPresetConfig> = {
   modal: {
     rim: 44,
-    edge: 1.1,
-    power: 2.6,
-    dispersion: 0.15,
     autoFlipKind: false,
     sampleBackdrop: true,
     trackPointer: true,
   },
   toolbar: {
     rim: 44,
-    edge: 1.1,
-    power: 2.6,
-    dispersion: 0.15,
     autoFlipKind: true,
     sampleBackdrop: true,
     trackPointer: true,
   },
   popover: {
     rim: 36,
-    edge: 1.1,
-    power: 2.6,
-    dispersion: 0.15,
     autoFlipKind: false,
     sampleBackdrop: true,
-    trackPointer: false,
+    trackPointer: true,
+  },
+  // Persistent controls sit over the app's own palette. They don't need a
+  // page pixel readback or automatic ink switching on every layout change.
+  navigation: {
+    rim: 0,
+    autoFlipKind: false,
+    sampleBackdrop: false,
+    trackPointer: true,
+  },
+  control: {
+    rim: 24,
+    autoFlipKind: false,
+    sampleBackdrop: false,
+    trackPointer: true,
   },
   chip: {
     rim: 28,
-    edge: 1.05,
-    power: 2.6,
-    dispersion: 0.15,
     autoFlipKind: true,
     sampleBackdrop: true,
     trackPointer: false,
   },
 };
 
-export const LIQUID_GLASS_SELECTOR = [
-  '.glass-modal',
-  '.glass-toolbar',
-  '.glass-preview-panel',
-  '.glass-preview-pill',
-  '.pdf-markup-menu',
-  '.custom-select-menu',
-  '.layout-popover',
-  '.composer-model-popover',
-  '.effort-popover',
-  '.cap-popover',
-  '.nd-toolbar',
-  '.chat-scroll-bottom-btn',
-  '.app-tooltip',
-  '[data-liquid-glass]',
-].join(',');
+// Only open native popovers should allocate a controller entry. A large
+// library has one dormant actions menu per row.
+export const LIQUID_GLASS_SELECTOR = '[data-liquid-glass]:not([hidden], [data-visible="false"]):is(:not([popover]), :popover-open)';
 
 export function inferLiquidGlassPreset(el: HTMLElement): LiquidGlassPreset {
-  const explicit = el.dataset.liquidGlass as LiquidGlassPreset | undefined;
-  if (explicit && explicit in LIQUID_GLASS_PRESETS) return explicit;
-  if (el.classList.contains('glass-modal') || el.classList.contains('glass-preview-panel')) return 'modal';
-  if (el.classList.contains('glass-toolbar') || el.classList.contains('glass-preview-pill') || el.classList.contains('nd-toolbar')) return 'toolbar';
-  if (el.classList.contains('chat-scroll-bottom-btn') || el.classList.contains('app-tooltip')) return 'chip';
-  return 'popover';
+  const preset = el.dataset.liquidGlass as LiquidGlassPreset | undefined;
+  return preset && Object.hasOwn(LIQUID_GLASS_PRESETS, preset) ? preset : 'popover';
 }
 
 export function isLensSupported(): boolean {
@@ -117,92 +82,6 @@ export function isLensSupported(): boolean {
   return true;
 }
 
-function cornerExponent(shape: string): number {
-  const value = String(shape || '').trim();
-  if (value === 'squircle') return 4;
-  const match = /^superellipse\(\s*([^)\s]+)\s*\)$/.exec(value);
-  const k = match ? Number(match[1]) : Number.NaN;
-  return Number.isFinite(k) && k >= 0 ? 2 ** k : ROUND_CORNER;
-}
-
-/* ========== Nine-Slice Optical Rim Map (ported from kubai087/glasswork lens.js) ========== */
-
-function rimStrength(depth: number, power: number): number {
-  return depth >= 1 ? 0 : (1 - Math.max(0, depth)) ** power;
-}
-
-function contourRadius(depth: number, radius: number, bezel: number): number {
-  if (radius >= bezel) return radius - depth * bezel;
-  return (1 - depth) * (radius + (bezel - radius) * depth * (2 - depth));
-}
-
-function isWithinContour(x: number, y: number, depth: number, radius: number, bezel: number, corner: number): boolean {
-  const inset = depth * bezel;
-  if (x < inset || y < inset) return false;
-  const curve = contourRadius(depth, radius, bezel);
-  const center = inset + curve;
-  if (x >= center || y >= center) return true;
-  return ((center - x) / curve) ** corner + ((center - y) / curve) ** corner <= 1;
-}
-
-function bendNearCorner(x: number, y: number, radius: number, bezel: number, corner: number, power: number): [number, number] {
-  if (isWithinContour(x, y, 1, radius, bezel, corner)) return [0, 0];
-  let depth = 0;
-  if (isWithinContour(x, y, 0, radius, bezel, corner)) {
-    let low = 0;
-    let high = 1;
-    for (let step = 0; step < 14; step += 1) {
-      const middle = (low + high) / 2;
-      if (isWithinContour(x, y, middle, radius, bezel, corner)) low = middle;
-      else high = middle;
-    }
-    depth = low;
-  }
-  const strength = rimStrength(depth, power);
-  const curve = contourRadius(depth, radius, bezel);
-  const center = depth * bezel + curve;
-  if (x < center && y < center && curve > 0) {
-    const nx = Math.max(0, (center - x) / curve) ** (corner - 1);
-    const ny = Math.max(0, (center - y) / curve) ** (corner - 1);
-    const length = Math.hypot(nx, ny) || 1;
-    return [(nx / length) * strength, (ny / length) * strength];
-  }
-  return x < y ? [strength, 0] : [0, strength];
-}
-
-function rimDisplacement(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  bezel: number,
-  radius: number,
-  corner: number,
-  power: number,
-): [number, number] {
-  const rim = Math.min(bezel, height / 2, width / 2);
-  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
-  const [inwardX, inwardY] = bendNearCorner(Math.min(x, width - x), Math.min(y, height - y), r, rim, corner, power);
-  if (inwardX === 0 && inwardY === 0) return [0, 0];
-  return [x < width / 2 ? inwardX : -inwardX, y < height / 2 ? inwardY : -inwardY];
-}
-
-function lensLayout(width: number, height: number, size: number): [number, number, number, number][] {
-  const s = Math.min(size, Math.floor(width / 2), Math.floor(height / 2));
-  const across = Math.max(1, width - s * 2);
-  const down = Math.max(1, height - s * 2);
-  return [
-    [0, 0, s, s],
-    [width - s, 0, s, s],
-    [0, height - s, s, s],
-    [width - s, height - s, s, s],
-    [s, 0, across, s],
-    [s, height - s, across, s],
-    [0, s, s, down],
-    [width - s, s, s, down],
-  ];
-}
-
 interface TileBundle {
   size: number;
   urls: string[];
@@ -210,30 +89,8 @@ interface TileBundle {
 
 const tileCache = new Map<string, Promise<TileBundle>>();
 
-function tilePixels(radius: number, bezel: number, corner: number, power: number) {
-  const size = Math.max(1, Math.ceil(Math.max(radius, bezel)));
-  const probe = size * 2 + 1;
-  return {
-    size,
-    tiles: lensLayout(probe, probe, size).map(([left, top, w, h]) => {
-      const data = new Uint8ClampedArray(w * h * 4);
-      for (let y = 0; y < h; y += 1) {
-        for (let x = 0; x < w; x += 1) {
-          const [dx, dy] = rimDisplacement(left + x + 0.5, top + y + 0.5, probe, probe, bezel, radius, corner, power);
-          const i = (y * w + x) * 4;
-          data[i] = Math.round(128 + dx * 127);
-          data[i + 1] = Math.round(128 + dy * 127);
-          data[i + 2] = 128;
-          data[i + 3] = 255;
-        }
-      }
-      return { width: w, height: h, data };
-    }),
-  };
-}
-
-function getLensTiles(radius: number, bezel: number, corner: number, power: number): Promise<TileBundle> {
-  const key = `${radius}:${bezel}:${corner.toFixed(3)}:${power.toFixed(3)}`;
+function getLensTiles(radius: number, bezel: number): Promise<TileBundle> {
+  const key = `${radius}:${bezel}`;
   const hit = tileCache.get(key);
   if (hit) {
     tileCache.delete(key);
@@ -241,7 +98,7 @@ function getLensTiles(radius: number, bezel: number, corner: number, power: numb
     return hit;
   }
 
-  const { size, tiles } = tilePixels(radius, bezel, corner, power);
+  const tiles = lensTiles(radius, bezel);
   // Use data URLs (safe under `img-src data:` CSP in Electron & Chrome MV3) and pre-decode before attaching.
   const entry = Promise.all(tiles.map(async tile => {
     const canvas = document.createElement('canvas');
@@ -257,7 +114,7 @@ function getLensTiles(radius: number, bezel: number, corner: number, power: numb
     decoded.src = url;
     await decoded.decode().catch(() => {});
     return url;
-  })).then(urls => ({ size, urls }));
+  })).then(urls => ({ size: radius, urls }));
 
   tileCache.set(key, entry);
   while (tileCache.size > TILE_CACHE_MAX) {
@@ -459,7 +316,7 @@ function sampleBackdropUnder(
           if (alpha >= 0.98) break;
         }
 
-        if (hit.textContent && hit.children.length === 0 && hit.textContent.trim().length > 0) {
+        if (!sawGraphicOrText && hit.children.length === 0 && hit.textContent?.trim()) {
           sawGraphicOrText = true;
         }
       }
@@ -506,7 +363,7 @@ interface LensFilter {
   host: SVGSVGElement;
   filter: SVGElement;
   pieces: SVGElement[];
-  passes: SVGElement[];
+  scatter?: SVGElement;
   tiles: TileBundle;
 }
 
@@ -518,7 +375,8 @@ function buildLensFilter(
   width: number,
   height: number,
   tiles: TileBundle,
-  split: boolean,
+  bezel: number,
+  scatterPx: number,
 ): LensFilter {
   const id = `${prefix}-${++globalFilterSeq}`;
   const host = svgNode('svg', {
@@ -538,7 +396,7 @@ function buildLensFilter(
     height,
   }, host);
 
-  svgNode('feFlood', { 'flood-color': 'rgb(128,128,128)', result: 'flat' }, filter);
+  svgNode('feFlood', { 'flood-color': 'rgb(128,128,0)', result: 'flat' }, filter);
   const rects = lensLayout(width, height, tiles.size);
   const pieces = rects.map(([x, y, w, h], idx) => svgNode('feImage', {
     href: tiles.urls[idx]!,
@@ -554,32 +412,32 @@ function buildLensFilter(
   svgNode('feMergeNode', { in: 'flat' }, merge);
   rects.forEach((_, idx) => svgNode('feMergeNode', { in: `t${idx}` }, merge));
 
-  const passes: SVGElement[] = [];
-  const addPass = () => {
-    passes.push(svgNode('feDisplacementMap', {
-      in: 'SourceGraphic',
-      in2: 'map',
-      xChannelSelector: 'R',
-      yChannelSelector: 'G',
-      scale: 0,
-    }, filter));
-  };
+  // Exactly one sample location per pixel. Blending in a second, unbent
+  // copy of the backdrop here produces a doubled contour on straight lines.
+  svgNode('feDisplacementMap', {
+    in: 'SourceGraphic',
+    in2: 'map',
+    xChannelSelector: 'R',
+    yChannelSelector: 'G',
+    scale: bezel,
+    result: 'bent',
+  }, filter);
 
-  if (split) {
-    (['r', 'g', 'b'] as const).forEach((name, channel) => {
-      addPass();
-      // Keep single RGB channel + full alpha (row 4 col 4 = index 18) for Chromium premultiplied alpha
-      const keep = Array.from({ length: 20 }, (_, cell) => Number(cell === channel * 6 || cell === 18)).join(' ');
-      svgNode('feColorMatrix', { type: 'matrix', values: keep, result: name }, filter);
-    });
-    svgNode('feBlend', { in: 'r', in2: 'g', mode: 'screen' }, filter);
-    svgNode('feBlend', { in2: 'b', mode: 'screen' }, filter);
-  } else {
-    addPass();
+  let scatter: SVGElement | undefined;
+  if (scatterPx > 0) {
+    // Two levels of detail of the SAME ray field. Even at half strength
+    // the soft and sharp contours have the same geometric registration.
+    scatter = svgNode('feGaussianBlur', {
+      in: 'bent', stdDeviation: scatterPx, edgeMode: 'duplicate', result: 'soft',
+    }, filter);
+    svgNode('feColorMatrix', {
+      in: 'map', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0', result: 'clarity',
+    }, filter);
+    svgNode('feComposite', { in: 'bent', in2: 'clarity', operator: 'in', result: 'detail' }, filter);
+    svgNode('feComposite', { in: 'detail', in2: 'soft', operator: 'over' }, filter);
   }
-
   mountParent.append(host);
-  return { id, host, filter, pieces, passes, tiles };
+  return { id, host, filter, pieces, tiles, scatter };
 }
 
 function placeLensFilter(lens: LensFilter, width: number, height: number) {
@@ -591,16 +449,6 @@ function placeLensFilter(lens: LensFilter, width: number, height: number) {
     piece.setAttribute('y', String(y));
     piece.setAttribute('width', String(w));
     piece.setAttribute('height', String(h));
-  });
-}
-
-function applyLensScale(lens: LensFilter, bezel: number, edge: number, dispersion: number) {
-  const scale = 2 * edge * bezel;
-  const split = lens.passes.length > 1;
-  lens.passes.forEach((passEl, channel) => {
-    // channel 0 = R (+dispersion), channel 1 = G (0), channel 2 = B (-dispersion)
-    const share = split ? 1 + (1 - channel) * dispersion : 1;
-    passEl.setAttribute('scale', (scale * share).toFixed(1));
   });
 }
 
@@ -623,13 +471,18 @@ interface AttachedSurface {
   lastKind?: 'light' | 'dark';
   pointerFrame?: number;
   pendingPointer?: { x: number; y: number };
-  cachedRect?: DOMRect;
-  onPointerEnter?: () => void;
   onPointerMove?: (e: PointerEvent) => void;
   onPointerLeave?: () => void;
 }
 
 const SKIP_SCAN_ANCESTOR = '.markdown,.prose,.textLayer,.katex,[data-ui-tip]';
+
+function releaseLens(record: AttachedSurface) {
+  window.clearTimeout(record.settleTimer);
+  record.current?.lens.host.remove();
+  record.current = null;
+  record.el.style.removeProperty('--glass-lens');
+}
 
 /**
  * Manages live Glasswork-architecture Liquid Glass surfaces across either an
@@ -646,8 +499,16 @@ export class LiquidGlassController {
   private readonly mq?: MediaQueryList;
   private readonly onMqChange?: () => void;
   private readonly supported: boolean;
+  private readonly solid = window.matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)');
+  private readonly refreshMaterial = () => this.refreshAll();
+  private readonly onToggle = (event: Event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLElement) || !el.matches('[data-liquid-glass][popover]')) return;
+    if (el.matches(LIQUID_GLASS_SELECTOR)) this.attach(el);
+    else this.detach(el);
+  };
   private readonly pendingAdded = new Set<HTMLElement>();
-  private readonly pendingRemoved = new Set<HTMLElement>();
+  private needsPrune = false;
   private readonly pendingAttrs = new Set<HTMLElement>();
   private moFrame = 0;
   private themeFrame = 0;
@@ -657,24 +518,28 @@ export class LiquidGlassController {
     this.root = root;
     this.prefix = prefix;
     this.supported = isLensSupported();
+    this.solid.addEventListener('change', this.refreshMaterial);
 
     this.ro = new ResizeObserver(entries => {
       for (const entry of entries) {
         const el = entry.target as HTMLElement;
-        const record = this.surfaces.get(el);
-        if (record) record.cachedRect = undefined;
         this.updateSurface(el);
       }
     });
 
     if (autoObserveDom) {
+      root.addEventListener('toggle', this.onToggle, true);
       this.scan(root instanceof Document ? root.documentElement : root);
       const flushMutations = () => {
         this.moFrame = 0;
         if (this.disposed) return;
-        if (this.pendingRemoved.size) {
-          for (const node of this.pendingRemoved) this.prune(node);
-          this.pendingRemoved.clear();
+        if (this.needsPrune) {
+          // A panel replacement may remove hundreds of nodes in one frame.
+          // Check each surface just once and keep nodes reordered in this root.
+          for (const el of this.surfaces.keys()) {
+            if (!el.isConnected || !this.root.contains(el)) this.detach(el);
+          }
+          this.needsPrune = false;
         }
         if (this.pendingAdded.size) {
           for (const node of this.pendingAdded) {
@@ -686,9 +551,11 @@ export class LiquidGlassController {
           for (const el of this.pendingAttrs) {
             if (!el.isConnected) continue;
             if (el.matches(LIQUID_GLASS_SELECTOR)) {
-              if (!this.surfaces.has(el)) this.attach(el);
-              else this.updateSurface(el);
-            }
+              if (this.surfaces.get(el)?.preset !== inferLiquidGlassPreset(el)) {
+                this.detach(el);
+                this.attach(el);
+              } else this.updateSurface(el);
+            } else this.detach(el);
           }
           this.pendingAttrs.clear();
         }
@@ -707,11 +574,12 @@ export class LiquidGlassController {
                 dirty = true;
               }
             }
-            if (this.surfaces.size > 0) {
+            if (!this.needsPrune && this.surfaces.size > 0) {
               for (const node of m.removedNodes) {
                 if (node instanceof HTMLElement) {
-                  this.pendingRemoved.add(node);
+                  this.needsPrune = true;
                   dirty = true;
+                  break;
                 }
               }
             }
@@ -730,14 +598,17 @@ export class LiquidGlassController {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['class', 'data-liquid-glass', 'hidden'],
+        attributeFilter: ['data-liquid-glass', 'hidden', 'data-visible', 'popover'],
       });
 
+      let resample = false;
       const scheduleThemeRefresh = (forceSample: boolean) => {
+        resample ||= forceSample;
         if (this.themeFrame) return;
         this.themeFrame = requestAnimationFrame(() => {
           this.themeFrame = 0;
-          if (!this.disposed) this.refreshAll(undefined, forceSample);
+          if (!this.disposed) this.refreshAll(undefined, resample);
+          resample = false;
         });
       };
       this.themeMo = new MutationObserver(mutations => {
@@ -769,13 +640,6 @@ export class LiquidGlassController {
     for (const el of found) this.attach(el);
   }
 
-  private prune(container: HTMLElement) {
-    if (this.surfaces.has(container)) this.detach(container);
-    for (const [el] of this.surfaces) {
-      if (!el.isConnected || container.contains(el)) this.detach(el);
-    }
-  }
-
   attach(el: HTMLElement, explicitPreset?: LiquidGlassPreset) {
     if (this.disposed || this.surfaces.has(el)) return;
     const preset = explicitPreset ?? inferLiquidGlassPreset(el);
@@ -790,18 +654,23 @@ export class LiquidGlassController {
     };
 
     const cfg = LIQUID_GLASS_PRESETS[preset];
-    if (cfg.trackPointer) {
-      record.onPointerEnter = () => {
-        record.cachedRect = el.getBoundingClientRect();
-      };
+    if (cfg.trackPointer && !el.matches('.custom-select-menu, .cap-popover')) {
+      el.dataset.lgReflect = preset;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
       record.onPointerMove = (e: PointerEvent) => {
+        if (e.pointerType === 'touch' || reduced.matches || this.solid.matches) return;
+        if (e.target instanceof Element && e.target.closest('[data-liquid-glass]')?.isSameNode(el) === false) {
+          if (record.pendingPointer) record.onPointerLeave?.();
+          return;
+        }
         record.pendingPointer = { x: e.clientX, y: e.clientY };
         if (record.pointerFrame) return;
         record.pointerFrame = requestAnimationFrame(() => {
           record.pointerFrame = 0;
           const pt = record.pendingPointer;
           if (!pt || !el.isConnected) return;
-          const rect = record.cachedRect ?? (record.cachedRect = el.getBoundingClientRect());
+          // Scrolling and entrance transforms move the surface without a resize.
+          const rect = el.getBoundingClientRect();
           if (!rect.width || !rect.height) return;
           const rx = ((pt.x - rect.left) / rect.width) * 100;
           const ry = ((pt.y - rect.top) / rect.height) * 100;
@@ -815,15 +684,18 @@ export class LiquidGlassController {
           cancelAnimationFrame(record.pointerFrame);
           record.pointerFrame = 0;
         }
-        record.cachedRect = undefined;
+        record.pendingPointer = undefined;
         el.style.setProperty('--lg-hover-glow', '0');
       };
-      el.addEventListener('pointerenter', record.onPointerEnter, { passive: true });
       el.addEventListener('pointermove', record.onPointerMove, { passive: true });
       el.addEventListener('pointerleave', record.onPointerLeave, { passive: true });
+      el.addEventListener('pointercancel', record.onPointerLeave, { passive: true });
     }
 
     this.surfaces.set(el, record);
+    // Fixed chrome needs a moving reflection, but there is no document
+    // underneath it to refract. Avoid filters, observers and pixel reads.
+    if (preset === 'navigation') return;
     this.ro.observe(el);
     this.updateSurface(el, undefined, true);
   }
@@ -832,18 +704,18 @@ export class LiquidGlassController {
     const record = this.surfaces.get(el);
     if (!record) return;
     this.ro.unobserve(el);
-    window.clearTimeout(record.settleTimer);
     if (record.pointerFrame) cancelAnimationFrame(record.pointerFrame);
-    if (record.onPointerEnter) el.removeEventListener('pointerenter', record.onPointerEnter);
     if (record.onPointerMove) el.removeEventListener('pointermove', record.onPointerMove);
     if (record.onPointerLeave) el.removeEventListener('pointerleave', record.onPointerLeave);
+    if (record.onPointerLeave) el.removeEventListener('pointercancel', record.onPointerLeave);
+    for (const key of ['--lg-mx', '--lg-my', '--lg-hover-glow']) el.style.removeProperty(key);
     record.token += 1;
-    record.current?.lens.host.remove();
-    record.current = null;
-    el.style.removeProperty('--glass-lens');
+    releaseLens(record);
     el.style.removeProperty('--lg-density');
     el.style.removeProperty('--lg-keep');
     el.style.removeProperty('--lg-floor');
+    el.style.removeProperty('--lg-shadow-k');
+    el.removeAttribute('data-lg-reflect');
     el.removeAttribute('data-glass-kind');
     el.removeAttribute('data-pill');
     el.removeAttribute('data-lg-ready');
@@ -852,16 +724,26 @@ export class LiquidGlassController {
 
   updateSurface(el: HTMLElement, forcedDark?: boolean, forceSample = false) {
     const record = this.surfaces.get(el);
-    if (!record || !el.isConnected || this.disposed) return;
+    if (!record || record.preset === 'navigation' || !el.isConnected || this.disposed) return;
 
+    // Invalidate any in-flight decode even if we return early (hidden or
+    // resized back to the previously installed filter).
+    const mine = ++record.token;
     const width = Math.round(el.offsetWidth);
     const height = Math.round(el.offsetHeight);
-    if (width < LENS_MIN_PX || height < LENS_MIN_PX) return;
+    // Inactive documents stay mounted for instant switching. Let the resize
+    // observer restore their lenses from the tile cache when visible again.
+    if (width < LENS_MIN_PX || height < LENS_MIN_PX) {
+      releaseLens(record);
+      record.lastSampleAt = 0;
+      el.removeAttribute('data-lg-ready');
+      return;
+    }
 
     const cfg = LIQUID_GLASS_PRESETS[record.preset];
     const cs = getComputedStyle(el);
     const cssRadius = parseFloat(cs.borderTopLeftRadius) || 0;
-    const radius = Math.round(Math.min(cssRadius, width / 2, height / 2));
+    const radius = Math.min(Math.round(cssRadius), Math.floor(Math.min(width, height) / 2));
 
     // Mark true capsules (radius >= half short side) so corner-shape stays round
     const isPill = radius >= Math.min(width, height) * 0.48;
@@ -871,16 +753,18 @@ export class LiquidGlassController {
     // Layer 4 & Layer 6: Adaptive background luminance & complexity sampling
     const defaultDark = forcedDark ?? isRootDarkMode(el);
     const themeKind: 'light' | 'dark' = defaultDark ? 'dark' : 'light';
+    const allowAutoFlip = cfg.autoFlipKind && forcedDark === undefined && el.dataset.glassAutoInk !== 'off';
     let resolvedKind: 'light' | 'dark' = themeKind;
 
-    const hiddenSurface = cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0;
-    if (cfg.sampleBackdrop && !hiddenSurface) {
+    // Entrance animations often start at opacity 0. The geometry and the
+    // underlying document are already available before the first visible frame.
+    const hiddenSurface = cs.visibility === 'hidden' || cs.display === 'none';
+    if (cfg.sampleBackdrop && !hiddenSurface && !this.solid.matches) {
       const nowSample = performance.now();
       const shouldSample = forceSample || forcedDark !== undefined || record.lastSampleAt === 0 || (nowSample - record.lastSampleAt >= 220);
       if (shouldSample) {
         record.lastSampleAt = nowSample;
         const sample = sampleBackdropUnder(el, defaultDark);
-        const allowAutoFlip = cfg.autoFlipKind && forcedDark === undefined && el.dataset.glassAutoInk !== 'off';
         if (allowAutoFlip && sample.reliable) {
           resolvedKind = pickAdaptiveKind(sample.luminance, record.lastKind, 0.5, 0.05);
         }
@@ -888,7 +772,8 @@ export class LiquidGlassController {
         el.style.setProperty('--lg-density', adapted.density.toFixed(3));
         el.style.setProperty('--lg-keep', adapted.keep.toFixed(3));
         el.style.setProperty('--lg-floor', adapted.floor.toFixed(3));
-      } else if (record.lastKind) {
+        el.style.setProperty('--lg-shadow-k', (0.76 + sample.texture * 0.5).toFixed(2));
+      } else if (allowAutoFlip && record.lastKind) {
         resolvedKind = record.lastKind;
       }
     } else if (!cfg.sampleBackdrop) {
@@ -898,26 +783,33 @@ export class LiquidGlassController {
     }
 
     record.lastKind = resolvedKind;
-    el.dataset.glassKind = resolvedKind;
+    // Fixed-theme surfaces inherit the same CSS tokens as their labels.
+    // Caching a second theme on each one races Electron's system-theme change.
+    if (allowAutoFlip || forcedDark !== undefined) el.dataset.glassKind = resolvedKind;
+    else el.removeAttribute('data-glass-kind');
 
-    if (!this.supported) {
+    if (!this.supported || this.solid.matches || radius === 0) {
+      releaseLens(record);
       el.dataset.lgReady = '1';
       return;
     }
 
-    // Layer 3: Exact nine-slice pixel-accurate rim lens (bezel up to 44px, clamped to shortSide / 3.5)
-    const corner = cornerExponent(cs.getPropertyValue('corner-top-left-shape'));
-    const bezel = Math.round(Math.max(4, Math.min(cfg.rim, Math.min(width, height) / 3.5)));
-    const split = cfg.dispersion > 0;
-    const key = `${radius}:${bezel}:${corner.toFixed(3)}:${cfg.power.toFixed(3)}:${split}`;
+    // The radius is also the distance to the medial axis at the corners.
+    // A larger bevel would carry nonzero offsets through that axis.
+    const bezel = Math.min(radius, cfg.rim, Math.round(Math.min(width, height) / 3.5));
+    const scatterPx = parseFloat(cs.getPropertyValue('--lg-scatter')) || 0;
+    const key = `${radius}:${bezel}:${scatterPx > 0}`;
 
+    if (record.current && (record.current.width !== width || record.current.height !== height)) {
+      placeLensFilter(record.current.lens, width, height);
+      record.current.width = width;
+      record.current.height = height;
+    }
     if (record.current?.key === key) {
-      if (record.current.width !== width || record.current.height !== height) {
-        placeLensFilter(record.current.lens, width, height);
-        record.current.width = width;
-        record.current.height = height;
+      const scatter = record.current.lens.scatter;
+      if (scatter && scatter.getAttribute('stdDeviation') !== String(scatterPx)) {
+        scatter.setAttribute('stdDeviation', String(scatterPx));
       }
-      applyLensScale(record.current.lens, bezel, cfg.edge, cfg.dispersion);
       el.dataset.lgReady = '1';
       return;
     }
@@ -926,29 +818,14 @@ export class LiquidGlassController {
     const settling = Boolean(record.current && now - record.lastChange < SETTLE_MS);
     record.lastChange = now;
     if (settling && record.current) {
-      if (record.current.width !== width || record.current.height !== height) {
-        placeLensFilter(record.current.lens, width, height);
-        record.current.width = width;
-        record.current.height = height;
-      }
-      applyLensScale(record.current.lens, bezel, cfg.edge, cfg.dispersion);
       window.clearTimeout(record.settleTimer);
       record.settleTimer = window.setTimeout(() => this.updateSurface(el, forcedDark), SETTLE_MS);
       return;
     }
 
-    if (record.current && (record.current.width !== width || record.current.height !== height)) {
-      placeLensFilter(record.current.lens, width, height);
-      record.current.width = width;
-      record.current.height = height;
-      applyLensScale(record.current.lens, bezel, cfg.edge, cfg.dispersion);
-    }
-
-    const mine = ++record.token;
-    void getLensTiles(radius, bezel, corner, cfg.power).then(tiles => {
+    void getLensTiles(radius, bezel).then(tiles => {
       if (this.disposed || mine !== record.token || !el.isConnected) return;
-      const lens = buildLensFilter(this.getMountParent(), this.prefix, width, height, tiles, split);
-      applyLensScale(lens, bezel, cfg.edge, cfg.dispersion);
+      const lens = buildLensFilter(this.getMountParent(), this.prefix, width, height, tiles, bezel, scatterPx);
       const previous = record.current;
       record.current = { key, lens, width, height };
       el.style.setProperty('--glass-lens', `url(#${lens.id})`);
@@ -975,8 +852,10 @@ export class LiquidGlassController {
     if (this.moFrame) cancelAnimationFrame(this.moFrame);
     if (this.themeFrame) cancelAnimationFrame(this.themeFrame);
     this.pendingAdded.clear();
-    this.pendingRemoved.clear();
+    this.needsPrune = false;
     this.pendingAttrs.clear();
+    this.root.removeEventListener('toggle', this.onToggle, true);
+    this.solid.removeEventListener('change', this.refreshMaterial);
     this.mo?.disconnect();
     this.themeMo?.disconnect();
     if (this.mq && this.onMqChange) this.mq.removeEventListener('change', this.onMqChange);

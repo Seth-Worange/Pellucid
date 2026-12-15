@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity, AlertCircle, Brain, Cable, Check, Copy, Cpu, Eye, FileOutput, FileText, FolderOpen,
@@ -130,6 +131,51 @@ const PROVIDER_PRESETS: Array<{
   { label: 'LM Studio', protocol: 'openai', url: 'http://127.0.0.1:1234/v1', model: '' },
 ];
 
+function GlassControls({ locale, toolbar, alpha, blur, setAlpha, setBlur, reset }: {
+  locale: Locale; toolbar?: boolean; alpha: number; blur: number;
+  setAlpha: (value: number) => void; setBlur: (value: number) => void; reset: () => void;
+}) {
+  const title = toolbar ? L(locale, '划词悬浮框', 'Selection Popover') : L(locale, '界面液态玻璃', 'Interface Glass');
+  const resetLabel = t(locale, 'settings.reset');
+  return (
+    <section className="settings-card settings-stack" aria-label={title}>
+      <div className="section-head">
+        <div className="field-title">{title}</div>
+        <button type="button" className="icon-btn xs" onClick={reset} title={resetLabel} aria-label={`${resetLabel} · ${title}`}>
+          <RotateCcw size={12} />
+        </button>
+      </div>
+      <div className={`glass-preview-stage${toolbar ? '' : ' glass-preview-stage-modal'}`} aria-hidden="true"
+        onPointerMove={e => {
+          if (e.pointerType !== 'mouse') return;
+          const stage = e.currentTarget;
+          const rect = stage.getBoundingClientRect();
+          stage.style.setProperty('--preview-x', `${((e.clientX - rect.left) / rect.width - 0.5) * 64}px`);
+        }}
+        onPointerLeave={e => e.currentTarget.style.removeProperty('--preview-x')}>
+        <div className={`glass-preview-scene${toolbar ? ' is-pill' : ''}`} />
+        {toolbar ? (
+          <div data-liquid-glass="toolbar" className="glass-preview-pill" data-glass-auto-ink="off">
+            <span className="preview-dot" style={{ background: 'var(--amber)' }} />
+            <span className="preview-dot" style={{ background: 'var(--sage)' }} />
+            <span className="preview-dot" style={{ background: 'var(--sky)' }} />
+            <span className="preview-dot" style={{ background: 'var(--rose)' }} />
+            <span className="preview-sep" />
+            <span className="preview-label">{L(locale, '批注', 'Annotate')}</span>
+            <Sparkles size={15} />
+          </div>
+        ) : (
+          <div data-liquid-glass="modal" className="glass-preview-panel" data-glass-auto-ink="off">
+            <strong>{L(locale, '阅读工作台', 'Reading Desk')}</strong>
+          </div>
+        )}
+      </div>
+      <GlassAdjustments opacity={alpha} blur={blur} onOpacity={setAlpha} onBlur={setBlur}
+        opacityLabel={L(locale, '不透明度', 'Opacity')} blurLabel={L(locale, '模糊度', 'Blur')} />
+    </section>
+  );
+}
+
 function AnimatedSegment<T extends string>({
   value, options, onChange,
 }: {
@@ -172,6 +218,7 @@ export function SettingsModal({
   hasDesktopBridge, initialTab = 'general', onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [settingsReady, setSettingsReady] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
@@ -201,6 +248,8 @@ export function SettingsModal({
   const effortLevels = currentCaps?.reasoningEfforts ?? reasoningProfile(aiProtocol, aiModel.trim())?.levels;
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
+  const [modelLimit, setModelLimit] = useState(120);
+  const modelRequest = useRef(0);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelTarget, setModelTarget] = useState<'primary' | 'vision'>('primary');
   const [capHover, setCapHover] = useState<{ model: ModelOption; rect: DOMRect } | null>(null);
@@ -220,11 +269,16 @@ export function SettingsModal({
 
   const backdropDownRef = useRef(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // Results belong to one connection only, including after a one-click switch.
+  useLayoutEffect(() => {
+    modelRequest.current++;
+    setLoadingModels(false);
+    setModels(previous => previous.length ? [] : previous);
+    setModelPickerOpen(false);
+    setCapHover(null);
+    setModelFilter('');
+    setModelLimit(120);
+  }, [aiProtocol, aiBaseUrl, aiKey, token]);
 
   const [provider, setProvider] = useState<TranslatorProvider>('google-web');
   const [translatorKey, setTranslatorKey] = useState('');
@@ -265,7 +319,7 @@ export function SettingsModal({
   useEffect(() => {
     let active = true;
     void apiFetch<{ settings: HubSettingsView }>('/v1/settings', token)
-      .then(({ settings }) => { if (active) applyView(settings); })
+      .then(({ settings }) => { if (active) { applyView(settings); setSettingsReady(true); } })
       .catch(err => { if (active) setErrMsg(err instanceof Error ? err.message : L(locale, '读取设置失败', 'Failed to load settings')); });
     return () => { active = false; };
   }, [apiFetch, applyView, token]);
@@ -277,7 +331,6 @@ export function SettingsModal({
     try {
       const res = await apiFetch<{ providers: LocalAiProvider[] }>('/v1/ai/local-scan', token);
       setLocalProviders(res.providers);
-      setScannedOnce(true);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : L(locale, '扫描本机 AI 失败', 'Failed to scan local AI'));
     } finally {
@@ -286,13 +339,14 @@ export function SettingsModal({
   }, [apiFetch, hasDesktopBridge, token]);
 
   useEffect(() => {
-    if (tab === 'local' && !scannedOnce && hasDesktopBridge) {
+    if (tab === 'local' && !scannedOnce && settingsReady && hasDesktopBridge) {
+      setScannedOnce(true);
       void scanLocal();
     }
-  }, [hasDesktopBridge, scanLocal, scannedOnce, tab]);
+  }, [hasDesktopBridge, scanLocal, scannedOnce, settingsReady, tab]);
 
   async function savePatch(patch: HubSettingsPatch, customNotice?: string) {
-    if (!hasDesktopBridge) return;
+    if (!hasDesktopBridge || !settingsReady) return;
     setSaving(true);
     setErrMsg('');
     setSavedMsg('');
@@ -316,6 +370,7 @@ export function SettingsModal({
 
   async function fetchModels() {
     if (!hasDesktopBridge) return;
+    const request = ++modelRequest.current;
     if (aiProtocol === 'doubao-cli' || aiProtocol === 'dsh-cli') setModelTarget('primary');
     setLoadingModels(true);
     setErrMsg('');
@@ -326,17 +381,19 @@ export function SettingsModal({
         aiBaseUrl,
         ...(aiKey.trim() ? { aiKey: aiKey.trim() } : {}),
       });
+      if (request !== modelRequest.current) return;
+      setModelFilter('');
+      setModelLimit(120);
       setModels(res.models);
       setModelPickerOpen(res.models.length > 0);
       if (res.models.length === 0) {
         setSavedMsg(L(locale, '连接成功，但接口未返回模型列表，可直接手动输入模型 ID', 'Connected, but endpoint returned no models — enter a model ID manually'));
-      } else {
-        setSavedMsg(L(locale, `已发现 ${res.models.length} 个可用模型，点击即可填入当前选中的模型框`, `Found ${res.models.length} models — click any row to assign to the active target`));
       }
     } catch (err) {
+      if (request !== modelRequest.current) return;
       setErrMsg(err instanceof Error ? err.message : L(locale, '查询可用模型失败', 'Failed to fetch models'));
     } finally {
-      setLoadingModels(false);
+      if (request === modelRequest.current) setLoadingModels(false);
     }
   }
 
@@ -368,7 +425,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop settings-backdrop"
       onPointerDown={e => { backdropDownRef.current = e.target === e.currentTarget; }}
       onClick={e => {
         if (backdropDownRef.current && e.target === e.currentTarget) onClose();
@@ -376,7 +433,7 @@ export function SettingsModal({
       }}
     >
       <section
-        className="settings-shell glass-modal"
+        data-liquid-glass="modal" className="settings-shell glass-modal"
         onClick={e => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -403,7 +460,7 @@ export function SettingsModal({
                   role="tab"
                   aria-selected={active}
                   className={`settings-nav-item${active ? ' active' : ''}`}
-                  onClick={() => { setTab(item.id); setSavedMsg(''); setErrMsg(''); }}
+                  onClick={() => { setTab(item.id); setSavedMsg(''); if (settingsReady) setErrMsg(''); }}
                 >
                   <Icon size={16} strokeWidth={1.6} aria-hidden="true" />
                   <span>{locale === 'en' ? item.labelEn : item.label}</span>
@@ -437,10 +494,11 @@ export function SettingsModal({
             </div>
           )}
 
-          <div className="settings-scroll">
-            <div key={tab} className="settings-pane">
-              {tab === 'general' && <div className="settings-stack">
-                  <div className="settings-card">
+          <div className="settings-scroll" key={tab}>
+            <div className="settings-pane" aria-busy={!settingsReady && !errMsg}
+              inert={!settingsReady && hasDesktopBridge && (tab === 'model' || tab === 'local' || tab === 'export')}>
+              {tab === 'general' && <div className="settings-stack general-settings">
+                  <div className="settings-card settings-rows">
                     <div className="setting-row">
                       <div className="field-title">{t(locale, 'settings.lang')}</div>
                       <div className="seg-fixed">
@@ -454,56 +512,55 @@ export function SettingsModal({
                         />
                       </div>
                     </div>
-                  </div>
-                  <div className="settings-card setting-row" role="group" aria-label={L(locale, 'PDF 资料标题', 'PDF library titles')}>
-                    <span className="field-title">{L(locale, 'PDF 资料标题', 'PDF library titles')}</span>
-                    <div className="seg-fixed">
-                      <AnimatedSegment
-                        value={autoPdfTitle ? 'auto' : 'manual'}
-                        onChange={value => setAutoPdfTitle(value === 'auto')}
-                        options={[
-                          { value: 'auto', label: L(locale, '自动识别', 'Automatic') },
-                          { value: 'manual', label: L(locale, '手动设置', 'Manual') },
-                        ]}
-                      />
+                    <div className="setting-row" role="group" aria-label={L(locale, 'PDF 资料标题', 'PDF library titles')}>
+                      <span className="field-title">{L(locale, 'PDF 资料标题', 'PDF library titles')}</span>
+                      <div className="seg-fixed">
+                        <AnimatedSegment
+                          value={autoPdfTitle ? 'auto' : 'manual'}
+                          onChange={value => setAutoPdfTitle(value === 'auto')}
+                          options={[
+                            { value: 'auto', label: L(locale, '自动识别', 'Automatic') },
+                            { value: 'manual', label: L(locale, '手动设置', 'Manual') },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <span className="field-title-row">
+                        <label className="field-title" htmlFor="translate-selection">{L(locale, '划词翻译 · 中英互译', 'Selection translation · EN ↔ ZH')}</label>
+                        <InfoTip text={L(locale, '仅将选中文字发送给所选翻译服务。', 'Sends only the selected text to your chosen translation provider.')} />
+                      </span>
+                      <button id="translate-selection" type="button" role="switch" className="toggle-switch" aria-checked={translateSelection} onClick={() => setTranslateSelection(!translateSelection)}><span className="toggle-knob" /></button>
+                    </div>
+                    <div className="setting-row">
+                      <span className="field-title-row">
+                        <label className="field-title" htmlFor="interactive-visuals">{L(locale, '交互图解讲解', 'Interactive visual explanations')}</label>
+                        <InfoTip text={L(locale, '让模型按问题选择图解。关闭后仅在明确要求时使用。', 'Uses visuals when helpful; when off, triggers only when requested.')} />
+                      </span>
+                      <button
+                        id="interactive-visuals"
+                        type="button"
+                        role="switch"
+                        className="toggle-switch"
+                        aria-checked={interactiveVisuals}
+                        disabled={saving || !settingsReady}
+                        onClick={() => {
+                          const next = !interactiveVisuals;
+                          setInteractiveVisuals(next);
+                          if (hasDesktopBridge) {
+                            void savePatch(
+                              { interactiveVisuals: next },
+                              next
+                                ? L(locale, '已开启自动图解', 'Interactive visual explanations enabled')
+                                : L(locale, '已改为按需触发交互图解', 'Interactive visuals now trigger on demand'),
+                            );
+                          }
+                        }}
+                      ><span className="toggle-knob" /></button>
                     </div>
                   </div>
-                  <div className="settings-card setting-row">
-                    <span className="field-title-row">
-                      <label className="field-title" htmlFor="translate-selection">{L(locale, '划词翻译 · 中英互译', 'Selection translation · EN ↔ ZH')}</label>
-                      <InfoTip text={L(locale, '仅将选中文字发送给所选翻译服务。', 'Sends only the selected text to your chosen translation provider.')} />
-                    </span>
-                    <button id="translate-selection" type="button" role="switch" className="toggle-switch" aria-checked={translateSelection} onClick={() => setTranslateSelection(!translateSelection)}><span className="toggle-knob" /></button>
-                  </div>
-                  <div className="settings-card setting-row">
-                    <span className="field-title-row">
-                      <label className="field-title" htmlFor="interactive-visuals">{L(locale, '交互图解讲解', 'Interactive visual explanations')}</label>
-                      <InfoTip text={L(locale, '让模型按问题选择图解。关闭后仅在明确要求时使用。', 'Uses visuals when helpful; when off, triggers only when requested.')} />
-                    </span>
-                    <button
-                      id="interactive-visuals"
-                      type="button"
-                      role="switch"
-                      className="toggle-switch"
-                      aria-checked={interactiveVisuals}
-                      disabled={saving}
-                      onClick={() => {
-                        const next = !interactiveVisuals;
-                        setInteractiveVisuals(next);
-                        if (hasDesktopBridge) {
-                          void savePatch(
-                            { interactiveVisuals: next },
-                            next
-                              ? L(locale, '已开启自动图解', 'Interactive visual explanations enabled')
-                              : L(locale, '已改为按需触发交互图解', 'Interactive visuals now trigger on demand'),
-                          );
-                        }
-                      }}
-                    ><span className="toggle-knob" /></button>
-                  </div>
 
-
-                  {hasDesktopBridge && <>
+                  {hasDesktopBridge && settingsReady && <>
                     <form className="settings-card settings-stack" onSubmit={e => {
                       e.preventDefault();
                       void savePatch({ translator: provider, ...(translatorKey ? { translatorKey } : {}), microsoftRegion, tencentId });
@@ -614,100 +671,10 @@ export function SettingsModal({
                     </div>
                   </div>
 
-                  <div className="settings-card settings-stack">
-                    <div className="section-head">
-                      <div className="field-title">{L(locale, '界面液态玻璃', 'Interface Glass')}</div>
-                      <button type="button" className="icon-btn xs" onClick={onResetGlass} title={t(locale, 'settings.reset')} aria-label={t(locale, 'settings.reset')}>
-                        <RotateCcw size={12} />
-                      </button>
-                    </div>
-                    <div className="setting-slider">
-                      <div className="section-head">
-                        <div>
-                          <div className="field-title">{L(locale, '透明度', 'Opacity')}</div>
-                        </div>
-                        <span className="mono tabular pill-readout">{Math.round(glassAlpha * 100)}%</span>
-                      </div>
-                      <input
-                        type="range" min={0} max={1} step={0.01} value={glassAlpha}
-                        onChange={e => setGlassAlpha(Number(e.target.value))}
-                      />
-                    </div>
-
-                    <div className="setting-slider">
-                      <div className="section-head">
-                        <div>
-                          <div className="field-title">{L(locale, '模糊度', 'Blur')}</div>
-                        </div>
-                        <span className="mono tabular pill-readout">{glassBlur}px</span>
-                      </div>
-                      <input
-                        type="range" min={0} max={20} step={0.5} value={glassBlur}
-                        onChange={e => setGlassBlur(Number(e.target.value))}
-                      />
-                    </div>
-
-                    <div className="glass-preview-stage glass-preview-stage-modal" aria-hidden="true">
-                      <div className="glass-preview-scene">
-                        <span className="glass-preview-ribbon" />
-                        <span className="glass-preview-line">Pellucid Reading Desk · Optical Rim 44px</span>
-                        <span className="glass-preview-line alt">Attention · Dispersion ±15% · Liquid Glass</span>
-                      </div>
-                      <div className="glass-preview-panel" data-glass-auto-ink="off">
-                        <strong>{L(locale, '界面玻璃预览', 'Interface Glass Preview')}</strong>
-                        <span>Pellucid · {glassBlur}px</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="settings-card settings-stack">
-                    <div className="section-head">
-                      <div className="field-title">{L(locale, '划词悬浮注释框', 'Selection Popover')}</div>
-                      <button type="button" className="icon-btn xs" onClick={onResetToolbarGlass} title={t(locale, 'settings.reset')} aria-label={t(locale, 'settings.reset')}>
-                        <RotateCcw size={12} />
-                      </button>
-                    </div>
-                    <div className="setting-slider">
-                      <div className="section-head">
-                        <div>
-                          <div className="field-title">{L(locale, '透明度', 'Opacity')}</div>
-                        </div>
-                        <span className="mono tabular pill-readout">{Math.round(toolbarGlassAlpha * 100)}%</span>
-                      </div>
-                      <input
-                        type="range" min={0} max={1} step={0.01} value={toolbarGlassAlpha}
-                        onChange={e => setToolbarGlassAlpha(Number(e.target.value))}
-                      />
-                    </div>
-
-                    <div className="setting-slider">
-                      <div className="section-head">
-                        <div>
-                          <div className="field-title">{L(locale, '模糊度', 'Blur')}</div>
-                        </div>
-                        <span className="mono tabular pill-readout">{toolbarGlassBlur}px</span>
-                      </div>
-                      <input
-                        type="range" min={0} max={20} step={0.5} value={toolbarGlassBlur}
-                        onChange={e => setToolbarGlassBlur(Number(e.target.value))}
-                      />
-                    </div>
-
-                    <div className="glass-preview-stage" aria-hidden="true">
-                      <div className="glass-preview-scene is-pill">
-                        <span className="glass-preview-ribbon" />
-                        <span className="glass-preview-line">Rim Refraction · Highlight &amp; Ask AI</span>
-                      </div>
-                      <div className="glass-preview-pill" data-glass-auto-ink="off">
-                        <span className="preview-dot" style={{ background: 'var(--amber)' }} />
-                        <span className="preview-dot" style={{ background: 'var(--sage)' }} />
-                        <span className="preview-dot" style={{ background: 'var(--sky)' }} />
-                        <span className="preview-dot" style={{ background: 'var(--rose)' }} />
-                        <span className="preview-sep" />
-                        <span className="preview-label">{L(locale, '划词悬浮框预览', 'Selection Popover')}</span>
-                      </div>
-                    </div>
-                  </div>
+                  <GlassControls locale={locale} alpha={glassAlpha} blur={glassBlur}
+                    setAlpha={setGlassAlpha} setBlur={setGlassBlur} reset={onResetGlass} />
+                  <GlassControls locale={locale} toolbar alpha={toolbarGlassAlpha} blur={toolbarGlassBlur}
+                    setAlpha={setToolbarGlassAlpha} setBlur={setToolbarGlassBlur} reset={onResetToolbarGlass} />
                 </div>
               )}
 
@@ -757,8 +724,6 @@ export function SettingsModal({
                             setAiProtocol(p.protocol);
                             setAiBaseUrl(p.url);
                             if (p.model && !aiModel.trim()) setAiModel(p.model);
-                            setModels([]);
-                            setModelPickerOpen(false);
                           }}
                         >
                           {p.label}
@@ -783,8 +748,6 @@ export function SettingsModal({
                                 setModelTarget('primary');
                               }
                               setAiProtocol(opt.id);
-                              setModels([]);
-                              setModelPickerOpen(false);
                               if (opt.defaultUrl && (isCliMode || !aiBaseUrl.trim() || prevDefaults.has(aiBaseUrl.trim().replace(/\/+$/, '')))) {
                                 setAiBaseUrl(opt.defaultUrl);
                               }
@@ -803,7 +766,7 @@ export function SettingsModal({
                           <span className="field-title">{L(locale, '服务接口地址（Base URL）', 'Endpoint Base URL')}</span>
                           <input
                             value={aiBaseUrl}
-                            onChange={e => { setAiBaseUrl(e.target.value); setModels([]); }}
+                            onChange={e => setAiBaseUrl(e.target.value)}
                             placeholder={aiProtocol === 'anthropic'
                               ? 'https://api.anthropic.com/v1'
                               : aiProtocol === 'gemini'
@@ -1050,8 +1013,12 @@ export function SettingsModal({
                             <X size={14} />
                           </button>
                         </div>
-                        <div className="model-list" onScroll={() => setCapHover(null)}>
-                          {filteredModels.slice(0, 120).map(m => {
+                        <div className="model-list" onScroll={e => {
+                          setCapHover(null);
+                          const list = e.currentTarget;
+                          if (modelLimit < filteredModels.length && list.scrollTop + list.clientHeight >= list.scrollHeight - 100) setModelLimit(modelLimit + 120);
+                        }}>
+                          {filteredModels.slice(0, modelLimit).map(m => {
                             const caps = m.capabilities ?? { text: true };
                             const activeIcons: Array<{ key: string; icon: typeof Brain; label: string }> = [];
                             if (caps.reasoning) activeIcons.push({ key: 'reasoning', icon: Brain, label: 'Reasoning' });
@@ -1232,7 +1199,7 @@ export function SettingsModal({
                         && status.aiProtocol === provider.protocol
                         && (!provider.baseUrl || aiBaseUrl.replace(/\/+$/, '') === provider.baseUrl.replace(/\/+$/, ''));
                       const canOneClick = provider.available && provider.id !== 'opencode'
-                        && (provider.loggedIn || (provider.kind === 'cli' && provider.protocol !== 'doubao-cli'));
+                        && (provider.loggedIn || (provider.kind === 'cli' && provider.protocol !== 'doubao-cli' && provider.protocol !== 'codex-cli'));
                       const switchProvider = isCliProtocol(provider.protocol) && status.aiProtocol !== provider.protocol
                         ? { aiVisionModel: '', aiReasoningEffort: 'auto' as const } : {};
                       return (
@@ -1277,11 +1244,12 @@ export function SettingsModal({
                           <p className="field-hint">{provider.detail}</p>
                           {provider.models.length > 0 && (
                             <div className="local-model-chips">
-                              {provider.models.slice(0, 8).map(modelId => (
+                              {provider.models.map(modelId => (
                                 <button
                                   key={modelId}
                                   type="button"
-                                  className="preset-pill mono"
+                                  className={`preset-pill mono${isCurrent && status.aiModel === modelId ? ' active' : ''}`}
+                                  aria-pressed={isCurrent && status.aiModel === modelId}
                                   disabled={saving || !hasDesktopBridge || !provider.available || !provider.loggedIn}
                                   onClick={() => void savePatch({
                                     aiProtocol: provider.protocol,
@@ -1298,7 +1266,7 @@ export function SettingsModal({
                         </article>
                       );
                     })}
-                    {!scanningLocal && localProviders.length === 0 && (
+                    {!scanningLocal && scannedOnce && localProviders.length === 0 && (
                       <div className="settings-card empty-pad field-hint">{L(locale, '未检测到本机 AI 服务', 'No local AI services detected')}</div>
                     )}
                   </div>
@@ -1493,7 +1461,7 @@ function CapabilityPopover({ model, rect }: { model: ModelOption; rect: DOMRect 
   const top = preferTop >= 12 ? preferTop : Math.min(window.innerHeight - estHeight - 12, rect.bottom + 8);
 
   return createPortal(
-    <div className="cap-popover" style={{ left, top, width: popWidth }} role="tooltip">
+    <div data-liquid-glass="popover" className="cap-popover" style={{ left, top, width: popWidth }} role="tooltip">
       {rows.filter(r => r.enabled).map(row => {
         const Icon = row.icon;
         return (

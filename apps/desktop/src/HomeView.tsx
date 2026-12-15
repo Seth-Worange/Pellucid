@@ -217,7 +217,7 @@ export function HomeView({
           </div>
         </header>
 
-        <section className="home-capture-card" aria-label={L(locale, '快速导入与打开', 'Quick open and capture')}>
+        <section data-liquid-glass="control" className="home-capture-card" aria-label={L(locale, '快速导入与打开', 'Quick open and capture')}>
           <form
             className="home-url-row"
             onSubmit={e => {

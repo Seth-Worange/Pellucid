@@ -410,7 +410,7 @@ export function DemoTour({ open, locale, onClose, onImport }: {
 
             {(step === 1 || step === 2) && (
               <div
-                className="dm-toolbar"
+                data-liquid-glass="toolbar" className="dm-toolbar"
                 style={toolbar ? { left: toolbar.left, top: toolbar.top } : { opacity: 0 }}
                 role="toolbar"
                 aria-label={L(locale, '选区操作', 'Selection actions')}
@@ -581,7 +581,7 @@ export function DemoTour({ open, locale, onClose, onImport }: {
         </div>
       </div>
 
-      <div className="dm-coach">
+      <div data-liquid-glass="navigation" className="dm-coach">
         <div className="dm-dots" role="tablist" aria-label={L(locale, '示例步骤', 'Demo steps')}>
           {coachLines.map((item, i) => (
             <button

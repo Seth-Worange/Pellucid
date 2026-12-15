@@ -371,7 +371,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
 
   return (
     <div className="web-live-shell">
-      <div className="reader-subbar web-live-bar">
+      <div className="reader-subbar web-live-bar" data-liquid-glass="navigation">
         <div className="subbar-group web-nav-group">
           <button type="button" className="icon-btn sm" disabled={!canBackHome}
             title={canBack ? L(locale, '后退', 'Back') : canBackHome ? L(locale, '回到收录页', 'Return to root page') : L(locale, '后退', 'Back')}
@@ -419,16 +419,16 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
           {onRestoreOffline && normalizeUrl(failedUrl || url) === normalizeUrl(rootUrl) && (
             <button type="button" className="tool-btn" disabled={savingSnapshot} onClick={onRestoreOffline}
               title={L(locale, '将收录页上次问答时保存的正文恢复为离线归档', 'Restore the saved text of the original page for offline reading')}>
-              <FileText size={13} /> {L(locale, '恢复离线正文', 'Restore offline text')}
+              <FileText size={13} /> <span>{L(locale, '恢复离线正文', 'Restore offline text')}</span>
             </button>
           )}
           {hasOfflineArchive && (
             <div className="seg-group">
-              <button type="button" className="seg-btn" aria-pressed="true">
-                <Globe size={13} strokeWidth={1.8} /> {L(locale, '在线', 'Live')}
+              <button type="button" className="seg-btn" aria-pressed="true" title={L(locale, '在线', 'Live')}>
+                <Globe size={13} strokeWidth={1.8} /> <span>{L(locale, '在线', 'Live')}</span>
               </button>
-              <button type="button" className="seg-btn" aria-pressed="false" onClick={onSwitchToArchive}>
-                <FileText size={13} strokeWidth={1.8} /> {L(locale, '离线', 'Offline')}
+              <button type="button" className="seg-btn" aria-pressed="false" title={L(locale, '离线', 'Offline')} onClick={onSwitchToArchive}>
+                <FileText size={13} strokeWidth={1.8} /> <span>{L(locale, '离线', 'Offline')}</span>
               </button>
             </div>
           )}
@@ -443,7 +443,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
                 setCaptureMode(v => !v);
               }}
             >
-              <Crop size={13} strokeWidth={1.8} /> {L(locale, '区域截图', 'Snip')}
+              <Crop size={13} strokeWidth={1.8} /> <span>{L(locale, '区域截图', 'Snip')}</span>
             </button>
           )}
           <button
@@ -454,10 +454,10 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
             onClick={() => void handleSaveCurrent()}
           >
             {savingSnapshot
-              ? <><Loader2 size={13} className="spin" /> {L(locale, '保存中…', 'Saving…')}</>
+              ? <><Loader2 size={13} className="spin" /> <span>{L(locale, '保存中…', 'Saving…')}</span></>
               : hasOfflineArchive && normalizeUrl(url) === normalizeUrl(rootUrl)
-                ? <><BookmarkCheck size={13} strokeWidth={1.8} /> {L(locale, '更新离线快照', 'Update Offline')}</>
-                : <><Download size={13} strokeWidth={1.8} /> {L(locale, '存当前页到本地', 'Save Offline')}</>}
+                ? <><BookmarkCheck size={13} strokeWidth={1.8} /> <span>{L(locale, '更新离线快照', 'Update Offline')}</span></>
+                : <><Download size={13} strokeWidth={1.8} /> <span>{L(locale, '存当前页到本地', 'Save Offline')}</span></>}
           </button>
           {onOpenExternal && (
             <button type="button" className="icon-btn sm" title={L(locale, '在系统浏览器中打开', 'Open in default browser')}

@@ -41,7 +41,7 @@ export function CollectionPicker({ locale, collection, sources, move, close }: {
     catch (err) { setError(err instanceof Error ? err.message : L(locale, '未能加入合集', 'Could not add to collection')); }
     finally { setBusy(false); }
   }
-  return <dialog ref={dialog} className="chat-catalog collection-picker" aria-labelledby="collection-picker-title collection-picker-destination"
+  return <dialog ref={dialog} data-liquid-glass="modal" className="chat-catalog collection-picker" aria-labelledby="collection-picker-title collection-picker-destination"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <header className="chat-catalog-header">
       <div className="collection-picker-heading">

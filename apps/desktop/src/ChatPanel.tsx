@@ -209,7 +209,7 @@ function ReasoningMenu({
         <ChevronDown size={11} className="effort-chevron" />
       </button>
 
-      <div ref={popoverRef} id={popoverId} popover="auto" className="effort-popover" data-effort={current}
+      <div ref={popoverRef} id={popoverId} popover="auto" data-liquid-glass="popover" className="effort-popover" data-effort={current}
         style={{ '--effort-steps': steps.length } as CSSProperties}
         role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}
         onToggle={e => {
@@ -373,6 +373,7 @@ export function ChatPanel({
 
   useEffect(() => {
     if (!modelMenuOpen) return;
+    if (!active) { setModelMenuOpen(false); return; }
     const initial = modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item.active, .popover-model-item:only-child')
       ?? modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item, .popover-footer-btn');
     initial?.focus({ preventScroll: true });
@@ -384,17 +385,18 @@ export function ChatPanel({
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [modelMenuOpen]);
+  }, [modelMenuOpen, active]);
 
   useEffect(() => {
     if (!focusComposerSeq) return;
     const el = inputRef.current;
     if (!el) return;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       el.focus();
       const end = el.value.length;
       el.setSelectionRange(end, end);
     });
+    return () => cancelAnimationFrame(frame);
   }, [focusComposerSeq]);
 
   useEffect(() => {
@@ -406,14 +408,14 @@ export function ChatPanel({
 
   useEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
+    if (!active || !el) return;
     if (!question) {
       el.style.height = '';
       return;
     }
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
-  }, [question]);
+  }, [active, question]);
 
   const turnActionsRef = useRef({
     onSelectCitation,
@@ -679,8 +681,7 @@ export function ChatPanel({
 
           {aiEnabled && turns.length === 0 && !streaming && (
             <div className="chat-empty-state">
-              <h3>{L(locale, 'How can I help you today?', 'How can I help you today?')}</h3>
-              <div className="chat-starters">
+              <div className="chat-starters" role="group" aria-label={L(locale, '推荐问题', 'Suggested questions')}>
                 {prompts.map(p => (
                   <button
                     key={p}
@@ -841,7 +842,7 @@ export function ChatPanel({
           <button
             ref={jumpRef}
             type="button"
-            className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
+            data-liquid-glass="chip" className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
             onClick={jump}
             aria-label={L(locale, '回到底部', 'Jump to bottom')}
             title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
@@ -874,7 +875,7 @@ export function ChatPanel({
             </div>
           )}
 
-          <div className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
+          <div data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
             {imageDropActive && (
               <div className="composer-drop-hint" aria-hidden="true">
                 <ImageIcon size={15} />
@@ -972,7 +973,7 @@ export function ChatPanel({
                     <ChevronDown size={12} />
                   </button>
                   {modelMenuOpen && (
-                    <div className="composer-model-popover" role="group" aria-label={L(locale, '切换常用模型', 'Switch favorite model')}>
+                    <div data-liquid-glass="popover" className="composer-model-popover" role="group" aria-label={L(locale, '切换常用模型', 'Switch favorite model')}>
                       <div className="popover-head">
                         <span>{L(locale, '对话模型', 'Chat model')}</span>
                         {protoLabel && <span className="muted" title={L(locale, '连接方式', 'Connection type')}>{protoLabel}</span>}

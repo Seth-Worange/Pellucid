@@ -18,7 +18,7 @@ import {
 const pendingPrefix = 'pending:';
 const queuedKey = (capture: Capture) => pendingPrefix + capture.annotation!.id;
 
-function normalizeAppearance(raw: unknown): AppearanceSettings {
+function normalizeAppearance(raw: unknown) {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<AppearanceSettings>;
   const isLegacyDefault =
     (value.opacity === 0.64 && value.blur === 20)
@@ -54,7 +54,7 @@ export default defineBackground(() => {
   const translatingTabs = new Map<number, AbortController>();
   const privateStorage = browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   let cachedPanelMode: PanelMode = 'floating';
-  let cachedTheme = normalizeThemeMode(DEFAULT_APPEARANCE.theme);
+  let cachedAppearance = normalizeAppearance(DEFAULT_APPEARANCE);
   let cachedOverlayWidth = DEFAULT_OVERLAY_WIDTH;
   let settingsLoaded = false;
 
@@ -63,7 +63,7 @@ export default defineBackground(() => {
     .then(res => {
       cachedPanelMode = normalizePanelMode(res[PANEL_MODE_KEY]);
       if (res[OVERLAY_WIDTH_KEY] !== undefined) cachedOverlayWidth = clampOverlayWidth(res[OVERLAY_WIDTH_KEY]);
-      cachedTheme = normalizeAppearance(res.appearance).theme ?? 'system';
+      cachedAppearance = normalizeAppearance(res.appearance);
     })
     .catch(() => {})
     .finally(() => { settingsLoaded = true; });
@@ -88,9 +88,11 @@ export default defineBackground(() => {
   }
 
   async function ensureOverlayAndSend(tabId: number, action: 'open' | 'toggle'): Promise<boolean> {
-    const msg: OverlayTabMessage = action === 'open'
-      ? { type: 'overlay:open', tabId, theme: cachedTheme, width: cachedOverlayWidth }
-      : { type: 'overlay:toggle', tabId, theme: cachedTheme, width: cachedOverlayWidth };
+    const { theme, opacity, blur } = cachedAppearance;
+    const msg: OverlayTabMessage = {
+      type: action === 'open' ? 'overlay:open' : 'overlay:toggle',
+      tabId, theme, opacity, blur, width: cachedOverlayWidth,
+    };
     if (await sendOverlay(tabId, msg)) return true;
     try {
       await browser.scripting.executeScript({ target: { tabId }, files: ['/content-scripts/overlay.js'] });
@@ -110,12 +112,13 @@ export default defineBackground(() => {
     }
     if (changes.appearance) {
       const appearance = normalizeAppearance(changes.appearance.newValue);
-      cachedTheme = normalizeThemeMode(appearance.theme);
+      cachedAppearance = appearance;
+      const { theme, opacity, blur } = appearance;
       void browser.tabs.query({}).then(tabs => {
         for (const tab of tabs) {
           if (tab.id === undefined) continue;
           void sendToTab(tab.id, { type: 'reader:appearance', appearance }).catch(() => {});
-          void sendOverlay(tab.id, { type: 'overlay:theme', theme: cachedTheme });
+          void sendOverlay(tab.id, { type: 'overlay:theme', theme, opacity, blur });
         }
       });
     }

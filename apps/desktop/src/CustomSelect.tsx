@@ -141,7 +141,7 @@ export function CustomSelect({
           ref={menuRef}
           role="listbox"
           aria-label={ariaLabel}
-          className="custom-select-menu"
+          data-liquid-glass="popover" className="custom-select-menu"
           data-state={menuView.closing ? 'closed' : 'open'}
           style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth }}
         >

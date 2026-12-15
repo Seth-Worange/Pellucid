@@ -173,8 +173,9 @@ function buildHubPath(currentPath = process.env.PATH || '') {
   const nvmDir = join(home, '.nvm', 'versions', 'node');
   if (existsSync(nvmDir)) {
     try {
-      const versions = readdirSync(nvmDir).sort().reverse();
-      if (versions[0]) extras.push(join(nvmDir, versions[0], 'bin'));
+      const versions = readdirSync(nvmDir).filter(v => /^v\d+\.\d+\.\d+$/.test(v))
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+      for (const version of versions) extras.push(join(nvmDir, version, 'bin'));
     } catch { /* ignore */ }
   }
   const existing = currentPath.split(delimiter).filter(Boolean);
@@ -326,7 +327,7 @@ function overlayColors(isDark, zoom = currentZoomFactor) {
   return {
     color: '#00000000',
     symbolColor: isDark ? '#e2e8f0' : '#1e293b',
-    height: Math.max(32, Math.round(40 * zoom)),
+    height: Math.max(32, Math.round(50 * zoom)),
   };
 }
 

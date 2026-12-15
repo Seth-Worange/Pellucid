@@ -1,3 +1,4 @@
+import { GlassAdjustments } from '../../../../shared/GlassAdjustments.tsx';
 import { createChatPreview, type ChatPreview } from '../../../../shared/chat-preview.ts';
 import { canRecoverChatScene, sceneSource } from '../../../../shared/chat-recovery.ts';
 import { ChatRecoveryAction } from '../../../../shared/ChatRecoveryAction.tsx';
@@ -36,6 +37,7 @@ import { LiquidGlassFilters } from '../../../../shared/LiquidGlassFilters.tsx';
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './panel.css';
+import '../../../../shared/glass-navigation.css';
 
 type ActivePage = { id: number; url: string; windowId?: number };
 type Section = 'annotations' | 'questions' | 'note';
@@ -328,7 +330,7 @@ function Panel() {
         <img className="brand-symbol" src="/assets/pellucid-mark.svg" alt="" />
         <img className="brand-wordmark" src="/assets/pellucid-wordmark.png" alt="Pellucid" />
       </div>
-      <div className="masthead-actions">
+      <div data-liquid-glass="navigation" className="masthead-actions">
         {connected && (
           <button
             type="button"
@@ -488,36 +490,9 @@ function Panel() {
             </button>
           </div>
         </div>
-        <div className="setting-row">
-          <div className="section-head">
-            <label htmlFor="glass-opacity">划词栏不透明度</label>
-            <span className="mono muted tabular">{Math.round(appearance.opacity * 100)}%</span>
-          </div>
-          <input
-            id="glass-opacity"
-            type="range"
-            min={0}
-            max={0.92}
-            step={0.01}
-            value={appearance.opacity}
-            onChange={event => updateAppearance({ opacity: Number(event.target.value) })}
-          />
-        </div>
-        <div className="setting-row">
-          <div className="section-head">
-            <label htmlFor="glass-blur">划词栏模糊度</label>
-            <span className="mono muted tabular">{appearance.blur}px</span>
-          </div>
-          <input
-            id="glass-blur"
-            type="range"
-            min={0}
-            max={20}
-            step={0.5}
-            value={appearance.blur}
-            onChange={event => updateAppearance({ blur: Number(event.target.value) })}
-          />
-        </div>
+        <GlassAdjustments opacity={appearance.opacity} blur={appearance.blur} maxOpacity={.92}
+          opacityLabel="玻璃不透明度" blurLabel="玻璃模糊度"
+          onOpacity={opacity => updateAppearance({ opacity })} onBlur={blur => updateAppearance({ blur })} />
       </section>
 
       <section className="card stack">
@@ -1059,7 +1034,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
     </div>
 
     {reading && (
-      <nav className="tabs" aria-label="阅读工作台">
+      <nav data-liquid-glass="navigation" className="tabs" aria-label="阅读工作台">
         <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} aria-hidden="true" />
         <button type="button" aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
           <Highlighter size={13} strokeWidth={1.8} />
@@ -1292,7 +1267,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                   <button
                     ref={jumpRef}
                     type="button"
-                    className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
+                    data-liquid-glass="chip" className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
                     aria-label="滚动到底部"
                     onClick={jump}
                   >
@@ -1302,7 +1277,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
 
               {ai && (
                 <div className="chat-composer-wrap">
-                  <form className={`chat-composer${streaming ? ' is-streaming' : ''}`} onSubmit={ask}>
+                  <form data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}`} onSubmit={ask}>
                     {selection && (
                       <div className="chat-selection-bar">
                         <span title={selection.exact}>{selection.exact}</span>

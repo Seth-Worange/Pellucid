@@ -1,6 +1,7 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
-import type { ThemeMode } from '../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, type ThemeMode } from '../../../shared/protocol.ts';
+import { LiquidGlassController } from '../../../shared/liquid-glass-engine.ts';
 import {
   clampOverlayWidth,
   DEFAULT_OVERLAY_WIDTH,
@@ -38,11 +39,17 @@ export default defineContentScript({
     const frameWrap = document.createElement('div');
     frameWrap.className = 'frame-wrap';
 
+    // Only the host can sample the web page behind the extension iframe.
+    // Keep the filter bounded to the navigation area, even on tall screens.
+    const glass = document.createElement('div');
+    glass.className = 'panel-glass';
+    glass.setAttribute('aria-hidden', 'true');
+
     const iframe = document.createElement('iframe');
     iframe.className = 'panel-frame';
     iframe.allow = 'clipboard-read; clipboard-write';
     frameWrap.append(iframe);
-    drawer.append(handle, frameWrap, handleTip);
+    drawer.append(glass, handle, frameWrap, handleTip);
     shadow.append(drawer);
 
     const sheet = new CSSStyleSheet();
@@ -63,8 +70,9 @@ export default defineContentScript({
         width: min(var(--panel-w), calc(100vw - 24px));
         z-index: 2147483646;
         display: flex;
-        border-radius: 18px;
-        background: #f7f8fa;
+        border-radius: 21px;
+        --panel-paper: #f7f8fa;
+        background: linear-gradient(transparent 90px, var(--panel-paper) 128px);
         box-shadow:
           0 0 0 0.5px rgba(15, 23, 42, 0.10),
           0 12px 32px -4px rgba(15, 23, 42, 0.18),
@@ -95,12 +103,26 @@ export default defineContentScript({
       .drawer.is-resizing .panel-frame {
         pointer-events: none;
       }
+      .panel-glass {
+        position: absolute;
+        inset: 0 0 auto;
+        height: min(140px, 100%);
+        border-radius: inherit;
+        pointer-events: none;
+        --glass-lens: initial;
+        --lg-scatter: 7px;
+        --panel-blur: 2px;
+        --panel-tint: 64%;
+        background: linear-gradient(transparent 34%, var(--panel-paper) 93%),
+          color-mix(in srgb, var(--panel-paper) var(--panel-tint), transparent);
+        backdrop-filter: blur(var(--panel-blur)) saturate(135%) var(--glass-lens, blur(var(--lg-scatter)));
+      }
       .frame-wrap {
         position: relative;
         flex: 1;
         min-width: 0;
         height: 100%;
-        border-radius: 18px;
+        border-radius: inherit;
         overflow: hidden;
       }
       .drawer::before {
@@ -180,7 +202,7 @@ export default defineContentScript({
         display: none;
       }
       .drawer[data-theme='dark'] {
-        background: #111111;
+        --panel-paper: #111111;
         box-shadow:
           0 0 0 0.5px rgba(0, 0, 0, 0.62),
           0 14px 36px -4px rgba(0, 0, 0, 0.54),
@@ -200,7 +222,7 @@ export default defineContentScript({
       }
       @media (prefers-color-scheme: dark) {
         .drawer:not([data-theme='light']) {
-          background: #111111;
+          --panel-paper: #111111;
           box-shadow:
             0 24px 64px rgba(0, 0, 0, 0.62),
             0 6px 20px rgba(0, 0, 0, 0.36),
@@ -216,6 +238,9 @@ export default defineContentScript({
           box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
         }
       }
+      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+        .panel-glass, .ext-tooltip { backdrop-filter: none; background: var(--panel-paper); }
+      }
       @media (prefers-reduced-motion: reduce) {
         .drawer, .ext-tooltip {
           transition: none !important;
@@ -226,6 +251,12 @@ export default defineContentScript({
     shadow.adoptedStyleSheets = [sheet];
     (document.body ?? document.documentElement).append(host);
 
+    const materials = new LiquidGlassController(shadow, 'panel-lg', false);
+    const applyGlass = ({ blur = DEFAULT_APPEARANCE.blur, opacity = DEFAULT_APPEARANCE.opacity }: typeof DEFAULT_APPEARANCE) => {
+      glass.style.setProperty('--panel-blur', `${blur}px`);
+      glass.style.setProperty('--lg-scatter', `${Math.min(7, blur * 3.5)}px`);
+      glass.style.setProperty('--panel-tint', `${Math.min(100, 50 + opacity * 100)}%`);
+    };
     let width = DEFAULT_OVERLAY_WIDTH;
     let open = false;
     let loadedTabId: number | null = null;
@@ -282,6 +313,11 @@ export default defineContentScript({
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
+      if (next) {
+        materials.attach(glass, 'control');
+      } else {
+        materials.detach(glass);
+      }
       if (iframe.contentWindow) {
         iframe.contentWindow.postMessage({ type: 'pellucid:overlay:state', open: next }, extOrigin);
       }
@@ -332,8 +368,12 @@ export default defineContentScript({
         sendResponse({ ok: true, open });
         return true;
       }
+      if (msg.type === 'overlay:theme' || msg.type === 'overlay:open' || msg.type === 'overlay:toggle') {
+        applyGlass(msg);
+      }
       if (msg.type === 'overlay:theme') {
         applyTheme(msg.theme);
+        if (open) materials.refreshAll();
         sendResponse({ ok: true, open });
         return true;
       }
@@ -357,6 +397,7 @@ export default defineContentScript({
 
     ctx.onInvalidated(() => {
       hideTip();
+      materials.dispose();
       window.removeEventListener('message', onWindowMessage);
       browser.runtime.onMessage.removeListener(onRuntimeMessage);
       host.remove();

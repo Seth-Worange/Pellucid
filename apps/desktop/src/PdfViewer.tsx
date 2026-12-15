@@ -12,7 +12,7 @@ import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { MAX_QUOTE_CHARS, PDF_INDEX_BATCH, anchorPageHash, annotationDrawing } from '../../../shared/protocol.ts';
 import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '../../../shared/protocol.ts';
-import { pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
+import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
 import { locateFuzzyTextInRoot } from '../../../shared/text-anchor.ts';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
 import { usePdfDrawings } from './pdf-drawings.ts';
@@ -290,6 +290,7 @@ export const PdfViewer = memo(function PdfViewer({
     return pages;
   }, [drawings, annotations]);
   useEffect(() => {
+    if (!active) return;
     const cancel = () => { pendingShape.current = null; };
     const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
     window.addEventListener('pointerdown', cancel, true);
@@ -665,6 +666,7 @@ export const PdfViewer = memo(function PdfViewer({
     return () => { cancelled = true; };
   }, [doc, needsPageTexts, pageTexts.length]);
 
+  const measurePage = useCallback((page: number) => pageRefs.current.get(page)?.getBoundingClientRect(), []);
   const captureZoomAnchor = useCallback((pointer?: { x: number; y: number }) => {
     const scroller = scrollerRef.current;
     if (!scroller) return null;
@@ -683,22 +685,14 @@ export const PdfViewer = memo(function PdfViewer({
     }
     const x = pointer?.x ?? view.left + scroller.clientWidth / 2;
     const y = pointer?.y ?? view.top + scroller.clientHeight / 2;
-    let anchor = null;
-    let closest = Infinity;
-    for (const [page, el] of pageRefs.current) {
-      const box = el.getBoundingClientRect();
-      if (!box.width || !box.height) continue;
-      const px = Math.max(box.left, Math.min(box.right, x));
-      const py = Math.max(box.top, Math.min(box.bottom, y));
-      const distance = Math.abs(py - y);
-      if (distance >= closest) continue;
-      closest = distance;
-      anchor = { page, nx: (px - box.left) / box.width, ny: (py - box.top) / box.height,
-        viewX: px - view.left, viewY: py - view.top };
-      if (!distance) break;
-    }
-    return anchor;
-  }, [draftSelection]);
+    const nearest = nearestPdfPage(numPages, y, 'bounds', measurePage);
+    if (!nearest?.box.width) return null;
+    const { page, box } = nearest;
+    const px = Math.max(box.left, Math.min(box.right, x));
+    const py = Math.max(box.top, Math.min(box.bottom, y));
+    return { page, nx: (px - box.left) / box.width, ny: (py - box.top) / box.height,
+      viewX: px - view.left, viewY: py - view.top };
+  }, [draftSelection, measurePage, numPages]);
 
   const zoomTo = useCallback((nextScale: number | ((prev: number) => number), pointer?: { x: number; y: number }) => {
     setZoomDraft(null);
@@ -765,11 +759,12 @@ export const PdfViewer = memo(function PdfViewer({
 
   const jumpToPage = useCallback((target: number, smooth = true) => {
     const clamped = Math.max(1, Math.min(numPages || 1, target));
+    if (numPages && clamped !== currentPageRef.current) localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(clamped));
     currentPageRef.current = clamped;
     setCurrentPage(clamped);
     setPageInput(String(clamped));
     pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start' });
-  }, [numPages]);
+  }, [numPages, sourceId]);
 
   async function followLink(link: PdfLink) {
     const seq = ++linkSeq.current;
@@ -787,13 +782,12 @@ export const PdfViewer = memo(function PdfViewer({
   }
 
   useEffect(() => {
-    if (!numPages || restoredPageRef.current) return;
-    restoredPageRef.current = true;
+    if (!active || !doc || !numPages || restoredPageRef.current) return;
     const saved = Number(localStorage.getItem(`pellucid-pdf-page:${sourceId}`));
-    if (saved > 1 && saved <= numPages) {
-      requestAnimationFrame(() => jumpToPage(saved, false));
-    }
-  }, [jumpToPage, numPages, sourceId]);
+    // Page refs are registered by the children's effects before this one.
+    restoredPageRef.current = true;
+    if (saved > 1 && saved <= numPages) jumpToPage(saved, false);
+  }, [active, doc, jumpToPage, numPages, sourceId]);
 
   useEffect(() => {
     if (!locateTarget) return;
@@ -934,8 +928,12 @@ export const PdfViewer = memo(function PdfViewer({
   }, [active, activeAnnotationId, annotations, deleteDrawing, fitWidth, redoDrawing, selectedDrawingId, showFind, showToolbar, tool, undoDrawing, zoomTo]);
 
   const scrollFrameRef = useRef(0);
-  useEffect(() => () => { if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current); }, []);
+  useEffect(() => () => {
+    cancelAnimationFrame(scrollFrameRef.current);
+    scrollFrameRef.current = 0;
+  }, [active]);
   const handleScroll = useCallback(() => {
+    if (!active) return;
     if (!suppressScrollRef.current) {
       onToolbar(null);
       setDraftSelection(null);
@@ -944,23 +942,17 @@ export const PdfViewer = memo(function PdfViewer({
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = 0;
       const scroller = scrollerRef.current;
-      if (!scroller || !numPages) return;
+      if (!scroller || !numPages || !scroller.clientHeight) return;
       const mid = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
-      let best = currentPageRef.current;
-      let bestDist = Infinity;
-      for (const [p, el] of pageRefs.current) {
-        const r = el.getBoundingClientRect();
-        const dist = Math.abs((r.top + r.bottom) / 2 - mid);
-        if (dist < bestDist) { bestDist = dist; best = p; }
-      }
-      if (best !== currentPageRef.current) {
+      const best = nearestPdfPage(numPages, mid, 'center', measurePage)?.page;
+      if (best && best !== currentPageRef.current) {
         currentPageRef.current = best;
         setCurrentPage(best);
         setPageInput(String(best));
         localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(best));
       }
     });
-  }, [numPages, onToolbar, sourceId]);
+  }, [active, measurePage, numPages, onToolbar, sourceId]);
 
   const matches = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
@@ -1124,7 +1116,7 @@ export const PdfViewer = memo(function PdfViewer({
   }
 
   return <div className="pdf-shell">
-    <div className="reader-subbar">
+    <div className="reader-subbar" data-liquid-glass="navigation">
       <div className="subbar-group">
         {outline.length > 0 && (
           <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
@@ -1149,7 +1141,7 @@ export const PdfViewer = memo(function PdfViewer({
           data-active={Boolean(activeMarkup)} aria-label={activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')} title={L(locale, '选择标注工具', 'Choose annotation tool')}>
           <MarkupIcon size={15} /><span>{activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')}</span><ChevronDown size={12} />
         </button>
-        <div ref={markupMenu} id={markupMenuId} popover="auto" className="pdf-markup-menu" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
+        <div ref={markupMenu} id={markupMenuId} popover="auto" data-liquid-glass="popover" className="pdf-markup-menu" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
           {markupButtons(true)}
         </div>
 
@@ -1235,7 +1227,7 @@ export const PdfViewer = memo(function PdfViewer({
     </div>
 
     {(selectedDrawingId || ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note', 'eraser'].includes(tool)) && (
-      <div className="pdf-annot-bar" role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
+      <div data-liquid-glass="navigation" className="pdf-annot-bar" role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
         <div className="annot-colors">
           {DRAW_COLORS.map(c => {
             const active = selectedDrawingId
@@ -1295,7 +1287,7 @@ export const PdfViewer = memo(function PdfViewer({
 
       <div className="pdf-stage">
         {showFind && (
-          <div className="find-bar">
+          <div data-liquid-glass="popover" className="find-bar">
             <Search size={14} strokeWidth={1.8} />
             <input
               ref={findInputRef}
@@ -1332,13 +1324,13 @@ export const PdfViewer = memo(function PdfViewer({
         )}
 
         {indexError
-          ? <button type="button" className="indexing-badge" title={indexError} onClick={() => setRetryIndex(value => value + 1)}>
+          ? <button type="button" data-liquid-glass="chip" className="indexing-badge" title={indexError} onClick={() => setRetryIndex(value => value + 1)}>
               {L(locale, '索引中断 · 重试', 'Indexing interrupted · Retry')}
             </button>
           : indexing
-            ? <div className="indexing-badge" role="status">{L(locale, '正在索引', 'Indexing')} <span className="mono tabular">{index?.indexedPages ?? 0} / {numPages}</span></div>
+            ? <div data-liquid-glass="chip" className="indexing-badge" role="status">{L(locale, '正在索引', 'Indexing')} <span className="mono tabular">{index?.indexedPages ?? 0} / {numPages}</span></div>
             : index && !index.textPages && index.indexedPages === index.totalPages
-              ? <div className="indexing-badge" role="status">{L(locale, '无可检索文字，可截图提问', 'No searchable text · Ask with a screenshot')}</div>
+              ? <div data-liquid-glass="chip" className="indexing-badge" role="status">{L(locale, '无可检索文字，可截图提问', 'No searchable text · Ask with a screenshot')}</div>
               : null}
 
         <div
@@ -2124,7 +2116,7 @@ const PdfPageView = memo(function PdfPageView({
     ))}
     {noteDraft && (
       <div
-        className="pdf-note-editor"
+        data-liquid-glass="popover" className="pdf-note-editor"
         style={{ left: `${noteDraft.x * 100}%`, top: `${noteDraft.y * 100}%` }}
         onPointerDown={e => e.stopPropagation()}
         onMouseUp={e => e.stopPropagation()}

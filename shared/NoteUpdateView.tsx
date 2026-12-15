@@ -420,7 +420,7 @@ export function NoteUpdateView({
 
   return (
     <div className={`nd-document${viewMode === 'final' ? ' is-final' : ''}${className ? ` ${className}` : ''}`}>
-      <div className="nd-toolbar">
+      <div data-liquid-glass="toolbar" className="nd-toolbar">
         <div className="nd-summary" aria-label={en ? 'Change summary' : '改动摘要'}>
           {summary.added > 0 && (
             <span className="nd-stat is-added">

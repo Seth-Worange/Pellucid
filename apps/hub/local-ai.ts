@@ -136,10 +136,15 @@ async function cliEnv() {
 
 type CodexCatalog = { models: ModelOption[]; loggedIn: boolean; defaultModel?: string; modelError?: string };
 let lastCodexCatalog: { bin: string; value: CodexCatalog; time: number } | undefined;
+let catalogRevision = 0;
+
+function recentCodexCatalog(bin?: string) {
+  const cached = lastCodexCatalog;
+  if (cached && (!bin || cached.bin === bin) && Date.now() - cached.time < 10 * 60_000) return cached.value;
+}
 
 export function knownCodexModels(): ModelOption[] | undefined {
-  const cached = lastCodexCatalog;
-  if (cached && Date.now() - cached.time < 10 * 60_000 && !cached.value.modelError) return cached.value.models;
+  return recentCodexCatalog()?.models;
 }
 
 async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<CodexCatalog> {
@@ -153,10 +158,17 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
     const cursors = new Set<string>();
     let defaultModel: string | undefined;
     let modelError: string | undefined;
-    let loggedIn: boolean | undefined;
-    let listed = false;
+    let loggedIn = false;
+    let explicitProvider = true;
+    let pageId = 2;
     let finished = false;
     const send = (message: object) => child.stdin.write(JSON.stringify(message) + '\n');
+    // exec uses --ignore-user-config. A custom default provider in config.toml
+    // must not supply the picker for a ChatGPT login.
+    const listPage = (cursor?: string) => send({
+      id: ++pageId, method: 'model/list',
+      params: { limit: 100, includeHidden: false, ...(explicitProvider ? { modelProvider: 'openai' } : {}), cursor },
+    });
     const finish = (error?: Error) => {
       if (finished) return;
       finished = true;
@@ -165,16 +177,16 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
       lines.close();
       stopCli(child);
       if (error) reject(error);
-      else resolve({ models: loggedIn ? [...models.values()] : [], loggedIn: loggedIn === true, defaultModel, modelError });
+      else resolve({ models: loggedIn && !modelError ? [...models.values()] : [], loggedIn, defaultModel: modelError ? undefined : defaultModel, modelError });
     };
     const abort = () => finish(new Error('Codex 查询已取消'));
-    const timer = setTimeout(() => finish(new Error('Codex 模型查询超时')), 9500);
+    const timer = setTimeout(() => finish(new Error('Codex 模型查询超时')), 14_000);
     signal.addEventListener('abort', abort, { once: true });
     child.stdin.on('error', () => finish(new Error('Codex App Server 未能接收请求')));
     child.once('error', error => finish(error));
     child.once('close', () => finish(new Error('Codex App Server 已退出')));
     lines.on('line', line => {
-      let response: { id?: number; result?: Record<string, unknown>; error?: unknown };
+      let response: { id?: number; result?: Record<string, unknown>; error?: { code?: number } };
       try { response = JSON.parse(line); } catch { return; }
       if (!response || typeof response !== 'object') return;
       const result = response.result;
@@ -182,14 +194,24 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
         if (!result || response.error) { finish(new Error('当前 Codex 不支持模型查询')); return; }
         send({ method: 'initialized' });
         send({ id: 2, method: 'account/read', params: { refreshToken: false } });
-        send({ id: 3, method: 'model/list', params: { limit: 100, includeHidden: false } });
       } else if (response.id === 2) {
         if (!result || response.error) { finish(new Error('无法确认 Codex 登录状态')); return; }
         loggedIn = Boolean(result.account) || result.requiresOpenaiAuth === false;
         if (!loggedIn) { finish(); return; }
-      } else if (response.id === 3) {
-        if (!Array.isArray(result?.data) || response.error) modelError = 'Codex 未能返回模型列表';
-        for (const item of Array.isArray(result?.data) ? result.data : []) {
+        listPage();
+      } else if (response.id === pageId && loggedIn) {
+        // Older app servers may reject an unknown parameter.
+        if (explicitProvider && !cursors.size && response.error?.code === -32602) {
+          explicitProvider = false;
+          listPage();
+          return;
+        }
+        if (!Array.isArray(result?.data) || response.error) {
+          modelError = 'Codex 未能返回完整模型列表，请重新扫描或更新 CLI';
+          finish();
+          return;
+        }
+        for (const item of result.data) {
           if (!item || item.hidden === true) continue;
           const id = typeof item.model === 'string' ? item.model : item.id;
           if (typeof id !== 'string' || !SAFE_MODEL_RE.test(id) || models.has(id)) continue;
@@ -203,20 +225,29 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
           if (item.isDefault === true) defaultModel = id;
         }
         const cursor = result?.nextCursor;
-        if (!modelError && typeof cursor === 'string' && cursor && !cursors.has(cursor) && cursors.size < 8) {
+        if (typeof cursor === 'string' && cursor) {
+          if (cursors.has(cursor) || cursors.size >= 100) {
+            modelError = 'Codex 模型列表分页异常，请重新扫描或更新 CLI';
+            finish();
+            return;
+          }
           cursors.add(cursor);
-          send({ id: 3, method: 'model/list', params: { limit: 100, includeHidden: false, cursor } });
-        } else listed = true;
+          listPage(cursor);
+        } else finish();
       }
-      if (loggedIn !== undefined && listed) finish();
     });
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.4' } } });
   });
 }
 
 async function codexCatalog(bin: string, signal: AbortSignal) {
+  // A late reply from a previous scan must not replace a newer login's catalog.
+  const revision = ++catalogRevision;
+  lastCodexCatalog = undefined;
   const value = await queryCodexCatalog(bin, signal);
-  lastCodexCatalog = { bin, value, time: Date.now() };
+  if (revision === catalogRevision && value.loggedIn && !value.modelError && value.models.length) {
+    lastCodexCatalog = { bin, value, time: Date.now() };
+  }
   return value;
 }
 
@@ -266,14 +297,14 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
 
   const scanCodex = async (): Promise<LocalAiProvider> => {
     const bin = await findCliBinary('codex');
-    const catalog = bin ? await codexCatalog(bin, AbortSignal.timeout(12_000)).catch(() => undefined) : undefined;
+    const catalog = bin ? await codexCatalog(bin, AbortSignal.timeout(15_000)).catch(() => undefined) : undefined;
     const login = bin && !catalog ? await spawnCheck(bin, ['login', 'status'], 2500).catch(() => undefined) : undefined;
     const loggedIn = catalog?.loggedIn ?? Boolean(login?.ok && /\blogged in\b/i.test(login.stdout + login.stderr));
     const models = catalog?.models.map(model => model.id) ?? [];
     const detail = !bin ? '未检测到本机 codex 命令'
       : !loggedIn ? (catalog || login ? '请先在终端运行 codex login' : '无法确认 Codex 登录状态，请在终端检查')
-      : models.length ? `已连接本机 Codex · ${models.length} 个模型`
-      : '已连接本机 Codex，可使用 CLI 默认模型；模型列表暂不可用';
+      : catalog?.modelError ?? (models.length ? `已连接本机 Codex · ${models.length} 个模型`
+      : '已连接本机 Codex，可使用 CLI 默认模型；模型列表暂不可用');
     return {
       id: 'codex-cli',
       name: 'OpenAI Codex CLI',
@@ -495,12 +526,10 @@ export async function* runCodexCli(
     const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--sandbox', 'read-only',
       '--disable', 'shell_tool', '--disable', 'hooks', '-c', "web_search='disabled'", '-C', workDir];
     if (cleanModel) args.push('-m', cleanModel);
-    const cached = lastCodexCatalog;
-    const catalog = cached?.bin === bin && Date.now() - cached.time < 10 * 60_000 ? cached.value
-      : cleanModel && reasoningEffort && reasoningEffort !== 'auto'
-        ? await codexCatalog(bin, signal).catch(() => undefined) : undefined;
+    const catalog = reasoningEffort && reasoningEffort !== 'auto'
+      ? recentCodexCatalog(bin) ?? await codexCatalog(bin, signal).catch(() => undefined) : undefined;
     const modelOption = catalog?.models.find(option => option.id === (cleanModel || catalog.defaultModel));
-    if (cleanModel && reasoningEffort && modelOption?.capabilities?.reasoningEfforts?.includes(reasoningEffort)) {
+    if (reasoningEffort && modelOption?.capabilities?.reasoningEfforts?.includes(reasoningEffort)) {
       args.push('-c', `model_reasoning_effort=${reasoningEffort === 'off' ? 'none' : reasoningEffort}`);
     }
     signal.throwIfAborted();

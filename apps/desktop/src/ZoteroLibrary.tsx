@@ -52,7 +52,7 @@ export function ZoteroLibrary({ locale, load, open, close }: {
       </li>;
     });
   }
-  return <dialog ref={dialog} className="chat-catalog zotero-dialog" aria-labelledby="zotero-title" onCancel={close}>
+  return <dialog ref={dialog} data-liquid-glass="modal" className="chat-catalog zotero-dialog" aria-labelledby="zotero-title" onCancel={close}>
     <div className="section-head"><h2 id="zotero-title">{L(locale,'Zotero 资料库','Zotero library')}</h2>
       <div className="subbar-group"><button className="icon-btn" aria-label={L(locale,'刷新','Refresh')} disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshCw size={15}/></button>
       <button className="icon-btn" aria-label={L(locale,'关闭','Close')} onClick={close}><X size={16}/></button></div></div>

@@ -398,10 +398,8 @@ function renderBlocks(
       const level = heading[1]!.length;
       const content = renderInline(heading[2]!, inlineOpts);
       const hid = options.headingIds ? `h-${i}` : undefined;
-      if (level === 1) blocks.push(<h1 key={`h-${i}`} id={hid}>{content}</h1>);
-      else if (level === 2) blocks.push(<h2 key={`h-${i}`} id={hid}>{content}</h2>);
-      else if (level === 3) blocks.push(<h3 key={`h-${i}`} id={hid}>{content}</h3>);
-      else blocks.push(<h4 key={`h-${i}`} id={hid}>{content}</h4>);
+      const Heading = level === 1 ? 'h1' : level === 2 ? 'h2' : level === 3 ? 'h3' : 'h4';
+      blocks.push(<Heading key={`h-${i}`} data-heading={hid}>{content}</Heading>);
       i++;
       continue;
     }

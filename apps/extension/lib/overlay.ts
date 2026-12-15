@@ -1,4 +1,4 @@
-import type { ThemeMode } from '../../../shared/protocol.ts';
+import type { AppearanceSettings, ThemeMode } from '../../../shared/protocol.ts';
 
 export type PanelMode = 'floating' | 'docked';
 
@@ -22,11 +22,11 @@ export function clampOverlayWidth(value: unknown): number {
   return Math.max(MIN_OVERLAY_WIDTH, Math.min(MAX_OVERLAY_WIDTH, Math.round(num)));
 }
 
+type OverlayAppearance = Pick<AppearanceSettings, 'blur' | 'opacity'> & { theme: ThemeMode };
 export type OverlayTabMessage =
   | { type: 'overlay:ping' }
-  | { type: 'overlay:open'; tabId: number; theme?: ThemeMode; width?: number }
-  | { type: 'overlay:toggle'; tabId: number; theme?: ThemeMode; width?: number }
-  | { type: 'overlay:theme'; theme: ThemeMode }
+  | ({ type: 'overlay:open' | 'overlay:toggle'; tabId: number; width?: number } & OverlayAppearance)
+  | ({ type: 'overlay:theme' } & OverlayAppearance)
   | { type: 'overlay:close' };
 
 export type PanelModeMessage =
