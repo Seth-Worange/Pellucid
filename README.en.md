@@ -1,180 +1,129 @@
 <div align="center">
-  <br />
-  <img src="shared/brand/pellucid-emblem.svg" width="80" height="80" alt="Pellucid" />
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-emblem.svg" width="76" height="76" alt="Pellucid" /></a>
   <h1>Pellucid</h1>
-  <p><strong>A local-first workspace for close reading, annotation, and AI-assisted notes</strong></p>
+  <p><strong>A local-first workspace for reading, annotation, and AI-assisted notes</strong></p>
   <p>
-    <img src="https://img.shields.io/badge/Desktop-Windows%20%26%20macOS-163D34?style=flat-square" alt="Windows and macOS Desktop" />
-    <img src="https://img.shields.io/badge/Extension-Chrome%20%2F%20Edge%20MV3-2b88eb?style=flat-square" alt="Chrome Extension" />
-    <img src="https://img.shields.io/badge/Storage-Local%20SQLite%20%2B%20FTS5-5D9282?style=flat-square" alt="Local SQLite" />
-    <img src="https://img.shields.io/badge/Export-Notion%20%C2%B7%20Obsidian%20%C2%B7%20Typora-181c24?style=flat-square" alt="Export Destinations" />
-  </p>
-  <p>
-    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest"><strong>Download Desktop (Win / macOS)</strong></a>
-    &nbsp;·&nbsp;
-    <a href="#chrome-extension-floating-overlay--docked-side-panel">Chrome Extension</a>
-    &nbsp;·&nbsp;
-    <a href="#get-started">Get Started</a>
-    &nbsp;·&nbsp;
+    <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>Website</strong></a>
+    &nbsp; · &nbsp;
+    <a href="#installation">Download</a>
+    &nbsp; · &nbsp;
+    <a href="#browser-extension">Browser extension</a>
+    &nbsp; · &nbsp;
+    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest">Release notes</a>
+    &nbsp; · &nbsp;
     <a href="README.md">简体中文</a>
   </p>
-  <br />
 </div>
+
+Highlight passages in PDFs, Markdown files, and web pages. Ask AI about a figure, then follow a citation back to the source. Pellucid can turn the text, your annotations, and saved answers into a draft. Review it section by section, then publish to **Notion** or export Markdown for **Obsidian** or **Typora**.
 
 <p align="center">
-  Read <strong>PDFs, Markdown, and web pages</strong> on your desktop, or annotate live articles right inside Chrome.<br />
-  Ask AI about any tricky paragraph, figure, or equation with full source context—then turn what matters into clean, grounded notes synced to Notion, Obsidian, or Typora.
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="docs/images/hero-workbench-en.png" width="100%" alt="Pellucid website · Desktop library and reading desk" /></a>
 </p>
 
-<div align="center">
-  <img src="docs/images/hero-workbench-en.png" alt="Pellucid light reading desk with sidebar library and source cards" width="100%" />
-</div>
+## Installation
 
-<br />
+These links follow the [latest release](https://github.com/Seth-Worange/Pellucid/releases/latest). The desktop app includes everything it needs to run.
+
+| Platform | Download | Install |
+| --- | --- | --- |
+| Windows x64 | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | Extract the entire folder and run `Pellucid.exe` |
+| macOS · Apple Silicon | [ARM64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-arm64.dmg) | Open the disk image and drag Pellucid to Applications |
+| macOS · Intel | [x64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-x64.dmg) | Open the disk image and drag Pellucid to Applications |
+| Chrome / Edge | [Extension ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-extension-chrome.zip) | Start the desktop app, then [pair the extension](#browser-extension) |
+
+On a Mac, check **About This Mac** to identify your chip. Current builds are ad hoc signed and have not been notarized by Apple.
+
+**First time here?** Open **Reading guide** on the home screen. The offline lesson *How Attention Reads Long Context* lets you try highlighting, asking a question, and saving a note before you connect a model.
+
+<details>
+<summary>Preview the reading guide</summary>
+
+<p align="center">
+  <img src="docs/images/guide-tour-en.png" width="100%" alt="Interactive self-attention diagram in the reading guide" />
+</p>
+
+</details>
 
 ## From reading to notes
 
-<div align="center">
-  <img src="docs/images/workflow-en.png" alt="Four-step workflow: gather sources, mark and snip, ask with context, refine and publish" width="100%" />
-</div>
-
-<br />
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>📚 Multi-format reading desk</h3>
-      <p>Read <strong>PDFs, Markdown, and web pages</strong> side by side in tabs. Open live web pages or save offline snapshots, and import local PDFs straight from your <strong>Zotero</strong> collections.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>🖍️ Rich highlights & region snip</h3>
-      <p>Mark passages with four highlight colors, comments, rectangles, or ellipses. Translate selections on the fly, or capture any region of a PDF, Markdown doc, or web page to ask AI about figures and equations.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>💬 Grounded AI Q&A & citations</h3>
-      <p>Ask multi-turn follow-ups about a selection, image, or full document with adjustable <strong>reasoning effort</strong>. Clickable citations jump back to the exact passage, and useful threads distill into traceable knowledge cards.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>📝 Diff review & incremental sync</h3>
-      <p>Draft structured reading notes from your sources and highlights, review section-by-section diffs, and publish to Notion, Obsidian, or Typora while preserving handwritten content outside Pellucid’s managed section.</p>
-    </td>
-  </tr>
-</table>
-
-<br />
-
-## Deep reading & grounded Q&A studio
-
-<div align="center">
-  <img src="docs/images/studio-dark-en.png" alt="Pellucid dark reading studio showing equations, floating annotation bar, streaming chat with citations, knowledge card, and reasoning effort slider" width="100%" />
-</div>
-
 <p align="center">
-  <sub>Dark graphite studio: citation chips like <code>[E1]</code> jump right back to the text, knowledge cards preserve source turns, and reasoning effort adjusts on demand.</sub>
+  <img src="docs/images/workflow-en.png" width="100%" alt="Open a source, annotate, ask questions, and write a note" />
 </p>
 
-<br />
+### Read a paper
 
-## Chrome Extension: Floating Overlay & Docked Side Panel
+Open a PDF, Markdown file, or web page. Save a snapshot to revisit an article offline. If you use Zotero, connect the folder containing `zotero.sqlite` in **Settings → General** to browse collections and open local PDFs.
 
-Click the toolbar icon—or highlight text and click **Note / Ask AI**—to slide open a **frosted floating workspace over the right edge of the page** without squishing article layouts or wide figures. Drag the left edge to resize freely, or switch to Chrome’s native docked side panel with one click.
+Select a passage to highlight it, add a comment, or ask a question. In a PDF, hold `Alt` (Option on Mac) and drag to copy a snapshot to the clipboard. Use a rectangle or ellipse to leave a mark on the page. For English–Chinese translation, turn on **Selection translation** in **Settings → General**.
 
-<div align="center">
-  <img src="docs/images/extension-floating-en.png" alt="Pellucid Chrome extension floating side overlay with in-page highlights and one-click dock switch" width="100%" />
-</div>
+### Check the evidence
 
-- **Unified desktop feel**: Shares the desktop app’s three-tab studio (Highlights / Chat / Note), bundled crisp variable fonts, unified rounded tooltips, and one-click **Light / Dark / System** theme switching synced across the floating frame and in-page highlight bar.
-- **One local library**: Highlights, offline archives, chats, and notes sync directly to the same Local Hub SQLite database.
+Connect a provider in **Settings → Models**, or scan for installed servers and command-line tools in **Settings → Local AI**. With a vision model, you can paste a figure directly into the chat.
 
-<br />
+> In this ablation table, which component made the biggest difference? Identify the control group and compare the result with the authors’ explanation.
 
-## Interactive AI reading guide
+Follow a citation back to the source. You can keep separate chats for methods and results, highlight part of an answer, or save it for your notes. For a complex mechanism, try asking for an interactive diagram.
 
-On first launch with an empty library, Pellucid opens an offline interactive guide—**How Attention Reads Long Context**—complete with an interactive Self-Attention arc diagram so you can try selecting, highlighting, asking AI, and saving notes before configuring any model.
+<p align="center">
+  <img src="docs/images/studio-dark-en.png" width="100%" alt="Equations, a highlighted passage, and a cited answer in dark mode" />
+</p>
 
-<div align="center">
-  <img src="docs/images/guide-tour-en.png" alt="Interactive AI reading guide featuring Self-Attention arc visualization and three-tab walkthrough" width="100%" />
-</div>
+### Keep your own interpretation
 
-<br />
+In **Note**, enter an optional reading goal such as “Can I use this method with my dataset?” and choose **Generate reading note**.
 
-## Get started
+Later, choose **Update note** to compare additions and deletions. **Changes to your own writing and whole-section deletions require individual approval.** The **Select all** button skips them.
 
-1. **Download Desktop**:
-   - **Windows**: Grab `Pellucid-win32-x64.zip` from [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest), extract the folder, and launch `Pellucid.exe`.
-   - **macOS (Apple Silicon / Intel)**: Download `Pellucid-macos-arm64.dmg` (M1–M4) or `Pellucid-macos-x64.dmg` (Intel) from [GitHub Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or [GitHub Actions](https://github.com/Seth-Worange/Pellucid/actions/workflows/build-macos.yml) and drag `Pellucid.app` to Applications (see details below).
-2. **Try the Guide**: Walk through the interactive reading guide on first launch, or reopen it anytime from **Reading Guide** on the home screen.
-3. **Connect a Model**: Configure your preferred AI provider under **Settings → Models** (vision-capable models accept screenshots and dropped images), or connect a local inference server.
-4. **Pick a Note Destination**: Configure Notion, Obsidian, or Typora under **Settings → Export**.
+Choose a destination in **Settings → Export**. For Notion, supply the integration token and give the integration access to the target page or database. For Obsidian, choose a vault. For Typora, choose a Markdown folder. Subsequent updates preserve text outside the section Pellucid manages.
 
-<details>
-<summary><strong>macOS installation, cloud DMG builds & one-click local launch (Apple Silicon / Intel)</strong></summary>
+## Browser extension
 
-<br />
+Save highlights, comments, and chats from a web page to your desktop library. The floating panel keeps the article at its original width. Drag the left edge to resize it, or switch to the browser’s docked side panel.
 
-- **Option 1: Prebuilt `.dmg` installer (recommended, no Node.js required)**
-  1. Download `Pellucid-macos-arm64.dmg` (Apple Silicon) or `Pellucid-macos-x64.dmg` (Intel) from [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) or trigger **Actions → Build desktop apps & extension → Run workflow**.
-  2. Open the `.dmg` and drag `Pellucid.app` into `Applications`.
-  3. Because local builds are ad-hoc signed rather than Apple-notarized, clear quarantine once if Gatekeeper warns on first launch:
-     ```bash
-     xattr -cr /Applications/Pellucid.app
-     ```
-- **Option 2: Double-click local launcher or packager (requires Node.js 24)**
-  - Clone the repo and double-click [`scripts/mac-start.command`](scripts/mac-start.command) in Finder to install and launch Pellucid.
-  - To build a native `.app` and `.dmg` locally, double-click [`scripts/mac-build-app.command`](scripts/mac-build-app.command) or run `corepack pnpm package:mac`.
-- **Native macOS polish**: Includes inset traffic-light titlebar clearance, native application menu & `Cmd` shortcuts, Dock `activate` window restore, 1:1 Retina scaling, automatic macOS system proxy detection (`scutil --proxy`), and Homebrew / local CLI `PATH` discovery.
+1. Extract the extension ZIP. Open `chrome://extensions` (Chrome 116+) or `edge://extensions` and enable **Developer mode**.
+2. Choose **Load unpacked** and select the folder containing `manifest.json`.
+3. Keep the desktop app running. Copy the token from **Settings → Connection → Chrome Extension Pairing**. Paste it into the extension and click **连接** (Connect).
+4. Open the extension on the page you want to read. Click **启用划词** (Enable selection) and grant access to that site.
 
-</details>
+<p align="center">
+  <img src="docs/images/extension-floating-en.png" width="100%" alt="A selection on a web page alongside the floating extension panel" />
+</p>
 
-<details>
-<summary><strong>Install & pair the Chrome / Edge extension (Chrome 116+)</strong></summary>
+## Data and privacy
 
-<br />
+The desktop app and extension share a local Hub. It stores sources, annotations, chats, and notes in SQLite and files on your computer.
 
-1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-2. Click **Load unpacked** and choose `release/Pellucid-extension-chrome` (or `apps/extension/.output/chrome-mv3`). A packaged zip is also available at `release/Pellucid-extension-chrome.zip`.
-3. Keep the desktop app running, copy the token under **Settings → Connection → Chrome Extension Pairing**, and paste it into the extension settings.
-4. Open the floating overlay on any web page and grant site access to highlight, translate, ask AI, or archive.
+Online models, web search, translation, and Notion sync send relevant content to the services involved. A locally installed AI command-line tool may still use a cloud model. For offline reading, open a local file or a saved web snapshot.
 
-</details>
+## Run from source
 
-<br />
-
-## Where your data lives
-
-- **Local-first storage**: Both the desktop app and Chrome extension share a **Local Hub** on your machine. Sources, offline archives, annotations, conversations, and knowledge cards live in a local SQLite database (with FTS5 search) and file store.
-- **Explicit external calls**: Online models, web search, online translation, and Notion sync only send relevant context to the services you configure. Use a local model for fully offline inference.
-
-<br />
-
-## Run & build from source
-
-Requires **Node.js 24** and **Corepack** (using the pinned `pnpm` version). Run from the repository root:
+With **Node.js 24** and **Corepack** installed, run these commands from the repository root. The desktop app starts the local Hub automatically.
 
 ```bash
 corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
 
-> Electron manages the Local Hub automatically. To run the Hub standalone, use `corepack pnpm dev:hub` (see [`.env.example`](.env.example)).
+On macOS, you can also double-click [mac-start.command](scripts/mac-start.command) to launch the app or [mac-build-app.command](scripts/mac-build-app.command) to package it.
+
+<details>
+<summary>Development, testing, and packaging commands</summary>
 
 | Command | Purpose |
-| :--- | :--- |
-| `corepack pnpm typecheck` | Typecheck desktop app, extension, and Local Hub |
-| `corepack pnpm test` | Run Local Hub unit tests |
-| `corepack pnpm build` | Build desktop app and Chrome extension |
-| `corepack pnpm --filter @pellucid/extension zip` | Build and package the Chrome extension `.zip` |
-| `corepack pnpm package:win` | Package Windows desktop app into `release/Pellucid-win32-x64.zip` |
-| `corepack pnpm package:mac` | Package native macOS `Pellucid.app`, `Pellucid-macos-*.dmg`, and `.zip` |
+| --- | --- |
+| `corepack pnpm dev:hub` | Run the Hub separately. See [`.env.example`](.env.example) |
+| `corepack pnpm typecheck` | Typecheck the desktop app, extension, and Hub |
+| `corepack pnpm test` | Run tests |
+| `corepack pnpm build` | Build the desktop app and extension |
+| `corepack pnpm --filter @pellucid/extension zip` | Package the browser extension |
+| `corepack pnpm package:win` | Build a ZIP on Windows |
+| `corepack pnpm package:mac` | Build the app, DMG, and ZIP on macOS |
 
-<br />
+</details>
 
-<div align="center">
-  <sub>
-    <a href="apps/desktop">Desktop</a> (Electron · React · PDF.js) ·
-    <a href="apps/extension">Chrome Extension</a> (WXT · MV3) ·
-    <a href="apps/hub">Local Hub</a> (Fastify · SQLite · FTS5)
-  </sub>
-</div>
+<p align="center">
+  <a href="apps/desktop">Desktop</a> ·
+  <a href="apps/extension">Browser extension</a> ·
+  <a href="apps/hub">Local Hub</a>
+</p>
