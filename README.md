@@ -66,6 +66,8 @@ Mac 用户可在「关于本机」查看芯片型号。当前安装包采用临�
 
 打开 PDF、Markdown 文件或网页。网页可保存为离线快照。如果用 Zotero 管理论文，在 **设置 → 常规** 连接包含 `zotero.sqlite` 的数据目录，就能按合集打开本地 PDF。
 
+在 PDF 中用 **文字** 工具添加批注。选中批注可改字号、点色块或 **A** 自选文字颜色、切换方框图标隐藏外框和底色。拖动可移动，双击可编辑。
+
 选中文字即可高亮、写批注或提问。在 PDF 中，按住 `Alt` 拖选可将截图复制到剪贴板。要在页面上留下标记，使用矩形或椭圆工具。需要中英互译时，在 **设置 → 常规** 开启划词翻译。
 
 ### 围绕证据提问
@@ -133,6 +135,10 @@ corepack pnpm desktop
 | `corepack pnpm package:win` | 在 Windows 上生成安装包、更新清单、差分映射和便携 ZIP |
 | `corepack pnpm package:setup` | 仅生成 Windows 安装包和更新文件，保留已有便携版 |
 | `corepack pnpm package:mac` | 在 macOS 上生成应用、DMG 和 ZIP |
+
+维护者在干净的 `main` 上运行 `node scripts/release.mjs patch` 预览版本和更新说明，追加 `--publish` 会同步桌面与扩展版本，提交并一起推送分支和标签，触发 GitHub Actions。也支持 `minor` 和 `major`。提交正文中的 `Release-note: 更新内容` 优先于标题，可写多行，每行都带此前缀。用 `Release-note: -` 跳过该提交。
+
+可在 GitHub Actions Secrets 中配置 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 为 Windows 安装包签名。配置证书后，签名无效将阻止发布。
 
 </details>
 

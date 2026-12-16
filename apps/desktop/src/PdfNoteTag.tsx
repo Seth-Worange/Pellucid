@@ -1,6 +1,43 @@
 import { useRef, useState, type PointerEvent } from 'react';
 import { rotatePdfPoint } from '../../../shared/pdf-geometry.ts';
 import type { PageDrawing } from '../../../shared/protocol.ts';
+import { Square } from 'lucide-react';
+import { L, type Locale } from './i18n.ts';
+
+export type NoteStyle = Pick<PageDrawing, 'textColor' | 'framed' | 'fontSize'>;
+export const defaultNoteStyle: NoteStyle = { fontSize: 14, textColor: '#20242c', framed: true };
+
+export function NoteControls({ locale, value, change }: {
+  locale: Locale; value: NoteStyle; change: (patch: NoteStyle) => void;
+}) {
+  const size = L(locale, '字号', 'Font size');
+  const color = L(locale, '文字颜色', 'Text color');
+  const frame = L(locale, '文字外框', 'Text frame');
+  return <div className="pdf-note-controls">
+    <select title={size} aria-label={size} value={value.fontSize ?? 12}
+      onChange={e => change({ fontSize: Number(e.target.value) })}>
+      {[8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48].map(n => <option key={n} value={n}>{n} px</option>)}
+    </select>
+    <label title={color} className="pdf-note-ink">A
+      <span style={{ background: value.textColor ?? 'currentColor' }} />
+      <input type="color" aria-label={color} value={value.textColor ?? '#20242c'}
+        onChange={e => change({ textColor: e.target.value })} />
+    </label>
+    <button type="button" className="icon-btn sm" aria-pressed={value.framed !== false}
+      title={value.framed === false ? L(locale, '显示外框', 'Show frame') : L(locale, '隐藏外框', 'Hide frame')}
+      aria-label={frame} onClick={() => change({ framed: value.framed === false })}>
+      <Square size={15} />
+    </button>
+  </div>;
+}
+
+// Keep an explicit ink color readable when switching the app theme.
+export function notePaper(color?: string) {
+  if (!color) return undefined;
+  const rgb = parseInt(color.slice(1), 16);
+  const luma = (rgb >> 16) * .299 + ((rgb >> 8) & 255) * .587 + (rgb & 255) * .114;
+  return luma < 148 ? '#fff' : '#17191f';
+}
 
 type Point = { x: number; y: number };
 type Grip = { pointer: number; x: number; y: number; dx: number; dy: number; moved: boolean; rotation: number };
@@ -46,7 +83,11 @@ export function PdfNoteTag({ note, width, height, rotation, selected, erasing, h
   // anchor visible without rewriting its document coordinates during layout.
   return <button type="button" data-pdf-note={note.id} title={hint}
     className={`pdf-note-tag${selected || preview ? ' selected' : ''}`}
-    style={{ left: pos.x * width, top: pos.y * height, borderColor: note.color,
+    data-framed={note.framed !== false}
+    style={{ left: pos.x * width, top: pos.y * height,
+      borderColor: note.framed === false ? 'transparent' : note.textColor ? 'color-mix(in srgb, currentColor 48%, transparent)' : note.color,
+      fontSize: note.fontSize, color: note.textColor ?? (note.framed === false ? '#20242c' : undefined),
+      background: note.framed === false ? 'transparent' : notePaper(note.textColor),
       translate: `min(0px, calc(${(1 - pos.x) * width}px - 100%)) min(0px, calc(${(1 - pos.y) * height}px - 100%))` }}
     onPointerDown={event => {
       if (erasing || event.altKey || event.button !== 0 || !event.isPrimary) return;

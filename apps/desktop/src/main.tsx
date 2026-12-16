@@ -13,7 +13,7 @@ import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Crop, ExternalLink, Eye,
   FileText, Folder, FolderPlus, Globe, Highlighter, History, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
-  Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
+  Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
@@ -30,7 +30,7 @@ import { CopyLinkButton } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
-import { UpdateBadge, useUpdateGuard } from './Updates.tsx';
+import { SettingsTrigger, useUpdateGuard } from './Updates.tsx';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
@@ -1141,11 +1141,7 @@ function App() {
         <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
         </button>
-        <button className="icon-btn sm settings-trigger" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
-          onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
-          <Settings2 size={16} strokeWidth={1.8} />
-          <UpdateBadge />
-        </button>
+        <SettingsTrigger locale={locale} warm={warmSettings} open={() => { setSettingsTab('general'); setShowSettings(true); }} />
       </div>
     </header>
 

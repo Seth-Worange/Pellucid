@@ -66,6 +66,8 @@ On a Mac, check **About This Mac** to identify your chip. Current builds are ad 
 
 Open a PDF, Markdown file, or web page. Save a snapshot to revisit an article offline. If you use Zotero, connect the folder containing `zotero.sqlite` in **Settings → General** to browse collections and open local PDFs.
 
+In a PDF, select **Text note** to add a note. Select a note to change its font size, pick a preset or custom text color using **A**, or toggle the square icon to hide the frame and background. Drag to move it or double-click to edit.
+
 Select a passage to highlight it, add a comment, or ask a question. In a PDF, hold `Alt` (Option on Mac) and drag to copy a snapshot to the clipboard. Use a rectangle or ellipse to leave a mark on the page. For English–Chinese translation, turn on **Selection translation** in **Settings → General**.
 
 ### Check the evidence
@@ -133,6 +135,10 @@ On macOS, you can also double-click [mac-start.command](scripts/mac-start.comman
 | `corepack pnpm package:win` | Build the Windows installer, update manifest, block map, and portable ZIP |
 | `corepack pnpm package:setup` | Build the Windows installer and update files without replacing the portable copy |
 | `corepack pnpm package:mac` | Build the app, DMG, and ZIP on macOS |
+
+Maintainers can run `node scripts/release.mjs patch` on a clean `main` to preview the version and notes. Add `--publish` to bump both packages, commit and push the branch and tag atomically to trigger GitHub Actions. Use `minor` or `major` for larger releases. Each `Release-note: …` line in a commit body replaces the subject in the notes. Use `Release-note: -` to skip a commit.
+
+Set `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` in GitHub Actions secrets to sign the Windows installer. When configured, an invalid signature blocks publication.
 
 </details>
 

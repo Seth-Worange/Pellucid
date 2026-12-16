@@ -1,13 +1,15 @@
 import { useEffect, useEffectEvent, useState } from 'react';
-import { Download, RefreshCw, RotateCw } from 'lucide-react';
+import { Download, RefreshCw, RotateCw, Settings2 } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
 type Status = {
+  previous?: string; reason?: 'interrupted' | 'integrity' | 'installer';
   version: string; automatic: boolean; next?: string; percent?: number; blocked?: boolean;
   phase: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'failed' | 'unpublished';
 };
 type Bridge = {
+  openExternal: (url: string) => Promise<boolean>;
   update: (action: Action) => Promise<Status | null>;
   onUpdate: (notify: (status: Status) => void) => () => void;
 };
@@ -36,14 +38,21 @@ function useUpdateStatus() {
   return status;
 }
 
-export function UpdateBadge() {
+export function SettingsTrigger({ locale, warm, open }: { locale: Locale; warm: () => void; open: () => void }) {
   const status = useUpdateStatus();
-  if (status?.phase === 'downloading') {
-    return <svg className="update-ring" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+  const title = L(locale, '设置', 'Settings');
+  const hint = status?.phase === 'ready' ? L(locale, '重启更新至', 'Restart to update to') + ' v' + status.next
+    : status?.phase === 'available' ? L(locale, '可下载', 'Download available') + ' v' + status.next
+    : status?.phase === 'downloading' ? L(locale, '正在下载更新', 'Downloading update') + ' ' + status.percent + '%'
+    : status?.reason === 'interrupted' ? L(locale, '上次更新未完成', 'Update interrupted') : '';
+  const label = hint ? title + ' · ' + hint : title;
+  return <button className="icon-btn sm settings-trigger" title={label} aria-label={label}
+    onPointerEnter={warm} onFocus={warm} onClick={open}>
+    <Settings2 size={16} strokeWidth={1.8} />
+    {status?.phase === 'downloading' ? <svg className="update-ring" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
       <circle cx="13" cy="13" r="12" stroke="currentColor" strokeWidth="1.5" fill="none" pathLength="100" strokeDasharray={`${status.percent} 100`} />
-    </svg>;
-  }
-  return status?.phase === 'ready' || status?.phase === 'available' ? <span className="update-dot" /> : null;
+    </svg> : hint && <span className="update-dot" />}
+  </button>;
 }
 
 export function UpdateSettings({ locale }: { locale: Locale }) {
@@ -75,6 +84,9 @@ export function UpdateSettings({ locale }: { locale: Locale }) {
     catch { setWarning(L(locale, '操作失败，请重试。', 'Please try again.')); }
   }
   const message = warning || (state.blocked ? L(locale, '本地核心仍在使用中，请稍后重试。', 'The local Hub is busy. Try again shortly.')
+    : state.reason === 'interrupted' ? L(locale, '上次更新未完成，当前版本仍可使用。', 'Update interrupted. You can keep using this version.')
+    : state.reason === 'integrity' ? L(locale, '安装包校验失败，请重新下载。', 'Verification failed. Download the update again.')
+    : state.reason === 'installer' ? L(locale, '安装程序启动失败，请重试。', 'Could not launch the installer. Retry.')
     : phase === 'failed' ? L(locale, '更新失败，请检查网络或稍后重试。', 'Update failed. Check your connection or retry later.')
     : phase === 'unpublished' ? L(locale, '当前发布版本暂未提供自动更新。', 'The current release has no update feed yet.') : '');
   return <section className="settings-card settings-rows update-settings">
@@ -88,6 +100,16 @@ export function UpdateSettings({ locale }: { locale: Locale }) {
       </button>
     </div>
     {message && <div className="update-message" role="status">{message}</div>}
+    {(next || state.previous || phase === 'failed') && <div className="update-links">
+      <button type="button" className="tool-btn" onClick={() => void bridge?.openExternal?.(
+        'https://github.com/Seth-Worange/Pellucid/releases/tag/v' + (next ?? version))}>
+        {L(locale, '更新日志', 'Release notes')}
+      </button>
+      {state.previous && <button type="button" className="tool-btn" onClick={() => void bridge?.openExternal?.(
+        'https://github.com/Seth-Worange/Pellucid/releases/tag/v' + state.previous)}>
+        {L(locale, '查看上一版本', 'Previous release')} v{state.previous}
+      </button>}
+    </div>}
     <div className="setting-row">
       <label className="field-title" htmlFor="auto-update">{L(locale, '自动检查并下载更新', 'Automatically check and download updates')}</label>
       <button id="auto-update" type="button" role="switch" className="toggle-switch" aria-checked={automatic}

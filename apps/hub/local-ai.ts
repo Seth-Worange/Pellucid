@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import desktop from '../desktop/package.json' with { type: 'json' };
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -237,7 +238,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
         } else finish();
       }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.7' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: desktop.version } } });
   });
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUpdateGuard } from './Updates.tsx';
 import type { Annotation, PageDrawing, PdfDrawingEdit } from '../../../shared/protocol.ts';
 
 function storedList<T extends { id: string }>(key: string): T[] {
@@ -28,6 +29,7 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
     };
   }, [sourceId, token]);
   const [drawings, setDrawings] = useState(() => project(session.base, session.pending));
+  useUpdateGuard(() => session.pending.length > 0);
   const current = useRef(drawings);
   const errorHandler = useRef(onError);
   errorHandler.current = onError;

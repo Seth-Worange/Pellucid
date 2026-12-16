@@ -1,7 +1,36 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+
+function newer(next, current) {
+  if (typeof next !== 'string' || !/^\d+\.\d+\.\d+$/.test(next)) return false;
+  const parts = current.split('.').map(Number);
+  for (const [i, value] of next.split('.').map(Number).entries()) {
+    if (value !== parts[i]) return value > parts[i];
+  }
+  return false;
+}
+
+// Remember the last working build, never a path to an executable. An installer
+// may return control to the old version without reporting an error to Electron.
+export function updateHistory(dir, version) {
+  const file = join(dir, 'update-history.json');
+  let data;
+  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first run */ }
+  const previous = [data?.working, data?.previous].find(v => typeof v === 'string' &&
+    /^\d+\.\d+\.\d+$/.test(v) && newer(version, v));
+  function save(target) {
+    writeFileSync(file + '.tmp', JSON.stringify({ working: version, previous, target }));
+    renameSync(file + '.tmp', file);
+  }
+  return {
+    previous,
+    interrupted: data?.working === version && newer(data?.target, version),
+    beforeInstall: save,
+    ready() { try { save(); } catch { /* A read-only profile must still open. */ } },
+  };
+}
 
 async function verifyInstaller(path, digest) {
   const hash = createHash('sha512');
@@ -11,16 +40,18 @@ async function verifyInstaller(path, digest) {
 
 // Only the NSIS build carries the updater module and app-update.yml.
 // Never load its dependency tree on the startup path or in a portable build.
-export function createUpdates({ version, load, notify, automatic, persist, stopHub, checkFile = verifyInstaller }) {
-  let state = { version, automatic, phase: 'idle' };
-  let updater, pending, digest, timer;
+export function createUpdates({ version, load, notify, automatic, persist, stopHub, history, checkFile = verifyInstaller }) {
+  const previous = history?.previous;
+  let state = { version, automatic, previous, phase: history?.interrupted ? 'failed' : 'idle',
+    ...(history?.interrupted ? { reason: 'interrupted' } : {}) };
+  let updater, pending, digest, timer, disposed = false, failures = 0;
   function change(phase, fields = {}) {
-    state = { version, automatic, phase, ...fields };
+    state = { version, automatic, previous, phase, ...fields };
     notify(state);
   }
   function schedule(delay) {
     clearTimeout(timer);
-    if (!automatic) return;
+    if (!automatic || disposed || state.phase === 'installing') return;
     timer = setTimeout(() => void run('background'), delay);
     timer.unref();
   }
@@ -35,7 +66,7 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
     service.disableWebInstaller = true;
     service.on('error', () => {
       // Check/download failures are handled by the caller of the promise.
-      if (state.phase === 'installing') change('failed');
+      if (state.phase === 'installing') change('failed', { reason: 'installer' });
     });
     service.on('download-progress', ({ percent }) => {
       const value = Math.min(100, Math.max(0, Math.floor(percent)));
@@ -54,7 +85,7 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
     change('ready', { next });
   }
   async function run(command) {
-    if (command === 'state') return state;
+    if (command === 'state' || disposed) return state;
     if (command === 'enable' || command === 'disable') {
       const enabled = command === 'enable';
       persist(enabled);
@@ -70,18 +101,23 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
         const next = state.next;
         change('installing', { next });
         // Verify again after the file has been sitting in the update cache.
-        if (!await checkFile(pending, digest)) {
+        if (!await checkFile(pending, digest).catch(() => false)) {
           // The updater trusts the existence of files it downloaded this session.
           // Drop only the failed installer in our own cache so retry fetches a clean copy.
           const cache = dirname(pending);
           if (basename(pending) === 'Pellucid-Setup-' + next + '.exe' &&
               basename(cache) === 'pending' && basename(dirname(cache)) === 'pellucid-updater') {
-            await unlink(pending);
+            await unlink(pending).catch(() => {});
           }
-          throw new Error('Changed update file');
+          change('failed', { reason: 'integrity' });
+          return state;
         }
-        if (!await stopHub()) change('ready', { next, blocked: true });
-        else updater.quitAndInstall(true, true);
+        if (disposed || state.phase !== 'installing') return state;
+        history?.beforeInstall(next);
+        if (!await stopHub()) {
+          history?.ready();
+          change('ready', { next, blocked: true });
+        } else if (!disposed && state.phase === 'installing') updater.quitAndInstall(true, true);
       } else if (command === 'download' && state.phase === 'available') {
         await download();
       } else if ((command === 'check' || command === 'background') && state.phase !== 'ready') {
@@ -91,7 +127,7 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
         if (!result.isUpdateAvailable) change('current');
         else {
           const { version: next, files } = result.updateInfo;
-          if (!/^\d+\.\d+\.\d+$/.test(next) || files?.length !== 1 ||
+          if (!newer(next, version) || files?.length !== 1 ||
               files[0].url !== 'Pellucid-Setup-' + next + '.exe' || !/^[A-Za-z0-9+/]{86}==$/.test(files[0].sha512)) {
             throw new Error('Unexpected release manifest');
           }
@@ -101,12 +137,15 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
         }
       }
     } catch (error) {
-      change(error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ? 'unpublished' : 'failed');
+      if (state.phase === 'installing') change('failed', { reason: 'installer' });
+      else change(error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ? 'unpublished' : 'failed');
     } finally {
-      schedule(12 * 60 * 60 * 1000);
+      // Transient network failures get two early retries. Never retry an install.
+      failures = state.phase === 'failed' && !state.reason ? failures + 1 : 0;
+      schedule((failures === 1 ? 2 : failures === 2 ? 15 : 720) * 60_000);
     }
     return state;
   }
-  schedule(30000);
-  return { run, dispose: () => clearTimeout(timer) };
+  schedule(history?.interrupted ? 12 * 60 * 60 * 1000 : 30000);
+  return { run, dispose() { disposed = true; clearTimeout(timer); } };
 }

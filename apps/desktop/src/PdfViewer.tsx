@@ -15,7 +15,7 @@ import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '.
 import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
 import { locateFuzzyTextInRoot } from '../../../shared/text-anchor.ts';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
-import { PdfNoteTag } from './PdfNoteTag.tsx';
+import { defaultNoteStyle, NoteControls, notePaper, PdfNoteTag, type NoteStyle } from './PdfNoteTag.tsx';
 import { useUpdateGuard } from './Updates.tsx';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
@@ -175,6 +175,7 @@ const MARKUP_TOOLS = [
 
 const DRAW_COLORS = ['#f0b429', '#e45c70', '#2b88eb', '#28a96e', '#8b5cf6'] as const;
 const DRAW_COLOR_NAMES: Record<string, [string, string]> = {
+  '#20242c': ['墨黑', 'Ink'],
   '#f0b429': ['琥珀黄', 'Amber'],
   '#e45c70': ['珊瑚红', 'Rose'],
   '#2b88eb': ['晴空蓝', 'Blue'],
@@ -273,6 +274,7 @@ export const PdfViewer = memo(function PdfViewer({
   const [rotation, setRotation] = useState(0);
   const [tool, setTool] = useState<PdfTool>('pan');
   const [drawColor, setDrawColor] = useState<string>(DRAW_COLORS[1]);
+  const [noteStyle, setNoteStyle] = useState(defaultNoteStyle);
   const [strokeWidth, setStrokeWidth] = useState<number>(STROKE_WIDTHS[1]);
   const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
   const [spacePan, setSpacePan] = useState(false);
@@ -366,7 +368,7 @@ export const PdfViewer = memo(function PdfViewer({
     }
   }, [annotations, onToolbar, active]);
 
-  const updateDrawing = useCallback((id: string, patch: Partial<Pick<PageDrawing, 'pos' | 'text' | 'strokeWidth' | 'color'>>) => {
+  const updateDrawing = useCallback((id: string, patch: NoteStyle & Partial<Pick<PageDrawing, 'pos' | 'text' | 'strokeWidth' | 'color'>>) => {
     commitDrawings(prev => {
       const old = prev.find(d => d.id === id);
       if (!old || Object.entries(patch).every(([key, value]) => old[key as keyof PageDrawing] === value)) return prev;
@@ -872,7 +874,7 @@ export const PdfViewer = memo(function PdfViewer({
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (markupMenu.current?.matches(':popover-open') || (e.code === 'Space' && target?.closest('button'))) return;
-      const inInput = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
+      const inInput = Boolean(target && (target.matches('input, textarea, select') || target.isContentEditable));
       if (e.key === 'Shift' && !inInput) setShiftSelect(true);
       if (e.code === 'Space' && !inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -1127,6 +1129,12 @@ export const PdfViewer = memo(function PdfViewer({
   }
 
   const selectedDrawing = selectedDrawingId ? drawings.find(d => d.id === selectedDrawingId) : undefined;
+  const stylingNote = (selectedDrawing?.kind ?? tool) === 'note';
+  const activeNoteStyle = selectedDrawing ?? noteStyle;
+  function changeNoteStyle(patch: NoteStyle) {
+    if (selectedDrawing) updateDrawing(selectedDrawing.id, patch);
+    else setNoteStyle(current => ({ ...current, ...patch }));
+  }
   const activeWidth = selectedDrawing ? selectedDrawing.strokeWidth ?? 2.5 : strokeWidth;
   const showStyleBar = ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool);
   return <div className="pdf-shell">
@@ -1243,10 +1251,8 @@ export const PdfViewer = memo(function PdfViewer({
     {(selectedDrawing || showStyleBar) && (
       <div data-liquid-glass="navigation" className={`pdf-annot-bar${showStyleBar ? '' : ' floating'}`} role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
         <div className="annot-colors">
-          {DRAW_COLORS.map(c => {
-            const active = selectedDrawingId
-              ? selectedDrawing?.color === c
-              : drawColor === c;
+          {(stylingNote ? ['#20242c', ...DRAW_COLORS] : DRAW_COLORS).map(c => {
+            const active = (stylingNote ? activeNoteStyle.textColor : selectedDrawing?.color ?? drawColor) === c;
             const colorName = DRAW_COLOR_NAMES[c] ? L(locale, DRAW_COLOR_NAMES[c]![0], DRAW_COLOR_NAMES[c]![1]) : c;
             return (
               <button
@@ -1258,6 +1264,7 @@ export const PdfViewer = memo(function PdfViewer({
                 aria-pressed={active}
                 title={colorName}
                 onClick={() => {
+                  if (stylingNote) return changeNoteStyle({ textColor: c });
                   setDrawColor(c);
                   if (selectedDrawingId) updateDrawing(selectedDrawingId, { color: c });
                 }}
@@ -1265,6 +1272,7 @@ export const PdfViewer = memo(function PdfViewer({
             );
           })}
         </div>
+        {stylingNote && <NoteControls locale={locale} value={activeNoteStyle} change={changeNoteStyle} />}
         {['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw'].includes(selectedDrawing?.kind ?? tool) && (
           <div className="annot-widths">
             {STROKE_WIDTHS.map(w => (
@@ -1378,6 +1386,7 @@ export const PdfViewer = memo(function PdfViewer({
               tool={spacePan ? 'pan' : (tool === 'pan' && shiftSelect ? 'text' : tool)}
               textArmed={!spacePan && armedTextPage === pageNum}
               drawColor={drawColor}
+              noteStyle={noteStyle}
               strokeWidth={strokeWidth}
               selectedDrawingId={selectedDrawingId}
               onSelectDrawing={setSelectedDrawingId}
@@ -1439,7 +1448,7 @@ function NoteUpdateGuard({ pending }: { pending: boolean }) {
 }
 
 const PdfPageView = memo(function PdfPageView({
-  locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
+  locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth, noteStyle,
   selectedDrawingId, onSelectDrawing, onDeleteDrawing, onUpdateDrawing, didPanRef, scrollerRef, token,
   annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, observeVisibility, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
@@ -1453,11 +1462,12 @@ const PdfPageView = memo(function PdfPageView({
   tool: PdfTool;
   textArmed: boolean;
   drawColor: string;
+  noteStyle: NoteStyle;
   strokeWidth: number;
   selectedDrawingId: string | null;
   onSelectDrawing: (id: string | null) => void;
   onDeleteDrawing: (id: string) => void;
-  onUpdateDrawing: (id: string, patch: Pick<PageDrawing, 'pos' | 'text'>) => void;
+  onUpdateDrawing: (id: string, patch: Pick<PageDrawing, 'pos' | 'text'> & NoteStyle) => void;
   didPanRef: { current: boolean };
   scrollerRef: { current: HTMLDivElement | null };
   token: string;
@@ -1497,7 +1507,7 @@ const PdfPageView = memo(function PdfPageView({
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
   const [drag, setDrag] = useState<{ kind: 'area' | 'rect' | 'ellipse' | 'arrow'; x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [liveStroke, setLiveStroke] = useState<Array<{ x: number; y: number }> | null>(null);
-  const [noteDraft, setNoteDraft] = useState<{ id?: string; pos: { x: number; y: number }; text: string } | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{ id?: string; pos: { x: number; y: number }; text: string; style?: NoteStyle } | null>(null);
 
   const rotation = ((baseViewport?.rotation ?? 0) + viewRotation) % 360;
   const unit = useMemo(() => baseViewport?.clone({ rotation }), [baseViewport, rotation]);
@@ -1983,13 +1993,14 @@ const PdfPageView = memo(function PdfPageView({
 
   const isAreaCursor = tool === 'area' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'draw' || tool === 'note';
   const draftPos = noteDraft && rotatePdfPoint(noteDraft.pos, rotation);
+  const draftStyle = noteDraft?.style ?? noteStyle;
 
   function commitNote() {
     const text = noteDraft?.text.trim();
     if (!noteDraft || !text) return;
     const id = noteDraft.id ?? crypto.randomUUID();
-    if (noteDraft.id) onUpdateDrawing(id, { text });
-    else onAddDrawings([{ id, page: pageNum, kind: 'note', color: drawColor, pos: noteDraft.pos, text }]);
+    if (noteDraft.id) onUpdateDrawing(id, { text, ...draftStyle });
+    else onAddDrawings([{ id, page: pageNum, kind: 'note', color: noteStyle.textColor ?? drawColor, pos: noteDraft.pos, text, ...draftStyle }]);
     setNoteDraft(null);
     onSelectDrawing(id);
   }
@@ -2162,7 +2173,8 @@ const PdfPageView = memo(function PdfPageView({
           if (noteDraft?.text.trim()) return;
           onSelect(null, null);
           onSelectDrawing(null);
-          setNoteDraft({ id: item.id, pos: item.pos!, text: item.text! });
+          const { fontSize, textColor, framed } = item;
+          setNoteDraft({ id: item.id, pos: item.pos!, text: item.text!, style: { fontSize, textColor, framed } });
         }} />
     ))}
     {noteDraft && draftPos && (
@@ -2170,14 +2182,18 @@ const PdfPageView = memo(function PdfPageView({
         data-liquid-glass="popover" className="pdf-note-editor"
         style={{
           left: `${Math.max(8, Math.min(Math.round(draftPos.x * width), Math.max(8, width - 212)))}px`,
-          top: `${Math.max(8, Math.min(Math.round(draftPos.y * height), Math.max(8, height - 118)))}px`,
+          top: Math.max(8, draftPos.y * height),
+          translate: `0 min(0px, calc(${height - Math.max(8, draftPos.y * height) - 8}px - 100%))`,
         }}
         onPointerDown={e => e.stopPropagation()}
         onMouseUp={e => e.stopPropagation()}
         onDoubleClick={e => e.stopPropagation()}
       >
         <NoteUpdateGuard pending={!!noteDraft.text.trim()} />
+        {noteDraft.id && <NoteControls locale={locale} value={draftStyle}
+          change={patch => setNoteDraft(cur => cur ? { ...cur, style: { ...cur.style, ...patch } } : null)} />}
         <textarea maxLength={32000}
+          style={{ color: draftStyle.textColor, background: notePaper(draftStyle.textColor), fontSize: draftStyle.fontSize }}
           autoFocus
           rows={2}
           value={noteDraft.text}

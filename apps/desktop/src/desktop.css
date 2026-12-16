@@ -689,7 +689,22 @@ button.pdf-markup-trigger { display: none; }
 .pdf-page .pdf-note-tag:hover:not(:disabled) { background: var(--card-bg); }
 .pdf-page .pdf-note-tag:active:not(:disabled) { cursor: grabbing; transform: none; }
 .pdf-page.eraser-mode .pdf-note-tag { cursor: cell; }
-.pdf-page .pdf-note-tag.selected, .pdf-page .pdf-note-tag.selected:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--sky), 0 6px 16px rgba(0, 0, 0, 0.22); }
+.pdf-page .pdf-note-tag[data-framed="true"].selected { box-shadow: 0 0 0 2px var(--sky), 0 6px 16px rgba(0, 0, 0, 0.22); }
+.pdf-page button.pdf-note-tag[data-framed="false"] { box-shadow: none; }
+.pdf-page .pdf-note-tag[data-framed="false"]:is(.selected, :focus-visible) { outline: 1px dashed var(--sky); outline-offset: -2px; }
+.pdf-note-controls { display: flex; align-items: center; gap: 3px; }
+.pdf-note-controls select {
+  width: auto; min-width: 4.8rem; padding: 2px 6px; min-height: 25px;
+  font: inherit; font-size: .86rem; font-variant-numeric: tabular-nums;
+  background: var(--hover); color: var(--ink); border: 1px solid var(--divider); border-radius: 9px; cursor: pointer;
+}
+.pdf-note-controls option { background: var(--card-bg); color: var(--ink); }
+.pdf-note-controls button[aria-pressed="true"] { color: var(--sky); background: var(--active-row); }
+.pdf-note-ink { position: relative; display: grid; justify-items: center; width: 27px; padding: 2px; font: 600 15px/17px system-ui; border-radius: 6px; }
+.pdf-note-ink span { height: 3px; width: 16px; border-radius: 2px; box-shadow: 0 0 0 1px var(--divider); }
+.pdf-note-ink input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.pdf-note-ink:hover { background: var(--hover); }
+.pdf-note-ink:focus-within { outline: 2px solid var(--sky); }
 .pdf-note-editor {
   position: absolute; z-index: 8; width: 200px; padding: 6px; border-radius: 8px;
   background: var(--card-bg); border: 1.5px solid var(--sky);
@@ -1113,6 +1128,8 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .settings-trigger .update-ring { inset: 50% auto auto 50%; transform: translate(-50%, -50%) rotate(-90deg); }
 .update-settings button.primary { display: inline-flex; align-items: center; gap: 6px; }
 .update-message { padding-bottom: 10px; color: var(--ink-muted); font-size: .86rem; }
+.update-links { display: flex; gap: 8px; margin: 0 0 8px -6px; }
+.update-links .tool-btn { color: var(--ink-secondary); font-size: .85rem; }
 .settings-rows > .setting-row { min-height: 52px; padding-block: 8px; }
 .settings-rows > .setting-row + .setting-row { border-top: 1px solid var(--divider); }
 .settings-stack { display: grid; gap: 12px; min-width: 0; }

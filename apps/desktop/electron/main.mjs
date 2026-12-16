@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { createUpdates } from './updates.mjs';
+import { createUpdates, updateHistory } from './updates.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, extname, join, resolve } from 'node:path';
@@ -758,6 +758,7 @@ if (!singleLock) {
   });
 
   app.whenReady().then(async () => {
+    let history;
     try {
       setupMacMenu();
       if (isMac && !isPackaged && existsSync(brandIcon(256))) {
@@ -769,7 +770,9 @@ if (!singleLock) {
       const updaterPath = join(here, 'updater-vendor.cjs');
       if (isPackaged && process.platform === 'win32' && existsSync(updaterPath)) {
         const disabled = join(app.getPath('userData'), 'updates-disabled');
+        history = updateHistory(app.getPath('userData'), app.getVersion());
         updates = createUpdates({
+          history,
           version: app.getVersion(),
           load: () => createRequire(import.meta.url)(updaterPath),
           automatic: !existsSync(disabled),
@@ -786,8 +789,14 @@ if (!singleLock) {
       }
       await Promise.all([ensureHub(), createWindow()]);
       createTray();
+      history?.ready();
     } catch (error) {
-      dialog.showErrorBox('Pellucid 启动失败', error instanceof Error ? error.message : String(error));
+      const detail = error instanceof Error ? error.message : String(error);
+      if (history?.previous) {
+        const choice = dialog.showMessageBoxSync({ type: 'error', message: 'Pellucid 启动失败', detail,
+          buttons: ['关闭', '查看上一版本 v' + history.previous], defaultId: 0, cancelId: 0 });
+        if (choice === 1) await shell.openExternal('https://github.com/Seth-Worange/Pellucid/releases/tag/v' + history.previous).catch(() => {});
+      } else dialog.showErrorBox('Pellucid 启动失败', detail);
       quitting = true;
       app.quit();
     }

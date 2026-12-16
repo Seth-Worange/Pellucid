@@ -82,6 +82,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm package:win
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+      - name: Check installer signature
+        env:
+          REQUIRE_SIGNATURE: ${{ secrets.WIN_CSC_LINK != '' }}
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'release/Pellucid-Setup-*.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $setup.FullName
+          Write-Output "Installer signature $($signature.Status)"
+          if ($env:REQUIRE_SIGNATURE -eq 'true' -and $signature.Status -ne 'Valid') { throw 'Invalid installer signature' }
       - uses: actions/upload-artifact@v4
         with:
           name: Pellucid-win32-x64
@@ -131,6 +143,7 @@ jobs:
             release/latest.yml
           )
           for file in "${files[@]}"; do test -s "$file"; done
+          node scripts/check-update.mjs
           if ! gh release view "$tag" >/dev/null; then
             gh release create "$tag" --verify-tag --title "Pellucid $tag" --notes-from-tag "${files[@]}"
             exit 0

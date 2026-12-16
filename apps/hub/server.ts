@@ -168,6 +168,8 @@ const drawing = z.object({
   id: uuid, page: z.number().int().positive().max(100_000),
   kind: z.enum(['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note']),
   color: z.string().regex(/^#[0-9a-f]{6}$/i), strokeWidth: z.number().positive().max(30).optional(),
+  fontSize: z.number().int().min(8).max(48).optional(),
+  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), framed: z.boolean().optional(),
   rect: drawingPoint.extend({ w: z.number().min(0).max(100), h: z.number().min(0).max(100) }).optional(),
   line: z.object({ x0: drawingCoord, y0: drawingCoord, x1: drawingCoord, y1: drawingCoord }).optional(),
   imageAsset: anchor.shape.imageAsset, comment: z.string().max(8000).optional(),

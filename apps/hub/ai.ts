@@ -1,4 +1,5 @@
 import { readFileSync as readWritingGuide } from 'node:fs';
+import desktop from '../desktop/package.json' with { type: 'json' };
 import { openCodeApis, openCodePlan, openCodeRoute, type OpenCodeCatalog, type OpenCodeModel } from '../../shared/opencode.ts';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
@@ -2384,7 +2385,7 @@ function buildModelOption(id: string, explicitLabel?: string, meta?: Record<stri
 
 // The inference catalog can list Go models even after the subscription expires.
 // Console applies the workspace's subscriptions, permissions and disabled models.
-const OPEN_CODE_USER_AGENT = 'Pellucid/0.1.7';
+const OPEN_CODE_USER_AGENT = 'Pellucid/' + desktop.version;
 
 export async function fetchOpenCodeCatalog(key: string | undefined, signal: AbortSignal, fetchImpl: typeof fetch = smartFetch): Promise<OpenCodeCatalog> {
   if (!key?.trim()) throw new HttpError(400, '请先填写 OpenCode API Key');

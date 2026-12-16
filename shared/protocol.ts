@@ -42,6 +42,9 @@ export interface PageDrawing {
   kind: 'underline' | 'strike' | 'rect' | 'ellipse' | 'arrow' | 'draw' | 'note';
   color: string;
   strokeWidth?: number;
+  fontSize?: number;
+  textColor?: string;
+  framed?: boolean;
   rect?: PdfRect;
   line?: { x0: number; y0: number; x1: number; y1: number };
   points?: Array<{ x: number; y: number }>;

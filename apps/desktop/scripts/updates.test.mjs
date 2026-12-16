@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createUpdates } from '../electron/updates.mjs';
+import { createUpdates, updateHistory } from '../electron/updates.mjs';
 
 function fixture(t, overrides = {}) {
   let loads = 0;
@@ -106,4 +106,43 @@ test('legacy releases, untrusted paths and absent updates do not start downloads
   service.checkForUpdates = async () => ({ isUpdateAvailable: false });
   assert.equal((await run('check')).phase, 'current');
   assert.deepEqual(installs, []);
+});
+
+test('only a successful launch advances update history, including after an interrupted install', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'pellucid-history-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const old = updateHistory(folder, '0.1.7');
+  old.ready();
+  old.beforeInstall('0.1.8');
+  const interrupted = updateHistory(folder, '0.1.7');
+  const { run } = fixture(t, { history: interrupted });
+  assert.equal((await run('state')).reason, 'interrupted');
+  const next = updateHistory(folder, '0.1.8');
+  assert.equal(next.interrupted, false);
+  assert.equal(next.previous, '0.1.7');
+  next.ready();
+  assert.equal(updateHistory(folder, '0.1.8').previous, '0.1.7');
+  assert.equal(updateHistory(folder, '0.1.7').previous, undefined);
+});
+
+test('short retries recover a lost connection but never launch the installer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { run, service, installs } = fixture(t);
+  const check = service.checkForUpdates;
+  service.checkForUpdates = async () => { throw Error('offline'); };
+  assert.equal((await run('check')).phase, 'failed');
+  service.checkForUpdates = check;
+  t.mock.timers.tick(120000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await run('state')).phase, 'ready');
+  assert.deepEqual(installs, []);
+});
+
+test('same and older versions are rejected even when the provider flags an update', async t => {
+  const { run, file, service } = fixture(t);
+  for (const version of ['0.1.7', '0.0.99']) {
+    file.url = 'Pellucid-Setup-' + version + '.exe';
+    service.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version, files: [file] } });
+    assert.equal((await run('check')).phase, 'failed');
+  }
 });
