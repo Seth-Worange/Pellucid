@@ -1753,7 +1753,7 @@ function createSdkModel(
       headers.delete('x-api-key');
       headers.delete('x-goog-api-key');
       headers.set('x-opencode-session', sessionHeader);
-      headers.set('User-Agent', 'Pellucid/0.1.6');
+      headers.set('User-Agent', OPEN_CODE_USER_AGENT);
     }
     let body = init?.body;
     if (protocol === 'openai' && reasoningEffort && typeof body === 'string') {
@@ -2384,11 +2384,13 @@ function buildModelOption(id: string, explicitLabel?: string, meta?: Record<stri
 
 // The inference catalog can list Go models even after the subscription expires.
 // Console applies the workspace's subscriptions, permissions and disabled models.
+const OPEN_CODE_USER_AGENT = 'Pellucid/0.1.7';
+
 export async function fetchOpenCodeCatalog(key: string | undefined, signal: AbortSignal, fetchImpl: typeof fetch = smartFetch): Promise<OpenCodeCatalog> {
   if (!key?.trim()) throw new HttpError(400, '请先填写 OpenCode API Key');
   const res = await fetchImpl('https://opencode.ai/console/api/v1/models', {
     signal, redirect: 'error', cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + key.trim(), 'User-Agent': 'Pellucid/0.1.6', 'Cache-Control': 'no-cache' },
+    headers: { Authorization: 'Bearer ' + key.trim(), 'User-Agent': OPEN_CODE_USER_AGENT, 'Cache-Control': 'no-cache' },
   }).catch(() => { throw new HttpError(502, '无法连接 OpenCode Console，请检查网络后重试'); });
   if (res.status === 401) throw new HttpError(502, 'OpenCode 密钥无效或已失效');
   if (res.status === 403) throw new HttpError(502, 'OpenCode 拒绝访问，请检查密钥的 Models → Read 权限');
@@ -2441,7 +2443,7 @@ export async function listAvailableModels(
   if (plan) return (await fetchOpenCodeCatalog(params.apiKey, signal, fetchImpl))[plan];
   const apiKey = params.apiKey?.trim() || (local ? 'local' : '');
   if (!apiKey) throw new HttpError(400, '请先填写 API Key 再查询可用模型');
-  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.6' } : {};
+  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': OPEN_CODE_USER_AGENT } : {};
 
   if (params.protocol === 'gemini') {
     const res = await fetchImpl(`${base}/models`, {

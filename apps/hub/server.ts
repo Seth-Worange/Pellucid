@@ -1,3 +1,4 @@
+import { EXTENSION_ID } from '../../shared/extension-identity.ts';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -266,6 +267,7 @@ const MIME: Record<string, string> = {
 export interface HubOptions {
   token: string;
   settingsToken?: string;
+  confirmExtension?: (code: string, signal: AbortSignal) => Promise<boolean>;
   dataDir: string;
   vault?: string;
   answer?: Answer;
@@ -366,6 +368,25 @@ export function createHub(options: HubOptions) {
   app.get('/', (_request, reply) => {
     reply.header('Content-Security-Policy', "frame-ancestors 'none'");
     return sendWorkbenchFile(reply, 'index.html');
+  });
+  // Only the bundled extension may request a connection. The desktop user
+  // authorizes this exact live request, never a future request with the same code.
+  let pairing = false;
+  app.post('/extension-pair', { bodyLimit: 128 }, async (request, reply) => {
+    if (request.headers.origin !== 'chrome-extension://' + EXTENSION_ID) throw new HttpError(403, '请使用随安装包提供的扩展');
+    if (!options.confirmExtension) throw new HttpError(409, '请使用桌面端启动本地核心，或手动配对');
+    const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).strict().parse(request.body);
+    if (pairing) throw new HttpError(409, '已有待确认的连接');
+    const { signal, cleanup } = requestAbortSignal(reply, 60_000);
+    pairing = true;
+    try {
+      const approved = await options.confirmExtension(code, signal);
+      if (signal.aborted || !approved) throw new HttpError(403, signal.aborted ? '连接请求已过期' : '桌面端未授权连接');
+      return { token: options.token };
+    } finally {
+      pairing = false;
+      cleanup();
+    }
   });
   app.get('/health', (request, reply) => {
     const { nonce } = z.object({ nonce: z.string().regex(/^[a-f0-9]{64}$/) }).parse(request.query);

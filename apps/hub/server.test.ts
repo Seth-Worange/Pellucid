@@ -906,6 +906,13 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   assert.deepEqual((await call(drawingsPath, migration, 'PUT')).json().drawings, [nextDrawing]);
   assert.deepEqual((await call(drawingsPath)).json().drawings, [nextDrawing]);
 
+  const moved = { ...nextDrawing, pos: { x: .73, y: .18 }, text: '修改后的便签' };
+  const move = { id: randomUUID(), upsert: [moved], remove: [] };
+  assert.deepEqual((await call(drawingsPath, move, 'PUT')).json().drawings, [moved]);
+  assert.deepEqual((await call(drawingsPath, update, 'PUT')).json().drawings, [moved]);
+  await call(drawingsPath, { ...move, id: randomUUID(), upsert: [nextDrawing] }, 'PUT');
+  assert.deepEqual((await call(drawingsPath)).json().drawings, [nextDrawing]);
+
   const annotationsPath = `/v1/sources/${imported.id}/annotations`;
   for (const kind of ['rect', 'ellipse']) {
     const shape = { id: randomUUID(), page: 1, kind, color: '#e45c70', strokeWidth: 2.5, rect: { x: .1, y: .2, w: .2, h: .1 } };

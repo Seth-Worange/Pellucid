@@ -14,6 +14,8 @@ const { version } = desktopPkg;
 const hubOut = join(desktopDir, 'dist-hub/hub.mjs');
 const stageDir = join(desktopDir, 'out/stage');
 const releaseDir = join(repoRoot, 'release');
+const setupOnly = process.argv.includes('--setup-only');
+const packagerDir = setupOnly ? join(desktopDir, 'out/setup-source') : releaseDir;
 
 function readArg(name) {
   const prefix = `--${name}=`;
@@ -111,7 +113,7 @@ const iconPath = targetPlatform === 'darwin'
 
 const appPaths = await packager({
   dir: stageDir,
-  out: releaseDir,
+  out: packagerDir,
   name: 'Pellucid',
   icon: iconPath,
   platform: targetPlatform,
@@ -132,8 +134,14 @@ const bundleName = `Pellucid-${targetPlatform}-${targetArch}`;
 console.log('已打包独立桌面应用：', outDir);
 
 if (targetPlatform === 'win32' && process.platform === 'win32') {
-  execFileSync('tar.exe', ['-a', '-cf', join(releaseDir, `${bundleName}.zip`), '-C', releaseDir, bundleName]);
-  console.log('已生成 Windows 压缩包：', join(releaseDir, `${bundleName}.zip`));
+  mkdirSync(releaseDir, { recursive: true });
+  if (!setupOnly) {
+    execFileSync('tar.exe', ['-a', '-cf', join(releaseDir, `${bundleName}.zip`), '-C', releaseDir, bundleName]);
+    console.log('已生成 Windows 压缩包：', join(releaseDir, `${bundleName}.zip`));
+  }
+  const { buildInstaller } = await import('./installer.mjs');
+  await buildInstaller({ outDir, releaseDir, stageDir, electronVersion, version, iconPath, targetArch });
+  if (setupOnly) rmSync(packagerDir, { recursive: true, force: true, maxRetries: 3 });
 }
 
 if (targetPlatform === 'darwin' && process.platform === 'darwin') {

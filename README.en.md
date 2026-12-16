@@ -35,10 +35,13 @@ These links follow the [latest release](https://github.com/Seth-Worange/Pellucid
 
 | Platform | Download | Install |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | Extract the entire folder and run `Pellucid.exe` |
+| Windows x64 installer | [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) | Starting with v0.1.7, run `Pellucid-Setup-<version>.exe` and choose an installation folder |
+| Windows x64 portable | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | Extract the entire folder and run `Pellucid.exe` |
 | macOS · Apple Silicon | [ARM64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-arm64.dmg) | Open the disk image and drag Pellucid to Applications |
 | macOS · Intel | [x64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-x64.dmg) | Open the disk image and drag Pellucid to Applications |
 | Chrome / Edge | [Extension ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-extension-chrome.zip) | Start the desktop app, then [pair the extension](#browser-extension) |
+
+To switch from the Windows portable build, quit Pellucid from the tray and install into an empty folder. The same Windows account keeps its default library. Check for updates under **Settings → General**, then choose **Restart and update** when the download finishes. Portable builds still require manual updates.
 
 On a Mac, check **About This Mac** to identify your chip. Current builds are ad hoc signed and have not been notarized by Apple.
 
@@ -89,10 +92,12 @@ Choose a destination in **Settings → Export**. For Notion, supply the integrat
 
 Save highlights, comments, and chats from a web page to your desktop library. The floating panel keeps the article at its original width. Drag the left edge to resize it, or switch to the browser’s docked side panel.
 
-1. Extract the extension ZIP. Open `chrome://extensions` (Chrome 116+) or `edge://extensions` and enable **Developer mode**.
-2. Choose **Load unpacked** and select the folder containing `manifest.json`.
-3. Keep the desktop app running. Copy the token from **Settings → Connection → Chrome Extension Pairing**. Paste it into the extension and click **连接** (Connect).
-4. Open the extension on the page you want to read. Click **启用划词** (Enable selection) and grant access to that site.
+1. The **Windows installer** includes extension files by default. Go to **Settings → Connection → Browser extension** and open the folder and the Chrome or Edge extensions page. For portable or macOS builds, extract the extension ZIP and open `chrome://extensions` (Chrome 116+) or `edge://extensions`.
+2. Turn on **Developer mode**, choose **Load unpacked**, and select `ChromeExtension` or the extracted folder containing `manifest.json`.
+3. Keep the desktop app running. In the bundled extension, select **连接桌面端** (Connect to desktop) and approve the matching code on your desktop. For the standalone ZIP, copy the token from **Settings → Connection** and paste it under **手动配对** (Manual pairing).
+4. Open the extension on a web page, select **启用划词** (Enable selection) and grant access to that site.
+
+Existing standalone installations can keep their original folder and pairing. Enable only one copy. If your browser still shows an older version after a desktop update, select **Reload** on the extensions page.
 
 <p align="center">
   <img src="docs/images/extension-floating-en.png" width="100%" alt="A selection on a web page alongside the floating extension panel" />
@@ -125,7 +130,8 @@ On macOS, you can also double-click [mac-start.command](scripts/mac-start.comman
 | `corepack pnpm test` | Run tests |
 | `corepack pnpm build` | Build the desktop app and extension |
 | `corepack pnpm --filter @pellucid/extension zip` | Package the browser extension |
-| `corepack pnpm package:win` | Build a ZIP on Windows |
+| `corepack pnpm package:win` | Build the Windows installer, update manifest, block map, and portable ZIP |
+| `corepack pnpm package:setup` | Build the Windows installer and update files without replacing the portable copy |
 | `corepack pnpm package:mac` | Build the app, DMG, and ZIP on macOS |
 
 </details>

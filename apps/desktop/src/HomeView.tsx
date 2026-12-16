@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
-  Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload,
+  Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
@@ -112,6 +112,8 @@ export function HomeView({
   const guideTrigger = useRef<HTMLButtonElement>(null);
   const autoOpenedGuide = useRef(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [showSetup, setShowSetup] = useState(() => !localStorage.getItem('pellucid-setup-dismissed') && !localStorage.getItem(HOME_GUIDE_KEY));
+  const quickSetup = newLibrary && hasDesktopBridge && showSetup;
   const [deskAwake, setDeskAwake] = useState(false);
   const [guideSeen, setGuideSeen] = useState(() => {
     try {
@@ -203,7 +205,7 @@ export function HomeView({
               onClick={openGuide}>
               <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
             </button>
-            {hubStatus.aiEnabled ? (
+            {!quickSetup && (hubStatus.aiEnabled ? (
               <button type="button" className="home-status-link" onClick={() => onOpenSettings('model')}>
                 <CheckCircle2 size={14} className="step-done" />
                 <span>{hubStatus.aiModel || L(locale, 'AI 模型已就绪', 'AI model ready')}</span>
@@ -213,7 +215,7 @@ export function HomeView({
                 <Settings2 size={14} />
                 <span>{L(locale, '接入 AI 模型', 'Connect an AI model')}</span>
               </button>
-            )}
+            ))}
           </div>
         </header>
 
@@ -282,6 +284,21 @@ export function HomeView({
             {importError && <p className="error">{importError}</p>}
           </div>
         </section>
+
+        {quickSetup && <section className="quick-setup" aria-label={L(locale, '快速设置', 'Quick setup')}>
+          <button type="button" onClick={() => onOpenSettings('model')}>
+            {hubStatus.aiEnabled ? <CheckCircle2 size={16} className="step-done" /> : <Settings2 size={16} />}
+            {L(locale, '配置 AI 模型', 'AI model')}<ArrowUpRight size={13} />
+          </button>
+          <button type="button" onClick={() => onOpenSettings('connection')}>
+            <Puzzle size={16} />{L(locale, '浏览器扩展', 'Browser extension')}<ArrowUpRight size={13} />
+          </button>
+          <button type="button" onClick={() => onOpenSettings('export')}>
+            <FileOutput size={16} />{L(locale, '笔记导出', 'Note export')}<ArrowUpRight size={13} />
+          </button>
+          <button type="button" className="icon-btn sm" title={L(locale, '跳过设置', 'Skip setup')} aria-label={L(locale, '跳过设置', 'Skip setup')}
+            onClick={() => { setShowSetup(false); localStorage.setItem('pellucid-setup-dismissed', '1'); }}><X size={14} /></button>
+        </section>}
 
         <DemoTour open={guideOpen} locale={locale} onClose={closeGuide} onImport={() => onOpenImportModal()} />
 

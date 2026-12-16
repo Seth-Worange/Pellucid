@@ -35,10 +35,13 @@
 
 | 平台 | 下载 | 安装 |
 | --- | --- | --- |
-| Windows x64 | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | 解压整个文件夹，运行 `Pellucid.exe` |
+| Windows x64 安装版 | [发布页](https://github.com/Seth-Worange/Pellucid/releases/latest) | 从 v0.1.7 起，运行 `Pellucid-Setup-版本号.exe`，选择安装位置 |
+| Windows x64 便携版 | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | 解压整个文件夹，运行 `Pellucid.exe` |
 | macOS · Apple Silicon | [ARM64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-arm64.dmg) | 打开镜像，将 Pellucid 拖入「应用程序」 |
 | macOS · Intel | [x64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-x64.dmg) | 打开镜像，将 Pellucid 拖入「应用程序」 |
 | Chrome / Edge | [扩展 ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-extension-chrome.zip) | 先启动桌面端，再[安装并配对扩展](#浏览器扩展) |
+
+从 Windows 便携版迁移时，先在托盘退出 Pellucid，再将安装版装到空文件夹。同一 Windows 用户默认沿用原资料库。安装版可在「设置 → 常规」检查更新，下载完成后点击「重启并更新」。便携版仍需手动更新。
 
 Mac 用户可在「关于本机」查看芯片型号。当前安装包采用临时签名，未经 Apple 公证。
 
@@ -89,10 +92,12 @@ Mac 用户可在「关于本机」查看芯片型号。当前安装包采用临�
 
 在网页上划词，直接把高亮、批注和问答存进桌面端的资料库。默认浮窗不会挤窄网页，拖动左边缘可调宽度，也可以切换到浏览器侧栏。
 
-1. 解压上方的扩展 ZIP。打开 `chrome://extensions`（Chrome 116+）或 `edge://extensions`，开启 **开发者模式**。
-2. 点 **加载已解压的扩展程序**，选择包含 `manifest.json` 的文件夹。
-3. 保持桌面端运行，在 **设置 → 连接 → Chrome 扩展配对** 复制令牌。打开扩展，粘贴令牌并点 **连接**。
+1. **Windows 安装版**默认附带扩展。进入 **设置 → 连接 → 浏览器扩展**，打开扩展目录和 Chrome 或 Edge 管理页。使用便携版或 macOS 时，先解压扩展 ZIP，再打开 `chrome://extensions`（Chrome 116+）或 `edge://extensions`。
+2. 开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择 `ChromeExtension` 或解压后含 `manifest.json` 的文件夹。
+3. 保持桌面端运行。随安装包提供的扩展可点击 **连接桌面端**，核对两端数字后允许连接。单独下载的扩展请从桌面端 **设置 → 连接** 复制令牌，在扩展的 **手动配对** 中粘贴。
 4. 在要阅读的网页上打开扩展，点 **启用划词** 并授予该网站权限。
+
+已加载过独立扩展的用户可继续沿用原来的文件夹和配对。请勿同时启用两份扩展。桌面端升级后，如浏览器仍使用旧版，请在扩展管理页点 **重新加载**。
 
 <p align="center">
   <img src="docs/images/extension-floating-zh.png" width="100%" alt="网页划词与浏览器扩展浮窗" />
@@ -125,7 +130,8 @@ corepack pnpm desktop
 | `corepack pnpm test` | 运行测试 |
 | `corepack pnpm build` | 构建桌面端与扩展 |
 | `corepack pnpm --filter @pellucid/extension zip` | 打包浏览器扩展 |
-| `corepack pnpm package:win` | 在 Windows 上生成 ZIP |
+| `corepack pnpm package:win` | 在 Windows 上生成安装包、更新清单、差分映射和便携 ZIP |
+| `corepack pnpm package:setup` | 仅生成 Windows 安装包和更新文件，保留已有便携版 |
 | `corepack pnpm package:mac` | 在 macOS 上生成应用、DMG 和 ZIP |
 
 </details>

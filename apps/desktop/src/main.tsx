@@ -28,7 +28,9 @@ import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { CollectionPicker } from './CollectionPicker.tsx';
 import { CopyLinkButton } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
+import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
+import { UpdateBadge, useUpdateGuard } from './Updates.tsx';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
@@ -978,9 +980,19 @@ function App() {
     };
   }, [connected, showLeft, leftWidth, displayedSources, visibleTrash, collections, kindFilter, query]);
 
-  if (!connected && desktopBridge && !authError) {
-    return <div className="auth-page" aria-busy="true"><Brand /></div>;
-  }
+  useUpdateGuard(() => importingUrl || savingSourceMeta);
+  const starting = !connected && !!desktopBridge && !authError;
+  useLayoutEffect(() => {
+    if (starting) return;
+    const launch = document.getElementById('launch');
+    if (!launch) return;
+    if (getComputedStyle(launch.firstElementChild!).opacity === '0') launch.remove();
+    else {
+      launch.dataset.ready = '';
+      setTimeout(() => launch.remove(), 180);
+    }
+  }, [starting]);
+  if (starting) return <div className="auth-page" aria-busy="true"><Brand /></div>;
   if (!connected) {
     return <div className="auth-page">
       <section className="modal-card stack auth-card">
@@ -1129,9 +1141,10 @@ function App() {
         <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
           <PanelRight size={16} strokeWidth={1.8} />
         </button>
-        <button className="icon-btn sm" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
+        <button className="icon-btn sm settings-trigger" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
           onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
           <Settings2 size={16} strokeWidth={1.8} />
+          <UpdateBadge />
         </button>
       </div>
     </header>
@@ -1896,6 +1909,7 @@ function App() {
         apiFetch={api}
       /></Suspense>
     )}</Presence>
+    <ExtensionApproval locale={locale} />
     <LiquidGlassFilters />
     <TooltipLayer />
   </div>;
@@ -2106,6 +2120,14 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     return res.json() as Promise<NoteSaveResult>;
   }), [noteSourceId, path, token]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
+  useUpdateGuard(() => {
+    const unsent = (draft?: ChatComposerDraft) => !!(draft?.question.trim() || draft?.queue.length || draft?.selection?.imageAsset);
+    return chatBusy || buildingCandidate || savingSnapshot || adoptingProposal || showNotionPublish ||
+      !!pendingStream.current || unsent(saveChatComposer()) || (!ephemeralMode && unsent(temporaryDraft.current)) ||
+      [...chatDrafts.current].some(([id, draft]) => (ephemeralMode || id !== chatSessionId) && unsent(draft)) ||
+      (readerMode === 'source' && editBody !== markdown) || annotationEdits.hasPending() ||
+      ['editing', 'saving', 'failed', 'conflict'].includes(noteEditor.getSnapshot().status);
+  });
   const note = noteView.body;
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();

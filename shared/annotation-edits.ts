@@ -37,6 +37,7 @@ export function createAnnotationEdits() {
   }
   return {
     edit, save,
+    hasPending: () => drafts.size > 0 || pending.size > 0,
     draft: (id: string) => drafts.get(id),
     subscribe(id: string, fn: () => void) {
       const group = listeners.get(id) ?? new Set<() => void>();

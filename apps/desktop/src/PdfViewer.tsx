@@ -15,6 +15,8 @@ import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '.
 import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
 import { locateFuzzyTextInRoot } from '../../../shared/text-anchor.ts';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
+import { PdfNoteTag } from './PdfNoteTag.tsx';
+import { useUpdateGuard } from './Updates.tsx';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
@@ -232,9 +234,7 @@ function hitTestDrawing(d: PageDrawing, nx: number, ny: number, tol = 0.014): bo
     }
     return false;
   }
-  if (d.kind === 'note' && d.pos) {
-    return nx >= d.pos.x - 0.01 && nx <= d.pos.x + 0.18 && ny >= d.pos.y - 0.01 && ny <= d.pos.y + 0.05;
-  }
+
   return false;
 }
 
@@ -366,8 +366,12 @@ export const PdfViewer = memo(function PdfViewer({
     }
   }, [annotations, onToolbar, active]);
 
-  const updateDrawingColor = useCallback((id: string, color: string) => {
-    commitDrawings(prev => prev.map(d => (d.id === id ? { ...d, color } : d)));
+  const updateDrawing = useCallback((id: string, patch: Partial<Pick<PageDrawing, 'pos' | 'text' | 'strokeWidth' | 'color'>>) => {
+    commitDrawings(prev => {
+      const old = prev.find(d => d.id === id);
+      if (!old || Object.entries(patch).every(([key, value]) => old[key as keyof PageDrawing] === value)) return prev;
+      return prev.map(d => d === old ? { ...d, ...patch } : d);
+    });
   }, [commitDrawings]);
 
   const undoDrawing = useCallback(() => {
@@ -1122,6 +1126,9 @@ export const PdfViewer = memo(function PdfViewer({
     });
   }
 
+  const selectedDrawing = selectedDrawingId ? drawings.find(d => d.id === selectedDrawingId) : undefined;
+  const activeWidth = selectedDrawing ? selectedDrawing.strokeWidth ?? 2.5 : strokeWidth;
+  const showStyleBar = ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool);
   return <div className="pdf-shell">
     <div className="reader-subbar" data-liquid-glass="navigation">
       <div className="subbar-group">
@@ -1233,12 +1240,12 @@ export const PdfViewer = memo(function PdfViewer({
       </div>
     </div>
 
-    {(selectedDrawingId || ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool)) && (
-      <div data-liquid-glass="navigation" className="pdf-annot-bar" role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
+    {(selectedDrawing || showStyleBar) && (
+      <div data-liquid-glass="navigation" className={`pdf-annot-bar${showStyleBar ? '' : ' floating'}`} role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
         <div className="annot-colors">
           {DRAW_COLORS.map(c => {
             const active = selectedDrawingId
-              ? drawings.find(d => d.id === selectedDrawingId)?.color === c
+              ? selectedDrawing?.color === c
               : drawColor === c;
             const colorName = DRAW_COLOR_NAMES[c] ? L(locale, DRAW_COLOR_NAMES[c]![0], DRAW_COLOR_NAMES[c]![1]) : c;
             return (
@@ -1252,23 +1259,23 @@ export const PdfViewer = memo(function PdfViewer({
                 title={colorName}
                 onClick={() => {
                   setDrawColor(c);
-                  if (selectedDrawingId) updateDrawingColor(selectedDrawingId, c);
+                  if (selectedDrawingId) updateDrawing(selectedDrawingId, { color: c });
                 }}
               />
             );
           })}
         </div>
-        {['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw'].includes(tool) && (
+        {['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw'].includes(selectedDrawing?.kind ?? tool) && (
           <div className="annot-widths">
             {STROKE_WIDTHS.map(w => (
               <button
                 key={w}
                 type="button"
-                className={`annot-width-btn${strokeWidth === w ? ' active' : ''}`}
-                onClick={() => setStrokeWidth(w)}
+                className={`annot-width-btn${activeWidth === w ? ' active' : ''}`}
+                onClick={() => { setStrokeWidth(w); if (selectedDrawing) updateDrawing(selectedDrawing.id, { strokeWidth: w }); }}
                 title={L(locale, `线宽 ${w}`, `Stroke ${w}`)}
                 aria-label={L(locale, `线宽 ${w}`, `Stroke ${w}`)}
-                aria-pressed={strokeWidth === w}
+                aria-pressed={activeWidth === w}
               >
                 <span style={{ height: Math.max(2, Math.round(w * 1.4)) }} />
               </button>
@@ -1276,8 +1283,9 @@ export const PdfViewer = memo(function PdfViewer({
           </div>
         )}
         {selectedDrawingId && (
-          <button type="button" className="tool-btn danger" onClick={() => deleteDrawing(selectedDrawingId)}>
-            <Trash2 size={13} /> {L(locale, '删除选中标注 (Delete)', 'Delete Selected (Del)')}
+          <button type="button" className="icon-btn sm danger" onClick={() => deleteDrawing(selectedDrawingId)}
+            title={L(locale, '删除标注 (Delete)', 'Delete annotation (Del)')} aria-label={L(locale, '删除标注', 'Delete annotation')}>
+            <Trash2 size={14} />
           </button>
         )}
       </div>
@@ -1374,6 +1382,7 @@ export const PdfViewer = memo(function PdfViewer({
               selectedDrawingId={selectedDrawingId}
               onSelectDrawing={setSelectedDrawingId}
               onDeleteDrawing={deleteDrawing}
+              onUpdateDrawing={updateDrawing}
               didPanRef={didPanRef}
               scrollerRef={scrollerRef}
               token={token}
@@ -1424,9 +1433,14 @@ function renderPdfRegion(page: PDFPageProxy, viewport: PdfViewport, rect: PdfRec
   return { canvas, task };
 }
 
+function NoteUpdateGuard({ pending }: { pending: boolean }) {
+  useUpdateGuard(() => pending);
+  return null;
+}
+
 const PdfPageView = memo(function PdfPageView({
   locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth,
-  selectedDrawingId, onSelectDrawing, onDeleteDrawing, didPanRef, scrollerRef, token,
+  selectedDrawingId, onSelectDrawing, onDeleteDrawing, onUpdateDrawing, didPanRef, scrollerRef, token,
   annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, observeVisibility, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
   locale: Locale;
@@ -1443,6 +1457,7 @@ const PdfPageView = memo(function PdfPageView({
   selectedDrawingId: string | null;
   onSelectDrawing: (id: string | null) => void;
   onDeleteDrawing: (id: string) => void;
+  onUpdateDrawing: (id: string, patch: Pick<PageDrawing, 'pos' | 'text'>) => void;
   didPanRef: { current: boolean };
   scrollerRef: { current: HTMLDivElement | null };
   token: string;
@@ -1482,7 +1497,7 @@ const PdfPageView = memo(function PdfPageView({
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
   const [drag, setDrag] = useState<{ kind: 'area' | 'rect' | 'ellipse' | 'arrow'; x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [liveStroke, setLiveStroke] = useState<Array<{ x: number; y: number }> | null>(null);
-  const [noteDraft, setNoteDraft] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{ id?: string; pos: { x: number; y: number }; text: string } | null>(null);
 
   const rotation = ((baseViewport?.rotation ?? 0) + viewRotation) % 360;
   const unit = useMemo(() => baseViewport?.clone({ rotation }), [baseViewport, rotation]);
@@ -1665,7 +1680,7 @@ const PdfPageView = memo(function PdfPageView({
   }
 
   function handleMouseUp(event: React.MouseEvent<HTMLDivElement>) {
-    if (!wrapRef.current || didPanRef.current || event.button !== 0 || !['pan', 'text', 'underline', 'strike'].includes(tool) || event.altKey) return;
+    if (noteDraft || !wrapRef.current || didPanRef.current || event.button !== 0 || !['pan', 'text', 'underline', 'strike'].includes(tool) || event.altKey) return;
     const sel = window.getSelection();
     const allowTextSelect = tool === 'text' || tool === 'pan' || tool === 'underline' || tool === 'strike';
     const range = allowTextSelect && sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
@@ -1723,12 +1738,7 @@ const PdfPageView = memo(function PdfPageView({
 
   function drawingAt(screenX: number, screenY: number, tolerance?: number) {
     const point = rotatePdfPoint({ x: screenX, y: screenY }, -rotation);
-    return drawings.findLast(d => {
-      if (d.kind === 'note' && d.pos && rotation) {
-        return hitTestDrawing({ ...d, pos: rotatePdfPoint(d.pos, rotation) }, screenX, screenY, tolerance);
-      }
-      return hitTestDrawing(d, point.x, point.y, tolerance);
-    });
+    return drawings.findLast(d => d.kind !== 'note' && hitTestDrawing(d, point.x, point.y, tolerance));
   }
 
   function selectAt(box: DOMRect, x: number, y: number, open = false) {
@@ -1756,10 +1766,25 @@ const PdfPageView = memo(function PdfPageView({
     return !!hit;
   }
 
+  function eraseAt(event: ReactPointerEvent<HTMLDivElement>, nx: number, ny: number) {
+    const tag = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-pdf-note]');
+    const id = tag && wrapRef.current?.contains(tag) ? tag.dataset.pdfNote : drawingAt(nx, ny, 0.018)?.id;
+    if (id) onDeleteDrawing(id);
+  }
+
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!wrapRef.current || event.button !== 0 || !event.isPrimary) return;
     linkPress.current = !event.altKey ? { x: event.clientX, y: event.clientY } : null;
     if ((event.target as HTMLElement | null)?.closest('.pdf-note-editor')) return;
+    if (noteDraft) {
+      if (noteDraft.text.trim()) {
+        event.preventDefault();
+        event.stopPropagation();
+        wrapRef.current.querySelector('textarea')?.focus({ preventScroll: true });
+        return;
+      }
+      setNoteDraft(null);
+    }
     const box = wrapRef.current.getBoundingClientRect();
     const x = Math.max(0, Math.min(box.width, event.clientX - box.left));
     const y = Math.max(0, Math.min(box.height, event.clientY - box.top));
@@ -1771,8 +1796,7 @@ const PdfPageView = memo(function PdfPageView({
       event.stopPropagation();
       erasingRef.current = true;
       event.currentTarget.setPointerCapture(event.pointerId);
-      const hit = drawingAt(nx, ny, 0.018);
-      if (hit) onDeleteDrawing(hit.id);
+      eraseAt(event, nx, ny);
       return;
     }
 
@@ -1780,7 +1804,8 @@ const PdfPageView = memo(function PdfPageView({
       if (selectAt(box, event.clientX, event.clientY)) return;
       event.preventDefault();
       event.stopPropagation();
-      setNoteDraft({ x: Math.max(0.01, Math.min(0.96, nx)), y: Math.max(0.01, Math.min(0.96, ny)), text: '' });
+      onSelectDrawing(null);
+      setNoteDraft({ pos: rotatePdfPoint({ x: nx, y: ny }, -rotation), text: '' });
       return;
     }
 
@@ -1806,8 +1831,7 @@ const PdfPageView = memo(function PdfPageView({
     if (erasingRef.current && tool === 'eraser') {
       const nx = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
       const ny = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height));
-      const hit = drawingAt(nx, ny, 0.018);
-      if (hit) onDeleteDrawing(hit.id);
+      eraseAt(event, nx, ny);
       return;
     }
     if (liveStroke) {
@@ -1958,15 +1982,16 @@ const PdfPageView = memo(function PdfPageView({
   }, [citeHighlight, textLayerSeq, rotation, pdfPage, scrollerRef]);
 
   const isAreaCursor = tool === 'area' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'draw' || tool === 'note';
-  const noteDrawings = drawings.flatMap(d => d.kind === 'note' && d.pos && d.text
-    ? [{ ...d, pos: rotatePdfPoint(d.pos, rotation) }] : []);
+  const draftPos = noteDraft && rotatePdfPoint(noteDraft.pos, rotation);
 
   function commitNote() {
-    if (noteDraft?.text.trim()) {
-      onAddDrawings([{ id: crypto.randomUUID(), page: pageNum, kind: 'note', color: drawColor,
-        pos: rotatePdfPoint({ x: noteDraft.x, y: noteDraft.y }, -rotation), text: noteDraft.text.trim() }]);
-    }
+    const text = noteDraft?.text.trim();
+    if (!noteDraft || !text) return;
+    const id = noteDraft.id ?? crypto.randomUUID();
+    if (noteDraft.id) onUpdateDrawing(id, { text });
+    else onAddDrawings([{ id, page: pageNum, kind: 'note', color: drawColor, pos: noteDraft.pos, text }]);
     setNoteDraft(null);
+    onSelectDrawing(id);
   }
 
   function overlayStyle(rect: PdfRect) {
@@ -1980,7 +2005,7 @@ const PdfPageView = memo(function PdfPageView({
     className={`pdf-page${textArmed ? ' text-armed' : ''}${isAreaCursor ? ' area-mode' : ''}${tool === 'eraser' ? ' eraser-mode' : ''}${isSearchHit ? ' search-hit' : ''}${citeHighlight ? ' cite-hit' : ''}`}
     style={{ width, height, '--total-scale-factor': scale * (baseViewport?.userUnit ?? 1) } as CSSProperties}
     onMouseUp={handleMouseUp}
-    onDoubleClick={e => { if (tool !== 'eraser') selectAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, true); }}
+    onDoubleClick={e => { if (tool !== 'eraser' && !noteDraft) selectAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, true); }}
     onPointerDown={handlePointerDown}
     onPointerMove={handlePointerMove}
     onPointerUp={e => void handlePointerUp(e)}
@@ -2127,37 +2152,39 @@ const PdfPageView = memo(function PdfPageView({
         )}
       </svg>
     )}
-    {noteDrawings.map(item => (
-      <div
-        key={item.id}
-        className={`pdf-note-tag${selectedDrawingId === item.id ? ' selected' : ''}`}
-        style={{ left: `${item.pos!.x * 100}%`, top: `${item.pos!.y * 100}%`, borderColor: item.color }}
-        onClick={e => {
-          e.stopPropagation();
-          if (tool === 'eraser') onDeleteDrawing(item.id);
-          else onSelectDrawing(item.id);
-        }}
-      >
-        {item.text}
-      </div>
+    {drawings.map(item => item.kind === 'note' && item.pos && item.text && item.id !== noteDraft?.id && (
+      <PdfNoteTag key={item.id} note={item} width={width} height={height} rotation={rotation}
+        selected={selectedDrawingId === item.id} erasing={tool === 'eraser'}
+        hint={L(locale, '拖动移动，双击编辑', 'Drag to move, double-click to edit')}
+        onSelect={() => { onSelect(null, null); onSelectDrawing(item.id); }}
+        onMove={pos => onUpdateDrawing(item.id, { pos })}
+        onEdit={() => {
+          if (noteDraft?.text.trim()) return;
+          onSelect(null, null);
+          onSelectDrawing(null);
+          setNoteDraft({ id: item.id, pos: item.pos!, text: item.text! });
+        }} />
     ))}
-    {noteDraft && (
+    {noteDraft && draftPos && (
       <div
         data-liquid-glass="popover" className="pdf-note-editor"
         style={{
-          left: `${Math.max(8, Math.min(Math.round(noteDraft.x * width), Math.max(8, width - 212)))}px`,
-          top: `${Math.max(8, Math.min(Math.round(noteDraft.y * height), Math.max(8, height - 118)))}px`,
+          left: `${Math.max(8, Math.min(Math.round(draftPos.x * width), Math.max(8, width - 212)))}px`,
+          top: `${Math.max(8, Math.min(Math.round(draftPos.y * height), Math.max(8, height - 118)))}px`,
         }}
         onPointerDown={e => e.stopPropagation()}
         onMouseUp={e => e.stopPropagation()}
+        onDoubleClick={e => e.stopPropagation()}
       >
-        <textarea
+        <NoteUpdateGuard pending={!!noteDraft.text.trim()} />
+        <textarea maxLength={32000}
           autoFocus
           rows={2}
           value={noteDraft.text}
           placeholder={L(locale, '输入文字标注…', 'Type note…')}
           onChange={e => setNoteDraft(cur => (cur ? { ...cur, text: e.target.value } : null))}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               commitNote();
@@ -2167,7 +2194,7 @@ const PdfPageView = memo(function PdfPageView({
           }}
         />
         <div className="actions">
-          <button type="button" className="primary" onClick={commitNote}>{L(locale, '添加', 'Add')}</button>
+          <button type="button" className="primary" disabled={!noteDraft.text.trim()} onClick={commitNote}>{noteDraft.id ? L(locale, '保存', 'Save') : L(locale, '添加', 'Add')}</button>
           <button type="button" onClick={() => setNoteDraft(null)}>{L(locale, '取消', 'Cancel')}</button>
         </div>
       </div>

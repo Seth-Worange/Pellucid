@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
+import { EXTENSION_ID } from '../../../../shared/extension-identity.ts';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
@@ -32,7 +33,7 @@ import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
   HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, ThemeMode, Turn,
 } from '../../../../shared/protocol.ts';
-import { api, errorMessage, request, storedToken, unwrap } from '../../lib/api';
+import { api, ApiError, errorMessage, request, storedToken, unwrap } from '../../lib/api';
 import { clampOverlayWidth, normalizePanelMode, normalizeThemeMode, OVERLAY_WIDTH_KEY, PANEL_MODE_KEY, type PanelMode } from '../../lib/overlay';
 import { TooltipLayer } from '../../../../shared/TooltipLayer.tsx';
 import { LiquidGlassFilters } from '../../../../shared/LiquidGlassFilters.tsx';
@@ -210,18 +211,53 @@ function Panel() {
     }
   }, []);
 
+  const [reconnecting, setReconnecting] = useState(false);
+  const [pairCode, setPairCode] = useState('');
+  const pairing = useRef<AbortController | null>(null);
+  useEffect(() => () => pairing.current?.abort(), []);
+
+  async function requestPairing() {
+    if (pairing.current) { pairing.current.abort(); return; }
+    const controller = new AbortController();
+    pairing.current = controller;
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1000000).padStart(6, '0');
+    setPairCode(code);
+    setError('');
+    try {
+      const response = await fetch(HUB_URL + '/extension-pair', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }), redirect: 'error',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65000)]),
+      });
+      const data = await response.json();
+      if (!response.ok || typeof data.token !== 'string' || !/^[a-f0-9]{48}$/.test(data.token)) {
+        setError(response.status === 404 ? '请升级桌面端或使用手动配对' : data.message || '连接失败');
+        return;
+      }
+      if (!controller.signal.aborted) await connect(data.token, true);
+    } catch {
+      if (!controller.signal.aborted) setError('请打开 Pellucid 桌面端后重试');
+    } finally {
+      pairing.current = null;
+      setPairCode('');
+    }
+  }
+
   async function connect(value: string, save = false) {
     setError('');
     try {
       const { aiEnabled } = await api<{ aiEnabled: boolean }>('/v1/status', value);
       if (save) await browser.storage.local.set({ token: value });
       setToken(value);
+      setInput('');
       setConnected(true);
       setAI(aiEnabled);
       setView('page');
       void readTab();
     } catch (failure) {
-      setError(errorMessage(failure));
+      const offline = failure instanceof ApiError && failure.status === 0;
+      setToken(offline && !save ? value : '');
+      setError(offline ? '请打开 Pellucid 桌面端后重试' : errorMessage(failure));
       setConnected(false);
     }
   }
@@ -255,7 +291,6 @@ function Panel() {
     }).catch(() => {});
 
     void storedToken().then(async value => {
-      setInput(value);
       if (value) await connect(value);
     }).catch(failure => setError(errorMessage(failure))).finally(() => setReady(true));
 
@@ -498,22 +533,30 @@ function Panel() {
           onOpacity={opacity => updateAppearance({ opacity })} onBlur={blur => updateAppearance({ blur })} />
       </section>
 
-      <section className="card stack">
-        <h2>本地服务连接</h2>
-        <form className="stack" onSubmit={pair}>
-          <label htmlFor="token">配对令牌</label>
-          <input
-            id="token"
-            type="password"
-            autoComplete="off"
-            placeholder="粘贴 .pellucid/pairing-token"
-            value={input}
-            onChange={event => setInput(event.target.value)}
-          />
-          <div className="actions">
-            <button className="primary" disabled={!input.trim()}>连接</button>
-          </div>
-        </form>
+      <section className="card stack pairing-card">
+        <h2>{connected ? '已连接桌面端' : '连接 Pellucid'}</h2>
+        {!connected && token && <button type="button" className="primary" disabled={reconnecting} onClick={async () => {
+          setReconnecting(true);
+          try { await connect(token); } finally { setReconnecting(false); }
+        }}>{reconnecting ? '正在连接…' : '重新连接'}</button>}
+        {!connected && !token && browser.runtime.id === EXTENSION_ID && <>
+          {pairCode && <div role="status" className="pairing-code">
+            <strong>{pairCode.slice(0, 3)} {pairCode.slice(3)}</strong>
+            <span>请在桌面端核对数字并允许连接</span>
+          </div>}
+          <button type="button" className={pairCode ? '' : 'primary'} onClick={() => void requestPairing()}>
+            {pairCode ? '取消' : '连接桌面端'}
+          </button>
+        </>}
+        {!pairCode && <details open={!connected && !token && browser.runtime.id !== EXTENSION_ID}>
+          <summary>手动配对</summary>
+          <form className="inline-form" onSubmit={pair}>
+            <input aria-label="配对令牌" type="password" autoComplete="off"
+              placeholder="粘贴桌面端「设置 → 连接」中的令牌"
+              value={input} onChange={event => setInput(event.target.value)} />
+            <button className="primary" disabled={!input.trim() || reconnecting}>连接</button>
+          </form>
+        </details>}
         {error && <p role="alert" className="error">{error}</p>}
       </section>
     </div>}

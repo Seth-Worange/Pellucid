@@ -2,6 +2,19 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('pellucidDesktop', {
   platform: process.platform,
+  update: action => ipcRenderer.invoke('pellucid:update', action),
+  onUpdate: callback => {
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('pellucid:update-state', handler);
+    return () => ipcRenderer.off('pellucid:update-state', handler);
+  },
+  extension: command => ipcRenderer.invoke('pellucid:extension', command),
+  answerPair: (id, allow) => ipcRenderer.invoke('pellucid:pair-reply', id, allow),
+  onPair: callback => {
+    const handler = (_event, request) => callback(request);
+    ipcRenderer.on('pellucid:pair-request', handler);
+    return () => ipcRenderer.off('pellucid:pair-request', handler);
+  },
   copyToken: () => ipcRenderer.invoke('pellucid:copy-token'),
   copyText: (text) => ipcRenderer.invoke('pellucid:copy-text', text),
   copyImage: (dataUrl) => ipcRenderer.invoke('pellucid:copy-image', dataUrl),

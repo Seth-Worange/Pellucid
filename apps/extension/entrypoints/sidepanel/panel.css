@@ -440,6 +440,16 @@ svg { flex-shrink: 0; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); flex-shrink: 0; }
 .dot.online { background: var(--positive); }
 
+/* Desktop pairing */
+.pairing-card { order: -1; }
+.pairing-card summary { display: flex; align-items: center; gap: 7px; color: var(--ink-secondary); }
+.pairing-card summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+.pairing-card details[open] summary::before { transform: rotate(135deg); }
+.pairing-card form { display: flex; gap: 6px; padding-top: 8px; }
+.pairing-card input { min-width: 0; flex: 1; }
+.pairing-code { display: grid; text-align: center; gap: 8px; font-size: 13px; color: var(--ink-secondary); }
+.pairing-code strong { padding: 10px; border-radius: 12px; font-size: 24px; letter-spacing: .12em; font-variant-numeric: tabular-nums; background: var(--active-row); color: var(--ink); }
+
 /* Shared Containers & Banners */
 .stack { display: grid; gap: 10px; min-width: 0; }
 .actions, .section-head, .card-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

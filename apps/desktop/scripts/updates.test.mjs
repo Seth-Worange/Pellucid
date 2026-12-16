@@ -1,0 +1,109 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createUpdates } from '../electron/updates.mjs';
+
+function fixture(t, overrides = {}) {
+  let loads = 0;
+  const installs = [];
+  const states = [];
+  const file = { url: 'Pellucid-Setup-0.1.8.exe', sha512: createHash('sha512').update('installer').digest('base64') };
+  const service = Object.assign(new EventEmitter(), {
+    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '0.1.8', files: [file] } }),
+    downloadUpdate: async () => {
+      service.emit('download-progress', { percent: 42.5 });
+      return ['setup.exe'];
+    },
+    quitAndInstall: (...args) => installs.push(args),
+  });
+  const updates = createUpdates({
+    version: '0.1.7', automatic: true, persist() {},
+    load: () => { loads++; return service; }, notify: state => states.push(state),
+    stopHub: async () => true, checkFile: async () => true, ...overrides,
+  });
+  t.after(updates.dispose);
+  return { run: updates.run, service, file, installs, states, loads: () => loads };
+}
+
+test('lazy update checks coalesce, wait for explicit restart and honor a busy Hub', async t => {
+  let busy = true;
+  const { run, installs, states, service, loads } = fixture(t, { stopHub: async () => !busy });
+  assert.equal(loads(), 0);
+  await run('install');
+  await Promise.all([run('background'), run('check')]);
+  assert.equal(service.autoInstallOnAppQuit, false);
+  assert.deepEqual(states.map(s => s.phase), ['checking', 'available', 'downloading', 'downloading', 'ready']);
+  assert.equal(states[3].percent, 42);
+  assert.equal((await run('install')).blocked, true);
+  assert.deepEqual(installs, []);
+  busy = false;
+  await Promise.all([run('install'), run('install')]);
+  assert.deepEqual(installs, [[true, true]]);
+});
+
+test('manual mode rechecks the cached file before shutting down the Hub', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'pellucid-update-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const cache = join(folder, 'pellucid-updater', 'pending');
+  await mkdir(cache, { recursive: true });
+  const path = join(cache, 'Pellucid-Setup-0.1.8.exe');
+  let stops = 0;
+  const { run, service, installs } = fixture(t, {
+    checkFile: undefined, stopHub: async () => { stops++; return true; },
+  });
+  service.downloadUpdate = async () => {
+    await writeFile(path, 'installer');
+    return [path];
+  };
+  assert.equal((await run('disable')).automatic, false);
+  assert.equal((await run('check')).phase, 'available');
+  assert.equal((await run('download')).phase, 'ready');
+  await writeFile(path, 'changed');
+  assert.equal((await run('install')).phase, 'failed');
+  assert.equal(stops, 0);
+  await assert.rejects(access(path), { code: 'ENOENT' });
+  assert.deepEqual(installs, []);
+  await run('check');
+  await run('download');
+  assert.equal((await run('install')).phase, 'installing');
+  assert.equal(stops, 1);
+  assert.equal(installs.length, 1);
+});
+
+test('background updates wait for startup and cancel future checks when disabled', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { run, loads } = fixture(t);
+  t.mock.timers.tick(29999);
+  assert.equal(loads(), 0);
+  await run('disable');
+  t.mock.timers.tick(12 * 60 * 60 * 1000);
+  assert.equal(loads(), 0);
+  await run('enable');
+  t.mock.timers.tick(1000);
+  assert.equal(loads(), 1);
+});
+
+test('interrupted download can be retried without quitting or touching the Hub', async t => {
+  const { run, service, installs } = fixture(t, { stopHub: () => assert.fail('no shutdown during download') });
+  const good = service.downloadUpdate;
+  service.downloadUpdate = async () => { throw new Error('disconnected'); };
+  assert.equal((await run('check')).phase, 'failed');
+  service.downloadUpdate = good;
+  assert.equal((await run('check')).phase, 'ready');
+  assert.deepEqual(installs, []);
+});
+
+test('legacy releases, untrusted paths and absent updates do not start downloads', async t => {
+  const { run, service, file, installs } = fixture(t);
+  file.url = 'https://example.invalid/other.exe';
+  assert.equal((await run('check')).phase, 'failed');
+  service.checkForUpdates = async () => { throw Object.assign(new Error(), { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' }); };
+  assert.equal((await run('check')).phase, 'unpublished');
+  service.checkForUpdates = async () => ({ isUpdateAvailable: false });
+  assert.equal((await run('check')).phase, 'current');
+  assert.deepEqual(installs, []);
+});

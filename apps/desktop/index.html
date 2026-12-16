@@ -5,8 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/assets/pellucid-mark.svg" />
     <title>Pellucid · 本地阅读工作台</title>
+    <style>
+      #launch {
+        position: fixed; inset: 0; z-index: 100000; display: grid; place-content: center;
+        gap: 22px; background: var(--bg, #f5f6f8); -webkit-app-region: drag;
+      }
+      #launch > div {
+        display: flex; align-items: center; gap: 11px;
+        animation: launch-in .24s .22s both;
+      }
+      #launch img { display: block; width: auto }
+      #launch::after {
+        content: ""; height: 2px; border-radius: 2px; margin-inline: 3px;
+        background: linear-gradient(90deg, transparent, #72b19e, #357866, transparent) -80px 0 / 80px 100% no-repeat,
+          rgba(114, 163, 160, .19);
+        animation: launch-in .2s .24s both, launch-light 1.35s .24s ease-in-out infinite;
+      }
+      #launch[data-ready] { opacity: 0; pointer-events: none; -webkit-app-region: no-drag; transition: opacity .16s }
+      :root[data-theme="dark"] #launch img:last-child { filter: brightness(0) invert(.94) }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) #launch { background: var(--bg, #111318) }
+        :root:not([data-theme="light"]) #launch img:last-child { filter: brightness(0) invert(.94) }
+      }
+      @keyframes launch-in { from { opacity: 0 } to { opacity: 1 } }
+      @keyframes launch-light { to { background-position: calc(100% + 80px) 0, 0 0 } }
+      @media (prefers-reduced-motion: reduce) {
+        #launch > div, #launch::after { animation: none }
+        #launch[data-ready] { transition: none }
+      }
+    </style>
   </head>
   <body>
+    <div id="launch" role="status" aria-label="Pellucid" aria-busy="true">
+      <div>
+        <img src="/assets/pellucid-mark.svg" height="38" alt="" />
+        <img src="/assets/pellucid-wordmark.png" height="24" alt="Pellucid" />
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

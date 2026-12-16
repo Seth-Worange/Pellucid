@@ -1,8 +1,8 @@
 import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Activity, AlertCircle, Brain, Cable, Check, Copy, Cpu, Eye, FileOutput, FileText, FolderOpen,
+  Activity, AlertCircle, Brain, Cable, Check, Cpu, Eye, FileOutput, FileText, FolderOpen,
   Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
@@ -12,10 +12,12 @@ import { REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, tra
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from './CustomSelect.tsx';
+import { ExtensionSetup } from './ExtensionSetup.tsx';
+import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood';
+export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood' | 'blossom';
 type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection';
 
 export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
@@ -24,6 +26,7 @@ export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: 
   { id: 'paper', label: '暖纸', labelEn: 'Parchment', light: '#f7f3ea', dark: '#191613', accent: '#c57b2a' },
   { id: 'forest', label: '松烟', labelEn: 'Forest', light: '#f3f7f5', dark: '#101715', accent: '#22996a' },
   { id: 'rosewood', label: '暮霞', labelEn: 'Rosewood', light: '#f7f4f9', dark: '#15121b', accent: '#8b6be8' },
+  { id: 'blossom', label: '樱粉', labelEn: 'Blossom', light: '#FFFFFF', dark: '#FFDBE9', accent: '#E8649E' },
 ];
 
 interface Props {
@@ -217,9 +220,11 @@ export function SettingsModal({
   hasDesktopBridge, initialTab = 'general', onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const settingsFormId = useId();
   const [settingsReady, setSettingsReady] = useState(false);
-  const [copiedToken, setCopiedToken] = useState(false);
+
   const [saving, setSaving] = useState(false);
+  useUpdateGuard(() => saving);
   const [savedMsg, setSavedMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
 
@@ -614,6 +619,7 @@ export function SettingsModal({
                     </div>
                   </div>
 
+                  {hasDesktopBridge && <UpdateSettings locale={locale} />}
                   {hasDesktopBridge && settingsReady && <>
                     <form className="settings-card settings-stack" onSubmit={e => {
                       e.preventDefault();
@@ -666,6 +672,7 @@ export function SettingsModal({
                             key={opt.id}
                             type="button"
                             className={`palette-card${palette === opt.id ? ' active' : ''}`}
+                            aria-pressed={palette === opt.id}
                             onClick={() => setPalette(opt.id)}
                           >
                             <span className="palette-swatches" aria-hidden="true">
@@ -734,6 +741,7 @@ export function SettingsModal({
 
               {tab === 'model' && (
                 <form
+                  id={settingsFormId}
                   className="settings-stack"
                   onSubmit={e => {
                     e.preventDefault();
@@ -1271,13 +1279,6 @@ export function SettingsModal({
                       )}
                     </div>
                   </div>
-
-                  <div className="settings-footer-actions">
-                    {!hasDesktopBridge && <span className="field-hint">{L(locale, '请在桌面应用中保存服务设置', 'Save service settings in the Desktop app')}</span>}
-                    <button className="primary" disabled={saving || loadingModels || !hasDesktopBridge || (!!group && !selectedEntry)}>
-                      {saving ? L(locale, '保存中…', 'Saving…') : t(locale, 'settings.saveModel')}
-                    </button>
-                  </div>
                 </form>
               )}
 
@@ -1373,6 +1374,7 @@ export function SettingsModal({
 
               {tab === 'export' && (
                 <form
+                  id={settingsFormId}
                   className="settings-stack"
                   onSubmit={e => {
                     e.preventDefault();
@@ -1382,8 +1384,8 @@ export function SettingsModal({
                       ...(noteDestination === 'obsidian' ? { vault } : {}),
                       ...(noteDestination === 'typora' ? { typoraDirectory } : {}),
                       ...(noteDestination === 'notion' ? { notionParentId, notionParentType } : {}),
-                      ...(clearNotionToken ? { notionToken: '' }
-                        : noteDestination === 'notion' && notionToken.trim() ? { notionToken: notionToken.trim() } : {}),
+                      ...(noteDestination === 'notion' && (clearNotionToken || notionToken.trim())
+                        ? { notionToken: clearNotionToken ? '' : notionToken.trim() } : {}),
                     });
                   }}
                 >
@@ -1463,13 +1465,6 @@ export function SettingsModal({
                       </div>
                     </label>
                   </div>}
-
-                  <div className="settings-footer-actions">
-                    {!hasDesktopBridge && <span className="field-hint">{L(locale, '请在桌面应用中保存服务设置', 'Save service settings in the Desktop app')}</span>}
-                    <button className="primary" disabled={saving || !hasDesktopBridge || !noteDestination}>
-                      {saving ? L(locale, '保存中…', 'Saving…') : L(locale, '保存', 'Save')}
-                    </button>
-                  </div>
                 </form>
               )}
 
@@ -1500,23 +1495,13 @@ export function SettingsModal({
                     </div>
                   </div>
 
-                  <div className="settings-card settings-stack">
+                  <div className="settings-card settings-stack extension-setup">
                     <span className="field-title-row">
-                      <span className="field-title">{L(locale, 'Chrome 扩展配对', 'Chrome Extension Pairing')}</span>
-                      <InfoTip text={L(locale, '配对令牌仅授予网页归档、批注与问答权限，无法修改桌面端密钥与设置', 'Pairing token only grants capture, annotations, and Q&A — cannot edit desktop keys or settings')} />
+                      <span className="field-title">{L(locale, '浏览器扩展', 'Browser extension')}</span>
+                      <InfoTip text={L(locale, '仅向你信任的扩展提供令牌。它可以读写资料库并调用模型。', 'Only share the token with trusted extensions. It grants library access and model usage.')} />
                     </span>
                     {hasDesktopBridge ? (
-                      <div className="actions">
-                        {onCopyToken && (
-                          <button type="button" onClick={() => {
-                            void onCopyToken().then(ok => {
-                              if (ok) { setCopiedToken(true); setTimeout(() => setCopiedToken(false), 1600); }
-                            });
-                          }}>
-                            {copiedToken ? <><Check size={14} /> {L(locale, '已复制配对令牌', 'Token Copied')}</> : <><Copy size={14} /> {L(locale, '复制配对令牌', 'Copy Pairing Token')}</>}
-                          </button>
-                        )}
-                      </div>
+                      <ExtensionSetup locale={locale} copy={onCopyToken} />
                     ) : (
                       <div className="inline-form">
                         <input type="password" value={tokenInput} onChange={e => setTokenInput(e.target.value)} aria-label={L(locale, '配对令牌', 'Pairing token')} />
@@ -1529,6 +1514,16 @@ export function SettingsModal({
               )}
             </div>
           </div>
+          {(tab === 'model' || tab === 'export') && (
+            <footer className="settings-footer-actions">
+              {!hasDesktopBridge && <span className="field-hint">{L(locale, '请在桌面应用中保存服务设置', 'Save service settings in the Desktop app')}</span>}
+              <button type="submit" form={settingsFormId} className="primary"
+                disabled={saving || !settingsReady || !hasDesktopBridge ||
+                  (tab === 'model' ? loadingModels || (!!group && !selectedEntry) : !noteDestination)}>
+                {saving ? L(locale, '保存中…', 'Saving…') : tab === 'model' ? t(locale, 'settings.saveModel') : L(locale, '保存', 'Save')}
+              </button>
+            </footer>
+          )}
         </div>
       </section>
     </div>

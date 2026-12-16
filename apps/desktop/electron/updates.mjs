@@ -1,0 +1,112 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
+
+async function verifyInstaller(path, digest) {
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('base64') === digest;
+}
+
+// Only the NSIS build carries the updater module and app-update.yml.
+// Never load its dependency tree on the startup path or in a portable build.
+export function createUpdates({ version, load, notify, automatic, persist, stopHub, checkFile = verifyInstaller }) {
+  let state = { version, automatic, phase: 'idle' };
+  let updater, pending, digest, timer;
+  function change(phase, fields = {}) {
+    state = { version, automatic, phase, ...fields };
+    notify(state);
+  }
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (!automatic) return;
+    timer = setTimeout(() => void run('background'), delay);
+    timer.unref();
+  }
+  function getUpdater() {
+    if (updater) return updater;
+    const service = load();
+    service.logger = null;
+    service.autoDownload = false;
+    service.autoInstallOnAppQuit = false;
+    service.allowPrerelease = false;
+    service.allowDowngrade = false;
+    service.disableWebInstaller = true;
+    service.on('error', () => {
+      // Check/download failures are handled by the caller of the promise.
+      if (state.phase === 'installing') change('failed');
+    });
+    service.on('download-progress', ({ percent }) => {
+      const value = Math.min(100, Math.max(0, Math.floor(percent)));
+      if (state.phase === 'downloading' && value !== state.percent) {
+        change('downloading', { next: state.next, percent: value });
+      }
+    });
+    updater = service;
+    return service;
+  }
+  async function download() {
+    const next = state.next;
+    change('downloading', { next, percent: 0 });
+    [pending] = await updater.downloadUpdate();
+    if (!pending) throw new Error('Missing installer');
+    change('ready', { next });
+  }
+  async function run(command) {
+    if (command === 'state') return state;
+    if (command === 'enable' || command === 'disable') {
+      const enabled = command === 'enable';
+      persist(enabled);
+      automatic = enabled;
+      state = { ...state, automatic };
+      notify(state);
+      schedule(1000);
+      return state;
+    }
+    if (['checking', 'downloading', 'installing'].includes(state.phase)) return state;
+    try {
+      if (command === 'install' && state.phase === 'ready') {
+        const next = state.next;
+        change('installing', { next });
+        // Verify again after the file has been sitting in the update cache.
+        if (!await checkFile(pending, digest)) {
+          // The updater trusts the existence of files it downloaded this session.
+          // Drop only the failed installer in our own cache so retry fetches a clean copy.
+          const cache = dirname(pending);
+          if (basename(pending) === 'Pellucid-Setup-' + next + '.exe' &&
+              basename(cache) === 'pending' && basename(dirname(cache)) === 'pellucid-updater') {
+            await unlink(pending);
+          }
+          throw new Error('Changed update file');
+        }
+        if (!await stopHub()) change('ready', { next, blocked: true });
+        else updater.quitAndInstall(true, true);
+      } else if (command === 'download' && state.phase === 'available') {
+        await download();
+      } else if ((command === 'check' || command === 'background') && state.phase !== 'ready') {
+        change('checking');
+        const result = await getUpdater().checkForUpdates();
+        if (!result) throw new Error('Updater unavailable');
+        if (!result.isUpdateAvailable) change('current');
+        else {
+          const { version: next, files } = result.updateInfo;
+          if (!/^\d+\.\d+\.\d+$/.test(next) || files?.length !== 1 ||
+              files[0].url !== 'Pellucid-Setup-' + next + '.exe' || !/^[A-Za-z0-9+/]{86}==$/.test(files[0].sha512)) {
+            throw new Error('Unexpected release manifest');
+          }
+          digest = files[0].sha512;
+          change('available', { next });
+          if (automatic) await download();
+        }
+      }
+    } catch (error) {
+      change(error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ? 'unpublished' : 'failed');
+    } finally {
+      schedule(12 * 60 * 60 * 1000);
+    }
+    return state;
+  }
+  schedule(30000);
+  return { run, dispose: () => clearTimeout(timer) };
+}

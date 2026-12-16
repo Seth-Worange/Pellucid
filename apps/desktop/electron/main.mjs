@@ -1,6 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createUpdates } from './updates.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, extname, join, resolve } from 'node:path';
@@ -40,6 +42,35 @@ let tray = null;
 let hubProcess = null;
 let startingHub;
 let quitting = false;
+let updates;
+let updating = false;
+let pendingPair;
+const extensionDir = join(process.resourcesPath, '..', 'ChromeExtension');
+const hasExtension = () => isPackaged && process.platform === 'win32' && existsSync(join(extensionDir, 'manifest.json'));
+
+function publishPair(request) {
+  pendingPair = request;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('pellucid:pair-request', request);
+  if (request && !mainWindow.isFocused()) mainWindow.flashFrame(true);
+  else mainWindow.flashFrame(false);
+}
+
+function openExtensions(browser) {
+  if (process.platform !== 'win32' || !['chrome', 'edge'].includes(browser)) return false;
+  const relative = browser === 'chrome' ? 'Google/Chrome/Application/chrome.exe' : 'Microsoft/Edge/Application/msedge.exe';
+  for (const dir of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]) {
+    if (!dir) continue;
+    const binary = join(dir, relative);
+    if (!existsSync(binary)) continue;
+    return new Promise(resolve => {
+      const child = spawn(binary, [browser + '://extensions/'], { stdio: 'ignore', detached: true });
+      child.once('error', () => resolve(false));
+      child.once('spawn', () => { child.unref(); resolve(true); });
+    });
+  }
+  return false;
+}
 
 function readToken() {
   return existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : '';
@@ -96,9 +127,9 @@ async function connectHub(signal, settingsToken) {
   }
 }
 
-async function isHubUp() {
+async function isHubUp(timeout = 800) {
   try {
-    const hub = await connectHub(AbortSignal.timeout(800));
+    const hub = await connectHub(AbortSignal.timeout(timeout));
     hub.close();
     return true;
   } catch {
@@ -132,8 +163,10 @@ function normalizeProxyUrl(raw) {
   return hostPort ? `http://${hostPort}` : '';
 }
 
+const localProxyEnv = { NODE_USE_ENV_PROXY: '1', NO_PROXY: '127.0.0.1,localhost,::1' };
+
 async function resolveSystemProxyEnv() {
-  const proxyEnv = { NODE_USE_ENV_PROXY: '1', NO_PROXY: '127.0.0.1,localhost,::1' };
+  const proxyEnv = { ...localProxyEnv };
   if (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy) {
     return proxyEnv;
   }
@@ -142,6 +175,7 @@ async function resolveSystemProxyEnv() {
     const resolved = await session.defaultSession.resolveProxy('https://opencode.ai');
     const match = /\b(?:PROXY|HTTPS)\s+([^\s;]+)/i.exec(resolved || '');
     if (match?.[1]) proxyUrl = normalizeProxyUrl(match[1]);
+    if (resolved === 'DIRECT') return proxyEnv;
   } catch { /* ignore */ }
   if (!proxyUrl && process.platform === 'win32') {
     const enabled = await readWinRegValue('ProxyEnable');
@@ -196,38 +230,90 @@ function ensureHub() {
 }
 
 async function startHub() {
-  if (await isHubUp()) return;
-  const proxyEnv = await resolveSystemProxyEnv();
+  // The local library shouldn't have to wait for a slow corporate PAC server.
+  // The Hub also discovers the live system proxy on outbound model requests.
+  const [running, proxyEnv] = await Promise.all([
+    isHubUp(350),
+    Promise.race([resolveSystemProxyEnv(), new Promise(resolve => setTimeout(resolve, 350, localProxyEnv))]),
+  ]);
+  if (running || quitting) return;
   const hubPathEnv = buildHubPath();
   const child = isPackaged
     ? spawn(process.execPath, ['--use-env-proxy', '--env-file-if-exists=' + envPath, hubBundle], {
         cwd: isPackaged ? app.getPath('userData') : repoRoot,
         env: { ...process.env, ...proxyEnv, PATH: hubPathEnv, ELECTRON_RUN_AS_NODE: '1', PELLUCID_DATA_DIR: dataDir, PELLUCID_WORKBENCH_DIR: dist },
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
       })
     : spawn('node', ['--use-env-proxy', '--env-file-if-exists=.env', 'apps/hub/main.ts'], {
         cwd: repoRoot,
         env: { ...process.env, ...proxyEnv, PATH: hubPathEnv },
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
       });
   hubProcess = child;
-  let failed = false;
-  child.once('error', () => { failed = true; });
-  child.once('exit', () => { if (hubProcess === child) hubProcess = null; });
-  for (let i = 0; i < 40; i++) {
-    if (await isHubUp()) return;
-    if (failed || child.exitCode !== null) break;
-    await new Promise(r => setTimeout(r, 150));
+  child.on('message', message => {
+    if (hubProcess !== child || !message || typeof message !== 'object') return;
+    if (message.type === 'pair') publishPair({ id: message.id, code: message.code });
+    if (message.type === 'pair-end' && message.id === pendingPair?.id) publishPair(null);
+  });
+  child.once('exit', () => {
+    if (hubProcess !== child) return;
+    hubProcess = null;
+    if (pendingPair) publishPair(null);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => finish(new Error('本地核心启动超时，请重新打开 Pellucid')), 30000);
+      function finish(error) {
+        clearTimeout(timer);
+        child.off('message', ready);
+        child.off('exit', exit);
+        if (error) reject(error);
+        else resolve();
+      }
+      function ready(message) { if (message === 'listening') finish(); }
+      function exit() { finish(new Error('本地核心未能启动，请检查端口 37741 是否被占用')); }
+      child.once('error', finish);
+      child.once('exit', exit);
+      child.on('message', ready);
+    });
+    // The IPC message only replaces polling. Still authenticate the HTTP endpoint.
+    if (!(await isHubUp(3000))) throw new Error('无法验证本地核心服务身份');
+  } catch (error) {
+    if (child.exitCode === null) child.kill();
+    if (!quitting && !(await isHubUp())) throw error;
   }
-  throw new Error('本地核心服务启动超时，请检查端口 37741 是否被占用');
+}
+
+async function stopHubForUpdate() {
+  const child = hubProcess;
+  // Never stop a separately launched Hub or interrupt a request in flight.
+  if (!child?.connected || startingHub || quitting) return false;
+  updating = true;
+  const stopped = await new Promise(resolve => {
+    const timer = setTimeout(() => done(false), 8000);
+    const exited = () => done(true);
+    const refused = (message = 'busy') => { if (message === 'busy') done(false); };
+    function done(ok) {
+      clearTimeout(timer);
+      child.off('exit', exited);
+      child.off('message', refused);
+      resolve(ok);
+    }
+    child.once('exit', exited);
+    child.on('message', refused);
+    child.send('shutdown', error => { if (error) refused(); });
+  });
+  if (!stopped) updating = false;
+  return stopped;
 }
 
 async function serveWorkbench(incoming) {
   const url = new URL(incoming.url);
   if (url.host !== 'workbench') return new Response(null, { status: 404 });
   if (url.pathname.startsWith('/v1/')) {
+    if (updating) return Response.json({ message: 'Pellucid 正在更新' }, { status: 503 });
     if (!['GET', 'POST', 'PUT', 'DELETE'].includes(incoming.method)) return new Response(null, { status: 405 });
     let hub;
     try {
@@ -490,7 +576,7 @@ function createWindow() {
   });
   mainWindow.webContents.on('did-finish-load', () => syncDisplayScale(true));
   mainWindow.on('close', event => {
-    if (!quitting && tray) {
+    if (!quitting && !updating && tray) {
       event.preventDefault();
       mainWindow?.hide();
     }
@@ -548,6 +634,10 @@ if (!singleLock) {
       return action(...args);
     });
   }
+  handle('update', command => {
+    if (!updates || !['state', 'check', 'enable', 'disable', 'download', 'install'].includes(command)) return null;
+    return updates.run(command);
+  });
   handle('pick-markdown', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
       title: '选择本地 Markdown 文件',
@@ -570,6 +660,18 @@ if (!singleLock) {
       properties: ['openDirectory'],
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  handle('extension', async command => {
+    if (command === 'available') return hasExtension();
+    if (command === 'request') return pendingPair ?? null;
+    if (command === 'folder') return hasExtension() && !(await shell.openPath(extensionDir));
+    return openExtensions(command);
+  });
+  handle('pair-reply', (id, allow) => {
+    if (!pendingPair || pendingPair.id !== id || !hubProcess?.connected) return false;
+    hubProcess.send({ type: 'pair-reply', id, allow: allow === true }, () => {});
+    publishPair(null);
+    return true;
   });
   handle('copy-token', copyPairingToken);
   handle('copy-text', async text => {
@@ -663,6 +765,25 @@ if (!singleLock) {
       }
       protocol.handle('pellucid', serveWorkbench);
       if (!existsSync(join(dist, 'index.html'))) throw new Error('请先构建 Pellucid 桌面工作台');
+      if (process.platform === 'win32') app.setAppUserModelId('app.pellucid.desktop');
+      const updaterPath = join(here, 'updater-vendor.cjs');
+      if (isPackaged && process.platform === 'win32' && existsSync(updaterPath)) {
+        const disabled = join(app.getPath('userData'), 'updates-disabled');
+        updates = createUpdates({
+          version: app.getVersion(),
+          load: () => createRequire(import.meta.url)(updaterPath),
+          automatic: !existsSync(disabled),
+          persist: enabled => enabled ? rmSync(disabled, { force: true }) : writeFileSync(disabled, ''),
+          stopHub: stopHubForUpdate,
+          notify(state) {
+            if (state.phase === 'failed' && updating) {
+              updating = false;
+              if (!quitting) void ensureHub().catch(() => {});
+            }
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pellucid:update-state', state);
+          },
+        });
+      }
       await Promise.all([ensureHub(), createWindow()]);
       createTray();
     } catch (error) {
@@ -674,6 +795,7 @@ if (!singleLock) {
 
   app.on('before-quit', () => {
     quitting = true;
+    updates?.dispose();
     if (displaySyncTimer) {
       clearTimeout(displaySyncTimer);
       displaySyncTimer = null;
