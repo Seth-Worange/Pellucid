@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="204" height="32" viewBox="0 0 204 32">
+  <title>Notion  ·  Obsidian  ·  Typora</title>
+  <rect y="1" width="204" height="30" rx="15" fill="#293333"/>
+  <g transform="translate(11 8) scale(.667)" fill="none" stroke="#f3ce88" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M15 3h6v6m0-6L10 14M11 4H4v16h16v-7"/>
+  </g>
+  <text x="34" y="20.5" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">Notion  ·  Obsidian  ·  Typora</text>
+</svg>

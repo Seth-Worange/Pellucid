@@ -547,6 +547,7 @@ export interface HubSettingsView {
   aiModel: string;
   aiVisionModel: string;
   aiFavoriteModels: ModelOption[];
+  aiOpenCodeModels?: import('./opencode.ts').OpenCodeModel[];
   aiReasoningEffort: ReasoningEffort;
   aiContextChars: number;
   hasAiKey: boolean;
@@ -563,6 +564,7 @@ export interface HubSettingsView {
 }
 
 export interface HubSettingsPatch {
+  aiOpenCodeModels?: import('./opencode.ts').OpenCodeModel[];
   translator?: TranslatorProvider;
   translatorKey?: string;
   microsoftRegion?: string;

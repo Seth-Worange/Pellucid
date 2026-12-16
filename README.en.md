@@ -1,7 +1,13 @@
 <div align="center">
-  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-emblem.svg" width="76" height="76" alt="Pellucid" /></a>
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-mark.svg" width="72" height="72" alt="Pellucid website" /></a>
   <h1>Pellucid</h1>
   <p><strong>A local-first workspace for reading, annotation, and AI-assisted notes</strong></p>
+  <p>
+    <a href="#installation"><img src="docs/images/badge-desktop.svg" height="32" alt="Windows / macOS" /></a>
+    <a href="#browser-extension"><img src="docs/images/badge-extension.svg" height="32" alt="Chrome / Edge" /></a>
+    <a href="#data-and-privacy"><img src="docs/images/badge-storage.svg" height="32" alt="SQLite / FTS5" /></a>
+    <a href="#keep-your-own-interpretation"><img src="docs/images/badge-export.svg" height="32" alt="Notion / Obsidian / Typora" /></a>
+  </p>
   <p>
     <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>Website</strong></a>
     &nbsp; · &nbsp;
@@ -15,7 +21,9 @@
   </p>
 </div>
 
-Highlight passages in PDFs, Markdown files, and web pages. Ask AI about a figure, then follow a citation back to the source. Pellucid can turn the text, your annotations, and saved answers into a draft. Review it section by section, then publish to **Notion** or export Markdown for **Obsidian** or **Typora**.
+Highlight passages in PDFs, Markdown files, and web pages. Ask AI about a figure, then follow a citation back to the source.
+
+Pellucid can turn the text, your annotations, and saved answers into a draft. Review it section by section, then publish to **Notion** or export Markdown for **Obsidian** or **Typora**.
 
 <p align="center">
   <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="docs/images/hero-workbench-en.png" width="100%" alt="Pellucid website · Desktop library and reading desk" /></a>

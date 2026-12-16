@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="152" height="32" viewBox="0 0 152 32">
+  <title>Windows  ·  macOS</title>
+  <rect y="1" width="152" height="30" rx="15" fill="#163f37"/>
+  <g transform="translate(11 8) scale(.667)" fill="none" stroke="#a1dbc5" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M3 5l18-3v20L3 19ZM11 4v16M3 12h18"/>
+  </g>
+  <text x="34" y="20.5" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">Windows  ·  macOS</text>
+</svg>

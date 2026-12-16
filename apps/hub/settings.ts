@@ -10,6 +10,7 @@ import { knownCodexModels, knownDoubaoModels } from './local-ai.ts';
 import type { NotionConfig } from './notion.ts';
 import { zoteroRoot } from './zotero.ts';
 import { HttpError, replaceFile } from './store.ts';
+import { openCodePlan, openCodeRoute, sameOpenCodeService, type OpenCodeModel } from '../../shared/opencode.ts';
 
 interface StoredSettings {
   translator?: TranslatorProvider;
@@ -22,6 +23,7 @@ interface StoredSettings {
   aiModel?: string;
   aiVisionModel?: string;
   aiFavoriteModels?: ModelOption[];
+  aiOpenCodeModels?: OpenCodeModel[];
   aiReasoningEffort?: ReasoningEffort;
   aiKey?: string;
   aiKeyEndpoint?: string;
@@ -121,7 +123,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const selectedEndpoint = endpointKey(aiBaseUrl);
     const aiKey = settings.aiKey !== undefined
       ? settings.aiKeyEndpoint === selectedEndpoint ? settings.aiKey.trim() : ''
-      : selectedEndpoint === endpointKey(envEndpoint) ? (env.PELLUCID_AI_KEY || '').trim() : '';
+      : selectedEndpoint === endpointKey(envEndpoint) || sameOpenCodeService(selectedEndpoint, envEndpoint) ? (env.PELLUCID_AI_KEY || '').trim() : '';
     const aiContextChars = settings.aiContextChars ?? defaults.maxContextChars ?? (Number(env.PELLUCID_AI_CONTEXT_CHARS) || 24_000);
     const rawVault = (settings.vault ?? defaults.vault ?? env.PELLUCID_VAULT ?? '').trim();
     const rawTyporaDirectory = (settings.typoraDirectory ?? '').trim();
@@ -144,6 +146,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
 
   function build(settings: StoredSettings, strict = false) {
     const cfg = effective(settings);
+    const catalog = !isCliProtocol(cfg.aiProtocol) && openCodePlan(cfg.aiBaseUrl) ? settings.aiOpenCodeModels : undefined;
     let answer: Answer | undefined;
     let ocr: OcrFormula | undefined;
     let notion: NotionConfig | undefined;
@@ -175,6 +178,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
           const modelConfig = {
             protocol: cfg.aiProtocol,
             baseUrl: cfg.aiBaseUrl,
+            openCodeModels: catalog,
             model: cfg.aiModel,
             visionModel: cfg.aiVisionModel,
             reasoningEffort: cfg.aiReasoningEffort,
@@ -230,7 +234,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       external: cli || !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname),
     };
     const activeModelId = cfg.aiModel || (cli ? CLI_DEFAULT_MODEL_LABELS[protocol] : '');
-    const favMatch = cfg.aiFavoriteModels.find(m => m.id === cfg.aiModel);
+    const favorites = catalog ? cfg.aiFavoriteModels.flatMap(f => catalog.find(m => m.id === f.id) ?? []) : cfg.aiFavoriteModels;
+    const favMatch = (catalog ?? favorites).find(m => m.id === cfg.aiModel);
     return {
       answer, ocr, notion, vault, typoraDirectory, noteDestination, maxContextChars, parserUrl, modelScope, delivery,
       aiModel: activeModelId,
@@ -238,7 +243,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiModelCapabilities: cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined,
       aiReasoningEffort: cfg.aiReasoningEffort,
       aiVisionModel: cfg.aiVisionModel,
-      aiFavoriteModels: cfg.aiFavoriteModels,
+      aiFavoriteModels: favorites,
       searchProvider: cfg.searchProvider,
       searchApiKey: cfg.searchApiKey,
       interactiveVisuals: cfg.interactiveVisuals,
@@ -261,6 +266,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiModel: cfg.aiModel,
       aiVisionModel: cfg.aiVisionModel,
       aiFavoriteModels: cfg.aiFavoriteModels,
+      aiOpenCodeModels: stored.aiOpenCodeModels,
       aiReasoningEffort: cfg.aiReasoningEffort,
       aiContextChars: active.maxContextChars,
       hasAiKey: Boolean(cfg.aiKey),
@@ -304,7 +310,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function resolveKeyForEndpoint(targetBaseUrl?: string): string {
     const cfg = effective();
     if (!targetBaseUrl) return cfg.aiKey;
-    return endpointKey(targetBaseUrl) === endpointKey(cfg.aiBaseUrl) ? cfg.aiKey : '';
+    return endpointKey(targetBaseUrl) === endpointKey(cfg.aiBaseUrl) || sameOpenCodeService(targetBaseUrl, cfg.aiBaseUrl) ? cfg.aiKey : '';
   }
 
   function update(patch: HubSettingsPatch) {
@@ -340,11 +346,26 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       next.aiFavoriteModels = deduped;
     }
     if (patch.aiReasoningEffort !== undefined) next.aiReasoningEffort = patch.aiReasoningEffort;
+    const previousEndpoint = endpointKey(effective().aiBaseUrl);
+    const draft = effective(next);
+    const plan = !isCliProtocol(draft.aiProtocol) && openCodePlan(draft.aiBaseUrl);
+    if (!plan || patch.aiKey !== undefined || plan !== openCodePlan(previousEndpoint)) delete next.aiOpenCodeModels;
+    if (plan && patch.aiOpenCodeModels && patch.aiKey !== '') next.aiOpenCodeModels = patch.aiOpenCodeModels;
+    if (plan && next.aiOpenCodeModels && (patch.aiModel !== undefined || patch.aiOpenCodeModels)) {
+      const selected = next.aiOpenCodeModels.find(m => m.id === draft.aiModel);
+      if (selected) {
+        const route = openCodeRoute(draft.aiBaseUrl, draft.aiProtocol, selected);
+        next.aiBaseUrl = route.baseUrl;
+        next.aiProtocol = route.protocol;
+      }
+    }
     const nextEndpoint = endpointKey(effective(next).aiBaseUrl);
     if (patch.aiKey !== undefined) {
       next.aiKey = patch.aiKey.trim();
       next.aiKeyEndpoint = nextEndpoint;
-    } else if (nextEndpoint !== endpointKey(effective().aiBaseUrl)) {
+    } else if (nextEndpoint !== previousEndpoint && sameOpenCodeService(previousEndpoint, nextEndpoint) && next.aiKeyEndpoint === previousEndpoint) {
+      next.aiKeyEndpoint = nextEndpoint;
+    } else if (nextEndpoint !== previousEndpoint) {
       delete next.aiKey;
       delete next.aiKeyEndpoint;
     }

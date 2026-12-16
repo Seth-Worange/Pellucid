@@ -5,9 +5,10 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
-import { extractDocumentOutline, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
@@ -200,6 +201,9 @@ const settingsPatch = z.object({
   aiModel: z.string().max(160).optional(),
   aiVisionModel: z.string().max(160).optional(),
   aiFavoriteModels: z.array(modelOptionSchema).max(30).optional(),
+  aiOpenCodeModels: z.array(modelOptionSchema.extend({
+    protocol: z.enum(['openai', 'openai-responses', 'anthropic', 'gemini']),
+  })).max(500).optional(),
   aiReasoningEffort: reasoningEffort.optional(),
   aiKey: z.string().max(512).optional(),
   aiContextChars: z.number().int().min(4_000).max(120_000).optional(),
@@ -489,6 +493,11 @@ export function createHub(options: HubOptions) {
       const apiKey = body.aiKey?.trim() || runtime.resolveKeyForEndpoint(body.aiBaseUrl);
       const { signal, cleanup } = requestAbortSignal(reply, 15_000);
       try {
+        const plan = !isCliProtocol(body.aiProtocol) && openCodePlan(body.aiBaseUrl);
+        if (plan) {
+          const openCode = await fetchOpenCodeCatalog(apiKey, signal, options.aiFetch);
+          return { models: openCode[plan], openCode };
+        }
         const models = await listAvailableModels(
           { protocol: body.aiProtocol, baseUrl: body.aiBaseUrl, apiKey },
           signal,

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="32" viewBox="0 0 132 32">
+  <title>Chrome  ·  Edge</title>
+  <rect y="1" width="132" height="30" rx="15" fill="#204a68"/>
+  <g transform="translate(11 8) scale(.667)" fill="none" stroke="#abd7fc" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 8h9M8.5 14 4 6m11.5 8L11 22"/>
+  </g>
+  <text x="34" y="20.5" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">Chrome  ·  Edge</text>
+</svg>

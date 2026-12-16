@@ -1,4 +1,5 @@
 import { readFileSync as readWritingGuide } from 'node:fs';
+import { openCodeApis, openCodePlan, openCodeRoute, type OpenCodeCatalog, type OpenCodeModel } from '../../shared/opencode.ts';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -1538,6 +1539,7 @@ const ocrPrompts: Record<'formula' | 'table' | 'text', string> = {
 };
 
 export interface ModelConfig {
+  openCodeModels?: OpenCodeModel[];
   protocol?: AiProtocol;
   baseUrl?: string;
   model: string;
@@ -1747,6 +1749,9 @@ function createSdkModel(
   const sdkFetch: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     if (isOpencode) {
+      headers.set('Authorization', 'Bearer ' + apiKey);
+      headers.delete('x-api-key');
+      headers.delete('x-goog-api-key');
       headers.set('x-opencode-session', sessionHeader);
       headers.set('User-Agent', 'Pellucid/0.1.6');
     }
@@ -2031,7 +2036,9 @@ async function* streamByProtocol(
   chat?: ChatRequest,
   structuredMessages?: ModelMessage[],
 ): AsyncIterable<AnswerChunk> {
-  const protocol: AiProtocol = config.protocol ?? 'openai';
+  const entry = config.openCodeModels?.find(m => m.id === model);
+  const route = openCodeRoute(config.baseUrl, config.protocol ?? 'openai', entry);
+  const protocol = route.protocol;
   if (protocol === 'codex-cli') {
     const combined = `${system}\n\n---\n\n${textFallback}`;
     yield* runCodexCli(combined, model || undefined, signal, images, reasoningEffort);
@@ -2049,10 +2056,10 @@ async function* streamByProtocol(
     yield* runWorkCli(protocol, `${system}\n\n---\n\n${textFallback}`, model || undefined, signal, reasoningEffort);
     return;
   }
-  const levels = reasoningProfile(protocol, model)?.levels;
+  const levels = entry?.capabilities?.reasoningEfforts ?? reasoningProfile(protocol, model)?.levels;
   if (reasoningEffort && !levels?.includes(reasoningEffort)) reasoningEffort = undefined;
   yield* streamWithAiSdk(
-    config,
+    entry ? { ...config, ...route } : config,
     protocol,
     system,
     structuredMessages ?? textFallback,
@@ -2100,13 +2107,13 @@ export function modelFromConfig(config: ModelConfig): Answer {
       }
       const payload = buildPayloadText(input, context);
       const chatModel = input.model?.trim() || config.model;
-      const chatHasVision = Boolean(inferModelCapabilities(chatModel).vision);
+      const chatHasVision = config.openCodeModels?.find(m => m.id === chatModel)?.capabilities?.vision ?? inferModelCapabilities(chatModel).vision;
       const selectedModel = images?.length && !chatHasVision && config.visionModel ? config.visionModel : chatModel;
       const effort = input.reasoningEffort ?? config.reasoningEffort;
       const sessionSeed = JSON.stringify([context.sourceId, mode, input.ephemeral ? input.id : input.sessionId ?? null]);
       const canUseTools = mode === 'qa' && Boolean(tools)
         && !isCliProtocol(protocol)
-        && inferModelCapabilities(selectedModel).tools !== false;
+        && (config.openCodeModels?.find(m => m.id === selectedModel)?.capabilities?.tools ?? inferModelCapabilities(selectedModel).tools) !== false;
       const agent = canUseTools && tools ? new AgentSession(context, tools) : undefined;
       const chat = mode === 'qa' ? { question: input.question, agent } : undefined;
       const turnMessages = buildTurnMessages(input, context, images);
@@ -2214,7 +2221,7 @@ export function ocrFromConfig(config: ModelConfig): OcrFormula {
   return async (imageDataUrl, kind, signal) => {
     try {
       // If active chat model itself is multimodal, use it directly; otherwise fall back to configured visionModel
-      const primaryHasVision = Boolean(config.model && inferModelCapabilities(config.model).vision);
+      const primaryHasVision = config.openCodeModels?.find(m => m.id === config.model)?.capabilities?.vision ?? inferModelCapabilities(config.model).vision;
       const selectedModel = primaryHasVision ? config.model : (config.visionModel || config.model);
       let full = '';
       for await (const chunk of streamByProtocol(config, ocrPrompts[kind], '请识别附带图片中的内容。', selectedModel, signal, randomUUID(), [imageDataUrl])) {
@@ -2255,9 +2262,8 @@ export function inferModelCapabilities(id: string, meta?: Record<string, unknown
     const arch = (meta.architecture && typeof meta.architecture === 'object')
       ? meta.architecture as Record<string, unknown>
       : undefined;
-    const limits = (meta.limits && typeof meta.limits === 'object')
-      ? meta.limits as Record<string, unknown>
-      : undefined;
+    const limit = meta.limits ?? meta.limit;
+    const limits = limit && typeof limit === 'object' ? limit as Record<string, unknown> : undefined;
     const modObj = (meta.modalities && typeof meta.modalities === 'object' && !Array.isArray(meta.modalities))
       ? meta.modalities as Record<string, unknown>
       : undefined;
@@ -2376,6 +2382,46 @@ function buildModelOption(id: string, explicitLabel?: string, meta?: Record<stri
   };
 }
 
+// The inference catalog can list Go models even after the subscription expires.
+// Console applies the workspace's subscriptions, permissions and disabled models.
+export async function fetchOpenCodeCatalog(key: string | undefined, signal: AbortSignal, fetchImpl: typeof fetch = smartFetch): Promise<OpenCodeCatalog> {
+  if (!key?.trim()) throw new HttpError(400, '请先填写 OpenCode API Key');
+  const res = await fetchImpl('https://opencode.ai/console/api/v1/models', {
+    signal, redirect: 'error', cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + key.trim(), 'User-Agent': 'Pellucid/0.1.6', 'Cache-Control': 'no-cache' },
+  }).catch(() => { throw new HttpError(502, '无法连接 OpenCode Console，请检查网络后重试'); });
+  if (res.status === 401) throw new HttpError(502, 'OpenCode 密钥无效或已失效');
+  if (res.status === 403) throw new HttpError(502, 'OpenCode 拒绝访问，请检查密钥的 Models → Read 权限');
+  if (!res.ok) throw new HttpError(502, '查询 OpenCode 工作区模型失败，HTTP ' + res.status);
+  const invalid = () => new HttpError(502, 'OpenCode 工作区返回的模型目录格式异常');
+  const json = await res.json().catch(() => { throw invalid(); });
+  if (!json || typeof json !== 'object' || Array.isArray(json) || json.error) throw invalid();
+  const result: OpenCodeCatalog = { opencode: [], 'opencode-go': [], restrictedFree: 0 };
+  for (const plan of ['opencode', 'opencode-go'] as const) {
+    if (!Object.hasOwn(json, plan)) continue;
+    const models = json[plan]?.models;
+    if (!models || typeof models !== 'object' || Array.isArray(models)) throw invalid();
+    for (const [id, raw] of Object.entries(models)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const m = raw as Record<string, unknown>;
+      if (m.type !== 'chat' || m.disabled || m.status === 'deprecated' || !m.api || typeof m.api !== 'object') continue;
+      const api = Object.keys(m.api).find(k => Object.hasOwn(openCodeApis, k)) as keyof typeof openCodeApis | undefined;
+      if (!api || !id.trim() || id.length > 160) continue;
+      // Console also lists free-tier chat models that return 403 outside OpenCode.
+      // A Go entitlement is independent of standard token prices.
+      const rates = (m.cost as { text?: { input?: { price?: number }; output?: { price?: number } } } | undefined)?.text;
+      if (plan === 'opencode' && (id.endsWith('-free') || (rates?.input?.price === 0 && rates.output?.price === 0))) {
+        result.restrictedFree++;
+        continue;
+      }
+      const label = typeof m.name === 'string' ? m.name.slice(0, 160) : undefined;
+      result[plan].push({ ...buildModelOption(id, label, m), protocol: openCodeApis[api] });
+    }
+    result[plan].sort((a, b) => a.id.localeCompare(b.id));
+  }
+  return result;
+}
+
 export async function listAvailableModels(
   params: { protocol: AiProtocol; baseUrl?: string; apiKey?: string },
   signal: AbortSignal,
@@ -2391,6 +2437,8 @@ export async function listAvailableModels(
   if (params.protocol === 'codebuddy-cli' || params.protocol === 'dsh-cli') return [];
 
   const { base, url, local } = normalizeBaseUrl(params.baseUrl, params.protocol);
+  const plan = openCodePlan(base);
+  if (plan) return (await fetchOpenCodeCatalog(params.apiKey, signal, fetchImpl))[plan];
   const apiKey = params.apiKey?.trim() || (local ? 'local' : '');
   if (!apiKey) throw new HttpError(400, '请先填写 API Key 再查询可用模型');
   const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.6' } : {};

@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/protocol.ts';
 import { REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
+import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
@@ -123,9 +124,7 @@ const PROVIDER_PRESETS: Array<{
   { label: 'Anthropic', protocol: 'anthropic', url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
   { label: 'Gemini', protocol: 'gemini', url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
   { label: 'DeepSeek', protocol: 'openai', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: 'OpenCode Go', protocol: 'openai', url: 'https://opencode.ai/inference/go/openai/v1', model: 'deepseek-v4.1-flash' },
-  { label: 'OpenCode Zen', protocol: 'openai', url: 'https://opencode.ai/zen/v1', model: 'hy4-flash-free' },
-  { label: 'OpenCode Claude', protocol: 'anthropic', url: 'https://opencode.ai/zen/v1', model: 'claude-sonnet-4-5' },
+  { label: 'OpenCode', protocol: 'openai', url: openCodeBase('opencode', 'openai'), model: '' },
   { label: 'OpenRouter', protocol: 'openai', url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
   { label: 'Ollama', protocol: 'openai', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
   { label: 'LM Studio', protocol: 'openai', url: 'http://127.0.0.1:1234/v1', model: '' },
@@ -242,10 +241,22 @@ export function SettingsModal({
   const [interactiveVisuals, setInteractiveVisuals] = useState(status.interactiveVisuals ?? true);
 
 
-  const [models, setModels] = useState<ModelOption[]>([]);
+  const configuredPlan = !isCliProtocol(aiProtocol) ? openCodePlan(aiBaseUrl) : undefined;
+  const [catalog, setCatalog] = useState<OpenCodeCatalog>();
+  const [catalogPlan, setCatalogPlan] = useState<OpenCodePlan>('opencode');
+  const [manualConnection, setManualConnection] = useState(true);
+  const showProtocol = !configuredPlan || (manualConnection && !catalog);
+  const [savedGroup, setSavedGroup] = useState<HubSettingsView['aiOpenCodeModels']>();
+  const [manualModels, setModels] = useState<ModelOption[]>([]);
+  const group = catalog?.[catalogPlan];
+  const available = group ?? (configuredPlan && configuredPlan === openCodePlan(savedBaseUrl) && !aiKey.trim() && !clearAiKey ? savedGroup : undefined);
+  const models = group ?? manualModels;
+  const selectedEntry = available?.find(m => m.id === aiModel.trim());
+  const visibleFavorites = available ? aiFavoriteModels.flatMap(f => available.find(m => m.id === f.id) ?? []) : aiFavoriteModels;
+  const picker = useRef<HTMLDivElement>(null);
   const currentCaps = models.find(model => model.id === aiModel.trim())?.capabilities
     ?? (status.aiProtocol === aiProtocol && status.aiModel === aiModel.trim() ? status.aiModelCapabilities : undefined);
-  const effortLevels = currentCaps?.reasoningEfforts ?? reasoningProfile(aiProtocol, aiModel.trim())?.levels;
+  const effortLevels = currentCaps?.reasoningEfforts ?? reasoningProfile(selectedEntry?.protocol ?? aiProtocol, aiModel.trim())?.levels;
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
   const [modelLimit, setModelLimit] = useState(120);
@@ -273,12 +284,14 @@ export function SettingsModal({
   useLayoutEffect(() => {
     modelRequest.current++;
     setLoadingModels(false);
+    setCatalog(undefined);
+    setCatalogPlan(configuredPlan ?? 'opencode');
     setModels(previous => previous.length ? [] : previous);
     setModelPickerOpen(false);
     setCapHover(null);
     setModelFilter('');
     setModelLimit(120);
-  }, [aiProtocol, aiBaseUrl, aiKey, token]);
+  }, [aiProtocol, aiBaseUrl, aiKey, clearAiKey, token]);
 
   const [provider, setProvider] = useState<TranslatorProvider>('google-web');
   const [translatorKey, setTranslatorKey] = useState('');
@@ -298,10 +311,14 @@ export function SettingsModal({
     setZoteroDir(settings.zoteroDirectory || settings.suggestedZoteroDirectory || '');
     setAiProtocol(settings.aiProtocol || 'openai');
     setAiBaseUrl(settings.aiBaseUrl);
+    setManualConnection(!openCodePlan(settings.aiBaseUrl));
     setSavedBaseUrl(settings.aiBaseUrl);
     setAiModel(settings.aiModel);
     setAiVisionModel(settings.aiVisionModel);
     setAiFavoriteModels(settings.aiFavoriteModels ?? []);
+    setSavedGroup(settings.aiOpenCodeModels);
+    setCatalog(undefined);
+    setModelPickerOpen(false);
     setAiReasoningEffort(settings.aiReasoningEffort ?? 'auto');
     setHasAiKey(settings.hasAiKey);
     setAiContextChars(settings.aiContextChars);
@@ -368,20 +385,59 @@ export function SettingsModal({
     }
   }
 
+  function choosePlan(next: OpenCodePlan, entries: OpenCodeCatalog, previous: OpenCodePlan) {
+    setCatalogPlan(next);
+    setModelTarget('primary');
+    setModelFilter('');
+    setModelLimit(120);
+    // A shared ID can have different billing on each plan. Require a new pick.
+    if (previous !== next || !entries[next].some(m => m.id === aiModel.trim())) setAiModel('');
+    if (previous !== next || !entries[next].some(m => m.id === aiVisionModel.trim() && m.capabilities?.vision)) setAiVisionModel('');
+  }
+
+  function configureOpenCode() {
+    setManualConnection(false);
+    if (configuredPlan) return;
+    setAiKey('');
+    setClearAiKey(false);
+    setAiProtocol('openai');
+    setAiBaseUrl(openCodeBase('opencode', 'openai'));
+    setAiModel('');
+    setAiVisionModel('');
+    setAiReasoningEffort('auto');
+  }
+
   async function fetchModels() {
     if (!hasDesktopBridge) return;
     const request = ++modelRequest.current;
     if (aiProtocol === 'doubao-cli' || aiProtocol === 'dsh-cli') setModelTarget('primary');
     setLoadingModels(true);
+    setModelPickerOpen(false);
+    setCapHover(null);
+    setModels([]);
     setErrMsg('');
     setSavedMsg('');
     try {
-      const res = await apiFetch<{ models: ModelOption[] }>('/v1/models/list', token, {
+      const res = await apiFetch<{ models: ModelOption[]; openCode?: OpenCodeCatalog }>('/v1/models/list', token, {
         aiProtocol,
         aiBaseUrl,
         ...(aiKey.trim() ? { aiKey: aiKey.trim() } : {}),
       });
       if (request !== modelRequest.current) return;
+      if (configuredPlan && res.openCode) {
+        const entries = res.openCode;
+        const previous = catalog ? catalogPlan : configuredPlan;
+        const next = entries[previous].length ? previous : previous === 'opencode' ? 'opencode-go' : 'opencode';
+        setCatalog(entries);
+        if (!entries[next].length) {
+          setCatalogPlan(previous);
+          return;
+        }
+        choosePlan(next, entries, previous);
+        setModelPickerOpen(true);
+        requestAnimationFrame(() => picker.current?.scrollIntoView({ block: 'nearest' }));
+        return;
+      }
       setModelFilter('');
       setModelLimit(120);
       setModels(res.models);
@@ -399,7 +455,7 @@ export function SettingsModal({
 
   const isCliMode = isCliProtocol(aiProtocol);
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
-  const endpointChanged = !isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
+  const endpointChanged = !isCliMode && !sameOpenCodeService(aiBaseUrl, savedBaseUrl) && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
   const navIndex = Math.max(0, NAV_ITEMS.findIndex(n => n.id === tab));
   const navRef = useRef<HTMLElement>(null);
   const [navIndicator, setNavIndicator] = useState<{ top: number; height: number } | null>(null);
@@ -417,18 +473,6 @@ export function SettingsModal({
       return m.id.toLowerCase().includes(q) || (m.label?.toLowerCase().includes(q) ?? false);
     });
   }, [modelFilter, modelTarget, models]);
-
-  const openCodeProtocolHint = useMemo(() => {
-    if (!aiBaseUrl.toLowerCase().includes('opencode.ai')) return null;
-    const m = aiModel.toLowerCase();
-    if (m.includes('claude') && aiProtocol !== 'anthropic') {
-      return { target: 'anthropic' as AiProtocol, text: L(locale, '检测到 OpenCode 上的 Claude 模型，建议切换为 Anthropic 协议', 'Detected a Claude model on OpenCode — switch to Anthropic protocol') };
-    }
-    if ((m.includes('gpt') || m.includes('o3') || m.includes('qwen') || m.includes('deepseek')) && aiProtocol === 'anthropic') {
-      return { target: 'openai' as AiProtocol, text: L(locale, '检测到非 Claude 模型，建议切换为 OpenAI 兼容协议', 'Detected a non-Claude model — switch to OpenAI Compatible protocol') };
-    }
-    return null;
-  }, [aiBaseUrl, aiModel, aiProtocol, locale]);
 
   return (
     <div
@@ -694,6 +738,15 @@ export function SettingsModal({
                   onSubmit={e => {
                     e.preventDefault();
                     const trimmedVision = textOnlyCli ? '' : aiVisionModel.trim();
+                    if (group && !group.length) return;
+                    if (group && !selectedEntry) {
+                      setErrMsg(L(locale, '请先选择当前分组的主模型', 'Choose a primary model from the selected plan'));
+                      return;
+                    }
+                    if (group && trimmedVision && !group.some(m => m.id === trimmedVision)) {
+                      setErrMsg(L(locale, '请选择当前分组的图片模型，或清除图片模型', 'Pick a vision model from the selected plan or clear it'));
+                      return;
+                    }
                     if (trimmedVision) {
                       const known = models.find(m => m.id === trimmedVision) ?? aiFavoriteModels.find(m => m.id === trimmedVision);
                       if (known && !known.capabilities?.vision) {
@@ -702,8 +755,9 @@ export function SettingsModal({
                       }
                     }
                     void savePatch({
-                      aiProtocol,
-                      ...(!isCliMode ? { aiBaseUrl } : {}),
+                      aiProtocol: selectedEntry?.protocol ?? aiProtocol,
+                      ...(!isCliMode ? { aiBaseUrl: group && selectedEntry ? openCodeBase(catalogPlan, selectedEntry.protocol) : aiBaseUrl } : {}),
+                      ...(group ? { aiOpenCodeModels: group } : {}),
                       aiModel,
                       aiVisionModel: trimmedVision,
                       aiFavoriteModels,
@@ -729,8 +783,16 @@ export function SettingsModal({
                         <button
                           key={p.label}
                           type="button"
-                          className={`preset-pill${!isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') === p.url && aiProtocol === p.protocol ? ' active' : ''}`}
+                          className={`preset-pill${(p.label === 'OpenCode' ? configuredPlan : !isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') === p.url && aiProtocol === p.protocol) ? ' active' : ''}`}
                           onClick={() => {
+                            if (p.label === 'OpenCode') return configureOpenCode();
+                            if (configuredPlan) {
+                              setAiKey('');
+                              setClearAiKey(false);
+                              setAiModel(p.model);
+                              setAiVisionModel('');
+                            }
+                            setManualConnection(true);
                             setAiProtocol(p.protocol);
                             setAiBaseUrl(p.url);
                             if (p.model && !aiModel.trim()) setAiModel(p.model);
@@ -741,7 +803,15 @@ export function SettingsModal({
                       ))}
                     </div>
 
-                    <div className="field-block">
+                    {configuredPlan && !showProtocol && !catalog && (
+                      <div className="section-head">
+                        <strong>{configuredPlan === 'opencode-go' ? 'OpenCode Go' : 'OpenCode'}</strong>
+                        <button type="button" className="inline-link-btn" onClick={() => setManualConnection(true)}>
+                          {L(locale, '手动配置接口', 'Manual setup')}
+                        </button>
+                      </div>
+                    )}
+                    {showProtocol && <div className="field-block">
                       <span className="field-title">{L(locale, '接口协议', 'API Protocol')}</span>
                       <div className="protocol-grid">
                         {PROTOCOL_OPTIONS.map(opt => (
@@ -768,11 +838,11 @@ export function SettingsModal({
                           </button>
                         ))}
                       </div>
-                    </div>
+                    </div>}
 
                     {!isCliMode && (
                       <>
-                        <label className="field-block">
+                        {showProtocol && <label className="field-block">
                           <span className="field-title">{L(locale, '服务接口地址（Base URL）', 'Endpoint Base URL')}</span>
                           <input
                             value={aiBaseUrl}
@@ -783,7 +853,7 @@ export function SettingsModal({
                                 ? 'https://generativelanguage.googleapis.com/v1beta'
                                 : 'https://api.openai.com/v1'}
                           />
-                        </label>
+                        </label>}
 
                         <label className="field-block">
                           <div className="section-head">
@@ -838,26 +908,13 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  {openCodeProtocolHint && (
-                    <div className="protocol-hint">
-                      <span>{openCodeProtocolHint.text}</span>
-                      <button
-                        type="button"
-                        className="tool-btn"
-                        onClick={() => setAiProtocol(openCodeProtocolHint.target)}
-                      >
-                        {L(locale, '一键切换', 'Switch')}
-                      </button>
-                    </div>
-                  )}
-
                   <div className="settings-card settings-stack">
                     {aiProtocol !== 'dsh-cli' && <>
                     <div className="section-head">
                       <span className="field-title">{L(locale, '模型选择', 'Model Selection')}</span>
                       {aiProtocol !== 'codebuddy-cli' && <button
                         type="button"
-                        disabled={loadingModels || !hasDesktopBridge}
+                        disabled={loadingModels || !hasDesktopBridge || (!isCliMode && clearAiKey)}
                         onClick={() => void fetchModels()}
                       >
                         <RefreshCw size={13} className={loadingModels ? 'spin' : ''} />
@@ -865,7 +922,32 @@ export function SettingsModal({
                       </button>}
                     </div>
 
-                    <div className={textOnlyCli ? 'settings-stack' : 'field-grid'}>
+                    {catalog && !models.length && (
+                      <div className="protocol-hint" role="status">
+                        {catalog.restrictedFree
+                          ? L(locale, '当前密钥仅列出 OpenCode 官方客户端专用的免费模型。请启用付费模型或检查 Go 订阅。', 'Only free models restricted to OpenCode are listed. Enable paid models or check your Go subscription.')
+                          : L(locale, '此密钥没有可用的 OpenCode 聊天模型，请检查工作区权限。', 'No OpenCode chat models available. Check workspace access.')}
+                        <button type="button" className="icon-btn sm" onClick={() => setCatalog(undefined)} aria-label={L(locale, '关闭', 'Close')}><X size={14} /></button>
+                      </div>
+                    )}
+                    {catalog && models.length > 0 && (
+                      <div className="section-head">
+                        {catalog.opencode.length && catalog['opencode-go'].length ? (
+                          <div className="seg-group" role="group" aria-label={L(locale, 'OpenCode 计费方式', 'OpenCode plan')}>
+                            {(['opencode', 'opencode-go'] as const).map(plan => (
+                              <button key={plan} type="button" className="seg-btn" aria-pressed={plan === catalogPlan}
+                                onClick={() => choosePlan(plan, catalog, catalogPlan)}>
+                                {plan === 'opencode' ? 'OpenCode' : 'Go'} · {catalog[plan].length}
+                              </button>
+                            ))}
+                          </div>
+                        ) : <strong>{catalogPlan === 'opencode' ? 'OpenCode' : 'OpenCode Go'} · {models.length}</strong>}
+                        {configuredPlan === 'opencode-go' && !catalog['opencode-go'].length
+                          ? <span className="status-tag-warn" role="status">{L(locale, 'Go 不可用，以下模型按量计费', 'Go unavailable. These models are metered.')}</span>
+                          : <InfoTip text={L(locale, 'Go 使用订阅额度，普通 OpenCode 按量计费。', 'Go uses subscription quota. Standard OpenCode is metered.')} />}
+                      </div>
+                    )}
+                    {group?.length !== 0 && <div className={textOnlyCli ? 'settings-stack' : 'field-grid'}>
                       <label
                         className={`field-block model-target-field${modelTarget === 'primary' ? ' active-target' : ''}`}
                         onClick={() => setModelTarget('primary')}
@@ -923,19 +1005,19 @@ export function SettingsModal({
                           placeholder={L(locale, '选中此处后点击下方列表即可填入', 'Focus here & pick from list below')}
                         />
                       </label>}
-                    </div>
+                    </div>}
 
-                    {aiProtocol !== 'codebuddy-cli' && <div className="field-block">
+                    {group?.length !== 0 && aiProtocol !== 'codebuddy-cli' && <div className="field-block">
                       <div className="section-head">
                         <span className="field-title-row">
                           <span className="field-title">{L(locale, '常用模型', 'Favorite Models')}</span>
                           <InfoTip text={L(locale, '在聊天框左下角快速切换；点模型列表星标或上方「加入常用」添加', 'Quick-switch in Chat; star models below or click Favorite above')} />
                         </span>
-                        <span className="mono muted">{aiFavoriteModels.length}</span>
+                        <span className="mono muted">{visibleFavorites.length}</span>
                       </div>
-                      {aiFavoriteModels.length > 0 && (
+                      {visibleFavorites.length > 0 && (
                         <div className="fav-model-chips">
-                          {aiFavoriteModels.map(fav => {
+                          {visibleFavorites.map(fav => {
                             const canPick = modelTarget !== 'vision' || Boolean(fav.capabilities?.vision);
                             return (
                               <div key={fav.id} className={`fav-model-chip${aiModel === fav.id ? ' active' : ''}`}>
@@ -969,7 +1051,7 @@ export function SettingsModal({
                       )}
                     </div>}
 
-                    {effortLevels && effortLevels.length > 0 && <div className="setting-row">
+                    {group?.length !== 0 && effortLevels && effortLevels.length > 0 && <div className="setting-row">
                       <div className="field-title">{L(locale, '默认思考强度', 'Default Reasoning Effort')}</div>
                       <CustomSelect
                         ariaLabel={L(locale, '默认思考强度', 'Default reasoning effort')}
@@ -983,7 +1065,7 @@ export function SettingsModal({
                     </div>}
 
                     {modelPickerOpen && models.length > 0 && (
-                      <div className="model-picker">
+                      <div className="model-picker" ref={picker}>
                         <div className="model-picker-head">
                           {!textOnlyCli && <div className="seg-group" role="group" aria-label={L(locale, '点选填入目标', 'Selection target')}>
                             <button
@@ -1192,7 +1274,7 @@ export function SettingsModal({
 
                   <div className="settings-footer-actions">
                     {!hasDesktopBridge && <span className="field-hint">{L(locale, '请在桌面应用中保存服务设置', 'Save service settings in the Desktop app')}</span>}
-                    <button className="primary" disabled={saving || !hasDesktopBridge}>
+                    <button className="primary" disabled={saving || loadingModels || !hasDesktopBridge || (!!group && !selectedEntry)}>
                       {saving ? L(locale, '保存中…', 'Saving…') : t(locale, 'settings.saveModel')}
                     </button>
                   </div>
@@ -1211,9 +1293,10 @@ export function SettingsModal({
 
                   <div className="local-provider-list">
                     {localProviders.map(provider => {
-                      const isCurrent = status.aiEnabled
-                        && status.aiProtocol === provider.protocol
-                        && (!provider.baseUrl || aiBaseUrl.replace(/\/+$/, '') === provider.baseUrl.replace(/\/+$/, ''));
+                      const isCurrent = status.aiEnabled && (provider.id === 'opencode'
+                        ? !isCliProtocol(status.aiProtocol) && !!openCodePlan(savedBaseUrl)
+                        : status.aiProtocol === provider.protocol
+                        && (!provider.baseUrl || aiBaseUrl.replace(/\/+$/, '') === provider.baseUrl.replace(/\/+$/, '')));
                       const canOneClick = provider.available && provider.id !== 'opencode'
                         && (provider.loggedIn || (provider.kind === 'cli' && provider.protocol !== 'doubao-cli' && provider.protocol !== 'codex-cli'));
                       const switchProvider = isCliProtocol(provider.protocol) && status.aiProtocol !== provider.protocol
@@ -1246,8 +1329,7 @@ export function SettingsModal({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setAiProtocol('openai');
-                                  setAiBaseUrl('https://opencode.ai/zen/v1');
+                                  configureOpenCode();
                                   setTab('model');
                                 }}
                               >

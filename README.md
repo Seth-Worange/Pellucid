@@ -1,7 +1,13 @@
 <div align="center">
-  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-emblem.svg" width="76" height="76" alt="Pellucid" /></a>
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-mark.svg" width="72" height="72" alt="Pellucid 官网" /></a>
   <h1>Pellucid</h1>
   <p><strong>本地优先的精读、批注与 AI 笔记工作台</strong></p>
+  <p>
+    <a href="#下载安装"><img src="docs/images/badge-desktop.svg" height="32" alt="Windows / macOS" /></a>
+    <a href="#浏览器扩展"><img src="docs/images/badge-extension.svg" height="32" alt="Chrome / Edge" /></a>
+    <a href="#数据与隐私"><img src="docs/images/badge-storage.svg" height="32" alt="SQLite / FTS5" /></a>
+    <a href="#把自己的判断留在笔记里"><img src="docs/images/badge-export.svg" height="32" alt="Notion / Obsidian / Typora" /></a>
+  </p>
   <p>
     <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>访问官网</strong></a>
     &nbsp; · &nbsp;
@@ -15,7 +21,9 @@
   </p>
 </div>
 
-在 PDF、Markdown 或网页里划出重点，遇到难懂的图表就框选提问，点击回答中的引用回到原文。读完后，让 Pellucid 结合原文、批注和精选问答起草笔记。逐节修改后，同步到 **Notion**，或导出 Markdown 供 **Obsidian** 或 **Typora** 使用。
+在 PDF、Markdown 或网页里划出重点，框选图表向 AI 提问，点击回答中的引用回到原文。
+
+读完后，让 Pellucid 结合原文、批注和精选问答起草笔记。逐节确认改动，再同步到 **Notion**，或导出 Markdown 供 **Obsidian** 和 **Typora** 使用。
 
 <p align="center">
   <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="docs/images/hero-workbench-zh.png" width="100%" alt="Pellucid 官网 · 桌面端资料库与阅读工作台" /></a>

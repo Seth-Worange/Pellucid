@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="32" viewBox="0 0 128 32">
+  <title>SQLite  ·  FTS5</title>
+  <rect y="1" width="128" height="30" rx="15" fill="#28594e"/>
+  <g transform="translate(11 8) scale(.667)" fill="none" stroke="#b7e3cd" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M3 6a9 3.5 0 1 0 18 0 9 3.5 0 1 0-18 0ZM3 6v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0"/>
+  </g>
+  <text x="34" y="20.5" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600">SQLite  ·  FTS5</text>
+</svg>

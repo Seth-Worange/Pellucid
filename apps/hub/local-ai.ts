@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { CLI_PROVIDER_LABELS, REASONING_EFFORTS, type LocalAiProvider, type ModelOption, type ReasoningEffort } from '../../shared/protocol.ts';
 import { resolveLiveProxyUrl } from './proxy.ts';
+import { openCodeBase } from '../../shared/opencode.ts';
 import { HttpError } from './store.ts';
 
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,160}$/;
@@ -441,15 +442,13 @@ export async function scanLocalAiProviders(fetchImpl: typeof fetch = fetch): Pro
     const hasLocal = Boolean(bin || existsSync(authPath) || process.env.OPENCODE_API_KEY);
     return {
       id: 'opencode',
-      name: 'OpenCode Zen',
+      name: 'OpenCode',
       kind: 'service',
       protocol: 'openai',
       available: hasLocal,
       loggedIn: Boolean(process.env.OPENCODE_API_KEY || existsSync(authPath)),
-      detail: hasLocal
-        ? '已检测到 OpenCode 环境；接入 Claude 模型请选 Anthropic 协议，GPT/开源模型选 OpenAI 协议'
-        : '可使用 OpenCode Zen 网关（https://opencode.ai/zen/v1）',
-      baseUrl: 'https://opencode.ai/zen/v1',
+      detail: hasLocal ? '已检测到 OpenCode 环境' : '使用 OpenCode API Key 接入',
+      baseUrl: openCodeBase('opencode', 'openai'),
       models: [],
     };
   };
