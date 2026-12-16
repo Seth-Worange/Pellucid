@@ -328,14 +328,16 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     if (patch.aiVisionModel !== undefined) next.aiVisionModel = patch.aiVisionModel.trim();
     if (patch.aiFavoriteModels !== undefined) {
       const seen = new Set<string>();
-      next.aiFavoriteModels = patch.aiFavoriteModels
-        .filter(m => m && typeof m.id === 'string' && m.id.trim() && !seen.has(m.id.trim()))
-        .slice(0, 30)
-        .map(m => {
-          const id = m.id.trim();
-          seen.add(id);
-          return { id, label: m.label?.trim() || undefined, capabilities: m.capabilities ?? inferModelCapabilities(id) };
-        });
+      const deduped: ModelOption[] = [];
+      for (const m of patch.aiFavoriteModels) {
+        if (!m || typeof m.id !== 'string') continue;
+        const id = m.id.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        deduped.push({ id, label: m.label?.trim() || undefined, capabilities: m.capabilities ?? inferModelCapabilities(id) });
+        if (deduped.length >= 30) break;
+      }
+      next.aiFavoriteModels = deduped;
     }
     if (patch.aiReasoningEffort !== undefined) next.aiReasoningEffort = patch.aiReasoningEffort;
     const nextEndpoint = endpointKey(effective(next).aiBaseUrl);

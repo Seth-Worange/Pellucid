@@ -9,7 +9,8 @@ import { packager } from '@electron/packager';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const desktopDir = resolve(here, '..');
 const repoRoot = resolve(desktopDir, '../..');
-const { version } = JSON.parse(readFileSync(join(desktopDir, 'package.json'), 'utf8'));
+const desktopPkg = JSON.parse(readFileSync(join(desktopDir, 'package.json'), 'utf8'));
+const { version } = desktopPkg;
 const hubOut = join(desktopDir, 'dist-hub/hub.mjs');
 const stageDir = join(desktopDir, 'out/stage');
 const releaseDir = join(repoRoot, 'release');
@@ -64,8 +65,19 @@ cpSync(join(desktopDir, 'electron'), join(stageDir, 'electron'), { recursive: tr
 cpSync(join(desktopDir, 'dist'), join(stageDir, 'dist'), { recursive: true });
 cpSync(join(desktopDir, 'dist-hub'), join(stageDir, 'dist-hub'), { recursive: true });
 
-// 3. Package standalone desktop app (reuses cached Electron 45 binary offline when present)
-const electronVersion = '45.4.1';
+// Electron loads these files directly. Vite and tsc only check the renderer.
+for (const file of readdirSync(join(stageDir, 'electron'))) {
+  if (/\.[cm]?js$/.test(file)) {
+    execFileSync(process.execPath, ['--check', join(stageDir, 'electron', file)], { stdio: 'inherit' });
+  }
+}
+execFileSync(process.execPath, ['--check', join(stageDir, 'dist-hub/hub.mjs')], { stdio: 'inherit' });
+
+// 3. Package standalone desktop app (reuses cached Electron binary offline when present)
+const installedElectronPkg = join(desktopDir, 'node_modules/electron/package.json');
+const electronVersion = existsSync(installedElectronPkg)
+  ? JSON.parse(readFileSync(installedElectronPkg, 'utf8')).version
+  : String(desktopPkg.devDependencies?.electron ?? '45.4.1').replace(/^[^\d]*/, '');
 const zipName = `electron-v${electronVersion}-${targetPlatform}-${targetArch}.zip`;
 const cacheRoots = [
   process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'electron', 'Cache') : '',

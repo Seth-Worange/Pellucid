@@ -24,6 +24,14 @@ function linkedAssets(body: string) {
   return names;
 }
 
+function samePath(a: string, b: string): boolean {
+  const ra = resolve(a);
+  const rb = resolve(b);
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? ra.toLowerCase() === rb.toLowerCase()
+    : ra === rb;
+}
+
 function conflict(message: string): never {
   throw new HttpError(409, `${message}。草稿已保存在 Pellucid。`);
 }
@@ -37,7 +45,7 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
   const parent = realpathSync(target?.directory ?? dataDir);
   const directory = target?.destination === 'typora' ? parent : join(parent, target ? 'Pellucid' : 'exports');
   mkdirSync(directory, { recursive: true });
-  if (realpathSync(directory) !== resolve(directory)) throw new HttpError(409, '导出目录指向其他位置');
+  if (!samePath(realpathSync(directory), directory)) throw new HttpError(409, '导出目录指向其他位置');
 
   const db = store.db;
   const name = (splitNoteTitle(body).title || source.title).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
@@ -73,7 +81,7 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
     let required: Set<string> | undefined;
     const targetAssets = join(directory, 'assets');
     mkdirSync(targetAssets, { recursive: true });
-    if (realpathSync(targetAssets) !== targetAssets) conflict('图片目录指向其他位置');
+    if (!samePath(realpathSync(targetAssets), targetAssets)) conflict('图片目录指向其他位置');
     for (const name of refs) {
       const src = join(dataDir, 'assets', name);
       const dest = join(targetAssets, name);

@@ -9,7 +9,7 @@ import './demo-tour.css';
 
 type Phase = 'idle' | 'thinking' | 'streaming' | 'done';
 type DemoTab = 'annotations' | 'questions' | 'note';
-type ExitMode = null | 'launch';
+type ExitMode = null | 'launch' | 'dismiss';
 
 const TAB_INDEX: Record<DemoTab, number> = { annotations: 0, questions: 1, note: 2 };
 
@@ -97,25 +97,35 @@ export function DemoTour({ open, locale, onClose, onImport }: {
     if (exitTimer.current) clearTimeout(exitTimer.current);
   }, []);
 
-  const beginExit = useCallback((after?: () => void) => {
+  const beginExit = useCallback((after?: () => void, quick = false) => {
     if (exitMode) return;
     clearTimers();
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (quick || reduced) {
+      setExitMode('dismiss');
+      exitTimer.current = window.setTimeout(() => {
+        exitTimer.current = null;
+        setMounted(false);
+        setExitMode(null);
+        onClose(false);
+        after?.();
+      }, reduced ? 80 : 160);
+      return;
+    }
     setExitMode('launch');
-    const duration = reduced ? 180 : 1180;
     exitTimer.current = window.setTimeout(() => {
       exitTimer.current = null;
       setMounted(false);
       setExitMode(null);
       onClose(true);
       after?.();
-    }, duration);
+    }, 520);
   }, [exitMode, clearTimers, onClose]);
 
   useEffect(() => {
     if (!mounted || exitMode) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') beginExit();
+      if (e.key === 'Escape') beginExit(undefined, true);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -308,7 +318,7 @@ export function DemoTour({ open, locale, onClose, onImport }: {
       role="dialog"
       aria-modal="true"
       aria-label={L(locale, '阅读入门交互示例', 'Interactive reading guide')}
-      onMouseDown={e => { if (e.target === e.currentTarget) beginExit(); }}
+      onMouseDown={e => { if (e.target === e.currentTarget) beginExit(undefined, true); }}
     >
       <div className="dm-frame">
         <header className="dm-bar">
@@ -321,7 +331,7 @@ export function DemoTour({ open, locale, onClose, onImport }: {
             type="button"
             className="icon-btn sm"
             aria-label={L(locale, '退出示例', 'Exit demo')}
-            onClick={() => beginExit()}
+            onClick={() => beginExit(undefined, true)}
           >
             <X size={15} />
           </button>
@@ -587,6 +597,8 @@ export function DemoTour({ open, locale, onClose, onImport }: {
             <button
               key={i}
               type="button"
+              role="tab"
+              aria-selected={i === step}
               className="dm-dot"
               data-reached={i <= step}
               data-current={i === step}
@@ -614,7 +626,7 @@ export function DemoTour({ open, locale, onClose, onImport }: {
               </button>
             </>
           ) : (
-            <button type="button" className="ghost" onClick={() => beginExit()}>
+            <button type="button" className="ghost" onClick={() => beginExit(undefined, true)}>
               {L(locale, '跳过', 'Skip')}
             </button>
           )}

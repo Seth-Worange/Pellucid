@@ -28,6 +28,12 @@ export default defineContentScript({
 
     const handle = document.createElement('div');
     handle.className = 'resize-handle';
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-valuemin', String(MIN_OVERLAY_WIDTH));
+    handle.setAttribute('aria-valuemax', String(MAX_OVERLAY_WIDTH));
+    handle.setAttribute('aria-valuenow', String(DEFAULT_OVERLAY_WIDTH));
+    handle.tabIndex = 0;
     handle.setAttribute('aria-label', '拖动调整宽度，双击恢复默认');
     handle.dataset.tooltip = '拖动调整宽度 · 双击恢复默认';
 
@@ -215,27 +221,42 @@ export default defineContentScript({
         background: rgba(255, 255, 255, 0.24);
       }
       .drawer[data-theme='dark'] .ext-tooltip {
-        background: #1a1a1a;
-        color: #efefef;
-        border-color: rgba(255, 255, 255, 0.11);
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+        background:
+          linear-gradient(152deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%),
+          rgba(26, 28, 34, 0.84);
+        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        backdrop-filter: blur(18px) saturate(160%);
+        color: #f3f4f6;
+        box-shadow:
+          0 0 0 0.5px rgba(255, 255, 255, 0.14),
+          0 10px 28px rgba(0, 0, 0, 0.52),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
       }
       @media (prefers-color-scheme: dark) {
         .drawer:not([data-theme='light']) {
           --panel-paper: #111111;
           box-shadow:
-            0 24px 64px rgba(0, 0, 0, 0.62),
-            0 6px 20px rgba(0, 0, 0, 0.36),
-            0 0 0 1px rgba(255, 255, 255, 0.12);
+            0 0 0 0.5px rgba(0, 0, 0, 0.62),
+            0 14px 36px -4px rgba(0, 0, 0, 0.54),
+            0 32px 76px -12px rgba(0, 0, 0, 0.68);
+        }
+        .drawer:not([data-theme='light'])::before {
+          background: linear-gradient(135deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0.14) 26%, rgba(255, 255, 255, 0.03) 54%, rgba(255, 255, 255, 0.24) 100%);
         }
         .drawer:not([data-theme='light']) .resize-handle::after {
           background: rgba(255, 255, 255, 0.24);
         }
         .drawer:not([data-theme='light']) .ext-tooltip {
-          background: #1a1a1a;
-          color: #efefef;
-          border-color: rgba(255, 255, 255, 0.11);
-          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+          background:
+            linear-gradient(152deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%),
+            rgba(26, 28, 34, 0.84);
+          -webkit-backdrop-filter: blur(18px) saturate(160%);
+          backdrop-filter: blur(18px) saturate(160%);
+          color: #f3f4f6;
+          box-shadow:
+            0 0 0 0.5px rgba(255, 255, 255, 0.14),
+            0 10px 28px rgba(0, 0, 0, 0.52),
+            inset 0 1px 0 rgba(255, 255, 255, 0.16);
         }
       }
       @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
@@ -325,7 +346,22 @@ export default defineContentScript({
 
     handle.addEventListener('dblclick', () => {
       applyWidth(DEFAULT_OVERLAY_WIDTH);
+      handle.setAttribute('aria-valuenow', String(DEFAULT_OVERLAY_WIDTH));
       persistWidth(DEFAULT_OVERLAY_WIDTH);
+    });
+
+    handle.addEventListener('keydown', event => {
+      let next: number | null = null;
+      if (event.key === 'ArrowLeft') next = width + 24;
+      else if (event.key === 'ArrowRight') next = width - 24;
+      else if (event.key === 'Home') next = MAX_OVERLAY_WIDTH;
+      else if (event.key === 'End') next = MIN_OVERLAY_WIDTH;
+      if (next === null) return;
+      event.preventDefault();
+      const clamped = clampOverlayWidth(next);
+      applyWidth(clamped);
+      handle.setAttribute('aria-valuenow', String(clamped));
+      persistWidth(clamped);
     });
 
     handle.addEventListener('pointerdown', event => {

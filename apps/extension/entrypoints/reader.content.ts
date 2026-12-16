@@ -31,6 +31,8 @@ export default defineContentScript({
 
     const toolbar = document.createElement('div');
     toolbar.className = 'bar';
+    toolbar.setAttribute('role', 'toolbar');
+    toolbar.setAttribute('aria-label', '批注工具栏');
     toolbar.hidden = true;
 
     const swatches = document.createElement('div');
@@ -112,7 +114,7 @@ export default defineContentScript({
         --lg-thin: 0.06;
         --lg-dense: 0.22;
         --lg-sat: 1.8;
-        --lg-bri: 1.06;
+        --lg-bri: 0.99;
         --lg-ink: rgba(0, 0, 0, 0.86);
         --lg-blend: multiply;
         --lg-rim-top-a: 1;
@@ -176,8 +178,8 @@ export default defineContentScript({
       .swatches { display: flex; align-items: center; gap: 6px; padding: 0 4px; }
       .swatch {
         width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
-        background: var(--dot);
-        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 1px 2px rgba(15, 23, 42, 0.18);
+        background: radial-gradient(circle at 32% 28%, color-mix(in srgb, #fff 42%, var(--dot)) 0%, var(--dot) 58%, color-mix(in srgb, var(--dot) 84%, #000) 100%);
+        box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.65), 0 1px 2px rgba(15, 23, 42, 0.22);
         transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       .swatch:hover:not(:disabled) {
@@ -261,7 +263,7 @@ export default defineContentScript({
         --lg-thin: 0.06;
         --lg-dense: 0.22;
         --lg-sat: 1.8;
-        --lg-bri: 1.06;
+        --lg-bri: 0.99;
         --lg-ink: rgba(0, 0, 0, 0.86);
         --lg-blend: multiply;
         --lg-rim-top-a: 1;
@@ -701,19 +703,35 @@ export default defineContentScript({
         positionAt(range.getBoundingClientRect(), false);
       });
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !toolbar.hidden) {
+        toolbar.hidden = true;
+        selected = null;
+        activeEntry = null;
+        hideTooltip();
+      }
+    };
     document.addEventListener('selectionchange', showSelection);
     document.addEventListener('click', onDocumentClick);
     window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
     ctx.addEventListener(window, 'wxt:locationchange', () => { lastHref = location.href; void refresh(); });
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver(mutations => {
       if (location.href !== lastHref) {
         lastHref = location.href;
-        if (sourceUrl(lastHref) !== page) void refresh();
+        if (sourceUrl(lastHref) !== page) { void refresh(); return; }
       }
       if (!entries.length || redrawTimer !== undefined) return;
-      redrawTimer = window.setTimeout(() => { redrawTimer = undefined; redraw(); }, 250);
+      // Avoid rescanning the full DOM on live timers/streams when all existing highlight ranges are still connected
+      const pageEntriesCount = entries.filter(e => !e.anchor.chat).length;
+      const missingOrDetached = rendered.length < pageEntriesCount
+        || rendered.some(r => !r.range.startContainer.isConnected || !r.range.endContainer.isConnected);
+      if (!missingOrDetached) return;
+      const relevant = mutations.some(m => m.target !== element && !element.contains(m.target));
+      if (!relevant) return;
+      redrawTimer = window.setTimeout(() => { redrawTimer = undefined; redraw(); }, 600);
     });
-    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
 
     const listener: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (raw, sender, sendResponse) => {
       const value = raw as ReaderRequest;
@@ -741,6 +759,7 @@ export default defineContentScript({
       document.removeEventListener('selectionchange', showSelection);
       document.removeEventListener('click', onDocumentClick);
       window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('keydown', onKeyDown);
       observer.disconnect();
       cancelAnimationFrame(scrollFrame);
       clearTimeout(redrawTimer);

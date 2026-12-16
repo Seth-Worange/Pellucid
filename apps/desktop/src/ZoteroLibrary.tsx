@@ -52,10 +52,12 @@ export function ZoteroLibrary({ locale, load, open, close }: {
       </li>;
     });
   }
-  return <dialog ref={dialog} data-liquid-glass="modal" className="chat-catalog zotero-dialog" aria-labelledby="zotero-title" onCancel={close}>
+  return <dialog ref={dialog} data-liquid-glass="modal" className="chat-catalog zotero-dialog" aria-labelledby="zotero-title"
+    onClick={event => { if (event.target === event.currentTarget) close(); }}
+    onCancel={close}>
     <div className="section-head"><h2 id="zotero-title">{L(locale,'Zotero 资料库','Zotero library')}</h2>
-      <div className="subbar-group"><button className="icon-btn" aria-label={L(locale,'刷新','Refresh')} disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshCw size={15}/></button>
-      <button className="icon-btn" aria-label={L(locale,'关闭','Close')} onClick={close}><X size={16}/></button></div></div>
+      <div className="subbar-group"><button type="button" className="icon-btn" aria-label={L(locale,'刷新','Refresh')} disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshCw size={15} className={loading ? 'spin' : undefined}/></button>
+      <button type="button" className="icon-btn" aria-label={L(locale,'关闭','Close')} onClick={close}><X size={16}/></button></div></div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="zotero-columns"><nav aria-label={L(locale,'Zotero 分类','Zotero collections')}>
       <button className="lib-nav-row" aria-pressed={folder===null} onClick={()=>select(null)}><BookOpen size={14}/><span className="lib-nav-label">{L(locale,'全部条目','All items')}</span></button>

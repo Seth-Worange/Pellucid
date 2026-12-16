@@ -103,6 +103,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
   rootUrlRef.current = rootUrl;
   const urlRef = useRef(url);
   urlRef.current = url;
+  const readyRef = useRef(false);
 
   const pendingExtractRef = useRef<Map<string, (val: LivePageSnapshot | null) => void>>(new Map());
   const pendingLocateRef = useRef<{ anchor?: Anchor; text?: string } | null>(null);
@@ -156,11 +157,19 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
 
   const locate = useCallback((target: { anchor?: Anchor; text?: string }) => {
     const wv = webviewRef.current;
-    if (!wv) return;
+    if (!wv) {
+      pendingLocateRef.current = target;
+      return;
+    }
     const targetPage = target.anchor?.pageUrl;
     if (targetPage && normalizeUrl(targetPage) !== normalizeUrl(urlRef.current)) {
       pendingLocateRef.current = target;
+      readyRef.current = false;
       navigate(targetPage);
+      return;
+    }
+    if (!readyRef.current) {
+      pendingLocateRef.current = target;
       return;
     }
     try {
@@ -197,25 +206,30 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
 
     let locateTimer: number | undefined;
     let navHighlightTimer: number | undefined;
-    const onStartLoading = () => setLoading(true);
+    const flushPendingLocate = (delayMs: number) => {
+      if (!pendingLocateRef.current) return;
+      const queued = pendingLocateRef.current;
+      pendingLocateRef.current = null;
+      if (locateTimer !== undefined) window.clearTimeout(locateTimer);
+      locateTimer = window.setTimeout(() => {
+        locateTimer = undefined;
+        try { wv.send('pellucid:locate', queued); } catch { /* ignore */ }
+      }, delayMs);
+    };
+    const onStartLoading = () => { setLoading(true); readyRef.current = false; };
     const onStopLoading = () => {
       setLoading(false);
+      readyRef.current = true;
       syncNav();
       pushHighlights();
-      if (pendingLocateRef.current) {
-        const queued = pendingLocateRef.current;
-        pendingLocateRef.current = null;
-        if (locateTimer !== undefined) window.clearTimeout(locateTimer);
-        locateTimer = window.setTimeout(() => {
-          locateTimer = undefined;
-          try { wv.send('pellucid:locate', queued); } catch { /* ignore */ }
-        }, 280);
-      }
+      flushPendingLocate(240);
     };
     const onDomReady = () => {
+      readyRef.current = true;
       setReady(true);
       syncNav();
       pushHighlights();
+      flushPendingLocate(160);
     };
     const onFail = (event: Event) => {
       const { isMainFrame, errorCode, validatedURL } = event as Event & { isMainFrame: boolean; errorCode: number; validatedURL: string };
@@ -224,6 +238,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
       setFailedUrl(failed);
       setUrl(failed);
       setLoading(false);
+      readyRef.current = false;
       setReady(false);
     };
     const onNavigate = (e: Event & { url?: string; httpResponseCode?: number; isMainFrame?: boolean }) => {

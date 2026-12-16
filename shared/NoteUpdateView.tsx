@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { Check, Eye, GitCompareArrows } from 'lucide-react';
 import type { Citation, NoteChange } from './protocol.ts';
+import { defaultOmissions } from './note-sections.ts';
 import { parseChatFlow } from './chat-flow.ts';
 import { ChatFlowView } from './ChatFlowView.tsx';
 import { NoteSources } from './NoteSources.tsx';
@@ -94,11 +95,13 @@ function renderInlineOps(ops: InlineDiffOp[], renderers: NoteUpdateRenderers): R
   });
 }
 
-function renderHeadingTag(level: 1 | 2 | 3 | 4, content: ReactNode, className?: string) {
+function renderHeadingTag(level: 1 | 2 | 3 | 4 | 5 | 6, content: ReactNode, className?: string) {
   if (level === 1) return <h1 className={className}>{content}</h1>;
   if (level === 2) return <h2 className={className}>{content}</h2>;
   if (level === 3) return <h3 className={className}>{content}</h3>;
-  return <h4 className={className}>{content}</h4>;
+  if (level === 4) return <h4 className={className}>{content}</h4>;
+  if (level === 5) return <h5 className={className}>{content}</h5>;
+  return <h6 className={className}>{content}</h6>;
 }
 
 function renderBlockContent(block: MarkdownBlock, renderers: NoteUpdateRenderers, en: boolean): ReactNode {
@@ -335,10 +338,10 @@ function ChangeSection({
     );
   }
 
-  // Title change: render cleanly as finished H1 with subtle change accent
+  // Title change: render cleanly as finished H1 with accurate change kind accent
   if (change.isTitle) {
     return (
-      <div className="nd-section is-title is-added">
+      <div className={`nd-section is-title is-${kind}`}>
         <div className="nd-section-body">
           {diffs.map((entry, idx) => renderDiffEntry(entry, idx, renderers, en))}
         </div>
@@ -397,8 +400,8 @@ export function NoteUpdateView({
   currentNote,
   changes,
   citations,
-  isSelected,
-  onToggle,
+  omitted,
+  onOmittedChange,
   onCiteEvidence,
   renderers = {},
   en = false,
@@ -407,8 +410,8 @@ export function NoteUpdateView({
   currentNote: string;
   changes: NoteChange[];
   citations?: Citation[];
-  isSelected: (heading: string) => boolean;
-  onToggle: (heading: string, checked: boolean) => void;
+  omitted: ReadonlySet<string>;
+  onOmittedChange: (next: Set<string>) => void;
   onCiteEvidence: (citation: Citation) => void;
   renderers?: NoteUpdateRenderers;
   en?: boolean;
@@ -417,10 +420,23 @@ export function NoteUpdateView({
   const [viewMode, setViewMode] = useState<'diff' | 'final'>('diff');
   const slots = useMemo(() => buildNoteDocumentSlots(currentNote, changes), [currentNote, changes]);
   const summary = useMemo(() => summarizeNoteChanges(changes), [changes]);
+  const isSelected = (heading: string) => !omitted.has(heading);
+  const bodyChanges = changes.filter(c => !c.isTitle);
+  const individual = defaultOmissions(changes);
+  const bulk = bodyChanges.filter(c => !individual.has(c.heading));
+  const clearAll = bulk.every(c => isSelected(c.heading));
+  const toggle = (items: NoteChange[], checked: boolean) => {
+    const next = new Set(omitted);
+    for (const { heading } of items) {
+      if (checked) next.delete(heading);
+      else next.add(heading);
+    }
+    onOmittedChange(next);
+  };
 
   return (
     <div className={`nd-document${viewMode === 'final' ? ' is-final' : ''}${className ? ` ${className}` : ''}`}>
-      <div data-liquid-glass="toolbar" className="nd-toolbar">
+      <div data-liquid-glass="toolbar" data-glass-auto-ink="off" className="nd-toolbar">
         <div className="nd-summary" aria-label={en ? 'Change summary' : '改动摘要'}>
           {summary.added > 0 && (
             <span className="nd-stat is-added">
@@ -439,6 +455,16 @@ export function NoteUpdateView({
           )}
           {summary.total === 0 && (
             <span className="nd-stat is-added">{en ? 'Title updated' : '标题更新'}</span>
+          )}
+          {bodyChanges.length > 1 && bulk.length > 0 && (
+            <button
+              type="button"
+              className="nd-select-all-btn"
+              title={en ? 'Select edits to personal text and deletions individually' : '手写内容和删除项需单独勾选'}
+              onClick={() => toggle(clearAll ? bodyChanges : bulk, !clearAll)}
+            >
+              {clearAll ? (en ? 'Clear selection' : '取消全选') : (en ? 'Select all' : '全选')}
+            </button>
           )}
         </div>
         <div className="nd-mode-switch" role="group" aria-label={en ? 'Preview mode' : '预览模式'}>
@@ -481,7 +507,7 @@ export function NoteUpdateView({
               key={slot.key}
               change={change}
               selected={change.isTitle ? true : isSelected(change.heading)}
-              onToggle={checked => onToggle(change.heading, checked)}
+              onToggle={checked => toggle([change], checked)}
               viewMode={viewMode}
               citations={citations}
               onCiteEvidence={onCiteEvidence}

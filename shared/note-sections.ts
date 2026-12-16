@@ -110,6 +110,11 @@ export function noteChanges(body: string, generated: string, owned: string[], co
   return changes;
 }
 
+// Replacing personal text and removing a section always require individual approval.
+export function defaultOmissions(changes: NoteChange[] = []) {
+  return new Set(changes.filter(c => !c.isTitle && (c.protected || !c.after)).map(c => c.heading));
+}
+
 export function mergeNoteChanges(body: string, changes: NoteChange[], owned: string[], approved: string[] = []) {
   const appliedHeadings = new Set<string>();
   for (const { heading, before, after, insertBefore, protected: protectedText } of changes) {

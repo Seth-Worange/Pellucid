@@ -149,3 +149,24 @@ test('buildNoteDocumentSlots assembles full finished article order with untouche
   );
   assert.deepEqual(summarizeNoteChanges(changes), { added: 2, revised: 1, removed: 1, total: 4 });
 });
+
+test('parseMarkdownBlocks preserves escaped pipes in table cells and supports H5/H6 headings', () => {
+  const md = [
+    '##### 五级标题',
+    '',
+    '###### 六级标题',
+    '',
+    '| 表达式 | 说明 |',
+    '| --- | --- |',
+    '| a \\| b | 按位或 |',
+  ].join('\n');
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks[0]?.kind, 'heading');
+  assert.equal(blocks[0]?.kind === 'heading' && blocks[0].level, 5);
+  assert.equal(blocks[1]?.kind, 'heading');
+  assert.equal(blocks[1]?.kind === 'heading' && blocks[1].level, 6);
+  assert.equal(blocks[2]?.kind, 'table');
+  if (blocks[2]?.kind === 'table') {
+    assert.deepEqual(blocks[2].rows, [['a | b', '按位或']]);
+  }
+});

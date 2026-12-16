@@ -268,9 +268,17 @@ async function serveWorkbench(incoming) {
       response.once('close', hub.close);
       const noBody = [204, 205, 304].includes(response.statusCode);
       if (noBody) response.resume();
+      const responseHeaders = {
+        'Content-Type': response.headers['content-type'] ?? 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      };
+      for (const name of ['x-pellucid-pdf-hash', 'x-pellucid-proof', 'content-disposition', 'etag']) {
+        const val = response.headers[name];
+        if (typeof val === 'string' && val) responseHeaders[name] = val;
+      }
       return new Response(noBody ? null : Readable.toWeb(response), {
         status: response.statusCode,
-        headers: { 'Content-Type': response.headers['content-type'] ?? 'application/octet-stream', 'Cache-Control': 'no-store' },
+        headers: responseHeaders,
       });
     } catch (error) {
       hub?.close();
@@ -556,9 +564,9 @@ if (!singleLock) {
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  handle('pick-directory', async () => {
+  handle('pick-directory', async title => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-      title: '选择 Obsidian Vault 导出目录',
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 120) : '选择目录',
       properties: ['openDirectory'],
     });
     return result.canceled ? null : result.filePaths[0] ?? null;

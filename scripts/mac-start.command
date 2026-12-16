@@ -26,7 +26,7 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
-if [ "$NODE_MAJOR" -lt 24 ]; then
+if [ "$NODE_MAJOR" -ne 24 ]; then
   echo ""
   echo "当前 Node.js 版本为 $(node -v)，Pellucid 需要 Node 24（依赖内置 node:sqlite）。"
   echo "可执行：brew install node@24"
@@ -48,7 +48,7 @@ if [ ! -d "node_modules" ] || [ ! -d "apps/desktop/node_modules" ]; then
   pnpm install
 fi
 
-if [ ! -f "apps/desktop/dist/index.html" ]; then
+if [ ! -f "apps/desktop/dist/index.html" ] || [ -n "$(find apps/desktop/src shared -type f -newer apps/desktop/dist/index.html -print -quit 2>/dev/null)" ]; then
   echo "正在构建桌面工作台..."
   pnpm --filter @pellucid/desktop build
 fi

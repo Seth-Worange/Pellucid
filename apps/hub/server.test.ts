@@ -2682,3 +2682,83 @@ test('allows annotations during active AI stream, blocks deleting active source,
   assert.equal((await call(`/v1/trash/${source.id}`, undefined, 'DELETE')).statusCode, 200);
   assert.equal(fs.existsSync(savedPdfPath), false);
 });
+
+test('deduplicates favorite models, accepts rendered answer excerpts in organizer, escapes short search wildcards, and reclaims orphan assets', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-reg-'));
+  const token = 't'.repeat(48);
+  const settingsToken = 's'.repeat(48);
+  const hub = createHub({
+    dataDir: dir,
+    token,
+    settingsToken,
+    answer: async function* () {
+      yield '核心结论：**预热缓存**通过 `KV Cache` 降低延迟 $T = 0.5$ [E1]。';
+    },
+  });
+  t.after(async () => {
+    await hub.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST', extraHeaders?: Record<string, string>) => hub.inject({
+    method, url, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, ...extraHeaders }, payload,
+  });
+
+  // 1. aiFavoriteModels deduplication must filter duplicates cleanly
+  const dupFavs = [
+    { id: 'gpt-4o' }, { id: 'gpt-4o' }, { id: ' gpt-4o ' },
+    ...Array.from({ length: 27 }, (_, idx) => ({ id: `model-${idx}` })),
+  ];
+  const savedSettings = await call('/v1/settings', { aiFavoriteModels: dupFavs }, 'PUT', { 'x-pellucid-settings-token': settingsToken });
+  assert.equal(savedSettings.statusCode, 200, savedSettings.body);
+  const favIds = savedSettings.json<{ settings: { aiFavoriteModels: Array<{ id: string }> } }>().settings.aiFavoriteModels.map(m => m.id);
+  assert.equal(favIds.length, 28);
+  assert.equal(new Set(favIds).size, 28);
+
+  // 2. Organizer must accept rendered plain-text excerpts spanning bold/code/math/citation and reject unrelated text
+  const cap1 = await call('/v1/captures', { url: 'https://example.org/p1', title: 'Alpha', markdown: '普通段落 50% 达标，还有 a_b 指标。' });
+  const src1 = cap1.json<{ source: Source }>().source;
+  const qId = randomUUID();
+  const ctx = (await call(`/v1/sources/${src1.id}/context`, { id: qId, question: '结论是什么？' })).json<ContextPreview>();
+  assert.equal((await call(`/v1/sources/${src1.id}/ask`, { id: qId, question: '结论是什么？', contextHash: ctx.hash })).statusCode, 200);
+
+  const okExcerpt = await call(`/v1/sources/${src1.id}/organizer/materials`, {
+    kind: 'answer',
+    turnId: qId,
+    excerpt: '预热缓存通过 KV Cache 降低延迟',
+  });
+  assert.equal(okExcerpt.statusCode, 200, okExcerpt.body);
+
+  const badExcerpt = await call(`/v1/sources/${src1.id}/organizer/materials`, {
+    kind: 'answer',
+    turnId: qId,
+    excerpt: '完全无关的捏造内容 XYZ',
+  });
+  assert.equal(badExcerpt.statusCode, 400);
+
+  // 3. Short (<3 chars) search in passages must escape LIKE wildcards (% and _)
+  const hitPercent = (await call('/v1/search?q=0%25')).json<{ hits: Array<{ hitKind: string }> }>().hits;
+  assert.ok(hitPercent.some(h => h.hitKind === 'document'));
+  const missWildcard = (await call('/v1/search?q=aX')).json<{ hits: Array<{ hitKind: string }> }>().hits;
+  assert.equal(missWildcard.length, 0);
+
+  // 4. Purging a source must reclaim unreferenced assets while preserving assets referenced by another source
+  const pngA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const pngB = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  const assetA = (await call('/v1/assets', { dataUrl: pngA })).json<{ asset: string }>().asset;
+  const assetB = (await call('/v1/assets', { dataUrl: pngB })).json<{ asset: string }>().asset;
+  const cap2 = await call('/v1/captures', { url: 'https://example.org/p2', title: 'Beta', markdown: '第二篇文档' });
+  const src2 = cap2.json<{ source: Source }>().source;
+  assert.equal((await call(`/v1/sources/${src1.id}/note`, { body: `![a](assets/${assetA})\n![b](assets/${assetB})`, baseRevision: 0 }, 'PUT')).statusCode, 200);
+  assert.equal((await call(`/v1/sources/${src2.id}/note`, { body: `![shared](assets/${assetB})`, baseRevision: 0 }, 'PUT')).statusCode, 200);
+
+  const pathA = join(dir, 'assets', assetA);
+  const pathB = join(dir, 'assets', assetB);
+  assert.equal(fs.existsSync(pathA), true);
+  assert.equal(fs.existsSync(pathB), true);
+
+  assert.equal((await call(`/v1/sources/${src1.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await call(`/v1/trash/${src1.id}`, undefined, 'DELETE')).statusCode, 200);
+  assert.equal(fs.existsSync(pathA), false);
+  assert.equal(fs.existsSync(pathB), true);
+});

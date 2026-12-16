@@ -68,6 +68,7 @@ async function cloudTranslation(request: typeof fetch, config: TranslationConfig
     if (typeof result !== 'string' || !result.trim()) throw new Error();
     return result;
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (error instanceof HttpError) throw error;
     throw new HttpError(502, '翻译服务暂时不可用，请稍后重试');
   }
@@ -262,6 +263,7 @@ export function createSelectionTranslator(request: typeof fetch = fetch) {
         if (Number(data.responseStatus) !== 200 || typeof value !== 'string' || !value.trim()) throw new Error();
         translated.push(value.trim());
       } catch (error) {
+        if (signal?.aborted) throw error;
         if (error instanceof HttpError) throw error;
         throw new HttpError(502, '翻译服务暂时不可用，请稍后重试');
       }

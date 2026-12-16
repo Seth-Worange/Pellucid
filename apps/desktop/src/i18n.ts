@@ -56,7 +56,7 @@ const DICT: Record<string, { zh: string; en: string }> = {
   'chat.send': { zh: '发送', en: 'Send' },
   'chat.retry': { zh: '重试', en: 'Retry' },
   'chat.errTitle': { zh: '回复未能完成', en: 'Response failed' },
-  'chat.placeholder': { zh: 'How can I help you today?', en: 'How can I help you today?' },
+  'chat.placeholder': { zh: '围绕当前文档提问…', en: 'Ask about this document…' },
   'chat.placeholderSel': { zh: '围绕选中内容提问…', en: 'Ask about the selected passage…' },
   'chat.placeholderQueue': { zh: '输入追加下一个问题…', en: 'Type a follow-up question…' },
 

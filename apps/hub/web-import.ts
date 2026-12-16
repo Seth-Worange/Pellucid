@@ -5,7 +5,8 @@ import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { Readable } from 'node:stream';
 import { HttpError } from './store.ts';
-import { smartFetch } from './ai.ts';
+import { fetchViaHttpProxy, smartFetch } from './ai.ts';
+import { resolveLiveProxyUrl } from './proxy.ts';
 
 const MAX_HTML_BYTES = 6 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -139,6 +140,23 @@ async function fetchPublicPage(url: URL, init: RequestInit): Promise<Response> {
   }
   const target = addresses.find(entry => entry.family === 4) ?? addresses[0];
   if (!target) throw new HttpError(502, '无法解析网页域名');
+
+  // When a system HTTP/HTTPS proxy is active, route validated public URLs through it
+  // instead of bypassing proxy rules with direct socket connections.
+  const proxyStr = await resolveLiveProxyUrl();
+  if (proxyStr) {
+    try {
+      return await fetchViaHttpProxy(url, new URL(proxyStr), {
+        ...init,
+        method: 'GET',
+        headers: { ...Object.fromEntries(new Headers(init.headers)), 'accept-encoding': 'identity' },
+      });
+    } catch (err) {
+      if (init.signal?.aborted) throw err;
+      // Fall through to direct pinned-IP fetch if local proxy transiently fails
+    }
+  }
+
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   // Keep TLS/Host bound to the URL and connect only to the validated address.
   return new Promise((resolve, reject) => {

@@ -37,6 +37,10 @@ export function TooltipLayer() {
       if (liveTitle && liveTitle.trim()) {
         const clean = liveTitle.trim();
         el.setAttribute('data-tooltip', clean);
+        // Preserve accessible name for icon-only controls when stripping native `title`.
+        if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby') && !el.textContent?.trim()) {
+          el.setAttribute('aria-label', clean);
+        }
         el.removeAttribute('title');
         return clean;
       }
@@ -127,8 +131,14 @@ export function TooltipLayer() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!tip || !tipRef.current) return;
-    const box = tipRef.current.getBoundingClientRect();
+    const el = tipRef.current;
+    if (!tip || !el) return;
+    if (typeof el.showPopover === 'function') {
+      try {
+        if (!el.matches(':popover-open')) el.showPopover();
+      } catch { /* ignore unsupported popover environments */ }
+    }
+    const box = el.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const gap = 8;
@@ -146,6 +156,13 @@ export function TooltipLayer() {
     }
 
     setPos({ left: Math.round(left), top: Math.round(top), placement });
+    return () => {
+      if (typeof el.hidePopover === 'function') {
+        try {
+          if (el.matches(':popover-open')) el.hidePopover();
+        } catch { /* ignore */ }
+      }
+    };
   }, [tip]);
 
   if (!tip) return null;
@@ -154,6 +171,7 @@ export function TooltipLayer() {
     <div
       ref={tipRef}
       role="tooltip"
+      popover="manual"
       data-liquid-glass="chip" className={`app-tooltip placement-${pos.placement}`}
       style={{ left: pos.left, top: pos.top }}
     >

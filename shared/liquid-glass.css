@@ -263,8 +263,7 @@
 .glass-preview-pill > span:not(.preview-dot):not(.preview-sep),
 .settings-sidebar-head h2,
 .settings-content-head h3,
-.glass-toolbar .glass-action svg,
-.nd-summary .nd-stat-label {
+.glass-toolbar .glass-action svg {
   color: var(--lg-ink);
   mix-blend-mode: var(--lg-blend);
 }

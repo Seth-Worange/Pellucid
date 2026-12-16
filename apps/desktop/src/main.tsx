@@ -2,7 +2,7 @@ import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
-import { cleanNoteReferences } from '../../../shared/note-sections.ts';
+import { cleanNoteReferences, defaultOmissions } from '../../../shared/note-sections.ts';
 import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
+import { createAnnotationEdits, type AnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
@@ -123,7 +124,7 @@ interface DesktopBridge {
   openExternal?: (url: string) => Promise<boolean>;
   pickMarkdownFile: () => Promise<string | null>;
   pickPdfFile: () => Promise<string | null>;
-  pickDirectory: () => Promise<string | null>;
+  pickDirectory: (title?: string) => Promise<string | null>;
   setTheme: (mode: ThemeMode) => Promise<void>;
 }
 
@@ -336,6 +337,7 @@ function App() {
   const [editSourceCollection, setEditSourceCollection] = useState('');
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
   const [sourceMetaErr, setSourceMetaErr] = useState('');
+  const [libraryError, setLibraryError] = useState('');
   const [openSectionHint, setOpenSectionHint] = useState<OpenSection & { sourceId: string }>();
   const [catalog, setCatalog] = useState<{ sourceId?: string; sessionId?: string }>();
   const [chatProjects, setChatProjects] = useState<ChatProject[]>();
@@ -515,6 +517,8 @@ function App() {
 
   const [trashedSources, setTrashedSources] = useState<SourceSummary[]>([]);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  const [confirmDissolveCol, setConfirmDissolveCol] = useState<string | null>(null);
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
 
@@ -623,29 +627,39 @@ function App() {
   const renameCollection = useCallback(async (oldName: string, nextName: string) => {
     const clean = nextName.trim();
     if (!clean || clean === oldName) { setRenamingCollection(null); return; }
-    const affected = allSources.filter(s => (s.collection || '').trim() === oldName);
-    await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: clean }, 'PUT')));
-    setCustomCollections(prev => {
-      const next = [...new Set(prev.filter(c => c !== oldName).concat(clean))].sort((a, b) => a.localeCompare(b));
-      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-      return next;
-    });
-    if (collectionFilter === oldName) setCollectionFilter(clean);
-    setRenamingCollection(null);
-    await loadSources();
-  }, [allSources, collectionFilter, loadSources, token]);
+    setLibraryError('');
+    try {
+      const affected = allSources.filter(s => (s.collection || '').trim() === oldName);
+      await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: clean }, 'PUT')));
+      setCustomCollections(prev => {
+        const next = [...new Set(prev.filter(c => c !== oldName).concat(clean))].sort((a, b) => a.localeCompare(b));
+        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+        return next;
+      });
+      if (collectionFilter === oldName) setCollectionFilter(clean);
+      setRenamingCollection(null);
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '重命名合集失败', 'Failed to rename collection'));
+    }
+  }, [allSources, collectionFilter, loadSources, locale, token]);
 
   const deleteCollection = useCallback(async (name: string) => {
-    const affected = allSources.filter(s => (s.collection || '').trim() === name);
-    await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: '' }, 'PUT')));
-    setCustomCollections(prev => {
-      const next = prev.filter(c => c !== name);
-      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-      return next;
-    });
-    if (collectionFilter === name) setCollectionFilter('all');
-    await loadSources();
-  }, [allSources, collectionFilter, loadSources, token]);
+    setLibraryError('');
+    try {
+      const affected = allSources.filter(s => (s.collection || '').trim() === name);
+      await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: '' }, 'PUT')));
+      setCustomCollections(prev => {
+        const next = prev.filter(c => c !== name);
+        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
+        return next;
+      });
+      if (collectionFilter === name) setCollectionFilter('all');
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '解散合集失败', 'Failed to remove collection'));
+    }
+  }, [allSources, collectionFilter, loadSources, locale, token]);
 
   async function saveSourceMeta(id: string) {
     setSavingSourceMeta(true);
@@ -767,30 +781,50 @@ function App() {
   }
 
   async function removeSource(id: string) {
-    const target = allSources.find(s => s.id === id);
-    await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
-    closeTab(id);
-    await loadSources();
-    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-    setUndoTrash({ id, title: target?.title || L(locale, '该资料', 'Item') });
-    undoTimerRef.current = window.setTimeout(() => { setUndoTrash(null); undoTimerRef.current = null; }, 7000);
+    setLibraryError('');
+    try {
+      const target = allSources.find(s => s.id === id);
+      await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
+      closeTab(id);
+      await loadSources();
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      setUndoTrash({ id, title: target?.title || L(locale, '该资料', 'Item') });
+      undoTimerRef.current = window.setTimeout(() => { setUndoTrash(null); undoTimerRef.current = null; }, 7000);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '移入回收站失败', 'Failed to move item to trash'));
+    }
   }
 
   async function restoreTrashedSource(id: string) {
-    await api(`/v1/trash/${id}/restore`, token, {});
-    setUndoTrash(cur => (cur?.id === id ? null : cur));
-    await loadSources();
+    setLibraryError('');
+    try {
+      await api(`/v1/trash/${id}/restore`, token, {});
+      setUndoTrash(cur => (cur?.id === id ? null : cur));
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '恢复资料失败', 'Failed to restore item'));
+    }
   }
 
   async function purgeTrashedSource(id: string) {
-    await api(`/v1/trash/${id}`, token, undefined, 'DELETE');
-    await loadSources();
+    setLibraryError('');
+    try {
+      await api(`/v1/trash/${id}`, token, undefined, 'DELETE');
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '彻底删除失败', 'Failed to permanently delete item'));
+    }
   }
 
   async function emptyTrash() {
-    await api('/v1/trash', token, undefined, 'DELETE');
-    setConfirmEmptyTrash(false);
-    await loadSources();
+    setLibraryError('');
+    try {
+      await api('/v1/trash', token, undefined, 'DELETE');
+      setConfirmEmptyTrash(false);
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '清空回收站失败', 'Failed to empty trash'));
+    }
   }
 
   function closeTab(id: string) {
@@ -1338,15 +1372,30 @@ function App() {
                       >
                         <Pencil size={12} />
                       </button>
-                      <button
-                        type="button"
-                        className="icon-btn xs danger"
-                        title={L(locale, '解散合集（保留资料）', 'Remove collection (keep items)')}
-                        aria-label={L(locale, '解散合集', 'Remove collection')}
-                        onClick={() => void deleteCollection(col)}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {confirmDissolveCol === col ? (
+                        <>
+                          <button
+                            type="button"
+                            className="chat-action-btn danger"
+                            onClick={() => { setConfirmDissolveCol(null); void deleteCollection(col); }}
+                          >
+                            {L(locale, '解散', 'Remove')}
+                          </button>
+                          <button type="button" className="icon-btn xs" aria-label={L(locale, '取消', 'Cancel')} onClick={() => setConfirmDissolveCol(null)}>
+                            <X size={11} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="icon-btn xs danger"
+                          title={L(locale, '解散合集（保留资料）', 'Remove collection (keep items)')}
+                          aria-label={L(locale, '解散合集', 'Remove collection')}
+                          onClick={() => setConfirmDissolveCol(col)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 )
@@ -1376,6 +1425,14 @@ function App() {
             </nav>
 
             <div className="source-list">
+              {libraryError && (
+                <div className="trash-undo-banner error" role="alert">
+                  <span className="trash-undo-text" title={libraryError}>{libraryError}</span>
+                  <button type="button" className="icon-btn xs" onClick={() => setLibraryError('')} aria-label={L(locale, '关闭错误提示', 'Dismiss error')}>
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
               <datalist id="pellucid-collections">
                 {collections.map(col => <option key={col} value={col} />)}
               </datalist>
@@ -1432,15 +1489,30 @@ function App() {
                               >
                                 <RotateCcw size={12} />
                               </button>
-                              <button
-                                type="button"
-                                className="icon-btn xs danger"
-                                title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
-                                aria-label={L(locale, '彻底删除', 'Delete permanently')}
-                                onClick={() => void purgeTrashedSource(item.id)}
-                              >
-                                <Trash2 size={12} />
-                              </button>
+                              {confirmPurgeId === item.id ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="chat-action-btn danger"
+                                    onClick={() => { setConfirmPurgeId(null); void purgeTrashedSource(item.id); }}
+                                  >
+                                    {L(locale, '彻底删除', 'Delete')}
+                                  </button>
+                                  <button type="button" className="icon-btn xs" aria-label={L(locale, '取消', 'Cancel')} onClick={() => setConfirmPurgeId(null)}>
+                                    <X size={11} />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="icon-btn xs danger"
+                                  title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
+                                  aria-label={L(locale, '彻底删除', 'Delete permanently')}
+                                  onClick={() => setConfirmPurgeId(item.id)}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
                             </div>
                           </div>
                           <div className="source-item-meta">
@@ -1817,7 +1889,7 @@ function App() {
         hasDesktopBridge={Boolean(desktopBridge)}
         initialTab={settingsTab}
         onCopyToken={desktopBridge ? () => desktopBridge.copyToken() : undefined}
-        onPickDirectory={desktopBridge ? () => desktopBridge.pickDirectory() : undefined}
+        onPickDirectory={desktopBridge ? (title?: string) => desktopBridge.pickDirectory(title) : undefined}
         onReconnect={v => connect(desktopBridge ? token : v, true)}
         onStatusChange={setHubStatus}
         onClose={() => setShowSettings(false)}
@@ -1975,6 +2047,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const articleRef = useRef<HTMLElement>(null);
   const archiveSelectionStarted = useRef(false);
   const webLiveRef = useRef<WebLiveViewerHandle>(null);
+  const pendingWebLocateRef = useRef<{ anchor?: Anchor; text?: string } | null>(null);
   const [webViewMode, setWebViewMode] = useState<'live' | 'archive'>('archive');
   const [webLiveUrl, setWebLiveUrl] = useState<string>('');
   const [savingSnapshot, setSavingSnapshot] = useState(false);
@@ -2026,6 +2099,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       });
     });
   }, [attachImageToChat, locale]);
+  const annotationEdits = useMemo(() => createAnnotationEdits(), [sourceId]);
   const noteSourceId = sourceId;
   const noteEditor = useMemo(() => createNoteEditor(noteSourceId, localStorage, async draft => {
     const res = await hubRequest(`${path}/note`, token, { method: 'PUT', body: JSON.stringify(draft) }, true);
@@ -2036,8 +2110,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
-  useEffect(() => {
-    setOmittedSections(new Set(proposal?.changes?.filter(c => c.protected || !c.after).map(c => c.heading)));
+  useLayoutEffect(() => {
+    setOmittedSections(defaultOmissions(proposal?.changes));
   }, [proposal?.id]);
   const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
   const writingDraft = editDraft || !!noteView.conflict || (canEditNote && !note.trim());
@@ -2202,9 +2276,14 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     };
   }, [readingArticle, markdown, reading?.annotations]);
 
-  const mdMatches = useMemo(() => {
+  const [mdMatches, setMdMatches] = useState<Range[]>([]);
+
+  useEffect(() => {
     const q = mdFindQuery.trim().toLowerCase();
-    if (!q || isPdf || !articleRef.current) return [] as Range[];
+    if (!q || isPdf || inLiveWeb || !articleRef.current) {
+      setMdMatches([]);
+      return;
+    }
     const { text, segments } = buildTextIndex(articleRef.current);
     const lower = text.toLowerCase();
     const ranges: Range[] = [];
@@ -2223,8 +2302,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       }
       from = end;
     }
-    return ranges;
-  }, [isPdf, mdFindQuery, markdown, readerMode]);
+    setMdMatches(ranges);
+  }, [isPdf, inLiveWeb, mdFindQuery, markdown, readerMode]);
 
   useEffect(() => {
     setMdMatchIdx(0);
@@ -2232,6 +2311,25 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       mdMatches[0].startContainer.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }, [mdMatches]);
+
+  useEffect(() => {
+    if (!readingArticle || !showMdFind || !mdMatches.length || !('highlights' in CSS)) return;
+    const all = new Highlight(...mdMatches);
+    const current = new Highlight(mdMatches[mdMatchIdx] ?? mdMatches[0]!);
+    CSS.highlights.set('pellucid-find', all);
+    CSS.highlights.set('pellucid-find-active', current);
+    return () => {
+      if (CSS.highlights.get('pellucid-find') === all) CSS.highlights.delete('pellucid-find');
+      if (CSS.highlights.get('pellucid-find-active') === current) CSS.highlights.delete('pellucid-find-active');
+    };
+  }, [readingArticle, showMdFind, mdMatches, mdMatchIdx]);
+
+  useEffect(() => {
+    if (!inLiveWeb || !pendingWebLocateRef.current || !webLiveRef.current) return;
+    const queued = pendingWebLocateRef.current;
+    pendingWebLocateRef.current = null;
+    webLiveRef.current.locate(queued);
+  }, [inLiveWeb, webLiveUrl]);
 
   const headings = useMemo(() => extractHeadings(markdown), [markdown]);
 
@@ -2434,9 +2532,9 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     }
     if (inLiveWeb || (isWeb && desktopBridge && anchor.pageUrl)) {
       if (!inLiveWeb) {
+        pendingWebLocateRef.current = { anchor };
         setWebLiveUrl(anchor.pageUrl || reading?.source.url || '');
         setWebViewMode('live');
-        window.setTimeout(() => webLiveRef.current?.locate({ anchor }), 350);
       } else {
         webLiveRef.current?.locate({ anchor });
       }
@@ -2466,9 +2564,9 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     }
     if (inLiveWeb || (isWeb && desktopBridge && citation.anchor?.pageUrl)) {
       if (!inLiveWeb) {
+        pendingWebLocateRef.current = { anchor: citation.anchor, text: citation.text };
         setWebLiveUrl(citation.anchor?.pageUrl || reading?.source.url || '');
         setWebViewMode('live');
-        window.setTimeout(() => webLiveRef.current?.locate({ anchor: citation.anchor, text: citation.text }), 350);
       } else {
         webLiveRef.current?.locate({ anchor: citation.anchor, text: citation.text });
       }
@@ -3217,17 +3315,17 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
                   <span className="mono muted tabular">
                     {mdFindQuery.trim() ? (mdMatches.length ? `${mdMatchIdx + 1}/${mdMatches.length}` : L(locale, '无匹配', 'No match')) : ''}
                   </span>
-                  <button className="icon-btn sm" disabled={!mdMatches.length} onClick={() => {
+                  <button type="button" className="icon-btn sm" disabled={!mdMatches.length} title={L(locale, '上一处匹配', 'Previous match')} aria-label={L(locale, '上一处匹配', 'Previous match')} onClick={() => {
                     const next = (mdMatchIdx - 1 + mdMatches.length) % mdMatches.length;
                     setMdMatchIdx(next);
                     mdMatches[next]?.startContainer.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   }}><ChevronUp size={14} /></button>
-                  <button className="icon-btn sm" disabled={!mdMatches.length} onClick={() => {
+                  <button type="button" className="icon-btn sm" disabled={!mdMatches.length} title={L(locale, '下一处匹配', 'Next match')} aria-label={L(locale, '下一处匹配', 'Next match')} onClick={() => {
                     const next = (mdMatchIdx + 1) % mdMatches.length;
                     setMdMatchIdx(next);
                     mdMatches[next]?.startContainer.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   }}><ChevronDown size={14} /></button>
-                  <button className="icon-btn sm" onClick={() => { setShowMdFind(false); setMdFindQuery(''); }}><X size={14} /></button>
+                  <button type="button" className="icon-btn sm" title={L(locale, '关闭搜索', 'Close find')} aria-label={L(locale, '关闭搜索', 'Close find')} onClick={() => { setShowMdFind(false); setMdFindQuery(''); }}><X size={14} /></button>
                 </div>
               )}
 
@@ -3362,7 +3460,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
                   {L(locale, '划选正文以添加高亮', 'Select text to highlight')}
                 </p>
               )}
-              {reading.annotations.map(item => <AnnotationCard key={item.id} locale={locale} annotation={item} token={token} busy={busy}
+              {reading.annotations.map(item => <AnnotationCard key={item.id} edits={annotationEdits} locale={locale} annotation={item} token={token} busy={busy}
                 insertImage={canEditNote && !noteView.conflict ? () => insertImage(item.anchor, item.comment) : undefined}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
@@ -3371,12 +3469,14 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
                   const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
                   return res.text;
                 }}
-                update={patch => void runAnnotationAction(async () => {
-                  const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, patch, 'PUT');
-                  setReading(cur => cur && { ...cur, annotations });
+                update={patch => void runAnnotationAction(() => annotationEdits.save(item.id, patch, async change => {
+                  const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, change, 'PUT');
+                  const saved = annotations.find(a => a.id === item.id);
+                  if (!saved) throw new Error(L(locale, '批注已移除', 'Annotation removed'));
+                  setReading(cur => cur && { ...cur, annotations: cur.annotations.map(a => a.id === saved.id ? saved : a) });
                   onChanged();
-                  if (patch.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
-                })}
+                  if (change.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
+                }))}
                 remove={() => void runAnnotationAction(async () => {
                   if (item.anchor.chat && !confirmChatAnnotationRemoval(item, locale === 'en')) return;
                   const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
@@ -3644,12 +3744,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
                   currentNote={note}
                   changes={visibleProposal.changes}
                   citations={visibleProposal.citations}
-                  isSelected={heading => !omittedSections.has(heading)}
-                  onToggle={(heading, checked) => {
-                    const next = new Set(omittedSections);
-                    if (checked) next.delete(heading); else next.add(heading);
-                    setOmittedSections(next);
-                  }}
+                  omitted={omittedSections}
+                  onOmittedChange={setOmittedSections}
                   onCiteEvidence={openCitationSource}
                   en={locale === 'en'}
                   renderers={{
@@ -3750,6 +3846,8 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
   onChange: (next: number) => void;
 }) {
   const [dragging, setDragging] = useState(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { cleanupDragRef.current?.(); }, []);
   const clamp = (width: number) => Math.max(min, Math.min(max, width));
   return (
     <div
@@ -3772,6 +3870,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
       }}
       onPointerDown={e => {
         e.preventDefault();
+        cleanupDragRef.current?.();
         const startX = e.clientX;
         const startW = value;
         const el = e.currentTarget;
@@ -3785,6 +3884,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
           onChange(clamp(Math.round(startW + delta)));
         };
         const onUp = () => {
+          cleanupDragRef.current = null;
           setDragging(false);
           document.body.classList.remove('is-resizing-pane');
           document.body.style.cursor = '';
@@ -3793,6 +3893,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
           el.removeEventListener('pointerup', onUp);
           el.removeEventListener('pointercancel', onUp);
         };
+        cleanupDragRef.current = onUp;
         el.addEventListener('pointermove', onMove);
         el.addEventListener('pointerup', onUp);
         el.addEventListener('pointercancel', onUp);
@@ -3801,19 +3902,26 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
   );
 }
 
-function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertImage }: {
-  locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
+function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertImage }: {
+  edits: AnnotationEdits; locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
   insertImage?: () => void;
   locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
-  const [comment, setComment] = useState(annotation.comment);
+  const subscribe = useCallback((fn: () => void) => edits.subscribe(annotation.id, fn), [edits, annotation.id]);
+  const draft = useSyncExternalStore(subscribe, () => edits.draft(annotation.id));
+  const comment = draft ?? annotation.comment;
   const [ocring, setOcring] = useState(false);
   const [ocrErr, setOcrErr] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setComment(annotation.comment); }, [annotation.comment]);
   useEffect(() => { if (autoFocus) ref.current?.focus(); }, [autoFocus]);
   const activeColor = annotation.color || 'amber';
+  const dirty = draft !== undefined;
+  const hasComment = Boolean(annotation.comment.trim() || comment.trim());
+  const saveIfDirty = () => {
+    if (dirty) update({ comment });
+  };
   return <article id={'annotation-' + annotation.id} className={'card stack' + (autoFocus ? ' annotation-current' : '')}>
     {annotation.anchor.imageAsset && <button className="annotation-jump" onClick={locate} aria-label={L(locale, '定位框选区域', 'Locate marked region')}><AssetImage asset={annotation.anchor.imageAsset} token={token} locale={locale} /></button>}
     <blockquote className={`quote-${activeColor}`}>
@@ -3832,7 +3940,21 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
         <RichText locale={locale} text={comment} citations={[]} onCite={() => {}} />
       </div>
     )}
-    <textarea ref={ref} rows={2} placeholder={L(locale, '写下你的批注（支持 $...$ / $$...$$ 公式）…', 'Add a note (supports $...$ / $$...$$ math)…')} value={comment} onChange={e => setComment(e.target.value)} />
+    <textarea
+      ref={ref}
+      rows={2}
+      aria-label={L(locale, '批注内容', 'Annotation note')}
+      placeholder={L(locale, '添加批注…', 'Add a note…')}
+      value={comment}
+      onChange={e => edits.edit(annotation.id, e.target.value)}
+      onBlur={saveIfDirty}
+      onKeyDown={e => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          saveIfDirty();
+        }
+      }}
+    />
     {ocrErr && <p className="error">{ocrErr}</p>}
     <div className="card-footer">
       <div className="swatches">
@@ -3844,22 +3966,44 @@ function AnnotationCard({ locale, annotation, token, busy, ocrEnabled, autoFocus
           <PenLine size={14} />{L(locale, '插入笔记', 'Insert into note')}
         </button>}
         {annotation.anchor.imageAsset && ocrEnabled && (
-          <button className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')}
+          <button type="button" className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')} aria-label={L(locale, '公式识别', 'Recognize formula')}
             onClick={() => {
               setOcrErr('');
               setOcring(true);
               void ocrAsset(annotation.anchor.imageAsset!)
-                .then(text => setComment(cur => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text)))
+                .then(text => {
+                  const cur = edits.draft(annotation.id) ?? comment;
+                  edits.edit(annotation.id, cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text);
+                })
                 .catch(err => setOcrErr(err instanceof Error ? err.message : L(locale, '公式识别失败', 'Formula OCR failed')))
                 .finally(() => setOcring(false));
             }}>
             <Sigma size={14} />
           </button>
         )}
-        <button className="icon-btn sm" title={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} onClick={askAbout}><MessageSquare size={14} /></button>
+        <button type="button" className="icon-btn sm" title={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} aria-label={L(locale, '围绕此批注追问 AI', 'Ask AI about this highlight')} onClick={askAbout}><MessageSquare size={14} /></button>
 
-        <button className="icon-btn sm danger" title={L(locale, '删除高亮', 'Delete highlight')} onClick={remove}><Trash2 size={14} /></button>
-        <button disabled={busy || comment === annotation.comment} onClick={() => update({ comment })}>{L(locale, '保存', 'Save')}</button>
+        {confirmDelete ? (
+          <>
+            <button type="button" className="chat-action-btn danger" disabled={busy} onClick={() => { setConfirmDelete(false); remove(); }}>
+              {L(locale, '确认删除', 'Delete')}
+            </button>
+            <button type="button" className="chat-action-btn" onClick={() => setConfirmDelete(false)}>
+              {L(locale, '取消', 'Cancel')}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="icon-btn sm danger"
+            title={L(locale, '删除高亮', 'Delete highlight')}
+            aria-label={L(locale, '删除高亮', 'Delete highlight')}
+            onClick={() => { if (hasComment) setConfirmDelete(true); else remove(); }}
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
+        {dirty && <button type="button" disabled={busy} onClick={saveIfDirty}>{L(locale, '保存', 'Save')}</button>}
       </div>
     </div>
   </article>;

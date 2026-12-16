@@ -128,21 +128,27 @@ export default defineBackground(() => {
   void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   browser.action.onClicked.addListener(tab => {
     void browser.storage.session.set({ [`invoked:${tab.windowId}`]: Date.now() });
-    const openForCurrentMode = () => {
-      if (cachedPanelMode === 'docked' || tab.id === undefined || !isInjectableUrl(tab.url)) {
+    // Call sidePanel.open() synchronously while the user gesture is active!
+    if (tab.id === undefined || !isInjectableUrl(tab.url) || (settingsLoaded && cachedPanelMode === 'docked')) {
+      void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      if (tab.id !== undefined) void sendOverlay(tab.id, { type: 'overlay:close' });
+      return;
+    }
+    const tabId = tab.id;
+    const openFloating = () => {
+      if (cachedPanelMode === 'docked') {
         void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
-        if (tab.id !== undefined) void sendOverlay(tab.id, { type: 'overlay:close' });
+        void sendOverlay(tabId, { type: 'overlay:close' });
         return;
       }
-      const tabId = tab.id;
       void ensureOverlayAndSend(tabId, 'toggle').then(ok => {
         if (!ok) {
           void browser.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
         }
       });
     };
-    if (settingsLoaded) openForCurrentMode();
-    else void settingsReady.then(openForCurrentMode);
+    if (settingsLoaded) openFloating();
+    else void settingsReady.then(openFloating);
   });
 
   browser.windows.onRemoved.addListener(windowId => {
@@ -293,17 +299,21 @@ export default defineBackground(() => {
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     if (shouldOpen) {
       const tabId = sender.tab.id;
-      const openPanel = () => {
-        if (cachedPanelMode === 'docked') {
-          void browser.sidePanel.open({ tabId }).catch(() => {});
-        } else {
-          void ensureOverlayAndSend(tabId, 'open').then(ok => {
-            if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
-          });
-        }
-      };
-      if (settingsLoaded) openPanel();
-      else void settingsReady.then(openPanel);
+      if (cachedPanelMode === 'docked') {
+        void browser.sidePanel.open({ tabId }).catch(() => {});
+      } else {
+        const openFloating = () => {
+          if (cachedPanelMode === 'docked') {
+            void browser.sidePanel.open({ tabId }).catch(() => {});
+          } else {
+            void ensureOverlayAndSend(tabId, 'open').then(ok => {
+              if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
+            });
+          }
+        };
+        if (settingsLoaded) openFloating();
+        else void settingsReady.then(openFloating);
+      }
     }
     return respond(handle(message, sender.tab.id, sender.url), sendResponse);
   });

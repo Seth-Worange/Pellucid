@@ -236,7 +236,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
         } else finish();
       }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.4' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.5' } } });
   });
 }
 
@@ -595,7 +595,10 @@ export async function* runCodexCli(
       }
     } finally {
       signal.removeEventListener('abort', onAbort);
-      if (child.exitCode === null) onAbort();
+      if (child.exitCode === null) {
+        onAbort();
+        await Promise.race([exited, new Promise<void>(resolve => setTimeout(resolve, 1500))]);
+      }
     }
   } finally {
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -699,11 +702,14 @@ export async function* runClaudeCli(
       }
     });
 
-    child.once('error', err => { state.spawnErr = err; state.done = true; notify?.(); notify = null; });
+    let resolveExit!: () => void;
+    const exited = new Promise<void>(resolve => { resolveExit = resolve; });
+    child.once('error', err => { state.spawnErr = err; state.done = true; resolveExit(); notify?.(); notify = null; });
     child.once('close', code => {
       if (buffer.trim()) handleLine(buffer);
       state.exitCode = code;
       state.done = true;
+      resolveExit();
       notify?.();
       notify = null;
     });
@@ -725,7 +731,10 @@ export async function* runClaudeCli(
       }
     } finally {
       signal.removeEventListener('abort', onAbort);
-      if (child.exitCode === null) stopCli(child);
+      if (child.exitCode === null) {
+        stopCli(child);
+        await Promise.race([exited, new Promise<void>(resolve => setTimeout(resolve, 1500))]);
+      }
     }
   } finally {
     try { rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }

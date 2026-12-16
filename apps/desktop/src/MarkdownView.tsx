@@ -5,6 +5,7 @@ import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
 import { lazy, Suspense, memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
+import { splitMarkdownTableRow } from '../../../shared/markdown-utils.ts';
 import { L, type Locale } from './i18n.ts';
 import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
 import { AssetImage, useReaderImage } from './AssetImage.tsx';
@@ -242,10 +243,6 @@ function renderInline(
   });
 }
 
-function splitTableRow(line: string): string[] {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
-}
-
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.includes('|')) return false;
@@ -291,12 +288,15 @@ function renderBlocks(
 
     if (!trimmed) { i++; continue; }
 
-    // Fenced code block
-    if (trimmed.startsWith('```')) {
-      const lang = trimmed.slice(3).trim().split(/\s+/)[0] || '';
+    // Fenced code block (``` or ~~~)
+    const fenceOpen = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    if (fenceOpen) {
+      const marker = fenceOpen[1]!;
+      const lang = fenceOpen[2]!.trim().split(/\s+/)[0] || '';
+      const closeRe = new RegExp(`^${marker[0]}{${marker.length},}\\s*$`);
       const code: string[] = [];
       i++;
-      while (i < lines.length && !lines[i]!.trim().startsWith('```')) { code.push(lines[i]!); i++; }
+      while (i < lines.length && !closeRe.test(lines[i]!.trim())) { code.push(lines[i]!); i++; }
       const closed = i < lines.length;
       i++;
       const joined = code.join('\n');
@@ -334,12 +334,25 @@ function renderBlocks(
     if (imgMatch) {
       const alt = imgMatch[1] || L(locale, '图片', 'Image');
       const src = imgMatch[2]!;
+      const linkHref = linkedImgMatch?.[3];
+      const wrapLink = (node: ReactNode) => (linkHref ? (
+        <a
+          href={linkHref}
+          target="_blank"
+          rel="noreferrer"
+          onClick={e => {
+            if (options.onOpenExternal) { e.preventDefault(); options.onOpenExternal(linkHref); }
+          }}
+        >
+          {node}
+        </a>
+      ) : node);
       const assetMatch = src.match(ASSET_PATH);
       if (assetMatch && options.token) {
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
             <InteractiveImage payload={{ asset: assetMatch[1]!, alt }} locale={locale} onAskImage={options.onAskImage}>
-              <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} />
+              {wrapLink(<AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} />)}
             </InteractiveImage>
           </figure>,
         );
@@ -347,7 +360,7 @@ function renderBlocks(
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
             <InteractiveImage payload={{ src, alt, referer: options.sourceUrl }} locale={locale} onAskImage={options.onAskImage}>
-              <RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenExternal={options.onOpenExternal} />
+              {wrapLink(<RemoteImage src={src} alt={alt} token={options.token} referer={options.sourceUrl} locale={locale} onOpenExternal={options.onOpenExternal} />)}
             </InteractiveImage>
           </figure>,
         );
@@ -355,7 +368,7 @@ function renderBlocks(
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
             <InteractiveImage payload={{ dataUrl: src, alt }} locale={locale} onAskImage={options.onAskImage}>
-              <img className="asset-thumb" src={src} alt={alt} />
+              {wrapLink(<img className="asset-thumb" src={src} alt={alt} />)}
             </InteractiveImage>
           </figure>,
         );
@@ -368,11 +381,11 @@ function renderBlocks(
 
     // GFM Table
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
-      const headers = splitTableRow(line);
+      const headers = splitMarkdownTableRow(line);
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length && lines[i]!.trim().includes('|') && !/^\s*$/.test(lines[i]!)) {
-        rows.push(splitTableRow(lines[i]!));
+        rows.push(splitMarkdownTableRow(lines[i]!));
         i++;
       }
       blocks.push(
@@ -392,13 +405,13 @@ function renderBlocks(
       continue;
     }
 
-    // Headings H1-H4
-    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    // Headings H1-H6
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1]!.length;
       const content = renderInline(heading[2]!, inlineOpts);
       const hid = options.headingIds ? `h-${i}` : undefined;
-      const Heading = level === 1 ? 'h1' : level === 2 ? 'h2' : level === 3 ? 'h3' : 'h4';
+      const Heading = level === 1 ? 'h1' : level === 2 ? 'h2' : level === 3 ? 'h3' : level === 4 ? 'h4' : level === 5 ? 'h5' : 'h6';
       blocks.push(<Heading key={`h-${i}`} data-heading={hid}>{content}</Heading>);
       i++;
       continue;
@@ -448,7 +461,7 @@ function renderBlocks(
     while (
       i < lines.length
       && lines[i]!.trim()
-      && !/^(#{1,4}\s+|```|\$\$|>\s+|[-*]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
+      && !/^(#{1,6}\s+|`{3,}|~{3,}|\$\$|>\s+|[-*+]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
       && !(lines[i]!.trim().includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!))
     ) {
       para.push(lines[i]!.trim());

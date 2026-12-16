@@ -1,4 +1,5 @@
 import { normalizeMathDelimiters, type NoteChange } from './protocol.ts';
+import { splitMarkdownTableRow } from './markdown-utils.ts';
 import { noteSections, splitNoteTitle } from './note-sections.ts';
 
 export type InlineStyle = { bold?: boolean; italic?: boolean };
@@ -24,7 +25,7 @@ export interface MarkdownListItem {
 }
 
 export type MarkdownBlock =
-  | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string; raw: string }
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; text: string; raw: string }
   | { kind: 'paragraph'; text: string; raw: string }
   | { kind: 'blockquote'; text: string; raw: string }
   | { kind: 'list'; ordered: boolean; items: MarkdownListItem[]; raw: string }
@@ -50,7 +51,7 @@ export type RenderedBlockDiff =
   | { kind: 'same'; block: MarkdownBlock }
   | { kind: 'added'; block: MarkdownBlock }
   | { kind: 'removed'; block: MarkdownBlock }
-  | { kind: 'modified-heading'; level: 1 | 2 | 3 | 4; inline: InlineDiffOp[] }
+  | { kind: 'modified-heading'; level: 1 | 2 | 3 | 4 | 5 | 6; inline: InlineDiffOp[] }
   | { kind: 'modified-paragraph'; inline: InlineDiffOp[] }
   | { kind: 'modified-blockquote'; inline: InlineDiffOp[] }
   | { kind: 'modified-list'; ordered: boolean; items: ListItemDiff[] }
@@ -59,10 +60,6 @@ export type RenderedBlockDiff =
 export type NoteDocumentSlot =
   | { kind: 'unchanged'; key: string; heading: string; markdown: string; isTitle?: boolean }
   | { kind: 'change'; key: string; change: NoteChange };
-
-function splitTableRow(line: string): string[] {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
-}
 
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
@@ -143,21 +140,21 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     // GFM Table
     if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
       const start = i;
-      const headers = splitTableRow(line);
+      const headers = splitMarkdownTableRow(line);
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length && lines[i]!.trim().includes('|') && lines[i]!.trim()) {
-        rows.push(splitTableRow(lines[i]!));
+        rows.push(splitMarkdownTableRow(lines[i]!));
         i++;
       }
       blocks.push({ kind: 'table', headers, rows, raw: lines.slice(start, i).join('\n') });
       continue;
     }
 
-    // Heading H1-H4
-    const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    // Heading H1-H6
+    const heading = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (heading) {
-      const level = heading[1]!.length as 1 | 2 | 3 | 4;
+      const level = heading[1]!.length as 1 | 2 | 3 | 4 | 5 | 6;
       const text = heading[2]!.replace(/\s+#+\s*$/, '').trim();
       blocks.push({ kind: 'heading', level, text, raw: `${'#'.repeat(level)} ${text}` });
       i++;

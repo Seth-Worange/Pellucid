@@ -51,10 +51,12 @@ export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenP
   const publishing = state.phase === 'publishing';
   const target = state.phase === 'ready' || state.phase === 'publishing' ? state.review.target : undefined;
   return (
-    <dialog ref={dialog} data-liquid-glass="modal" className="modal-card notion-publish-dialog" aria-labelledby={titleId} onCancel={event => {
-      event.preventDefault();
-      if (!publishing) onClose();
-    }}>
+    <dialog ref={dialog} data-liquid-glass="modal" className="modal-card notion-publish-dialog" aria-labelledby={titleId}
+      onClick={event => { if (event.target === event.currentTarget && !publishing) onClose(); }}
+      onCancel={event => {
+        event.preventDefault();
+        if (!publishing) onClose();
+      }}>
       <h2 id={titleId}>{L(locale, '同步到 Notion', 'Sync to Notion')}</h2>
       {state.phase === 'preparing' && <p className="notion-publish-status" role="status">
         <LoaderCircle className="spin" size={15} aria-hidden="true" />
@@ -62,8 +64,11 @@ export function NotionPublishDialog({ locale, prepare, publish, onClose, onOpenP
       </p>}
       {target && <div className="notion-publish-target">
         <strong>{target.noteTitle || L(locale, '整理稿', 'Draft')}</strong>
-        <small>{L(locale, '保存到', 'Save to')} {target.destinationTitle || (target.parentType === 'database'
-          ? L(locale, '未命名数据库', 'Untitled database') : L(locale, '未命名页面', 'Untitled page'))}</small>
+        <small>{target.pageId
+          ? L(locale, '将更新并覆盖已有页面：', 'Will update existing page in: ')
+          : L(locale, '保存到：', 'Save to: ')}
+          {target.destinationTitle || (target.parentType === 'database'
+            ? L(locale, '未命名数据库', 'Untitled database') : L(locale, '未命名页面', 'Untitled page'))}</small>
       </div>}
       {publishing && <p className="notion-publish-status" role="status">
         <LoaderCircle className="spin" size={15} aria-hidden="true" />

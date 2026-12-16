@@ -26,7 +26,7 @@ import { resetLiveProxy, resolveLiveProxyUrl } from './proxy.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
 import type { WebSearchResult } from './web-search.ts';
 
-function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): Promise<Response> {
+export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): Promise<Response> {
   return new Promise((resolveRes, rejectRes) => {
     const signal = init?.signal;
     if (signal?.aborted) { rejectRes(signal.reason ?? new DOMException('Aborted', 'AbortError')); return; }
@@ -67,7 +67,13 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
     };
 
     if (targetUrl.protocol === 'http:') {
-      const onAbort = () => { req.destroy(new DOMException('Aborted', 'AbortError')); };
+      let settled = false;
+      let activeRes: http.IncomingMessage | null = null;
+      const onAbort = () => {
+        const err = new DOMException('Aborted', 'AbortError');
+        req.destroy(err);
+        activeRes?.destroy(err);
+      };
       const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
       const req = http.request({
         host: proxyUrl.hostname,
@@ -75,9 +81,22 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
         method,
         path: targetUrl.href,
         headers: { ...headers, host: targetUrl.host, ...(proxyAuth ? { 'proxy-authorization': proxyAuth } : {}) },
-      }, res => finishResponse(res, cleanupAbort));
+      }, res => {
+        settled = true;
+        activeRes = res;
+        res.once('close', cleanupAbort);
+        finishResponse(res, cleanupAbort);
+      });
       signal?.addEventListener('abort', onAbort, { once: true });
-      req.once('error', err => { cleanupAbort(); rejectRes(err); });
+      req.on('error', err => {
+        cleanupAbort();
+        if (!settled) {
+          settled = true;
+          rejectRes(err);
+        } else {
+          activeRes?.destroy(err);
+        }
+      });
       req.once('close', cleanupAbort);
       if (bodyBuf) req.write(bodyBuf);
       req.end();
@@ -97,7 +116,7 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
     });
     const onAbortConnect = () => { connectReq.destroy(new DOMException('Aborted', 'AbortError')); };
     signal?.addEventListener('abort', onAbortConnect, { once: true });
-    connectReq.once('error', err => { signal?.removeEventListener('abort', onAbortConnect); rejectRes(err); });
+    connectReq.on('error', err => { signal?.removeEventListener('abort', onAbortConnect); rejectRes(err); });
     connectReq.once('connect', (connectRes, socket) => {
       signal?.removeEventListener('abort', onAbortConnect);
       if (signal?.aborted) {
@@ -112,15 +131,24 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
       }
       const tlsSocket = tls.connect({ socket, servername: targetUrl.hostname });
       let settled = false;
-      const failEarly = (err: Error) => {
-        if (settled) return;
-        settled = true;
+      let activeRes: http.IncomingMessage | null = null;
+      const onTransportError = (err: Error) => {
         cleanupAbort();
-        rejectRes(err);
+        if (!settled) {
+          settled = true;
+          rejectRes(err);
+        } else {
+          activeRes?.destroy(err);
+        }
       };
-      const onAbortReq = () => { req.destroy(new DOMException('Aborted', 'AbortError')); tlsSocket.destroy(); };
+      const onAbortReq = () => {
+        const err = new DOMException('Aborted', 'AbortError');
+        req.destroy(err);
+        activeRes?.destroy(err);
+        tlsSocket.destroy(err);
+      };
       const cleanupAbort = () => signal?.removeEventListener('abort', onAbortReq);
-      tlsSocket.once('error', failEarly);
+      tlsSocket.on('error', onTransportError);
       const req = https.request({
         host: targetUrl.hostname,
         port: targetPort,
@@ -130,10 +158,12 @@ function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): P
         createConnection: () => tlsSocket,
       }, res => {
         settled = true;
+        activeRes = res;
+        res.once('close', cleanupAbort);
         finishResponse(res, cleanupAbort);
       });
       signal?.addEventListener('abort', onAbortReq, { once: true });
-      req.once('error', failEarly);
+      req.on('error', onTransportError);
       req.once('close', cleanupAbort);
       if (bodyBuf) req.write(bodyBuf);
       req.end();
@@ -1718,7 +1748,7 @@ function createSdkModel(
     const headers = new Headers(init?.headers);
     if (isOpencode) {
       headers.set('x-opencode-session', sessionHeader);
-      headers.set('User-Agent', 'Pellucid/0.1.0');
+      headers.set('User-Agent', 'Pellucid/0.1.5');
     }
     let body = init?.body;
     if (protocol === 'openai' && reasoningEffort && typeof body === 'string') {
@@ -2363,7 +2393,7 @@ export async function listAvailableModels(
   const { base, url, local } = normalizeBaseUrl(params.baseUrl, params.protocol);
   const apiKey = params.apiKey?.trim() || (local ? 'local' : '');
   if (!apiKey) throw new HttpError(400, '请先填写 API Key 再查询可用模型');
-  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.0' } : {};
+  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.5' } : {};
 
   if (params.protocol === 'gemini') {
     const res = await fetchImpl(`${base}/models`, {

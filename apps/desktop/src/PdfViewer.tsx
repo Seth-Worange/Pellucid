@@ -172,6 +172,13 @@ const MARKUP_TOOLS = [
 ] as const;
 
 const DRAW_COLORS = ['#f0b429', '#e45c70', '#2b88eb', '#28a96e', '#8b5cf6'] as const;
+const DRAW_COLOR_NAMES: Record<string, [string, string]> = {
+  '#f0b429': ['琥珀黄', 'Amber'],
+  '#e45c70': ['珊瑚红', 'Rose'],
+  '#2b88eb': ['晴空蓝', 'Blue'],
+  '#28a96e': ['苔藓绿', 'Green'],
+  '#8b5cf6': ['紫罗兰', 'Violet'],
+};
 const STROKE_WIDTHS = [1.5, 2.5, 4.5] as const;
 type DrawingHistory = { before: PageDrawing[]; after: PageDrawing[] };
 
@@ -1226,20 +1233,23 @@ export const PdfViewer = memo(function PdfViewer({
       </div>
     </div>
 
-    {(selectedDrawingId || ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note', 'eraser'].includes(tool)) && (
+    {(selectedDrawingId || ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool)) && (
       <div data-liquid-glass="navigation" className="pdf-annot-bar" role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
         <div className="annot-colors">
           {DRAW_COLORS.map(c => {
             const active = selectedDrawingId
               ? drawings.find(d => d.id === selectedDrawingId)?.color === c
               : drawColor === c;
+            const colorName = DRAW_COLOR_NAMES[c] ? L(locale, DRAW_COLOR_NAMES[c]![0], DRAW_COLOR_NAMES[c]![1]) : c;
             return (
               <button
                 key={c}
                 type="button"
                 className={`annot-color-dot${active ? ' active' : ''}`}
                 style={{ background: c }}
-                aria-label={c}
+                aria-label={colorName}
+                aria-pressed={active}
+                title={colorName}
                 onClick={() => {
                   setDrawColor(c);
                   if (selectedDrawingId) updateDrawingColor(selectedDrawingId, c);
@@ -1257,6 +1267,8 @@ export const PdfViewer = memo(function PdfViewer({
                 className={`annot-width-btn${strokeWidth === w ? ' active' : ''}`}
                 onClick={() => setStrokeWidth(w)}
                 title={L(locale, `线宽 ${w}`, `Stroke ${w}`)}
+                aria-label={L(locale, `线宽 ${w}`, `Stroke ${w}`)}
+                aria-pressed={strokeWidth === w}
               >
                 <span style={{ height: Math.max(2, Math.round(w * 1.4)) }} />
               </button>
@@ -1463,6 +1475,8 @@ const PdfPageView = memo(function PdfPageView({
   const scrolledCiteSeqRef = useRef(0);
   const erasingRef = useRef(false);
   const [pdfPage, setPdfPage] = useState<PDFPageProxy | null>(null);
+  // Keep the measured page box even when offscreen rendering resources are released.
+  const [baseViewport, setBaseViewport] = useState<ReturnType<PDFPageProxy['getViewport']>>();
   const [visible, setVisible] = useState(pageNum <= 3);
   const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
@@ -1470,8 +1484,8 @@ const PdfPageView = memo(function PdfPageView({
   const [liveStroke, setLiveStroke] = useState<Array<{ x: number; y: number }> | null>(null);
   const [noteDraft, setNoteDraft] = useState<{ x: number; y: number; text: string } | null>(null);
 
-  const rotation = ((pdfPage?.rotate ?? 0) + viewRotation) % 360;
-  const unit = useMemo(() => pdfPage?.getViewport({ scale: 1, rotation }), [pdfPage, rotation]);
+  const rotation = ((baseViewport?.rotation ?? 0) + viewRotation) % 360;
+  const unit = useMemo(() => baseViewport?.clone({ rotation }), [baseViewport, rotation]);
   const viewport = useMemo(() => unit?.clone({ scale }), [unit, scale]);
   const width = viewport ? Math.round(viewport.width) : estWidth;
   const height = viewport ? Math.round(viewport.height) : estHeight;
@@ -1494,7 +1508,11 @@ const PdfPageView = memo(function PdfPageView({
   useEffect(() => {
     if (!visible || pdfPage) return;
     let active = true;
-    doc.getPage(pageNum).then(page => { if (active) setPdfPage(page); })
+    doc.getPage(pageNum).then(page => {
+      if (!active) return;
+      setBaseViewport(page.getViewport({ scale: 1 }));
+      setPdfPage(page);
+    })
       .catch(error => { if (active) renderError(error); });
     return () => { active = false; };
   }, [doc, pageNum, visible, pdfPage, renderError]);
@@ -1538,12 +1556,21 @@ const PdfPageView = memo(function PdfPageView({
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (!visible) {
-      // Release offscreen page bitmap buffers after a short grace period so long PDFs don't bloat RAM.
-      if (!canvas.width && !canvas.height) return;
+      // Release offscreen page bitmap buffers, text layer DOM and PDFPageProxy after a grace period so long PDFs stay lean.
+      if (!canvas.width && !canvas.height && !pdfPage) return;
       const releaseTimer = window.setTimeout(() => {
         canvas.width = 0;
         canvas.height = 0;
+        if (tileCanvasRef.current) {
+          tileCanvasRef.current.width = 0;
+          tileCanvasRef.current.height = 0;
+          tileCanvasRef.current.style.display = 'none';
+        }
         lastPreview.current = null;
+        if (!citeHighlight && !noteDraft) {
+          textLayerRef.current?.replaceChildren();
+          setPdfPage(null);
+        }
       }, 4500);
       return () => clearTimeout(releaseTimer);
     }
@@ -1575,7 +1602,7 @@ const PdfPageView = memo(function PdfPageView({
       } catch (error) { if (!cancelled) renderError(error); }
     }, previous ? 65 : 0);
     return () => { cancelled = true; clearTimeout(timer); task?.cancel(); };
-  }, [pdfPage, unit, rotation, visible, tiled, previewScale, renderError]);
+  }, [pdfPage, unit, rotation, visible, tiled, previewScale, renderError, !!citeHighlight, !!noteDraft]);
 
   useEffect(() => {
     const tile = tileCanvasRef.current, wrap = wrapRef.current, scroller = scrollerRef.current;
@@ -1753,7 +1780,7 @@ const PdfPageView = memo(function PdfPageView({
       if (selectAt(box, event.clientX, event.clientY)) return;
       event.preventDefault();
       event.stopPropagation();
-      setNoteDraft({ x: Math.min(0.82, nx), y: Math.min(0.92, ny), text: '' });
+      setNoteDraft({ x: Math.max(0.01, Math.min(0.96, nx)), y: Math.max(0.01, Math.min(0.96, ny)), text: '' });
       return;
     }
 
@@ -1951,7 +1978,7 @@ const PdfPageView = memo(function PdfPageView({
     data-pdf-page={pageNum}
     data-pdf-rotation={rotation}
     className={`pdf-page${textArmed ? ' text-armed' : ''}${isAreaCursor ? ' area-mode' : ''}${tool === 'eraser' ? ' eraser-mode' : ''}${isSearchHit ? ' search-hit' : ''}${citeHighlight ? ' cite-hit' : ''}`}
-    style={{ width, height, '--total-scale-factor': scale * (pdfPage?.userUnit ?? 1) } as CSSProperties}
+    style={{ width, height, '--total-scale-factor': scale * (baseViewport?.userUnit ?? 1) } as CSSProperties}
     onMouseUp={handleMouseUp}
     onDoubleClick={e => { if (tool !== 'eraser') selectAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, true); }}
     onPointerDown={handlePointerDown}
@@ -2117,7 +2144,10 @@ const PdfPageView = memo(function PdfPageView({
     {noteDraft && (
       <div
         data-liquid-glass="popover" className="pdf-note-editor"
-        style={{ left: `${noteDraft.x * 100}%`, top: `${noteDraft.y * 100}%` }}
+        style={{
+          left: `${Math.max(8, Math.min(Math.round(noteDraft.x * width), Math.max(8, width - 212)))}px`,
+          top: `${Math.max(8, Math.min(Math.round(noteDraft.y * height), Math.max(8, height - 118)))}px`,
+        }}
         onPointerDown={e => e.stopPropagation()}
         onMouseUp={e => e.stopPropagation()}
       >

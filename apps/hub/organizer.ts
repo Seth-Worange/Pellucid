@@ -18,6 +18,33 @@ export function readOrganizer(store: Store, sourceId: string): ReadingOrganizer 
   return { purpose: String(row?.purpose ?? ''), materials, ...(row?.proposal ? { proposal: JSON.parse(String(row.proposal)) } : {}) };
 }
 
+function excerptMatchesAnswer(answer: string, excerpt: string): boolean {
+  if (!excerpt.trim()) return false;
+  if (answer.includes(excerpt)) return true;
+
+  // A browser selection can omit Markdown syntax. Match one contiguous passage,
+  // keeping words, case, signs, numbers and LaTeX commands in their original order.
+  const stripMarkup = (text: string) => text
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^`{3,}[^\n]*$|^~{3,}[^\n]*$/gm, '')
+    .replace(/\[[EW]\d+\]/g, '')
+    .replace(/^(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm, '')
+    .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, '$1$2')
+    .replace(/(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g, '$1');
+  // Keep literal operators and signs inside math and code, including a*b*c.
+  const plain = answer.split(/(```[^\n]*\n[\s\S]*?\n```|`[^`\n]+`|\$\$[^$]+\$\$|\$[^$\n]+\$)/g)
+    .map((part, index) => {
+      if (index % 2 === 0) return stripMarkup(part);
+      if (part.startsWith('```')) return part.slice(part.indexOf('\n') + 1, -3);
+      return part.startsWith('$$') ? part.slice(2, -2) : part.slice(1, -1);
+    }).join('');
+  const normalize = (value: string) => value.normalize('NFC')
+    .replace(/[\u200b\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+  const selected = normalize(excerpt);
+  return !!selected && normalize(plain).includes(selected);
+}
+
 export function addReadingMaterial(store: Store, reading: Reading, input: MaterialInput): ReadingOrganizer {
   const sourceId = reading.source.id;
   const versionId = reading.source.versionId;
@@ -28,7 +55,7 @@ export function addReadingMaterial(store: Store, reading: Reading, input: Materi
   } else if (input.kind === 'answer') {
     const turn = reading.turns.find(item => item.id === input.turnId);
     if (!turn || (input.createdAt && turn.createdAt !== input.createdAt)) throw new HttpError(409, '回答版本已改变，请刷新后重试');
-    if (input.excerpt && !turn.answer.includes(input.excerpt)) throw new HttpError(400, '选中的文字不在当前回答中');
+    if (input.excerpt && !excerptMatchesAnswer(turn.answer, input.excerpt)) throw new HttpError(400, '选中的文字不在当前回答中');
     upstreamId = turn.id;
     snapshot = {
       kind: 'answer', text: input.excerpt ?? turn.answer, comment: turn.question, references: turn.citations,

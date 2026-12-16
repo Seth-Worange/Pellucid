@@ -289,6 +289,7 @@ function matchesCurrentPage(ann, rootUrl) {
 }
 
 let currentRootUrl = '';
+let cachedHighlightRanges = [];
 
 function paintHighlights() {
   if (typeof CSS === 'undefined' || !('highlights' in CSS) || !document.body) return;
@@ -299,15 +300,18 @@ function paintHighlights() {
     CSS.highlights.set(`pellucid-${color}`, set);
     sets.set(color, set);
   }
+  const nextCached = [];
   const batch = {};
   for (const ann of currentAnnotations) {
     if (!matchesCurrentPage(ann, currentRootUrl)) continue;
     const range = locateInPage(ann.anchor, undefined, batch);
     if (range) {
+      nextCached.push({ id: ann.id, range });
       const target = sets.get(ann.color || 'amber');
       if (target) target.add(range);
     }
   }
+  cachedHighlightRanges = nextCached;
 }
 
 function nodeToMarkdown(node) {
@@ -444,19 +448,19 @@ window.addEventListener('mouseup', event => {
         return;
       }
     }
-    if (currentAnnotations.length > 0) {
+    if (cachedHighlightRanges.length > 0) {
       const { clientX, clientY } = event;
-      const batch = {};
-      for (const ann of currentAnnotations) {
-        if (!matchesCurrentPage(ann, currentRootUrl)) continue;
-        const located = locateInPage(ann.anchor, undefined, batch);
-        if (!located) continue;
+      for (const entry of cachedHighlightRanges) {
+        const located = entry.range;
+        if (!located.startContainer?.isConnected || !located.endContainer?.isConnected) continue;
+        const box = located.getBoundingClientRect();
+        if (clientX < box.left - 2 || clientX > box.right + 2 || clientY < box.top - 2 || clientY > box.bottom + 2) continue;
         const hit = Array.from(located.getClientRects()).some(
           r => clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2,
         );
         if (hit) {
           hasActiveSelection = true;
-          ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: ann.id, rect: tightRect(located), open: event.detail >= 2 });
+          ipcRenderer.sendToHost('pellucid:edit-highlight', { annotationId: entry.id, rect: tightRect(located), open: event.detail >= 2 });
           return;
         }
       }

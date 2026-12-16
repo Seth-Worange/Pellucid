@@ -61,7 +61,7 @@ interface Props {
   hasDesktopBridge: boolean;
   initialTab?: SettingsTab;
   onCopyToken?: () => Promise<boolean>;
-  onPickDirectory?: () => Promise<string | null>;
+  onPickDirectory?: (title?: string) => Promise<string | null>;
   onReconnect: (value: string) => Promise<void>;
   onStatusChange: (status: HubStatus) => void;
   onClose: () => void;
@@ -401,6 +401,13 @@ export function SettingsModal({
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
   const navIndex = Math.max(0, NAV_ITEMS.findIndex(n => n.id === tab));
+  const navRef = useRef<HTMLElement>(null);
+  const [navIndicator, setNavIndicator] = useState<{ top: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const activeBtn = nav?.querySelector<HTMLElement>('.settings-nav-item.active');
+    if (activeBtn) setNavIndicator({ top: activeBtn.offsetTop, height: activeBtn.offsetHeight });
+  }, [tab, locale, uiFontSize]);
 
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
@@ -444,11 +451,14 @@ export function SettingsModal({
             <h2>{L(locale, '设置', 'Settings')}</h2>
           </div>
 
-          <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+          <nav ref={navRef} className="settings-nav" role="tablist" aria-orientation="vertical">
             <div
               className="settings-nav-indicator"
               aria-hidden="true"
-              style={{ transform: `translateY(${Math.max(0, navIndex) * 40}px)` }}
+              style={{
+                transform: `translateY(${navIndicator ? navIndicator.top : Math.max(0, navIndex) * 40}px)`,
+                ...(navIndicator ? { height: `${navIndicator.height}px` } : {}),
+              }}
             />
             {NAV_ITEMS.map(item => {
               const Icon = item.icon;
@@ -579,7 +589,7 @@ export function SettingsModal({
                     <form className="settings-card settings-stack" onSubmit={e=>{ e.preventDefault(); void savePatch({ zoteroDirectory: zoteroDir }); }}>
                       <label className="field-block">{L(locale,'Zotero 数据目录','Zotero data directory')}<input value={zoteroDir} onChange={e=>setZoteroDir(e.target.value)} required /></label>
                       <div className="subbar-group">
-                        {onPickDirectory && <button type="button" onClick={async()=>{ const path=await onPickDirectory(); if (path) setZoteroDir(path); }}>{L(locale,'选择目录','Browse')}</button>}
+                        {onPickDirectory && <button type="button" onClick={async()=>{ const path=await onPickDirectory(L(locale, '选择 Zotero 数据目录', 'Select Zotero Data Directory')); if (path) setZoteroDir(path); }}>{L(locale,'选择目录','Browse')}</button>}
                         <button className="primary" disabled={saving || !zoteroDir.trim() || zoteroDir===connectedZotero}>{connectedZotero===zoteroDir && connectedZotero ? L(locale,'已连接','Connected') : L(locale,'连接','Connect')}</button>
                         {connectedZotero && <button type="button" disabled={saving} onClick={()=>void savePatch({ zoteroDirectory:'' })}>{L(locale,'断开','Disconnect')}</button>}
                       </div>
@@ -800,10 +810,11 @@ export function SettingsModal({
                             {hasAiKey && !endpointChanged && (
                               <button
                                 type="button"
-                                className="danger"
-                                onClick={() => { setAiKey(''); setClearAiKey(true); }}
+                                className={clearAiKey ? undefined : 'danger'}
+                                title={clearAiKey ? undefined : L(locale, '保存后清除已保存密钥，需重新填写才能调用模型', 'Saving clears the stored key; re-enter to resume AI calls')}
+                                onClick={() => { setAiKey(''); setClearAiKey(v => !v); }}
                               >
-                                {clearAiKey ? L(locale, '待清除', 'Clearing') : L(locale, '清除', 'Clear')}
+                                {clearAiKey ? L(locale, '撤销清除', 'Undo clear') : L(locale, '清除', 'Clear')}
                               </button>
                             )}
                           </div>
@@ -1113,7 +1124,7 @@ export function SettingsModal({
                         </div>
                       </div>
                     )}
-                    {capHover && <CapabilityPopover model={capHover.model} rect={capHover.rect} />}
+                    {capHover && <CapabilityPopover model={capHover.model} rect={capHover.rect} locale={locale} />}
                     </>}
 
                     <div className="setting-slider">
@@ -1164,8 +1175,13 @@ export function SettingsModal({
                               placeholder={hasSearchApiKey ? L(locale, '输入新 Key 覆盖或留空', 'New key or leave blank') : (searchProvider === 'tavily' ? 'tvly-...' : 'BSA...')}
                             />
                             {hasSearchApiKey && (
-                              <button type="button" className="danger" onClick={() => { setSearchApiKey(''); setClearSearchApiKey(true); }}>
-                                {clearSearchApiKey ? L(locale, '待清除', 'Clearing') : L(locale, '清除', 'Clear')}
+                              <button
+                                type="button"
+                                className={clearSearchApiKey ? undefined : 'danger'}
+                                title={clearSearchApiKey ? undefined : L(locale, '保存后清除已保存密钥', 'Saving clears the stored search key')}
+                                onClick={() => { setSearchApiKey(''); setClearSearchApiKey(v => !v); }}
+                              >
+                                {clearSearchApiKey ? L(locale, '撤销清除', 'Undo clear') : L(locale, '清除', 'Clear')}
                               </button>
                             )}
                           </div>
@@ -1311,7 +1327,11 @@ export function SettingsModal({
                       <span className="inline-form">
                         <input value={noteDestination === 'obsidian' ? vault : typoraDirectory}
                           onChange={e => (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(e.target.value)} required />
-                        {onPickDirectory && <button type="button" onClick={() => void onPickDirectory().then(dir => {
+                        {onPickDirectory && <button type="button" onClick={() => void onPickDirectory(
+                          noteDestination === 'obsidian'
+                            ? L(locale, '选择 Obsidian Vault 导出目录', 'Select Obsidian Vault Folder')
+                            : L(locale, '选择 Typora 导出目录', 'Select Typora Export Folder'),
+                        ).then(dir => {
                           if (dir) (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(dir);
                         })}><FolderOpen size={14} /> {L(locale, '选择', 'Browse')}</button>}
                       </span>
@@ -1347,7 +1367,7 @@ export function SettingsModal({
                           type="password"
                           autoComplete="off"
                           value={notionToken}
-                          required={!hasNotionToken || clearNotionToken}
+                          required={!hasNotionToken && !clearNotionToken}
                           onChange={e => { setNotionToken(e.target.value); setClearNotionToken(false); }}
                           placeholder={hasNotionToken ? L(locale, '留空保持不变', 'Leave blank to keep') : 'ntn_... / secret_...'}
                         />
@@ -1379,7 +1399,11 @@ export function SettingsModal({
                         <div className="field-title">{L(locale, '本地核心服务（Hub）', 'Local Core Service (Hub)')}</div>
                         <div className="field-hint mono">127.0.0.1:37741</div>
                       </div>
-                      <span className="status-pill"><span className="dot online" /> {L(locale, '运行正常', 'Online')}</span>
+                      <span className="status-pill">
+                        <span className={`dot${authError ? '' : ' online'}`} />
+                        {' '}
+                        {authError ? L(locale, '连接异常', 'Disconnected') : L(locale, '运行正常', 'Online')}
+                      </span>
                     </div>
 
                     <div className="status-grid">
@@ -1444,14 +1468,14 @@ function formatContextWindow(tokens?: number): string | null {
   return String(tokens);
 }
 
-function CapabilityPopover({ model, rect }: { model: ModelOption; rect: DOMRect }) {
+function CapabilityPopover({ model, rect, locale }: { model: ModelOption; rect: DOMRect; locale: Locale }) {
   const caps: ModelCapabilities = model.capabilities ?? { text: true };
   const rows: Array<{ icon: typeof Brain; label: string; value: string; enabled: boolean }> = [
-    { icon: Brain, label: 'Reasoning', value: '✓', enabled: Boolean(caps.reasoning) },
-    { icon: ImageIcon, label: 'Image', value: 'Input', enabled: Boolean(caps.vision) },
-    { icon: FileText, label: 'PDF', value: 'Input', enabled: Boolean(caps.pdf) },
-    { icon: Terminal, label: 'Tools', value: '✓', enabled: Boolean(caps.tools) },
-    { icon: Type, label: 'Text', value: 'Input & Output', enabled: caps.text !== false },
+    { icon: Brain, label: L(locale, '深度推理', 'Reasoning'), value: '✓', enabled: Boolean(caps.reasoning) },
+    { icon: ImageIcon, label: L(locale, '图像理解', 'Image'), value: L(locale, '输入', 'Input'), enabled: Boolean(caps.vision) },
+    { icon: FileText, label: 'PDF', value: L(locale, '输入', 'Input'), enabled: Boolean(caps.pdf) },
+    { icon: Terminal, label: L(locale, '工具调用', 'Tools'), value: '✓', enabled: Boolean(caps.tools) },
+    { icon: Type, label: L(locale, '文本对话', 'Text'), value: L(locale, '输入与输出', 'Input & Output'), enabled: caps.text !== false },
   ];
   const ctx = formatContextWindow(caps.contextWindow);
   const popWidth = 236;

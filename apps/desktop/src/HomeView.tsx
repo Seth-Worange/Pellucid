@@ -199,7 +199,7 @@ export function HomeView({
             <h1>{L(locale, '阅读工作台', 'Reading Desk')}</h1>
           </div>
           <div className="home-header-status">
-            <button type="button" ref={guideTrigger} className={`home-guide-trigger${newLibrary && !guideSeen ? ' guide-pulse' : ''}`} aria-haspopup="dialog"
+            <button type="button" ref={guideTrigger} className="home-guide-trigger" aria-haspopup="dialog"
               onClick={openGuide}>
               <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
             </button>
@@ -217,7 +217,7 @@ export function HomeView({
           </div>
         </header>
 
-        <section data-liquid-glass="control" className="home-capture-card" aria-label={L(locale, '快速导入与打开', 'Quick open and capture')}>
+        <section data-liquid-glass="navigation" className="home-capture-card" aria-label={L(locale, '快速导入与打开', 'Quick open and capture')}>
           <form
             className="home-url-row"
             onSubmit={e => {
@@ -228,6 +228,7 @@ export function HomeView({
             <Link2 size={15} className="home-url-icon" />
             <input
               type="url"
+              aria-label={L(locale, '粘贴网页或文档链接', 'Paste article or document URL')}
               placeholder={L(locale, '粘贴文章、论文或文档站链接 (https://...)', 'Paste an article, paper, or docs URL (https://...)')}
               value={importUrl}
               disabled={importingUrl}
@@ -322,7 +323,6 @@ export function HomeView({
                 value={collectionFilter}
                 options={[
                   { value: 'all', label: L(locale, '全部合集', 'All collections') },
-                  { value: '__unfiled__', label: L(locale, '未整理', 'Unfiled only') },
                   ...collections.map(col => ({ value: col, label: col })),
                 ]}
                 onChange={setCollectionFilter}
@@ -353,6 +353,7 @@ export function HomeView({
                   <input
                     type="text"
                     autoFocus
+                    aria-label={L(locale, '新合集名称', 'New collection name')}
                     value={newGroupName}
                     placeholder={L(locale, '新合集名称', 'Collection name')}
                     maxLength={60}
@@ -402,6 +403,22 @@ export function HomeView({
           {sources.length === 0 ? (
             <div className="home-catalog-empty">
               <p className="home-empty-title">{L(locale, '资料库还没有内容', 'Your library is empty')}</p>
+              <div className="actions">
+                {hasDesktopBridge ? (
+                  <>
+                    <button type="button" className="primary" onClick={onPickPdf}>
+                      <BookOpen size={14} /> {L(locale, '打开本地 PDF', 'Open PDF')}
+                    </button>
+                    <button type="button" className="tool-btn" onClick={onPickMarkdown}>
+                      <FileText size={14} /> {L(locale, '打开 Markdown', 'Open Markdown')}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="primary" onClick={onOpenImportModal}>
+                    <Upload size={14} /> {L(locale, '导入文件或链接', 'Import File or URL')}
+                  </button>
+                )}
+              </div>
             </div>
           ) : rows.length === 0 ? (
             <div className="home-catalog-empty">

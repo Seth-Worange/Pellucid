@@ -274,7 +274,7 @@
 
   /* ========== Math (KaTeX) Integration ========== */
   .ui-math { display: inline-block; vertical-align: baseline; color: inherit; }
-  .ui-math-display { display: block; text-align: center; margin: 4px 0; color: inherit; overflow-x: auto; overflow-y: hidden; }
+  .ui-math-display { display: block; text-align: center; margin: 4px 0; padding-block: 0.42em; color: inherit; overflow-x: auto; overflow-y: visible; }
   #lab .katex { font-size: 1.06em; color: inherit; }
   #lab .katex-display { margin: 0.25em 0; }
   #lab .ui-eq .katex-display { margin: 0; }
@@ -369,8 +369,8 @@
   #lab .ui-seg > button { white-space: normal; overflow-wrap: anywhere; }
   #lab .ui-eq { justify-content: safe center; overflow-x: auto; }
   #lab :is(.ui-math, .ui-math-display, [data-ui-tex], .katex-display) {
-    min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden;
-    padding-block: .16em; vertical-align: middle; text-align: start;
+    min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: visible;
+    padding-block: .42em; vertical-align: middle; text-align: start;
   }
   #lab .katex-display { margin: 0; }
   #lab .katex-display > .katex { white-space: normal; }
@@ -873,7 +873,8 @@
         if (btnEl) {
           btnEl.textContent = playing ? '⏸' : '▶';
           btnEl.setAttribute('aria-pressed', String(playing));
-          btnEl.setAttribute('aria-label', playing ? '暂停动画' : '播放动画');
+          const isEn = document.documentElement.lang.startsWith('en');
+          btnEl.setAttribute('aria-label', playing ? (isEn ? 'Pause animation' : '暂停动画') : (isEn ? 'Play animation' : '播放动画'));
         }
         if (scrubEl) {
           scrubEl.value = t.toFixed(4);

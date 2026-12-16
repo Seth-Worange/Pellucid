@@ -42,6 +42,12 @@
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.72), 0 0 0 2px #fff, 0 0 0 3.5px var(--dot);
 }
 
+.glass-swatch:focus-visible,
+.glass-action:focus-visible {
+  outline: 2px solid var(--sky, #2b88eb);
+  outline-offset: 2px;
+}
+
 .glass-divider {
   width: 1px; height: 16px; margin: 0 3px;
   background: linear-gradient(180deg, transparent, rgba(15, 23, 42, 0.16) 25%, rgba(15, 23, 42, 0.16) 75%, transparent);
@@ -79,7 +85,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) .glass-toolbar { color: #f1f5f9; }
-  :root:not([data-theme='light']) .glass-divider {
+  :root:not([data-theme='light']) .glass-swatch:focus-visible,
+.glass-action:focus-visible {
+  outline: 2px solid var(--sky, #2b88eb);
+  outline-offset: 2px;
+}
+
+.glass-divider {
     background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.20) 25%, rgba(255, 255, 255, 0.20) 75%, transparent);
   }
   :root:not([data-theme='light']) .glass-swatch[aria-pressed='true'] {
@@ -97,27 +109,50 @@
 :root[data-theme='dark'] .glass-toolbar,
 .glass-toolbar[data-glass-kind='dark'] { color: rgba(255, 255, 255, 0.94); }
 :root[data-theme='dark'] .glass-divider,
-.glass-toolbar[data-glass-kind='dark'] .glass-divider {
+.glass-toolbar[data-glass-kind='dark'] .glass-swatch:focus-visible,
+.glass-action:focus-visible {
+  outline: 2px solid var(--sky, #2b88eb);
+  outline-offset: 2px;
+}
+
+.glass-divider {
   background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.20) 25%, rgba(255, 255, 255, 0.20) 75%, transparent);
 }
 .glass-toolbar[data-glass-kind='light'] { color: rgba(0, 0, 0, 0.86); }
-.glass-toolbar[data-glass-kind='light'] .glass-divider {
+.glass-toolbar[data-glass-kind='light'] .glass-swatch:focus-visible,
+.glass-action:focus-visible {
+  outline: 2px solid var(--sky, #2b88eb);
+  outline-offset: 2px;
+}
+
+.glass-divider {
   background: linear-gradient(180deg, transparent, rgba(15, 23, 42, 0.16) 25%, rgba(15, 23, 42, 0.16) 75%, transparent);
 }
-:root[data-theme='dark'] .glass-swatch[aria-pressed='true'] {
+:root[data-theme='dark'] .glass-swatch[aria-pressed='true'],
+.glass-toolbar[data-glass-kind='dark'] .glass-swatch[aria-pressed='true'] {
   box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
 }
-:root[data-theme='dark'] .glass-action:hover:not(:disabled) {
+:root[data-theme='dark'] .glass-action:hover:not(:disabled),
+.glass-toolbar[data-glass-kind='dark'] .glass-action:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
-:root[data-theme='dark'] .glass-action.comment:hover:not(:disabled) { background: rgba(240, 180, 41, 0.24); color: #fde08d; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42); }
-:root[data-theme='dark'] .glass-action.ai:hover:not(:disabled) { background: rgba(56, 161, 255, 0.24); color: #93d0ff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42); }
-:root[data-theme='dark'] .glass-action.danger:hover:not(:disabled) { background: rgba(244, 102, 122, 0.24); color: #fda4af; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(244, 102, 122, 0.42); }
+:root[data-theme='dark'] .glass-action.comment:hover:not(:disabled),
+.glass-toolbar[data-glass-kind='dark'] .glass-action.comment:hover:not(:disabled) { background: rgba(240, 180, 41, 0.24); color: #fde08d; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42); }
+:root[data-theme='dark'] .glass-action.ai:hover:not(:disabled),
+.glass-toolbar[data-glass-kind='dark'] .glass-action.ai:hover:not(:disabled) { background: rgba(56, 161, 255, 0.24); color: #93d0ff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42); }
+:root[data-theme='dark'] .glass-action.danger:hover:not(:disabled),
+.glass-toolbar[data-glass-kind='dark'] .glass-action.danger:hover:not(:disabled) { background: rgba(244, 102, 122, 0.24); color: #fda4af; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(244, 102, 122, 0.42); }
 
 .glass-toolbar.has-translation { width: min(350px, calc(100vw - 12px)); border-radius: 18px; padding: 7px 10px; }
 .has-translation .glass-swatches { margin-inline-end: auto; }
-.has-translation .glass-divider { display: none; }
+.has-translation .glass-swatch:focus-visible,
+.glass-action:focus-visible {
+  outline: 2px solid var(--sky, #2b88eb);
+  outline-offset: 2px;
+}
+
+.glass-divider { display: none; }
 .selection-translation {
   flex: 0 0 100%; box-sizing: border-box;
   border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);

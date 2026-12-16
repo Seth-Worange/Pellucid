@@ -23,7 +23,7 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
-if [ "$NODE_MAJOR" -lt 24 ]; then
+if [ "$NODE_MAJOR" -ne 24 ]; then
   echo "当前 Node.js 版本为 $(node -v)，需要 Node 24（brew install node@24）。"
   read -r -p "按回车键退出..."
   exit 1
@@ -45,7 +45,8 @@ pnpm --filter @pellucid/extension build
 pnpm --filter @pellucid/extension zip
 rm -rf release/Pellucid-extension-chrome
 cp -R apps/extension/.output/chrome-mv3 release/Pellucid-extension-chrome
-cp apps/extension/.output/*-chrome.zip release/Pellucid-extension-chrome.zip
+EXT_ZIP="$(ls -t apps/extension/.output/*-chrome.zip | head -n 1)"
+cp "$EXT_ZIP" release/Pellucid-extension-chrome.zip
 
 echo ""
 echo "打包完成！产物位于 release/ 目录："

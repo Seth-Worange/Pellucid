@@ -972,15 +972,56 @@ export function openStore(directory: string) {
     return source(id);
   }
 
+  // Use the same references to identify candidates and to protect surviving files.
+  // In particular, an undo snapshot can be the only remaining owner of a picture.
+  const assetQueries = [
+    'SELECT anchor, comment FROM annotations',
+    'SELECT body FROM notes',
+    'SELECT snapshot FROM reading_materials',
+    'SELECT proposal, last_apply, owned_sections, note_citations FROM reading_organizers',
+    'SELECT selection, citations, question, answer, revisions FROM turns',
+    'SELECT i.text, i.answer_snapshot FROM insights i JOIN turns t ON t.id = i.turnId',
+    'SELECT text, provenance FROM knowledge_cards',
+    'SELECT drawings FROM pdf_drawings',
+    'SELECT local_body FROM notion_exports',
+  ];
+
+  function scanAssets(text: string, visit: (name: string) => void) {
+    for (const match of text.matchAll(/[a-f0-9]{64}\.(?:png|jpg|webp)/gi)) visit(match[0].toLowerCase());
+  }
+
+  function scanStoredAssets(visit: (name: string) => void, sourceId?: string) {
+    for (const sql of assetQueries) {
+      const rows = sourceId === undefined
+        ? db.prepare(sql).iterate()
+        : db.prepare(sql + ' WHERE source_id = ?').iterate(sourceId);
+      for (const row of rows) {
+        for (const value of Object.values(row)) if (typeof value === 'string') scanAssets(value, visit);
+      }
+    }
+  }
+
+  function scanArchive(digest: string, visit: (name: string) => void) {
+    if (!/^[a-f0-9]{64}$/.test(digest)) return false;
+    try {
+      scanAssets(readFileSync(join(archiveDir, `${digest}.md`), 'utf8'), visit);
+      return true;
+    } catch { return false; }
+  }
+
   function collectOwnedFiles(id: string) {
     const hashes = (db.prepare('SELECT DISTINCT hash FROM versions WHERE source_id = ?').all(id) as Array<{ hash: string }>)
       .map(r => r.hash);
     const src = db.prepare('SELECT url FROM sources WHERE id = ?').get(id) as { url?: string } | undefined;
     const pdfUrls = src?.url && src.url.startsWith('local://pdf/') ? [src.url] : [];
-    return { hashes, pdfUrls };
+    const assets = new Set<string>();
+    const collect = (name: string) => assets.add(name);
+    scanStoredAssets(collect, id);
+    for (const digest of hashes) scanArchive(digest, collect);
+    return { hashes, pdfUrls, assets };
   }
 
-  function reclaimUnreferencedFiles(hashes: Set<string>, pdfUrls: Set<string>) {
+  function reclaimUnreferencedFiles(hashes: Set<string>, pdfUrls: Set<string>, assets: Set<string>) {
     for (const digest of hashes) {
       if (!/^[a-f0-9]{64}$/.test(digest)) continue;
       const stillUsed = db.prepare('SELECT 1 FROM versions WHERE hash = ? LIMIT 1').get(digest);
@@ -996,6 +1037,19 @@ export function openStore(directory: string) {
         try { rmSync(join(pdfsDir, name), { force: true }); } catch { /* ignore */ }
       }
     }
+    if (!assets.size) return;
+    // One pass per purge batch, not a full library scan per image.
+    const preserve = (name: string) => assets.delete(name);
+    scanStoredAssets(preserve);
+    if (!assets.size) return;
+    for (const row of db.prepare('SELECT DISTINCT hash FROM versions').iterate()) {
+      // An unreadable archive leaves ownership unknown. Keep the remaining files.
+      if (!scanArchive(String(row.hash), preserve) || !assets.size) return;
+    }
+    for (const name of assets) {
+      if (!ASSET_NAME.test(name)) continue;
+      try { rmSync(join(assetsDir, name), { force: true }); } catch { /* best effort */ }
+    }
   }
 
   function purgeSource(id: string) {
@@ -1003,23 +1057,26 @@ export function openStore(directory: string) {
     if (!row) throw new HttpError(404, '找不到此来源');
     const hashes = new Set<string>();
     const pdfUrls = new Set<string>();
+    const assets = new Set<string>();
     db.exec('BEGIN IMMEDIATE');
     try {
       const owned = collectOwnedFiles(id);
       for (const h of owned.hashes) hashes.add(h);
       for (const u of owned.pdfUrls) pdfUrls.add(u);
+      for (const a of owned.assets) assets.add(a);
       removeSourcePermanent(id);
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
-    reclaimUnreferencedFiles(hashes, pdfUrls);
+    reclaimUnreferencedFiles(hashes, pdfUrls, assets);
   }
 
   function emptyTrash(): number {
     const hashes = new Set<string>();
     const pdfUrls = new Set<string>();
+    const assets = new Set<string>();
     let count = 0;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -1029,6 +1086,7 @@ export function openStore(directory: string) {
         const owned = collectOwnedFiles(row.id);
         for (const h of owned.hashes) hashes.add(h);
         for (const u of owned.pdfUrls) pdfUrls.add(u);
+        for (const a of owned.assets) assets.add(a);
         removeSourcePermanent(row.id);
       }
       db.exec('COMMIT');
@@ -1036,7 +1094,7 @@ export function openStore(directory: string) {
       db.exec('ROLLBACK');
       throw error;
     }
-    reclaimUnreferencedFiles(hashes, pdfUrls);
+    reclaimUnreferencedFiles(hashes, pdfUrls, assets);
     return count;
   }
 
@@ -1615,7 +1673,7 @@ export function openStore(directory: string) {
       : db.prepare(`
           SELECT s.id AS sourceId, s.title, s.kind, p.text
           FROM passages p JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND p.text LIKE ?
+          WHERE s.deleted_at IS NULL AND p.text LIKE ? ESCAPE '\\'
           LIMIT 15
         `).all(like) as Array<{ sourceId: string; title: string; kind: Source['kind']; text: string }>;
     const pdfRows = [...term].length >= 3
@@ -1625,7 +1683,7 @@ export function openStore(directory: string) {
         .all(`"${term.replaceAll('"', '""')}"`)
       : db.prepare(`SELECT s.id AS sourceId, s.title, s.kind, p.text
           FROM pdf_pages p JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND p.text LIKE ? LIMIT 24`).all(like);
+          WHERE s.deleted_at IS NULL AND p.text LIKE ? ESCAPE '\\' LIMIT 24`).all(like);
     const seenDoc = new Set<string>();
     for (const row of [...pdfRows as typeof docRows, ...docRows]) {
       if (seenDoc.has(row.sourceId)) continue;

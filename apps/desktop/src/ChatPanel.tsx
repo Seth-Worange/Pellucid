@@ -428,6 +428,7 @@ export function ChatPanel({
     onSwitchTurnRevision,
     onDeleteTurn,
     onOpenSavedTab,
+    onOpenLibraryCitation,
   });
   turnActionsRef.current = {
     onSelectCitation,
@@ -440,6 +441,7 @@ export function ChatPanel({
     onSwitchTurnRevision,
     onDeleteTurn,
     onOpenSavedTab,
+    onOpenLibraryCitation,
   };
 
   const savedCountByTurnId = useMemo(() => {
@@ -452,6 +454,7 @@ export function ChatPanel({
 
   const stableCite = useCallback((c: Citation) => turnActionsRef.current.onSelectCitation(c), []);
   const stableLocate = useCallback((c: Citation) => turnActionsRef.current.onLocateCitation(c), []);
+  const stableOpenLibrary = useCallback((c: Citation) => turnActionsRef.current.onOpenLibraryCitation?.(c), []);
   const stableOpenWebUrl = useCallback((url: string) => turnActionsRef.current.onOpenWebCitationUrl?.(url), []);
   const stableSave = useCallback((turn: Turn, text: string) => turnActionsRef.current.onSaveInsight(turn, text), []);
   const stableCollect = useCallback((turn: Turn, excerpt?: string) => turnActionsRef.current.onCollectTurn?.(turn, excerpt), []);
@@ -580,24 +583,35 @@ export function ChatPanel({
             </button>
           )}
           {turns.length > 0 && (
-            <button
-              type="button"
-              className={`icon-btn sm${confirmClear ? ' danger' : ''}`}
-              disabled={busy}
-              title={confirmClear ? t(locale, 'chat.clearConfirm') : t(locale, 'chat.clear')}
-              aria-label={confirmClear ? t(locale, 'chat.clearConfirm') : t(locale, 'chat.clear')}
-              onClick={() => {
-                if (!confirmClear) {
-                  setConfirmClear(true);
-                  setTimeout(() => setConfirmClear(false), 3000);
-                } else {
-                  setConfirmClear(false);
-                  onClearTurns();
-                }
-              }}
-            >
-              <Trash2 size={14} strokeWidth={1.7} />
-            </button>
+            confirmClear ? (
+              <>
+                <button
+                  type="button"
+                  className="tool-btn danger"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmClear(false);
+                    onClearTurns();
+                  }}
+                >
+                  <Trash2 size={13} strokeWidth={1.8} /> {t(locale, 'chat.clearConfirm')}
+                </button>
+                <button type="button" className="icon-btn xs" aria-label={L(locale, '取消', 'Cancel')} onClick={() => setConfirmClear(false)}>
+                  <X size={13} />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="icon-btn sm"
+                disabled={busy}
+                title={t(locale, 'chat.clear')}
+                aria-label={t(locale, 'chat.clear')}
+                onClick={() => setConfirmClear(true)}
+              >
+                <Trash2 size={14} strokeWidth={1.7} />
+              </button>
+            )
           )}
         </div>
       </div>
@@ -718,6 +732,7 @@ export function ChatPanel({
                   preview={isReplacing ? preview : undefined}
                   onCite={stableCite}
                   onLocate={stableLocate}
+                  onOpenLibrary={onOpenLibraryCitation ? stableOpenLibrary : undefined}
                   onOpenWebUrl={stableOpenWebUrl}
                   onSave={stableSave}
                   onCollect={stableCollect}
@@ -1177,7 +1192,7 @@ function StreamingReplyBody({
 const ChatTurnItem = memo(function ChatTurnItem({
   locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
   isReplacing, liveQuestion, streamStatus, streamSteps, preview,
-  onCite, onLocate, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
+  onCite, onLocate, onOpenLibrary, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   locale: Locale;
   turn: Turn;
@@ -1194,6 +1209,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   preview?: ChatPreview;
   onCite: (c: Citation) => void;
   onLocate: (c: Citation) => void;
+  onOpenLibrary?: (c: Citation) => void;
   onOpenWebUrl: (url: string) => void;
   onSave: (turn: Turn, text: string) => void;
   onCollect: (turn: Turn, excerpt?: string) => void;
@@ -1209,6 +1225,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   const [copied, setCopied] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [showRefs, setShowRefs] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(turn.question);
   const recoverScene = useMemo(() => canRecoverChatScene(turn.question, turn.answer), [turn.question, turn.answer]);
@@ -1419,15 +1436,32 @@ const ChatTurnItem = memo(function ChatTurnItem({
                 </button>
               )}
 
-              <button
-                type="button"
-                className="chat-action-btn"
-                disabled={busy}
-                onClick={() => onDelete(turn.id)}
-                title={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
-              >
-                <Trash2 size={12} />
-              </button>
+              {confirmDelete ? (
+                <>
+                  <button
+                    type="button"
+                    className="chat-action-btn danger"
+                    disabled={busy}
+                    onClick={() => { setConfirmDelete(false); onDelete(turn.id); }}
+                  >
+                    {L(locale, '确认删除', 'Delete')}
+                  </button>
+                  <button type="button" className="chat-action-btn" onClick={() => setConfirmDelete(false)}>
+                    {L(locale, '取消', 'Cancel')}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="chat-action-btn"
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(true)}
+                  title={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
+                  aria-label={ephemeral ? L(locale, '移除此条临时对话', 'Remove temporary turn') : L(locale, '删除此轮对话', 'Delete turn')}
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
 
               {(totalRevisions > 1 || compactTime) && (
                 <div className="chat-ai-meta">
@@ -1482,6 +1516,10 @@ const ChatTurnItem = memo(function ChatTurnItem({
                             <ExternalLink size={11} /> {L(locale, '打开网页', 'Open')}
                           </button>
                         )
+                      ) : c.sourceId && onOpenLibrary ? (
+                        <button type="button" className="chat-action-btn" disabled={busy} onClick={() => onOpenLibrary(c)}>
+                          <ExternalLink size={11} /> {L(locale, '打开资料', 'Open source')}
+                        </button>
                       ) : (
                         <button type="button" className="chat-action-btn" onClick={() => onLocate(c)}>
                           <MapPin size={11} /> {L(locale, '定位原文', 'Locate')}
