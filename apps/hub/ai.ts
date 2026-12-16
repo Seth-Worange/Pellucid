@@ -1748,7 +1748,7 @@ function createSdkModel(
     const headers = new Headers(init?.headers);
     if (isOpencode) {
       headers.set('x-opencode-session', sessionHeader);
-      headers.set('User-Agent', 'Pellucid/0.1.5');
+      headers.set('User-Agent', 'Pellucid/0.1.6');
     }
     let body = init?.body;
     if (protocol === 'openai' && reasoningEffort && typeof body === 'string') {
@@ -2393,7 +2393,7 @@ export async function listAvailableModels(
   const { base, url, local } = normalizeBaseUrl(params.baseUrl, params.protocol);
   const apiKey = params.apiKey?.trim() || (local ? 'local' : '');
   if (!apiKey) throw new HttpError(400, '请先填写 API Key 再查询可用模型');
-  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.5' } : {};
+  const uaHeaders: Record<string, string> = url.origin === 'https://opencode.ai' ? { 'User-Agent': 'Pellucid/0.1.6' } : {};
 
   if (params.protocol === 'gemini') {
     const res = await fetchImpl(`${base}/models`, {

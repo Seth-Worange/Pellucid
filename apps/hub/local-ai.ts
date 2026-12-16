@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -236,7 +236,7 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
         } else finish();
       }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.5' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: '0.1.6' } } });
   });
 }
 
@@ -769,7 +769,8 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, '本机模型名称格式无效');
   const env = await cliEnv();
   signal.throwIfAborted();
-  const cwd = mkdtempSync(join(tmpdir(), 'pellucid-work-cli-'));
+  // On macOS the child sees /private/var even when TMPDIR starts with /var.
+  const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), 'pellucid-work-cli-'));
   try {
     const workBuddy = protocol === 'codebuddy-cli';
     const harness = protocol === 'dsh-cli';
