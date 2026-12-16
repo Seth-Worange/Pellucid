@@ -8,3 +8,5 @@ overrides:
 allowBuilds:
   esbuild: true
   electron: true
+  # Our Windows installer uses NSIS, not Squirrel's bundled 7-Zip.
+  electron-winstaller: false
