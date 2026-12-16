@@ -91,6 +91,7 @@ jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-macos, build-windows]
+    concurrency: release-${{ github.ref }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -110,8 +111,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Pellucid $GITHUB_REF_NAME" --notes-from-tag \
-            release/Pellucid-win32-x64.zip \
-            release/Pellucid-macos-arm64.dmg release/Pellucid-macos-arm64.zip \
-            release/Pellucid-macos-x64.dmg release/Pellucid-macos-x64.zip \
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # An older build must never overwrite a newer revision of the same tag.
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          files=(
+            release/Pellucid-win32-x64.zip
+            release/Pellucid-macos-arm64.dmg release/Pellucid-macos-arm64.zip
+            release/Pellucid-macos-x64.dmg release/Pellucid-macos-x64.zip
             release/Pellucid-extension-chrome.zip
+          )
+          for file in "${files[@]}"; do test -s "$file"; done
+          if ! gh release view "$tag" >/dev/null; then
+            gh release create "$tag" --verify-tag --title "Pellucid $tag" --notes-from-tag "${files[@]}"
+            exit 0
+          fi
+
+          # Keep the existing downloads available until all replacements have uploaded.
+          prefix="build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-"
+          mkdir -p staging
+          for file in "${files[@]}"; do ln "$file" "staging/$prefix${file##*/}"; done
+          gh release upload "$tag" staging/"$prefix"*
+          gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.assets[] | select(.state == "uploaded") | [.name,.id] | @tsv' > assets.tsv
+          declare -A ids
+          while read -r name id; do ids["$name"]="$id"; done < assets.tsv
+          assets="repos/$GH_REPO/releases/assets"
+          rename_asset() { gh api --silent --method PATCH "$assets/$1" -f name="$2"; }
+          for file in "${files[@]}"; do
+            name="${file##*/}"
+            new="${ids[$prefix$name]}"
+            old="${ids[$name]:-}"
+            if [[ -n "$old" ]]; then rename_asset "$old" "previous-$prefix$name"; fi
+            if ! rename_asset "$new" "$name"; then
+              if [[ -n "$old" ]]; then rename_asset "$old" "$name"; fi
+              exit 1
+            fi
+            if [[ -n "$old" ]]; then gh api --silent --method DELETE "$assets/$old"; fi
+          done
+          if [[ "$(git cat-file -t "refs/tags/$tag")" == tag ]]; then
+            git for-each-ref --format='%(contents)' "refs/tags/$tag" > notes.md
+            gh release edit "$tag" --notes-file notes.md
+          fi
