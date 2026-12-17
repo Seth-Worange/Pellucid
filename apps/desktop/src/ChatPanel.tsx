@@ -3,6 +3,7 @@ import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
 import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
+import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
 import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
@@ -527,8 +528,9 @@ export function ChatPanel({
         }
       }}
     >
-      <div className="chat-header">
+      <div className="chat-header" draggable onDragStart={e => startPaneDrag(e, 'studio')}>
         <div className="chat-header-group">
+          <PaneGrip pane="studio" title={L(locale, '拖动问答栏', 'Move chat pane')} />
           <button type="button" className="tool-btn" disabled={busy || streaming || ephemeralMode} onClick={onNewSession}
             title={L(locale, '新会话', 'New chat')} aria-label={L(locale, '新会话', 'New chat')}>
             <Plus size={14} strokeWidth={1.7} />

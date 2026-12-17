@@ -12,13 +12,9 @@ const DICT: Record<string, { zh: string; en: string }> = {
   'btn.import': { zh: '导入', en: 'Import' },
   'layout.title': { zh: '界面排布', en: 'Layout' },
   'layout.classic': { zh: '经典三栏', en: 'Classic 3-Pane' },
-  'layout.classicDesc': { zh: '资料 · 阅读 · 精读', en: 'Library · Reader · Studio' },
-  'layout.swapped': { zh: '精读居左', en: 'Studio Left' },
-  'layout.swappedDesc': { zh: '资料 · 精读 · 阅读', en: 'Library · Studio · Reader' },
+  'layout.swapped': { zh: '精读居中', en: 'Studio in Middle' },
   'layout.focus': { zh: '专注双栏', en: 'Focus 2-Pane' },
-  'layout.focusDesc': { zh: '阅读 · 精读', en: 'Reader · Studio' },
   'layout.zen': { zh: '沉浸单栏', en: 'Zen Reader' },
-  'layout.zenDesc': { zh: '全屏纯净阅读', en: 'Full-width reading' },
 
   // Sidebar
   'sidebar.library': { zh: '资料库', en: 'Library' },

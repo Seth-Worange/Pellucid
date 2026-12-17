@@ -11,6 +11,7 @@
     "dev:extension": "pnpm --filter @pellucid/extension dev",
     "dev:desktop": "pnpm --filter @pellucid/desktop dev",
     "desktop": "pnpm --filter @pellucid/desktop build && pnpm --filter @pellucid/desktop start",
+    "preview": "pnpm --filter @pellucid/desktop start --pellucid-preview",
     "package:win": "pnpm --filter @pellucid/desktop package:win",
     "package:setup": "pnpm --filter @pellucid/desktop package:setup",
     "package:mac": "pnpm --filter @pellucid/desktop package:mac",

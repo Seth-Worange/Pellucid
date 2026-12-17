@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createUpdates, updateHistory } from './updates.mjs';
 import { Agent, request } from 'node:http';
@@ -9,23 +9,31 @@ import { delimiter, extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseEnv } from 'node:util';
+import { parseEnv, promisify } from 'node:util';
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const isMac = process.platform === 'darwin';
 const isPackaged = app.isPackaged;
 const repoRoot = resolve(here, '../../..');
-const envPath = isPackaged ? join(app.getPath('userData'), '.env') : join(repoRoot, '.env');
+const preview = !isPackaged && process.argv.includes('--pellucid-preview');
+if (preview) {
+  const profile = join(repoRoot, '.pellucid-preview');
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setName('Pellucid Preview');
+  app.setPath('userData', profile);
+  app.setPath('sessionData', profile);
+}
+const envPath = join(isPackaged || preview ? app.getPath('userData') : repoRoot, '.env');
 const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
-const dataDir = isPackaged
+const dataDir = preview ? join(app.getPath('userData'), 'data') : isPackaged
   ? resolve(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR || join(app.getPath('userData'), 'data'))
   : resolve(repoRoot, (process.env.PELLUCID_DATA_DIR ?? fileEnv.PELLUCID_DATA_DIR) || '.pellucid');
 const tokenPath = join(dataDir, 'pairing-token');
 const settingsTokenPath = join(dataDir, 'settings-token');
-const HUB_URL = new URL('http://127.0.0.1:37741');
+const HUB_URL = new URL(preview ? 'http://127.0.0.1:37742' : 'http://127.0.0.1:37741');
 const WORKBENCH = 'pellucid://workbench/';
-const dist = resolve(here, '../dist');
+const dist = resolve(here, preview ? '../out/preview' : '../dist');
 const brandIcon = size => join(dist, 'assets', `pellucid-${size}.png`);
 const hubBundle = resolve(here, '../dist-hub/hub.mjs');
 const LAB_FRAME = new URL('assets/reading-lab.html', WORKBENCH).href;
@@ -245,9 +253,10 @@ async function startHub() {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
       })
-    : spawn('node', ['--use-env-proxy', '--env-file-if-exists=.env', 'apps/hub/main.ts'], {
+    : spawn('node', ['--use-env-proxy', '--env-file-if-exists=' + envPath, 'apps/hub/main.ts', ...(preview ? ['--pellucid-preview'] : [])], {
         cwd: repoRoot,
-        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv },
+        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv,
+          ...(preview && { PELLUCID_DATA_DIR: dataDir, PELLUCID_WORKBENCH_DIR: dist }) },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
       });
@@ -273,7 +282,7 @@ async function startHub() {
         else resolve();
       }
       function ready(message) { if (message === 'listening') finish(); }
-      function exit() { finish(new Error('本地核心未能启动，请检查端口 37741 是否被占用')); }
+      function exit() { finish(new Error(`本地核心未能启动，请检查端口 ${HUB_URL.port} 是否被占用`)); }
       child.once('error', finish);
       child.once('exit', exit);
       child.on('message', ready);
@@ -516,7 +525,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 620,
-    title: 'Pellucid',
+    title: preview ? 'Pellucid Preview' : 'Pellucid',
     icon: brandIcon(256),
     show: false,
     autoHideMenuBar: !isMac,
@@ -560,6 +569,7 @@ function createWindow() {
     syncDisplayScale(true);
     mainWindow?.show();
   });
+  mainWindow.on('show', () => { void updates?.run('resume'); });
   mainWindow.on('moved', scheduleDisplaySync);
   mainWindow.on('resized', scheduleDisplaySync);
   mainWindow.on('maximize', scheduleDisplaySync);
@@ -638,19 +648,10 @@ if (!singleLock) {
     if (!updates || !['state', 'check', 'enable', 'disable', 'download', 'install'].includes(command)) return null;
     return updates.run(command);
   });
-  handle('pick-markdown', async () => {
+  handle('pick-file', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-      title: '选择本地 Markdown 文件',
-      properties: ['openFile'],
-      filters: [{ name: 'Markdown 文档', extensions: ['md', 'markdown', 'txt'] }],
-    });
-    return result.canceled ? null : result.filePaths[0] ?? null;
-  });
-  handle('pick-pdf', async () => {
-    const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
-      title: '选择本地 PDF 文档',
-      properties: ['openFile'],
-      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+      title: '打开文件', properties: ['openFile'],
+      filters: [{ name: 'PDF / Markdown', extensions: ['pdf', 'md', 'markdown', 'txt'] }],
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
@@ -754,19 +755,24 @@ if (!singleLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (!isMac) app.quit();
+    if (preview || !isMac) app.quit();
   });
 
   app.whenReady().then(async () => {
     let history;
     try {
+      if (preview) {
+        // Build only after acquiring the single-instance lock. Never replace files a live window is reading.
+        await promisify(execFile)('node', ['node_modules/vite/bin/vite.js', 'build', '--mode', 'preview',
+          '--outDir', 'out/preview', '--logLevel', 'error'], { cwd: resolve(here, '..'), windowsHide: true });
+      }
       setupMacMenu();
       if (isMac && !isPackaged && existsSync(brandIcon(256))) {
         app.dock?.setIcon(brandIcon(256));
       }
       protocol.handle('pellucid', serveWorkbench);
       if (!existsSync(join(dist, 'index.html'))) throw new Error('请先构建 Pellucid 桌面工作台');
-      if (process.platform === 'win32') app.setAppUserModelId('app.pellucid.desktop');
+      if (process.platform === 'win32') app.setAppUserModelId(preview ? 'app.pellucid.preview' : 'app.pellucid.desktop');
       const updaterPath = join(here, 'updater-vendor.cjs');
       if (isPackaged && process.platform === 'win32' && existsSync(updaterPath)) {
         const disabled = join(app.getPath('userData'), 'updates-disabled');
@@ -788,7 +794,7 @@ if (!singleLock) {
         });
       }
       await Promise.all([ensureHub(), createWindow()]);
-      createTray();
+      if (!preview) createTray();
       history?.ready();
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

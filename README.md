@@ -120,6 +120,8 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
 
+**日常试用改动**　装好依赖后，在 Windows 上双击 [preview.cmd](preview.cmd)，或在仓库根目录运行 `corepack pnpm preview`。左上角有「预览」标记。预览使用独立的 `.pellucid-preview/` 资料库和端口 `37742`，可以与正式版同时运行。改完代码后关闭预览窗口，再打开即可。安装、自动更新和正式版扩展配对需要单独验证。
+
 在 Mac 上也可以双击 [mac-start.command](scripts/mac-start.command) 启动，或用 [mac-build-app.command](scripts/mac-build-app.command) 打包。
 
 <details>

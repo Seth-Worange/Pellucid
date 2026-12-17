@@ -1,3 +1,4 @@
+import { PaneGrip, startPaneDrag, usePaneLayout } from './PaneLayout.tsx';
 import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
@@ -13,10 +14,10 @@ import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, ArrowUpRight, Bookmark, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, Columns2, Columns3, Crop, ExternalLink, Eye,
   FileText, Folder, FolderPlus, Globe, Highlighter, History, Inbox, LayoutPanelLeft, Link2, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PanelRight,
-  Ellipsis, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Sigma, Star, Trash2, Upload, X,
+  Ellipsis, FolderOpen, Pencil, PenLine, Plus, RefreshCw, RotateCcw, Save, Search, Settings2, Sigma, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
-import { CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, MAX_NOTE_CHARS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
+import { isStandaloneNote, CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
 import type {
@@ -30,7 +31,7 @@ import { CopyLinkButton } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
-import { SettingsTrigger, useUpdateGuard } from './Updates.tsx';
+import { UpdateButton, useUpdateGuard } from './Updates.tsx';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
@@ -88,6 +89,7 @@ function useGlassPrefs(surface: 'glass' | 'toolbar-glass', key: string) {
 }
 
 const loadSettings = () => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal }));
+const LiveNoteEditor = lazy(() => import('./LiveNoteEditor.tsx'));
 const SettingsModal = lazy(loadSettings);
 const warmSettings = () => { void loadSettings().catch(() => {}); };
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
@@ -97,7 +99,7 @@ type OpenSection = { section: Section; seq: number; conversation?: { id?: string
 type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
 type ChatComposerDraft = { question: string; selection?: Anchor; queue: QueuedQuestion[] };
 type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
-type FilterKind = 'all' | 'pinned' | 'active' | 'unfiled' | 'trash';
+type FilterKind = 'notes' | 'all' | 'pinned' | 'active' | 'unfiled' | 'trash';
 type SourceSort = 'recent' | 'activity' | 'title';
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -108,7 +110,7 @@ const MIN_READER_WIDTH = 640;
 function paneWidths(width: number, leftRatio: number, rightRatio: number, left: boolean, right: boolean, reading: boolean) {
   const minLeft = left ? MIN_LIBRARY_WIDTH : 0;
   const minRight = right ? MIN_INSPECTOR_WIDTH : 0;
-  const available = Math.max(minLeft + minRight, width - (reading ? MIN_READER_WIDTH : 320));
+  const available = Math.max(minLeft + minRight, width - 16 - (reading ? MIN_READER_WIDTH : 320));
   const leftExtra = left ? Math.max(0, Math.round(width * leftRatio) - minLeft) : 0;
   const rightExtra = right ? Math.max(0, Math.round(width * rightRatio) - minRight) : 0;
   const spare = available - minLeft - minRight;
@@ -124,8 +126,7 @@ interface DesktopBridge {
   copyImage?: (dataUrl: string) => Promise<boolean>;
   captureRect?: (rect: CaptureViewportRect) => Promise<string | null>;
   openExternal?: (url: string) => Promise<boolean>;
-  pickMarkdownFile: () => Promise<string | null>;
-  pickPdfFile: () => Promise<string | null>;
+  pickFile: () => Promise<string | null>;
   pickDirectory: (title?: string) => Promise<string | null>;
   setTheme: (mode: ThemeMode) => Promise<void>;
 }
@@ -212,6 +213,42 @@ function Brand() {
 }
 
 
+function NoteNameInput({ value, locale, save, close }: {
+  value: string; locale: Locale; save: (title: string) => Promise<void>; close: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const initial = useRef(value).current;
+  const [error, setError] = useState('');
+  useUpdateGuard(() => true);
+  useLayoutEffect(() => { input.current?.focus(); input.current?.select(); }, []);
+  async function finish(cancel = false) {
+    const field = input.current;
+    if (!field || done.current) return;
+    done.current = true;
+    const name = field.value.trim();
+    if (!cancel && name && name !== initial) {
+      field.readOnly = true;
+      try { await save(name); }
+      catch (err) {
+        field.readOnly = false;
+        done.current = false;
+        setError(err instanceof Error ? err.message : String(err));
+        field.focus();
+        return;
+      }
+    }
+    close();
+  }
+  return <input ref={input} className="note-name-input" maxLength={400} defaultValue={initial}
+    aria-label={L(locale, '笔记标题', 'Note title')} aria-invalid={!!error} title={error || undefined}
+    onDragStart={e => e.stopPropagation()} onBlur={() => void finish()} onKeyDown={e => {
+      e.stopPropagation();
+      if (e.nativeEvent.isComposing) return;
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); void finish(e.key === 'Escape'); }
+    }} />;
+}
+
 function App() {
   const [token, setToken] = useState(() => desktopBridge ? 'desktop' : localStorage.getItem('pellucid-token') || '');
   const [tokenInput, setTokenInput] = useState(() => desktopBridge ? '' : localStorage.getItem('pellucid-token') || '');
@@ -262,7 +299,14 @@ function App() {
   useEffect(() => {
     localStorage.setItem('pellucid-locale', locale);
   }, [locale]);
-  const [swapInspector, setSwapInspector] = useState(() => localStorage.getItem('pellucid-swap-inspector') === '1');
+  const [readerOpen, setReaderOpen] = useState(true);
+  const panes = usePaneLayout(locale, () => {
+    setShowLeft(true);
+    setShowRight(true);
+    setReaderOpen(true);
+  });
+  const swapInspector = panes.studio < panes.reader;
+  const libraryFirst = panes.library < panes.reader;
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const layoutMenuRef = useRef<HTMLDivElement>(null);
 
@@ -276,10 +320,11 @@ function App() {
   }, [layoutMenuOpen]);
 
   const applyLayoutPreset = (preset: LayoutPreset) => {
-    if (preset === 'classic') { setShowLeft(true); setShowRight(true); setSwapInspector(false); localStorage.setItem('pellucid-swap-inspector', '0'); }
-    else if (preset === 'swapped') { setShowLeft(true); setShowRight(true); setSwapInspector(true); localStorage.setItem('pellucid-swap-inspector', '1'); }
-    else if (preset === 'focus') { setShowLeft(false); setShowRight(true); setSwapInspector(false); localStorage.setItem('pellucid-swap-inspector', '0'); }
-    else if (preset === 'zen') { setShowLeft(false); setShowRight(false); }
+    setReaderOpen(true);
+    if (preset === 'classic') { setShowLeft(true); setShowRight(true); panes.reset(false); }
+    else if (preset === 'swapped') { setShowLeft(true); setShowRight(true); panes.reset(true); }
+    else if (preset === 'focus') { setShowLeft(false); setShowRight(true); panes.reset(false); }
+    else if (preset === 'zen') { setShowLeft(false); setShowRight(false); panes.reset(false); }
     setLayoutMenuOpen(false);
   };
   const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
@@ -307,8 +352,55 @@ function App() {
   const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
   const [renameCollectionDraft, setRenameCollectionDraft] = useState('');
   const [dragTargetKey, setDragTargetKey] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
-  const { leftWidth, rightWidth, leftMax, rightMax } = paneWidths(winWidth, leftRatio, rightRatio, showLeft, showRight && Boolean(selectedId), Boolean(selectedId));
+  const [noteTabs, setNoteTabs] = useState<Set<string>>(() => {
+    try {
+      const items: unknown = JSON.parse(localStorage.getItem('pellucid-note-tabs') || '[]');
+      if (Array.isArray(items)) return new Set(items.filter(id => typeof id === 'string'));
+    } catch { /* Invalid session cache. */ }
+    return new Set();
+  });
+  useEffect(() => { localStorage.setItem('pellucid-note-tabs', JSON.stringify([...noteTabs])); }, [noteTabs]);
+  const toggleNote = useCallback((id: string, show: boolean) => {
+    setReaderOpen(true);
+    setNoteTabs(prev => {
+      if (prev.has(id) === show) return prev;
+      const next = new Set(prev);
+      if (show) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const [selectedId, selectId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
+  const setSelectedId = useCallback((id: string | null) => {
+    setReaderOpen(true);
+    selectId(id);
+  }, []);
+  const showReader = !selectedId || readerOpen || panes.reader === 1;
+  const fillLibrary = !showReader && panes.library === 1;
+  const fillStudio = !showReader && panes.studio === 1;
+  const { leftWidth, rightWidth, leftMax, rightMax } = paneWidths(winWidth, leftRatio, rightRatio,
+    showLeft && !fillLibrary, showRight && !!selectedId && !fillStudio, !!selectedId && showReader);
+  // The edge buttons and their shortcuts always address the same physical slot.
+  const leftPane = selectedId ? panes.order[0] : libraryFirst ? 'library' : undefined;
+  const rightPane = selectedId ? panes.order[2] : !libraryFirst ? 'library' : undefined;
+  const toggleEdge = useCallback((left: boolean) => {
+    const pane = left ? leftPane : rightPane;
+    if (pane === 'library') setShowLeft(v => !v);
+    if (pane === 'studio') setShowRight(v => !v);
+    if (pane === 'reader') setReaderOpen(v => !v);
+  }, [leftPane, rightPane]);
+  function edgeButton(left: boolean) {
+    const pane = left ? leftPane : rightPane;
+    if (!pane) return null;
+    const Icon = left ? PanelLeft : PanelRight;
+    const name = panes.labels[pane];
+    const visible = pane === 'library' ? showLeft : pane === 'studio' ? showRight : showReader;
+    const label = visible ? L(locale, `收起${name}栏`, `Hide ${name} pane`) : L(locale, `展开${name}栏`, `Show ${name} pane`);
+    return <button type="button" className="icon-btn sm" aria-label={label} aria-pressed={visible}
+      title={label + (left ? ' (Ctrl+B)' : ' (Ctrl+\\)')} onClick={() => toggleEdge(left)}>
+      <Icon size={16} strokeWidth={1.8} />
+    </button>;
+  }
   const resizePane = useCallback((side: 'left' | 'right', width: number) => {
     const save = (pane: 'left' | 'right', pixels: number) => {
       const ratio = pixels / winWidth;
@@ -335,6 +427,7 @@ function App() {
   const activeIndex = selectedId ? tabIds.indexOf(selectedId) : -1;
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
   const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
+  const [renamingTab, setRenamingTab] = useState<string>();
   const [editSourceUrl, setEditSourceUrl] = useState('');
   const [editSourceCollection, setEditSourceCollection] = useState('');
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
@@ -346,7 +439,6 @@ function App() {
   const [chatProjectsError, setChatProjectsError] = useState('');
   const [chatRemoval, setChatRemoval] = useState<ChatRemoval>();
   const chatProjectsRequest = useRef(0);
-  const [importPath, setImportPath] = useState('');
   const [importUrl, setImportUrl] = useState('');
   const [webImportMode, setWebImportMode] = useState<'link' | 'archive'>(() => (desktopBridge ? 'link' : 'archive'));
   const [cacheWebImages, setCacheWebImages] = useState(true);
@@ -478,12 +570,13 @@ function App() {
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setShowLeft(v => !v);
+        toggleEdge(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
         e.preventDefault();
-        setShowRight(v => !v);
+        toggleEdge(false);
       } else if (e.key === 'Escape') {
         setShowSettings(false);
         setShowImport(false);
@@ -491,7 +584,7 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [toggleEdge]);
 
   const connect = useCallback(async (value: string, save = false) => {
     setAuthError('');
@@ -544,7 +637,8 @@ function App() {
       initializedTabs.current = true;
       const available = new Set((allData?.sources ?? data.sources).map(source => source.id));
       setOpenTabs(items => items.filter(id => available.has(id)));
-      setSelectedId(current => (current && available.has(current) ? current : null));
+      setNoteTabs(items => new Set([...items].filter(id => available.has(id))));
+      selectId(current => (current && available.has(current) ? current : null));
     }
   }, [connected, query, token]);
 
@@ -598,7 +692,7 @@ function App() {
     return () => window.removeEventListener('paste', onPaste);
   }, [connected]);
 
-  const updateSourceMeta = useCallback(async (id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }) => {
+  const updateSourceMeta = useCallback(async (id: string, patch: { title?: string; noteTitle?: string; url?: string; pinned?: boolean; collection?: string }) => {
     const cleanPatch = {
       ...patch,
       ...(patch.collection !== undefined ? { collection: patch.collection.trim() } : {}),
@@ -614,6 +708,8 @@ function App() {
     }
     await loadSources();
   }, [loadSources, token]);
+
+  const renameNote = useCallback((id: string, noteTitle: string) => updateSourceMeta(id, { noteTitle }), [updateSourceMeta]);
 
   const createCollection = useCallback((name: string) => {
     const clean = name.trim();
@@ -668,7 +764,7 @@ function App() {
     setSourceMetaErr('');
     try {
       await updateSourceMeta(id, {
-        ...(editSourceTitle !== null ? { title: editSourceTitle.trim() } : {}),
+        ...(editSourceTitle !== null && editSourceTitle.trim() !== sourcesById.get(id)?.title ? { title: editSourceTitle.trim() } : {}),
         collection: editSourceCollection.trim(),
         ...(editSourceUrl.trim() ? { url: editSourceUrl.trim() } : {}),
       });
@@ -699,53 +795,19 @@ function App() {
     }
   }
 
-  async function importByPath(event: FormEvent) {
-    event.preventDefault();
+  async function pickNativeFile() {
+    if (!desktopBridge) return;
     setImportError('');
-    const target = importPath.trim();
-    if (/^https?:\/\//i.test(target)) {
-      if (await importByUrl(target)) setImportPath('');
-      return;
-    }
-    const endpoint = /\.pdf$/i.test(target) ? '/v1/local/pdf' : '/v1/local/markdown';
     try {
-      const { source } = await api<{ source: Source }>(endpoint, token, { path: target });
-      setImportPath('');
+      const picked = await desktopBridge.pickFile();
+      if (!picked) return;
+      const endpoint = /\.pdf$/i.test(picked) ? '/v1/local/pdf' : '/v1/local/markdown';
+      const { source } = await api<{ source: Source }>(endpoint, token, { path: picked });
       setShowImport(false);
       await loadSources();
       setSelectedId(source.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : L(locale, '导入失败', 'Import failed'));
-    }
-  }
-
-  async function pickNativeMarkdown() {
-    if (!desktopBridge) return;
-    setImportError('');
-    try {
-      const picked = await desktopBridge.pickMarkdownFile();
-      if (!picked) return;
-      const { source } = await api<{ source: Source }>('/v1/local/markdown', token, { path: picked });
-      setShowImport(false);
-      await loadSources();
-      setSelectedId(source.id);
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : '导入失败');
-    }
-  }
-
-  async function pickNativePdf() {
-    if (!desktopBridge) return;
-    setImportError('');
-    try {
-      const picked = await desktopBridge.pickPdfFile();
-      if (!picked) return;
-      const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { path: picked });
-      setShowImport(false);
-      await loadSources();
-      setSelectedId(source.id);
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : '导入失败');
     }
   }
 
@@ -838,9 +900,10 @@ function App() {
       const nextFocus = target ? document.getElementById(`source-tab-${target}`) : document.querySelector<HTMLButtonElement>('.brand-home-btn');
       nextFocus?.focus({ preventScroll: true });
     }
+    toggleNote(id, false);
     setOpenTabs(items => items.filter(item => item !== id));
     setVisitedTabs(items => items.filter(item => item !== id));
-    setSelectedId(current => current === id ? neighbor : current);
+    selectId(current => current === id ? neighbor : current);
   }
 
   const refreshChatProjects = useCallback(async () => {
@@ -892,7 +955,24 @@ function App() {
     setShowSourceInfo(false);
   }
 
-  function selectLibrarySource(id: string) {
+  const [creatingNote, setCreatingNote] = useState(false);
+  async function newNote() {
+    if (creatingNote) return;
+    setCreatingNote(true);
+    setLibraryError('');
+    try {
+      const { source } = await api<{ source: Source }>('/v1/notes', token, { title: L(locale, '未命名笔记', 'Untitled note') });
+      setQuery('');
+      selectLibraryView('notes');
+      await loadSources();
+      selectLibrarySource(source.id, true);
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : String(err));
+    } finally { setCreatingNote(false); }
+  }
+
+  function selectLibrarySource(id: string, note = kindFilter === 'notes') {
+    toggleNote(id, note);
     setSelectedId(id);
     setShowSourceInfo(true);
   }
@@ -900,6 +980,7 @@ function App() {
   const inLibraryView = useCallback((item: SourceSummary) => {
     const col = (item.collection || '').trim();
     if (collectionFilter !== 'all') return col === collectionFilter;
+    if (kindFilter === 'notes') return !!item.noteTitle || isStandaloneNote(item);
     if (kindFilter === 'pinned' && !item.pinned) return false;
     if (kindFilter === 'active' && item.annotationCount === 0 && (item.turnCount ?? 0) === 0) return false;
     if (kindFilter === 'unfiled' && col !== '') return false;
@@ -914,30 +995,34 @@ function App() {
         const sb = b.annotationCount * 2 + (b.turnCount ?? 0) * 2 + b.insightCount;
         if (sa !== sb) return sb - sa;
       } else if (sourceSort === 'title') {
-        return a.title.localeCompare(b.title, locale === 'en' ? 'en' : 'zh-Hans-CN');
+        const name = (item: SourceSummary) => kindFilter === 'notes' && !isStandaloneNote(item) ? item.noteTitle || item.title : item.title;
+        return name(a).localeCompare(name(b), locale === 'en' ? 'en' : 'zh-Hans-CN');
       }
       return b.updatedAt.localeCompare(a.updatedAt);
     });
     return list;
-  }, [inLibraryView, locale, sourceSort, sources]);
+  }, [inLibraryView, kindFilter, locale, sourceSort, sources]);
 
   const visibleHits = useMemo(() => {
     if (!query.trim() || !searchHits.length) return [];
     if (collectionFilter === 'all' && kindFilter === 'all') return searchHits;
     const ids = new Set(allSources.filter(inLibraryView).map(item => item.id));
-    return searchHits.filter(hit => ids.has(hit.sourceId));
+    return searchHits.filter(hit => ids.has(hit.sourceId) && (kindFilter !== 'notes' || hit.hitKind === 'note'));
   }, [query, searchHits, collectionFilter, kindFilter, allSources, inLibraryView]);
   const trashQuery = query.trim().toLowerCase();
   const visibleTrash = trashQuery ? trashedSources.filter(item =>
     item.title.toLowerCase().includes(trashQuery) || item.url.toLowerCase().includes(trashQuery)) : trashedSources;
   const statusSource = showSourceInfo && kindFilter !== 'trash' ? allSources.find(item => item.id === selectedId) : undefined;
-  const statusTitle = statusSource?.title ?? (collectionFilter === 'all' ? t(locale, 'filter.' + kindFilter) : collectionFilter);
+  const viewTitle = kindFilter === 'notes' ? L(locale, '全部笔记', 'Notes')
+    : collectionFilter === 'all' ? t(locale, 'filter.' + kindFilter) : collectionFilter;
+  const statusTitle = (kindFilter === 'notes' && !isStandaloneNote(statusSource) ? statusSource?.noteTitle : undefined) ?? statusSource?.title ?? viewTitle;
   const viewCount = kindFilter === 'trash' ? visibleTrash.length : visibleHits.length
     ? new Set([...displayedSources.map(item => item.id), ...visibleHits.map(hit => hit.sourceId)]).size : displayedSources.length;
   const turnCount = statusSource?.turnCount ?? 0;
   const statusDetail = statusSource
-    ? L(locale, `${statusSource.annotationCount} 条批注 · ${turnCount} 条问答`,
+    ? kindFilter === 'notes' ? '' : L(locale, `${statusSource.annotationCount} 条批注 · ${turnCount} 条问答`,
       `${statusSource.annotationCount} annotation${statusSource.annotationCount === 1 ? '' : 's'} · ${turnCount} Q&A`)
+    : kindFilter === 'notes' ? L(locale, `${viewCount} 篇笔记`, `${viewCount} note${viewCount === 1 ? '' : 's'}`)
     : L(locale, `${viewCount} 份资料`, `${viewCount} source${viewCount === 1 ? '' : 's'}`);
 
   function scrollTabs(direction: number) {
@@ -1030,6 +1115,7 @@ function App() {
   return <div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}${desktopBridge?.platform === 'darwin' ? ' is-mac' : ''}`}
     data-locale={locale}
+    onDragEnd={panes.clear}
     onDragOver={e => {
       if (!canAcceptExternalImportDrag(e.dataTransfer)) {
         if (dragging) setDragging(false);
@@ -1060,11 +1146,10 @@ function App() {
       <div className="titlebar-left">
         <button type="button" className="brand-home-btn" aria-label={t(locale, 'btn.home')} title={L(locale, '回到开始页', 'Go to Start Page')} onClick={() => setSelectedId(null)}>
           <Brand />
+          {import.meta.env.MODE === 'preview' && <span className="doc-kind-chip">{L(locale, '预览', 'Preview')}</span>}
         </button>
         <div data-liquid-glass="navigation" className="titlebar-tools">
-          <button className="icon-btn sm" aria-label={L(locale, '资料库侧栏', 'Library sidebar')} aria-pressed={showLeft} title={L(locale, '切换资料库侧栏 (Ctrl+B)', 'Toggle library sidebar (Ctrl+B)')} onClick={() => setShowLeft(v => !v)}>
-            <PanelLeft size={16} strokeWidth={1.8} />
-          </button>
+          {edgeButton(true)}
           <button type="button" className="icon-btn sm" aria-haspopup="dialog" title={L(locale, '历史会话', 'Conversations')}
             aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
             <History size={16} strokeWidth={1.8} />
@@ -1087,12 +1172,17 @@ function App() {
             }}>
             {tabIds.map((id, index) => {
               const source = sourcesById.get(id);
-              const Icon = source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
+              const isNote = noteTabs.has(id) || isStandaloneNote(source);
+              const Icon = isNote ? PenLine : source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
               const active = id === selectedId;
-              const label = source?.title ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
+              const label = (noteTabs.has(id) && !isStandaloneNote(source) ? source?.noteTitle : undefined) ?? source?.title ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
               return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
+                {renamingTab === id ? <NoteNameInput value={label} locale={locale} save={name => renameNote(id, name)}
+                  close={() => setRenamingTab(current => current === id ? undefined : current)} /> :
                 <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
-                  className="source-tab-select" title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1} onClick={() => setSelectedId(id)} onKeyDown={event => {
+                  className="source-tab-select" title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1}
+                  onClick={() => active && isNote && source && showReader ? setRenamingTab(id) : setSelectedId(id)} onKeyDown={event => {
+                    if (event.key === 'F2' && active && isNote && source) { event.preventDefault(); setRenamingTab(id); return; }
                     const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
                     if (!offset && event.key !== 'Home' && event.key !== 'End') return;
                     event.preventDefault();
@@ -1101,7 +1191,7 @@ function App() {
                     const next = tabIds[nextIndex]!;
                     setSelectedId(next);
                     document.getElementById(`source-tab-${next}`)?.focus({ preventScroll: true });
-                  }}><Icon size={14} /><span>{label}</span></button>
+                  }}><Icon size={14} /><span>{label}</span></button>}
                 <button type="button" className="source-tab-close" onClick={() => closeTab(id)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
               </div>;
             })}
@@ -1123,30 +1213,32 @@ function App() {
           <Presence show={layoutMenuOpen}>{layoutMenuOpen && (
             <div data-liquid-glass="popover" className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
               <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
-              <button type="button" className={`layout-option${showLeft && showRight && !swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('classic')}>
-                <Columns3 size={14} /> <span>{t(locale, 'layout.classic')}</span> <span className="muted">{t(locale, 'layout.classicDesc')}</span>
-              </button>
-              <button type="button" className={`layout-option${showLeft && showRight && swapInspector ? ' active' : ''}`} onClick={() => applyLayoutPreset('swapped')}>
-                <ArrowLeftRight size={14} /> <span>{t(locale, 'layout.swapped')}</span> <span className="muted">{t(locale, 'layout.swappedDesc')}</span>
-              </button>
-              <button type="button" className={`layout-option${!showLeft && showRight ? ' active' : ''}`} onClick={() => applyLayoutPreset('focus')}>
-                <Columns2 size={14} /> <span>{t(locale, 'layout.focus')}</span> <span className="muted">{t(locale, 'layout.focusDesc')}</span>
-              </button>
-              <button type="button" className={`layout-option${!showLeft && !showRight ? ' active' : ''}`} onClick={() => applyLayoutPreset('zen')}>
-                <Maximize2 size={14} /> <span>{t(locale, 'layout.zen')}</span> <span className="muted">{t(locale, 'layout.zenDesc')}</span>
-              </button>
+              {panes.controls}
+              {([
+                ['classic', Columns3, showLeft && showRight && panes.library === 0 && !swapInspector],
+                ['swapped', ArrowLeftRight, showLeft && showRight && panes.library === 0 && swapInspector],
+                ['focus', Columns2, !showLeft && showRight && !swapInspector],
+                ['zen', Maximize2, !showLeft && !showRight],
+              ] as const).map(([id, Icon, current]) =>
+                <button key={id} type="button" role="menuitemradio" aria-checked={current}
+                  className={`layout-option${current ? ' active' : ''}`} onClick={() => applyLayoutPreset(id)}>
+                  <Icon size={15} /><span>{t(locale, 'layout.' + id)}</span>{current && <Check size={14}/>}
+                </button>)}
             </div>
           )}</Presence>
         </div>
-        <button className="icon-btn sm" aria-pressed={showRight} title={L(locale, '切换精读栏 (Ctrl+\\)', 'Toggle studio pane (Ctrl+\\)')} onClick={() => setShowRight(v => !v)}>
-          <PanelRight size={16} strokeWidth={1.8} />
+        {edgeButton(false)}
+        <button type="button" className="icon-btn sm" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
+          onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
+          <Settings2 size={16} strokeWidth={1.8} />
         </button>
-        <SettingsTrigger locale={locale} warm={warmSettings} open={() => { setSettingsTab('general'); setShowSettings(true); }} />
+        <UpdateButton locale={locale} />
       </div>
     </header>
 
-    <div className="app-body" data-left={showLeft || (selectedId && showRight && swapInspector) ? 'open' : 'closed'}
-      data-right={selectedId && showRight && !swapInspector ? 'open' : 'closed'}>
+    <div className="app-body" {...panes.bodyProps} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
+      style={{ '--library-order': panes.library * 2, '--divider-order': panes.library * 2 + (libraryFirst ? 1 : -1),
+        '--reader-order': panes.reader * 2, '--studio-order': panes.studio * 2 } as CSSProperties}>
       <div
         ref={sidebarRef}
         className="sidebar-drawer"
@@ -1158,6 +1250,7 @@ function App() {
         <aside className="library-sidebar" style={{ width: `calc(${leftWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '本地资料库', 'Library')}>
             <div className="sidebar-controls">
               <div className="sidebar-search-row">
+                <PaneGrip pane="library" title={L(locale,'拖动资料栏','Move library')}/>
                 <div className="search-field">
                   <Search size={14} strokeWidth={1.7} />
                   <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={t(locale, 'sidebar.search')} value={query}
@@ -1232,6 +1325,14 @@ function App() {
                 <BookOpen size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.all')}</span>
               </button>
+              <div className="library-notes-row">
+                <button type="button" className={`lib-nav-row${kindFilter === 'notes' ? ' active' : ''}`}
+                  aria-current={kindFilter === 'notes' ? 'true' : undefined} onClick={() => selectLibraryView('notes')}>
+                  <PenLine size={14} strokeWidth={1.7} /><span className="lib-nav-label">{L(locale, '全部笔记', 'Notes')}</span>
+                </button>
+                <button type="button" className="icon-btn sm" title={L(locale, '新建笔记', 'New note')} aria-label={L(locale, '新建笔记', 'New note')}
+                  disabled={creatingNote} onClick={() => void newNote()}><Plus size={15}/></button>
+              </div>
               <button
                 type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}${dragTargetKey === '__pin__' ? ' drop-target' : ''}`}
@@ -1555,11 +1656,13 @@ function App() {
                 </div>
               )}
               {displayedSources.map(item => {
-                const isExpanded = expandedSourceId === item.id;
+                const linkedNote = kindFilter === 'notes' && !isStandaloneNote(item);
+                const label = linkedNote ? item.noteTitle || item.title : item.title;
+                const isExpanded = !linkedNote && expandedSourceId === item.id;
                 const actionsId = 'source-actions-' + item.id;
                 return <div
                   key={item.id}
-                  draggable={!isExpanded}
+                  draggable={!isExpanded && !linkedNote}
                   onDragStart={e => {
                     e.dataTransfer.setData('application/x-pellucid-source', item.id);
                     e.dataTransfer.effectAllowed = 'move';
@@ -1568,9 +1671,11 @@ function App() {
                   onClick={() => selectLibrarySource(item.id)}
                 >
                   <div className="source-item-head">
-                    <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[item.title, item.collection, item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{item.title}</button>
+                    <span className={`kind-icon kind-${item.kind}`}>{linkedNote || isStandaloneNote(item) ? <PenLine size={13}/> : kindIcon(item.kind)}</span>
+                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[label, linkedNote && item.title, item.collection, item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{label}</button>
                     {item.pinned && <Star className="source-pin" size={12} fill="currentColor" aria-label={L(locale,'已置顶','Pinned')}/>}
+                    {linkedNote ? <button type="button" className="icon-btn xs" title={L(locale,'打开原文','Open source')} aria-label={L(locale,'打开原文','Open source')}
+                      onClick={e => { e.stopPropagation(); selectLibrarySource(item.id, false); }}><BookOpen size={14}/></button> : <>
                     <SourceActivity item={item} locale={locale} />
                     <button type="button" className="icon-btn xs source-more" popoverTarget={actionsId}
                       aria-label={L(locale,'资料操作','Source actions')} onClick={e => e.stopPropagation()}><Ellipsis size={16}/></button>
@@ -1606,7 +1711,7 @@ function App() {
                         <Trash2 size={13} strokeWidth={1.8} />
                         {L(locale,'移至回收站','Move to Trash')}
                       </button>
-                    </div>
+                    </div></>}
                   </div>
                   {isExpanded && (
                     <form
@@ -1663,7 +1768,7 @@ function App() {
               {visibleHits.length > 0 && <div className="search-hits">
                 <div className="search-hits-title muted">{L(locale, '全文与批注命中', 'Text and annotation matches')}</div>
                 {visibleHits.map((hit, idx) => (
-                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => selectLibrarySource(hit.sourceId)}>
+                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => selectLibrarySource(hit.sourceId, hit.hitKind === 'note' || kindFilter === 'notes')}>
                     <div className="search-hit-head">
                       <span className="search-hit-title">{hit.title}</span>
                       <span className="muted">
@@ -1682,10 +1787,10 @@ function App() {
             </footer>
         </aside>
       </div>
-      {showLeft && (
+      {showLeft && !fillLibrary && (
         <PaneResizer
           locale={locale}
-          side="left"
+          side={libraryFirst ? 'left' : 'right'}
           value={leftWidth}
           min={MIN_LIBRARY_WIDTH}
           max={leftMax}
@@ -1699,6 +1804,10 @@ function App() {
         <DocumentWorkspace
           sourceId={id}
           libraryTitle={sourcesById.get(id)?.title}
+          noteTitle={isStandaloneNote(sourcesById.get(id)) ? sourcesById.get(id)?.title : sourcesById.get(id)?.noteTitle}
+          onRenameNote={renameNote}
+          noteTab={noteTabs.has(id)}
+          onToggleNote={toggleNote}
           autoPdfTitle={autoPdfTitle}
           translateSelection={translateSelection}
           active={id === selectedId}
@@ -1709,6 +1818,8 @@ function App() {
           chatRemoval={chatRemoval?.sourceId === id ? chatRemoval : undefined}
           openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
           showRight={showRight}
+          fillStudio={fillStudio}
+          showReader={showReader}
           swapInspector={swapInspector}
           rightWidth={rightWidth}
           rightMax={rightMax}
@@ -1740,11 +1851,11 @@ function App() {
           importingUrl={importingUrl}
           importError={importError}
           onImportUrl={url => void importByUrl(url)}
-          onPickPdf={() => void pickNativePdf()}
-          onPickMarkdown={() => void pickNativeMarkdown()}
+          onPickFile={() => void pickNativeFile()}
+          onNewNote={() => void newNote()}
           onOpenImportModal={() => { setShowImport(true); setImportError(''); }}
           onOpenSettings={(tab = 'model') => { setSettingsTab(tab); setShowSettings(true); }}
-          onSelectSource={id => setSelectedId(id)}
+          onSelectSource={id => selectLibrarySource(id, false)}
           onUpdateSource={(id, patch) => updateSourceMeta(id, patch)}
           onCreateCollection={createCollection}
           onAddToCollection={setAddingToCollection}
@@ -1813,29 +1924,13 @@ function App() {
             )}
           </form>
           {desktopBridge ? (
-            <div className="import-grid">
-              <button className="import-tile" type="button" onClick={() => void pickNativePdf()}>
-                <BookOpen size={20} strokeWidth={1.7} />
-                <strong>{L(locale, '本地 PDF', 'Local PDF')}</strong>
-              </button>
-              <button className="import-tile" type="button" onClick={() => void pickNativeMarkdown()}>
-                <FileText size={20} strokeWidth={1.7} />
-                <strong>{L(locale, '本地 Markdown', 'Local Markdown')}</strong>
-              </button>
-            </div>
+            <button type="button" className="import-file" onClick={() => void pickNativeFile()}><FolderOpen size={16} /> {L(locale, "打开文件", "Open file")}</button>
           ) : (
             <label className="upload-btn">
-              <Upload size={15} strokeWidth={1.8} /> {L(locale, '选择本地 .pdf / .md 文件', 'Choose local .pdf / .md file')}
+              <Upload size={15} strokeWidth={1.8} /> {L(locale, '打开文件', 'Open file')}
               <input type="file" accept=".pdf,.md,.markdown,.txt" hidden onChange={e => void importByFile(e)} />
             </label>
           )}
-          <form className="stack" onSubmit={e => void importByPath(e)}>
-            <label htmlFor="imp-path" className="muted">{L(locale, '本地文件路径', 'Local file path')}</label>
-            <div className="inline-form">
-              <input id="imp-path" placeholder={L(locale, '例如 C:\\Papers\\paper.pdf 或 D:\\Notes\\note.md', 'e.g. C:\\Papers\\paper.pdf or D:\\Notes\\note.md')} value={importPath} onChange={e => setImportPath(e.target.value)} />
-              <button disabled={!importPath.trim()}>{t(locale, 'btn.import')}</button>
-            </div>
-          </form>
           {importError && <p className="error">{importError}</p>}
         </section>
       </div>
@@ -1911,11 +2006,16 @@ function App() {
   </div>;
 }
 
-const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTitle, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   translateSelection: boolean;
   libraryTitle?: string;
+  noteTitle?: string;
+  onRenameNote: (id: string, title: string) => Promise<void>;
+  fillStudio: boolean;
+  showReader: boolean;
   autoPdfTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
+  noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
   onOpenRight: () => void; onOpenHistory: (sourceId: string, id?: string) => void; onChatProjectsChanged: () => Promise<void>;
@@ -1938,7 +2038,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const [mdMatchIdx, setMdMatchIdx] = useState(0);
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
-  const [section, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
+  const [activeSection, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
+  const section = isStandaloneNote(reading?.source) ? 'questions' : activeSection;
   // Delay rendering the conversation history until first use, then preserve its scroll and draft.
   const [chatOpened, setChatOpened] = useState(section === 'questions');
   const setSection = useCallback((next: Section) => {
@@ -2016,8 +2117,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const [organizer, setOrganizer] = useState<ReadingOrganizer>();
   const [materialsExpanded, setMaterialsExpanded] = useState(false);
   const [reviewingProposal, setReviewingProposal] = useState(false);
-  const [editDraft, setEditDraft] = useState(false);
-  const draftEditor = useRef<HTMLTextAreaElement>(null);
+  const [renamingNote, setRenamingNote] = useState(false);
+  const draftEditor = useRef<HTMLDivElement>(null);
   const [adoptingProposal, setAdoptingProposal] = useState(false);
   const [wideDraft, setWideDraft] = useState(false);
   const [purpose, setPurpose] = useState('');
@@ -2113,7 +2214,9 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const noteSourceId = sourceId;
   const noteEditor = useMemo(() => createNoteEditor(noteSourceId, localStorage, async draft => {
     const res = await hubRequest(`${path}/note`, token, { method: 'PUT', body: JSON.stringify(draft) }, true);
-    return res.json() as Promise<NoteSaveResult>;
+    const result = await res.json() as NoteSaveResult;
+    if (result.saved) notifyLibraryChanged();
+    return result;
   }), [noteSourceId, path, token]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   useUpdateGuard(() => {
@@ -2124,6 +2227,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       (readerMode === 'source' && editBody !== markdown) || annotationEdits.hasPending() ||
       ['editing', 'saving', 'failed', 'conflict'].includes(noteEditor.getSnapshot().status);
   });
+  const standalone = isStandaloneNote(reading?.source);
+  const centerNote = standalone || noteTab;
   const note = noteView.body;
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();
@@ -2132,7 +2237,13 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     setOmittedSections(defaultOmissions(proposal?.changes));
   }, [proposal?.id]);
   const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
-  const writingDraft = editDraft || !!noteView.conflict || (canEditNote && !note.trim());
+
+  useEffect(() => {
+    if (centerNote) {
+      setWideDraft(false);
+      if (standalone) setSection('questions');
+    }
+  }, [centerNote, standalone, setSection]);
 
   const prepareNotion = useCallback(async () => {
     const revision = await noteEditor.publicationRevision();
@@ -2176,17 +2287,20 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   }, [fontSize]);
 
   const loadReadingSeqRef = useRef(0);
+  // Opening the note index should not depend on its source archive being readable.
+  const deferArchive = useRef(noteTab);
   const load = useCallback(async () => {
     const seq = ++loadReadingSeqRef.current;
     const { reading: r } = await api<{ reading: Reading }>(path, token);
-    const md = r.source.kind === 'pdf' ? '' :
+    const skip = deferArchive.current && r.source.kind !== 'pdf' && !isStandaloneNote(r.source);
+    const md = skip || r.source.kind === 'pdf' || isStandaloneNote(r.source) ? '' :
       (await api<{ markdown: string }>(`${path}/archive?version=${r.source.versionId}`, token)).markdown;
     if (seq !== loadReadingSeqRef.current) return;
     setReading(r);
     setChatSessionId(current => current && r.chatSessionIds?.includes(current) ? current : undefined);
     setMarkdown(md);
     setEditBody(md);
-    setArchiveVersion(r.source.versionId);
+    setArchiveVersion(skip ? undefined : r.source.versionId);
     if (r.source.kind === 'web') {
       setWebLiveUrl(cur => cur || r.source.url);
       if (md === WEB_LIVE_ARCHIVE && desktopBridge) setWebViewMode('live');
@@ -2209,6 +2323,13 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   }, [openReading]);
 
   useEffect(() => {
+    if (!noteTab && deferArchive.current) {
+      deferArchive.current = false;
+      if (reading && !archiveVersion) openReading();
+    }
+  }, [noteTab, openReading, reading, archiveVersion]);
+
+  useEffect(() => {
     if (!reading) return;
     let current = true;
     void api<ReadingOrganizer>(`${path}/organizer/basis`, token).then(value => {
@@ -2225,7 +2346,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
   const isLinkOnlyWeb = isWeb && markdown === WEB_LIVE_ARCHIVE;
   const savedWebVersion = useMemo(() => reading && isLinkOnlyWeb ? lastSavedPageVersion(reading) : undefined, [reading, isLinkOnlyWeb]);
   const inLiveWeb = Boolean(isWeb && desktopBridge && webViewMode === 'live');
-  const readingArticle = active && !!reading && !isPdf && !inLiveWeb && readerMode === 'read';
+  const readingArticle = active && !centerNote && !!reading && !isPdf && !inLiveWeb && readerMode === 'read';
 
   useEffect(() => {
     if (!active) {
@@ -2538,6 +2659,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       });
       return;
     }
+    if (!showReader) onOpenSource(sourceId);
+    if (noteTab && !standalone) onToggleNote(sourceId, false);
     if (reading?.source.kind === 'pdf') {
       if (anchor.page) {
         setPdfCiteFlash({ page: anchor.page, rects: anchor.rects, text: anchor.exact, seq: Date.now() });
@@ -2571,6 +2694,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     if (citation.sourceId && citation.sourceId !== sourceId) return;
     if (citation.anchor?.chat) { locateAnchor(citation.anchor); return; }
     if (citation.kind === 'web') return;
+    if (!showReader) onOpenSource(sourceId);
+    if (noteTab && !standalone) onToggleNote(sourceId, false);
     if (reading?.source.kind === 'pdf') {
       setPdfCiteFlash({
         page: citation.anchor?.page,
@@ -2738,6 +2863,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     setError('');
     let ok = false;
     try {
+      if (standalone) await noteEditor.save();
       if (effectiveInput.ephemeral) {
         const turns = temporaryTurns.current;
         const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
@@ -3021,14 +3147,13 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       const update = await generateReadingNote(path, token, input, controller.signal, api, hubRequest, consumeSSE, setNoteProgress);
       if (!base.body && !noteEditor.getSnapshot().body && update.changes?.length) {
         await applyUpdate(update);
-        setEditDraft(false);
       } else if (!update.changes?.length) {
         await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
         setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
         if (!background) setNotice(L(locale, '没有可更新的章节，已保留现有笔记', 'No changes to apply'));
       } else {
         setOrganizer(value => value && { ...value, proposal: update });
-        if (!background && document.activeElement !== draftEditor.current) setReviewingProposal(true);
+        if (!background && !draftEditor.current?.contains(document.activeElement)) setReviewingProposal(true);
       }
       return true;
     } catch (err) {
@@ -3177,14 +3302,134 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
       notifyLibraryChanged();
     }
   }, [autoPdfTitle, path, token]);
+  const draftPanel = reading && (centerNote || section === 'note') && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
+              <header className="organizer-header">
+                {centerNote && <PaneGrip pane="reader" title={L(locale, '拖动笔记栏', 'Move note pane')} />}
+                {centerNote && !visibleProposal ? (renamingNote
+                  ? <NoteNameInput value={noteTitle || libraryTitle || reading.source.title} locale={locale}
+                    save={name => onRenameNote(sourceId, name)} close={() => setRenamingNote(false)} />
+                  : <h2><button className="note-name" type="button" title={L(locale, '重命名笔记', 'Rename note')}
+                    onClick={() => setRenamingNote(true)}>{noteTitle || libraryTitle || reading.source.title}</button></h2>)
+                  : !proposal && <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
+                {proposal && !noteView.conflict && <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
+                  <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '阅读笔记', 'Reading note')}</button>
+                  <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '查看更新', 'Review changes')}</button>
+                </div>}
+                <div className="actions">
+                  {!standalone && <button type="button" className="icon-btn sm"
+                    aria-label={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
+                    title={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
+                    onClick={() => { setWideDraft(false); if (centerNote) setSection('note'); onToggleNote(sourceId, !centerNote); }}>
+                    {centerNote ? <BookOpen size={15} /> : <PanelLeft size={15} />}</button>}
+                  {!centerNote && <button type="button" className="icon-btn sm" aria-pressed={wideDraft}
+                    aria-label={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
+                    title={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
+                    onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>}
+                </div>
+              </header>
+              {(wideDraft || centerNote) && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
+              {(wideDraft || centerNote && !showRight) && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
+              {visibleProposal ? <div key={visibleProposal.id} className="organizer-draft-scroll" tabIndex={0}
+                role="region" aria-label={L(locale, '更新预览', 'Proposal preview')}>
+                {visibleProposal?.changes ? <NoteUpdateView
+                  currentNote={note}
+                  changes={visibleProposal.changes}
+                  citations={visibleProposal.citations}
+                  omitted={omittedSections}
+                  onOmittedChange={setOmittedSections}
+                  onCiteEvidence={openCitationSource}
+                  en={locale === 'en'}
+                  renderers={{
+                    renderMath: (expr, display) => <MathBlock expr={expr} display={display} />,
+                    renderImage: (src, alt) => {
+                      const assetMatch = src.match(/^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/);
+                      if (assetMatch && token) return <AssetImage asset={assetMatch[1]!} token={token} alt={alt} locale={locale} />;
+                      return <span className="muted">[{alt || src}]</span>;
+                    },
+                    renderCitation: id => {
+                      const citation = visibleProposal.citations?.find(c => c.id === id);
+                      if (!citation) return `[${id}]`;
+                      return <button type="button" className={`reference${id.startsWith('W') ? ' web-ref' : ''}`}
+                        onClick={() => locateCitation(citation)}>{id}</button>;
+                    },
+                    onOpenLink: openExternalHref,
+                  }}
+                /> : <div className="prose organizer-paper">
+                  <DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
+                  <NoteSources citations={visibleProposal?.citations ?? organizer?.citations} en={locale === 'en'}
+                    onCite={openCitationSource} />
+                </div>}
+              </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
+                <Suspense fallback={<div aria-busy="true" />}>
+                  <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note}
+                    disabled={!canEditNote || adoptingProposal} autoFocus={active && centerNote && showReader}
+                    hint={standalone ? L(locale, '开始写作…', 'Start writing…') : L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')}
+                    onChange={noteEditor.edit} onSave={() => void perform(() => noteEditor.save())} onError={setError}
+                    upload={async file => {
+                      if (noteEditor.getSnapshot().conflict) throw Error(L(locale, '请先解决笔记冲突', 'Resolve the conflict first'));
+                      return uploadImageAsset(await blobToUploadableDataUrl(file), token);
+                    }} openLink={openExternalHref} />
+                </Suspense>
+                {!noteView.conflict && <NoteSources citations={organizer?.citations} en={locale === 'en'} onCite={openCitationSource} />}
+                {noteView.conflict && <div className="stack organizer-draft-conflict">
+                  <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
+                  <textarea id={`note-conflict-${sourceId}`} rows={5} value={noteView.conflict.body} readOnly />
+                  <p className="muted">{L(locale, '对照两份稿件，在编辑区合并后保存。', 'Compare both drafts, merge in the editor, then save.')}</p>
+                  <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存合并稿', 'Save merged draft')}</button>
+                </div>}
+              </div>}
+              {visibleProposal ? <footer className="organizer-draft-footer">
+                <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '忽略更新', 'Dismiss update')} aria-label={L(locale, '忽略更新', 'Dismiss update')}
+                  onClick={() => {
+                    if (!window.confirm(L(locale, '忽略这次建议的更新？', 'Dismiss these suggested changes?'))) return;
+                    void perform(async () => {
+                      await api(`${path}/organizer/proposal/${visibleProposal.id}`, token, undefined, 'DELETE');
+                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+                      setReviewingProposal(false);
+                    });
+                  }}><Trash2 size={15} /></button>
+                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => c.isTitle || omittedSections.has(c.heading))}
+                  onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
+              </footer> : <footer className="organizer-draft-footer">
+                <div className="organizer-save">
+                  <p className={`note-status is-${noteView.status}`} role="status">
+                    <span className="note-status-dot" aria-hidden="true" />
+                    {({
+                      loading: L(locale, '正在加载笔记', 'Loading draft…'),
+                      unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
+                      saved: L(locale, '已保存', 'Saved'),
+                      editing: L(locale, '等待自动保存', 'Unsaved changes…'),
+                      saving: L(locale, '正在保存', 'Saving…'),
+                      failed: L(locale, '自动保存失败', 'Autosave failed'),
+                      conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
+                    })[noteView.status]}
+                  </p>
+                  {['editing', 'failed'].includes(noteView.status) && <button type="button" className="ghost" disabled={busy}
+                    onClick={() => void perform(() => noteEditor.save())}>{noteView.status === 'failed' ? L(locale, '重试', 'Retry') : L(locale, '立即保存', 'Save now')}</button>}
+                </div>
+                {noteView.message && <p className="error organizer-save-error" role="alert">{noteView.message}</p>}
+                <div className="actions">
+                  {organizer?.undoRevision === reading.noteRevision && noteView.status === 'saved' && organizer?.undoRevision !== undefined &&
+                    <button type="button" className="ghost" disabled={busy || buildingCandidate} onClick={() => void perform(async () => {
+                      const { note: saved } = await api<NoteSaveResult>(path + '/organizer/undo', token, { revision: organizer.undoRevision });
+                      noteEditor.load(saved);
+                      setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
+                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
+                    })}>{L(locale, '撤回更新', 'Undo update')}</button>}
+                  <button type="button" className="primary" disabled={!canPublishDraft}
+                    aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>
+                </div>
+              </footer>}
+            </section>;
+
   return <>
     <main className="reader-pane">
-      {!reading ? (
+      {!reading || (!centerNote && !archiveVersion) ? (
         <div className="reader-load-message" role="status">
           <span>{loadError || L(locale, '正在打开资料…', 'Opening source…')}</span>
           {loadError && <button type="button" className="tool-btn" onClick={openReading}><RefreshCw size={14} /> {L(locale, '重试', 'Retry')}</button>}
         </div>
-      ) : isPdf ? (
+      ) : centerNote ? <div className="center-note">{draftPanel}</div> : isPdf ? (
         <Suspense fallback={<div className="muted" aria-busy="true">{L(locale, '加载 PDF…', 'Loading PDF…')}</div>}>
         <PdfViewer
           active={active}
@@ -3412,7 +3657,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
     />
 
     <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}${showRight ? ' is-open' : ' is-closed'}`}>
-      {showRight && (
+      {showRight && !fillStudio && (
         <PaneResizer
           locale={locale}
           side={swapInspector ? 'left' : 'right'}
@@ -3430,22 +3675,25 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
         aria-hidden={!showRight}
         inert={!showRight}
       >
-      <aside className="inspector" style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
-        <nav data-liquid-glass="navigation" className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
-          <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
-          <button aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
-            <Highlighter size={14} strokeWidth={1.7} />
-            <span>{t(locale, 'tab.annotations')}</span>
-          </button>
-          <button aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
-            <MessageSquare size={14} strokeWidth={1.7} />
-            <span>{t(locale, 'tab.questions')}</span>
-          </button>
-          <button aria-pressed={section === 'note'} onClick={() => setSection('note')}>
-            <PenLine size={14} strokeWidth={1.7} />
-            <span>{L(locale, '笔记', 'Note')}</span>
-          </button>
-        </nav>
+      <aside className="inspector" data-standalone={standalone || undefined} style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
+        {!standalone && <header className="studio-header">
+          <PaneGrip pane="studio" title={L(locale, '拖动工作台', 'Move studio pane')} />
+          <nav data-liquid-glass="navigation" className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
+            <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
+            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
+              <Highlighter size={14} strokeWidth={1.7} />
+              <span>{t(locale, 'tab.annotations')}</span>
+            </button>
+            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
+              <MessageSquare size={14} strokeWidth={1.7} />
+              <span>{t(locale, 'tab.questions')}</span>
+            </button>
+            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'note'} onClick={() => setSection('note')}>
+              <PenLine size={14} strokeWidth={1.7} />
+              <span>{L(locale, '笔记', 'Note')}</span>
+            </button>
+          </nav>
+        </header>}
 
         <div className="inspector-body">
           {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
@@ -3731,118 +3979,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, libraryTit
                   </div>
               </div>
             </section>
-            <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
-              <header className="organizer-header">
-                {proposal && !noteView.conflict
-                  ? <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
-                    <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '阅读笔记', 'Reading note')}</button>
-                    <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '查看更新', 'Review changes')}</button>
-                  </div>
-                  : <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
-                <div className="actions">
-                  {!visibleProposal && !noteView.conflict && (note.trim() || !writingDraft) && <button type="button" className="tool-btn"
-                    onClick={() => {
-                      setEditDraft(!writingDraft);
-                      if (!writingDraft) requestAnimationFrame(() => draftEditor.current?.focus());
-                    }} disabled={!canEditNote}>
-                    {writingDraft ? <Eye size={14} /> : <Pencil size={14} />}
-                    {writingDraft ? L(locale, '预览', 'Preview') : L(locale, '编辑', 'Edit')}
-                  </button>}
-                  <button type="button" className="icon-btn sm" aria-pressed={wideDraft}
-                    aria-label={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
-                    title={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
-                    onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>
-                </div>
-              </header>
-              {wideDraft && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
-              {wideDraft && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
-              {visibleProposal || !writingDraft ? <div key={visibleProposal?.id ?? 'draft'} className="organizer-draft-scroll" tabIndex={0}
-                role="region" aria-label={visibleProposal ? L(locale, '更新预览', 'Proposal preview') : L(locale, '整理稿预览', 'Draft preview')}>
-                {visibleProposal?.changes ? <NoteUpdateView
-                  currentNote={note}
-                  changes={visibleProposal.changes}
-                  citations={visibleProposal.citations}
-                  omitted={omittedSections}
-                  onOmittedChange={setOmittedSections}
-                  onCiteEvidence={openCitationSource}
-                  en={locale === 'en'}
-                  renderers={{
-                    renderMath: (expr, display) => <MathBlock expr={expr} display={display} />,
-                    renderImage: (src, alt) => {
-                      const assetMatch = src.match(/^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/);
-                      if (assetMatch && token) return <AssetImage asset={assetMatch[1]!} token={token} alt={alt} locale={locale} />;
-                      return <span className="muted">[{alt || src}]</span>;
-                    },
-                    renderCitation: id => {
-                      const citation = visibleProposal.citations?.find(c => c.id === id);
-                      if (!citation) return `[${id}]`;
-                      return <button type="button" className={`reference${id.startsWith('W') ? ' web-ref' : ''}`}
-                        onClick={() => locateCitation(citation)}>{id}</button>;
-                    },
-                    onOpenLink: openExternalHref,
-                  }}
-                /> : <div className="prose organizer-paper">
-                  <DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
-                  <NoteSources citations={visibleProposal?.citations ?? organizer?.citations} en={locale === 'en'}
-                    onCite={openCitationSource} />
-                </div>}
-              </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
-                <textarea ref={draftEditor} aria-label={L(locale, '编辑整理稿', 'Edit draft')} className="note-paper" maxLength={MAX_NOTE_CHARS}
-                  placeholder={L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')} disabled={!canEditNote || adoptingProposal}
-                  value={note} onChange={event => {
-                    if (!editDraft) setEditDraft(true);
-                    noteEditor.edit(event.target.value);
-                  }} />
-                {noteView.conflict && <div className="stack organizer-draft-conflict">
-                  <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
-                  <textarea id={`note-conflict-${sourceId}`} rows={5} value={noteView.conflict.body} readOnly />
-                  <p className="muted">{L(locale, '对照两份稿件，在编辑区合并后保存。', 'Compare both drafts, merge in the editor, then save.')}</p>
-                  <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存合并稿', 'Save merged draft')}</button>
-                </div>}
-              </div>}
-              {visibleProposal ? <footer className="organizer-draft-footer">
-                <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '忽略更新', 'Dismiss update')} aria-label={L(locale, '忽略更新', 'Dismiss update')}
-                  onClick={() => {
-                    if (!window.confirm(L(locale, '忽略这次建议的更新？', 'Dismiss these suggested changes?'))) return;
-                    void perform(async () => {
-                      await api(`${path}/organizer/proposal/${visibleProposal.id}`, token, undefined, 'DELETE');
-                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
-                      setReviewingProposal(false);
-                    });
-                  }}><Trash2 size={15} /></button>
-                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => c.isTitle || omittedSections.has(c.heading))}
-                  onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
-              </footer> : <footer className="organizer-draft-footer">
-                <div className="organizer-save">
-                  <p className={`note-status is-${noteView.status}`} role="status">
-                    <span className="note-status-dot" aria-hidden="true" />
-                    {({
-                      loading: L(locale, '正在加载笔记', 'Loading draft…'),
-                      unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
-                      saved: L(locale, '已保存', 'Saved'),
-                      editing: L(locale, '等待自动保存', 'Unsaved changes…'),
-                      saving: L(locale, '正在保存', 'Saving…'),
-                      failed: L(locale, '自动保存失败', 'Autosave failed'),
-                      conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
-                    })[noteView.status]}
-                  </p>
-                  {['editing', 'failed'].includes(noteView.status) && <button type="button" className="ghost" disabled={busy}
-                    onClick={() => void perform(() => noteEditor.save())}>{noteView.status === 'failed' ? L(locale, '重试', 'Retry') : L(locale, '立即保存', 'Save now')}</button>}
-                </div>
-                {noteView.message && <p className="error organizer-save-error" role="alert">{noteView.message}</p>}
-                <div className="actions">
-                  {organizer?.undoRevision === reading.noteRevision && noteView.status === 'saved' && organizer?.undoRevision !== undefined &&
-                    <button type="button" className="ghost" disabled={busy || buildingCandidate} onClick={() => void perform(async () => {
-                      const { note: saved } = await api<NoteSaveResult>(path + '/organizer/undo', token, { revision: organizer.undoRevision });
-                      noteEditor.load(saved);
-                      setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
-                      setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
-                    })}>{L(locale, '撤回更新', 'Undo update')}</button>}
-                  <button type="button" className="primary" disabled={!canPublishDraft}
-                    aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>
-                </div>
-              </footer>}
-            </section>
+            {!centerNote && draftPanel}
           </section></div>}
           </div>
         </div>
@@ -3877,7 +4014,7 @@ function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: 
       aria-orientation="vertical"
       aria-label={side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)')}
       title={L(locale, '拖动调整宽度，双击恢复默认', 'Drag to resize, double-click to reset')}
-      className={`pane-resizer${side === 'left' ? ' is-left' : ''}${dragging ? ' dragging' : ''}`}
+      className={`pane-resizer is-${side}${dragging ? ' dragging' : ''}`}
       onDoubleClick={() => onChange(clamp(defaultValue))}
       onKeyDown={e => {
         const direction = side === 'left' ? 1 : -1;

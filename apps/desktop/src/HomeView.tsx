@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
-  Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
+  PenLine, Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
@@ -31,8 +31,8 @@ interface HomeViewProps {
   importingUrl: boolean;
   importError: string;
   onImportUrl: (url: string) => void;
-  onPickPdf: () => void;
-  onPickMarkdown: () => void;
+  onPickFile: () => void;
+  onNewNote: () => void;
   onOpenImportModal: () => void;
   onOpenSettings: (tab?: 'appearance' | 'model' | 'local' | 'export' | 'connection') => void;
   onSelectSource: (id: string) => void;
@@ -94,7 +94,7 @@ function useSlidingPill(activeKey: string, depsKey?: string) {
 export function HomeView({
   locale, sources, newLibrary, collections, hubStatus, hasDesktopBridge,
   importUrl, setImportUrl, webImportMode, setWebImportMode, importingUrl, importError,
-  onImportUrl, onPickPdf, onPickMarkdown, onOpenImportModal, onOpenSettings, onSelectSource,
+  onImportUrl, onPickFile, onNewNote, onOpenImportModal, onOpenSettings, onSelectSource,
   onUpdateSource, onCreateCollection, onAddToCollection,
 }: HomeViewProps) {
   const [view, setView] = useState<CatalogView>('all');
@@ -263,15 +263,11 @@ export function HomeView({
 
           <div className="home-capture-footer">
             <div className="home-capture-actions">
+              <button type="button" className="tool-btn" onClick={onNewNote}><PenLine size={14} /> {L(locale, '新建笔记', 'New note')}</button>
               {hasDesktopBridge ? (
-                <>
-                  <button type="button" className="tool-btn" onClick={onPickPdf}>
-                    <BookOpen size={14} /> {L(locale, '打开本地 PDF', 'Open PDF')}
-                  </button>
-                  <button type="button" className="tool-btn" onClick={onPickMarkdown}>
-                    <FileText size={14} /> {L(locale, '打开 Markdown', 'Open Markdown')}
-                  </button>
-                </>
+                <button type="button" className="tool-btn" onClick={onPickFile}>
+                  <FileText size={14} /> {L(locale, '打开文件', 'Open file')}
+                </button>
               ) : (
                 <button type="button" className="tool-btn" onClick={onOpenImportModal}>
                   <Upload size={14} /> {L(locale, '导入文件或链接', 'Import File or URL')}
@@ -422,14 +418,9 @@ export function HomeView({
               <p className="home-empty-title">{L(locale, '资料库还没有内容', 'Your library is empty')}</p>
               <div className="actions">
                 {hasDesktopBridge ? (
-                  <>
-                    <button type="button" className="primary" onClick={onPickPdf}>
-                      <BookOpen size={14} /> {L(locale, '打开本地 PDF', 'Open PDF')}
-                    </button>
-                    <button type="button" className="tool-btn" onClick={onPickMarkdown}>
-                      <FileText size={14} /> {L(locale, '打开 Markdown', 'Open Markdown')}
-                    </button>
-                  </>
+                  <button type="button" className="primary" onClick={onPickFile}>
+                    <FileText size={14} /> {L(locale, '打开文件', 'Open file')}
+                  </button>
                 ) : (
                   <button type="button" className="primary" onClick={onOpenImportModal}>
                     <Upload size={14} /> {L(locale, '导入文件或链接', 'Import File or URL')}

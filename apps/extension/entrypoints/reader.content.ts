@@ -604,23 +604,22 @@ export default defineContentScript({
       try {
         const anchor = anchorFor(selected, textIndex());
         if (!anchor) throw new Error('请选择不超过 3,000 字的正文');
+        if (options.open === 'ask') {
+          await message({ type: 'page:ask', url: location.href, selection: anchor });
+          flashStatus('已发往问答');
+          return;
+        }
         const capture = capturePage(anchor.exact);
         const color = options.color ?? activeColor;
-        const id = options.open === 'ask' ? undefined : cryptoId();
-        if (id) {
-          activeColor = color;
-          capture.annotation = { id, anchor, color };
-        }
-        const result = await message<{ queued: boolean; sourceId?: string }>({
-          type: 'page:capture', capture, selection: options.open === 'ask' ? anchor : undefined, open: options.open,
-        });
-        if (id) {
-          requestNumber++;
-          entries.push({ id, anchor, color, comment: '', versionId: '' });
-          redraw();
-          window.getSelection()?.removeAllRanges();
-        }
-        flashStatus(result.queued ? '待同步' : options.open === 'ask' ? '已发往问答' : options.open === 'comment' ? '已打开批注' : '已高亮');
+        const id = cryptoId();
+        activeColor = color;
+        capture.annotation = { id, anchor, color };
+        const result = await message<{ queued: boolean }>({ type: 'page:capture', capture, open: options.open });
+        requestNumber++;
+        entries.push({ id, anchor, color, comment: '', versionId: '' });
+        redraw();
+        window.getSelection()?.removeAllRanges();
+        flashStatus(result.queued ? '待同步' : options.open === 'comment' ? '已打开批注' : '已高亮');
       } catch (error) {
         flashStatus(errorMessage(error), 2_600);
       } finally {

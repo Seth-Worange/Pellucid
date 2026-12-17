@@ -7,7 +7,7 @@ import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { openCodePlan } from '../../shared/opencode.ts';
-import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
@@ -23,8 +23,6 @@ import { readZotero } from './zotero.ts';
 import { createSelectionTranslator } from './translation.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
-const hub = new URL(HUB_URL);
-const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
 const uuid = z.uuid();
 const MAX_REPLY_CHARS = 256_000;
 const MAX_PARSER_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -164,17 +162,25 @@ const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
 const drawingCoord = z.number().min(-100).max(100);
 const drawingPoint = z.object({ x: drawingCoord, y: drawingCoord });
+const textRun = z.object({
+  start: z.number().int().min(0).max(32000), end: z.number().int().min(1).max(32000),
+  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), bold: z.boolean().optional(),
+  fontSize: z.number().int().min(8).max(48).optional(),
+});
 const drawing = z.object({
   id: uuid, page: z.number().int().positive().max(100_000),
   kind: z.enum(['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note']),
   color: z.string().regex(/^#[0-9a-f]{6}$/i), strokeWidth: z.number().positive().max(30).optional(),
   fontSize: z.number().int().min(8).max(48).optional(),
-  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), framed: z.boolean().optional(),
+  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), framed: z.boolean().optional(), bold: z.boolean().optional(),
+  runs: z.array(textRun).max(32000).optional(),
   rect: drawingPoint.extend({ w: z.number().min(0).max(100), h: z.number().min(0).max(100) }).optional(),
   line: z.object({ x0: drawingCoord, y0: drawingCoord, x1: drawingCoord, y1: drawingCoord }).optional(),
   imageAsset: anchor.shape.imageAsset, comment: z.string().max(8000).optional(),
   points: z.array(drawingPoint).max(50_000).optional(), pos: drawingPoint.optional(), text: z.string().max(32_000).optional(),
-});
+}).refine(d => !d.runs || (d.kind === 'note' && d.runs.every((r, i, runs) =>
+  r.start < r.end && r.end <= (d.text?.length ?? 0) && r.start >= (runs[i - 1]?.end ?? 0)
+)), '文字样式范围无效');
 const drawingEdit = z.object({
   id: uuid, upsert: z.array(drawing).max(10_000), remove: z.array(uuid).max(10_000), legacy: z.array(drawing).max(10_000).optional(),
 });
@@ -267,6 +273,7 @@ const MIME: Record<string, string> = {
 };
 
 export interface HubOptions {
+  preview?: boolean;
   token: string;
   settingsToken?: string;
   confirmExtension?: (code: string, signal: AbortSignal) => Promise<boolean>;
@@ -288,6 +295,8 @@ const eventType = 'text/event-stream; charset=utf-8';
 const STREAM_IDLE_MS = 5 * 60_000;
 
 export function createHub(options: HubOptions) {
+  const hub = new URL(options.preview ? PREVIEW_HUB_URL : HUB_URL);
+  const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const store = openStore(options.dataDir);
   const runtime = createRuntimeConfig(options);
@@ -643,6 +652,31 @@ export function createHub(options: HubOptions) {
         return reply.header('Cache-Control', 'private, max-age=3600').type(mime).send(buffer);
       } finally { cleanup(); }
     });
+    api.post('/notes', request => {
+      const { title } = z.object({ title: z.string().trim().min(1).max(120) }).parse(request.body);
+      return { source: store.createNote(title) };
+    });
+    // No source, archive, saved turns, or local tools are created for side-panel chats.
+    api.post('/temporary/ask', (request, reply) => {
+      const answer = runtime.answer;
+      if (!answer) throw new HttpError(503, '请先在设置中配置模型');
+      const parsed = askRequest.parse(request.body);
+      const livePage = parsed.livePage?.text.trim() && parsed.includeDocument !== false ? parsed.livePage : undefined;
+      const input = resolveQuestion<Question>({
+        id: parsed.id, question: parsed.question, model: parsed.model, mode: 'qa', ephemeral: true,
+        includeDocument: !!livePage, livePage, includeLibrary: false, includeNotes: false, includeImages: false,
+        temporaryHistory: parsed.temporaryHistory, interactiveVisuals: parsed.interactiveVisuals,
+        selection: parsed.selection && !parsed.selection.imageAsset ? parsed.selection : undefined,
+      });
+      const source = { id: randomUUID(), kind: 'web' as const, title: livePage?.title || 'Temporary chat',
+        url: livePage?.url || 'about:blank', versionId: randomUUID() };
+      const context = aiContext({ source, annotations: [], insights: [], turns: [], note: null, noteRevision: 0 }, input);
+      return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, []), (full, thinking) => ({
+        type: 'done', turn: { id: input.id, question: input.question, answer: normalizeMathDelimiters(full),
+          createdAt: new Date().toISOString(), selection: input.selection ?? null, thinking: thinking || undefined,
+          citations: context.citations.filter(item => full.includes('[' + item.id + ']')) },
+      }));
+    });
     api.post('/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
     api.post('/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
     api.post('/assets', request => {
@@ -702,6 +736,7 @@ export function createHub(options: HubOptions) {
       api.put('/', request => {
         const patch = z.object({
           title: z.string().trim().min(1).max(400).optional(),
+          noteTitle: z.string().trim().min(1).max(400).regex(/^[^\r\n]+$/).optional(),
           url: url.optional(),
           pinned: z.boolean().optional(),
           collection: z.string().max(60).optional(),

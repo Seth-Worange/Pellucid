@@ -299,6 +299,7 @@ export function openStore(directory: string) {
   ensureColumn(db, 'sources', 'deleted_at', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_metadata_title', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_title_manual', 'INTEGER');
+  ensureColumn(db, 'sources', 'note_title_override', 'TEXT');
   db.exec("UPDATE sources SET parse_status = 'failed' WHERE parse_status = 'parsing'");
   ensureColumn(db, 'annotations', 'color', "TEXT NOT NULL DEFAULT 'amber'");
   ensureColumn(db, 'turns', 'thinking', 'TEXT');
@@ -409,7 +410,7 @@ export function openStore(directory: string) {
   }
 
   function source(id: string): Source {
-    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pdf_metadata_title AS pdfMetadataTitle, pinned, collection FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
+    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pdf_metadata_title AS pdfMetadataTitle, note_title_override AS noteTitleOverride, pinned, collection FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!row) throw new HttpError(404, '找不到此来源');
     return {
       ...(row as unknown as Omit<Source, 'pinned' | 'collection'>),
@@ -422,9 +423,11 @@ export function openStore(directory: string) {
     db.prepare('UPDATE sources SET parse_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(status, id);
   }
 
-  function updateSource(id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }): Source {
+  function updateSource(id: string, patch: { title?: string; noteTitle?: string; url?: string; pinned?: boolean; collection?: string }): Source {
     const current = source(id);
-    const nextTitle = patch.title !== undefined ? patch.title.trim().slice(0, 400) : current.title;
+    const standalone = current.url.startsWith('local://note/');
+    const name = patch.noteTitle ?? (standalone ? patch.title : undefined);
+    const nextTitle = ((standalone ? name : patch.title) ?? current.title).trim().slice(0, 400);
     if (!nextTitle) throw new HttpError(400, '标题不能为空');
     let nextUrl = current.url;
     if (patch.url !== undefined && current.kind === 'web') {
@@ -441,13 +444,19 @@ export function openStore(directory: string) {
     const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : (current.pinned ? 1 : 0);
     const nextCollection = patch.collection !== undefined ? patch.collection.trim().slice(0, 60) : (current.collection ?? '');
     db.prepare(`UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?,
+      note_title_override = coalesce(?, note_title_override),
       pdf_title_manual = CASE WHEN kind = 'pdf' AND ? THEN 1 ELSE pdf_title_manual END,
-      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, Number(patch.title !== undefined), id);
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, name?.trim() ?? null, Number(patch.title !== undefined), id);
     return source(id);
   }
 
   function escapeLike(value: string) {
     return value.replace(/[\\%_]/g, ch => `\\${ch}`);
+  }
+
+  function noteTitle(body: string) {
+    return body.trimStart().slice(0, 240).split('\n', 1)[0]?.replace(/^#{1,6}\s+/, '')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|`/g, '').trim().slice(0, 120);
   }
 
   function listSources(query?: string, kind?: string, fullLibrary = false): SourceSummary[] {
@@ -456,12 +465,14 @@ export function openStore(directory: string) {
     const params: string[] = [];
     if (term) {
       const like = `%${escapeLike(term)}%`;
-      where.push("(s.title LIKE ? ESCAPE '\\' OR s.url LIKE ? ESCAPE '\\')");
-      params.push(like, like);
+      where.push("(s.title LIKE ? ESCAPE '\\' OR s.url LIKE ? ESCAPE '\\' OR s.note_title_override LIKE ? ESCAPE '\\')");
+      params.push(like, like, like);
     }
     if (kind && ['web', 'pdf', 'markdown'].includes(kind)) { where.push('s.kind = ?'); params.push(kind); }
     const sql = `
       SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pdf_metadata_title AS pdfMetadataTitle, s.pinned, s.collection, s.updated_at AS updatedAt,
+        s.note_title_override AS noteTitleOverride,
+        (SELECT substr(ltrim(n.body, char(9,10,13,32)),1,240) FROM notes n WHERE n.source_id=s.id) AS noteTitle,
         (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id) AS annotationCount,
         ((SELECT COUNT(*) FROM insights i JOIN turns t ON t.id = i.turnId WHERE t.source_id = s.id)
           + (SELECT COUNT(*) FROM knowledge_cards k WHERE k.source_id = s.id)) AS insightCount,
@@ -473,6 +484,7 @@ export function openStore(directory: string) {
     `;
     return (db.prepare(sql).all(...params, fullLibrary ? -1 : 200) as Array<Record<string, unknown>>).map(row => ({
       ...(row as unknown as Omit<SourceSummary, 'pinned' | 'collection'>),
+      noteTitle: row.noteTitleOverride?.toString() || (row.noteTitle?.toString().trim() ? noteTitle(String(row.noteTitle)) || String(row.title) : undefined),
       pinned: Boolean(row.pinned),
       collection: String(row.collection || ''),
     }));
@@ -733,6 +745,21 @@ export function openStore(directory: string) {
       }
       db.exec('COMMIT');
       return source(id);
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function createNote(title: string) {
+    const id = randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare("INSERT INTO sources (id, kind, url, title) VALUES (?, 'markdown', ?, ?)").run(id, 'local://note/' + id, title);
+      db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, ''), id);
+      const created = source(id);
+      db.exec('COMMIT');
+      return created;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -1116,7 +1143,9 @@ export function openStore(directory: string) {
   }
 
   function archive(id: string, versionId: string) {
-    const row = db.prepare('SELECT hash FROM versions WHERE source_id = ? AND id = ?').get(id, versionId);
+    const row = db.prepare(`SELECT v.hash, s.url FROM versions v JOIN sources s ON s.id=v.source_id
+      WHERE v.source_id = ? AND v.id = ?`).get(id, versionId);
+    if (String(row?.url).startsWith('local://note/')) return noteVersion(id).body;
     if (!row) throw new HttpError(404, '找不到此归档版本');
     return readFileSync(join(archiveDir, `${row.hash}.md`), 'utf8');
   }
@@ -1521,6 +1550,9 @@ export function openStore(directory: string) {
     const revision = current.revision + 1;
     db.prepare(`INSERT INTO notes (source_id, body, revision) VALUES (?, ?, ?)
       ON CONFLICT(source_id) DO UPDATE SET body = excluded.body, revision = excluded.revision`).run(id, body, revision);
+    const title = noteTitle(body);
+    if (title) db.prepare(`UPDATE sources SET title = ? WHERE id = ? AND url LIKE 'local://note/%' AND note_title_override IS NULL
+      AND title IN ('未命名笔记','Untitled note',?)`).run(title, id, noteTitle(current.body) || '');
     touch(id);
     return { saved: true, note: { body, revision } };
   }
@@ -1709,7 +1741,7 @@ export function openStore(directory: string) {
   }
 
   return {
-    db, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, importMarkdown, importPdf,
+    db, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, findPdfPages, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,

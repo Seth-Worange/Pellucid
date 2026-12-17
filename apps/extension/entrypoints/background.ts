@@ -234,7 +234,11 @@ export default defineBackground(() => {
       return { ok: true };
     }
 
-    if (sourceUrl(message.capture.url) !== url) throw new Error('网页地址已变化，请重试');
+    if (sourceUrl(message.type === 'page:ask' ? message.url : message.capture.url) !== url) throw new Error('网页地址已变化，请重试');
+    if (message.type === 'page:ask') {
+      await browser.storage.session.set({ [`selection:${tabId}`]: { url, anchor: message.selection } });
+      return { queued: false };
+    }
     let sourceId: string | undefined;
     try {
       sourceId = (await api<{ source: Source }>('/v1/captures', token, message.capture)).source.id;
@@ -247,7 +251,6 @@ export default defineBackground(() => {
     }
     await browser.storage.session.set({
       [`page:${tabId}`]: Date.now(),
-      ...(message.selection ? { [`selection:${tabId}`]: { url, anchor: message.selection } } : {}),
       ...(message.open === 'comment' && message.capture.annotation
         ? { [`focus:${tabId}`]: { url, annotationId: message.capture.annotation.id, at: Date.now() } } : {}),
     });
@@ -294,8 +297,8 @@ export default defineBackground(() => {
       })(), sendResponse);
     }
 
-    if (!['page:annotations', 'page:appearance', 'page:translate', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
-    const shouldOpen = (message.type === 'page:capture' && Boolean(message.open || message.selection))
+    if (!['page:annotations', 'page:appearance', 'page:translate', 'page:ask', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
+    const shouldOpen = message.type === 'page:ask' || (message.type === 'page:capture' && !!message.open)
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     if (shouldOpen) {
       const tabId = sender.tab.id;

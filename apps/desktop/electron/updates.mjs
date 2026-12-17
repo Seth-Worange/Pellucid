@@ -45,7 +45,10 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
   let state = { version, automatic, previous, phase: history?.interrupted ? 'failed' : 'idle',
     ...(history?.interrupted ? { reason: 'interrupted' } : {}) };
   let updater, pending, digest, timer, disposed = false, failures = 0;
+  let lastCheck = -Infinity;
   function change(phase, fields = {}) {
+    // Keep the retry entry for a verified update. A check starts without a target.
+    if (phase === 'failed' && state.next) fields = { next: state.next, ...fields };
     state = { version, automatic, previous, phase, ...fields };
     notify(state);
   }
@@ -86,6 +89,10 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
   }
   async function run(command) {
     if (command === 'state' || disposed) return state;
+    if (command === 'resume') {
+      if (!automatic || state.phase === 'ready' || state.reason === 'interrupted' || Date.now() - lastCheck < 60000) return state;
+      command = 'background';
+    }
     if (command === 'enable' || command === 'disable') {
       const enabled = command === 'enable';
       persist(enabled);
@@ -121,6 +128,7 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
       } else if (command === 'download' && state.phase === 'available') {
         await download();
       } else if ((command === 'check' || command === 'background') && state.phase !== 'ready') {
+        lastCheck = Date.now();
         change('checking');
         const result = await getUpdater().checkForUpdates();
         if (!result) throw new Error('Updater unavailable');
@@ -146,6 +154,6 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
     }
     return state;
   }
-  schedule(history?.interrupted ? 12 * 60 * 60 * 1000 : 30000);
+  schedule(history?.interrupted ? 12 * 60 * 60 * 1000 : 3500);
   return { run, dispose() { disposed = true; clearTimeout(timer); } };
 }

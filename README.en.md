@@ -120,6 +120,8 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
 
+**Preview local changes**　After installing dependencies, double-click [preview.cmd](preview.cmd) on Windows or run `corepack pnpm preview` from the repository root. Look for **Preview** in the top left. It runs alongside the installed app with a separate library in `.pellucid-preview/` on port `37742`. Close the preview window and reopen it to pick up changes. Test installation, automatic updates, and extension pairing separately.
+
 On macOS, you can also double-click [mac-start.command](scripts/mac-start.command) to launch the app or [mac-build-app.command](scripts/mac-build-app.command) to package it.
 
 <details>

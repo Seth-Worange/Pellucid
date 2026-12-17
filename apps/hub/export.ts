@@ -48,7 +48,7 @@ export function exportMarkdown(store: Store, source: Source, { body, revision }:
   if (!samePath(realpathSync(directory), directory)) throw new HttpError(409, '导出目录指向其他位置');
 
   const db = store.db;
-  const name = (splitNoteTitle(body).title || source.title).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
+  const name = (source.noteTitleOverride || splitNoteTitle(body).title || source.title).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'Pellucid';
   db.prepare('INSERT OR IGNORE INTO exports (source_id, directory, filename) VALUES (?, ?, ?)')
     .run(source.id, directory, `${name}-${source.id}.md`);
   const record = db.prepare('SELECT filename, hash, pending_hash FROM exports WHERE source_id = ? AND directory = ?')

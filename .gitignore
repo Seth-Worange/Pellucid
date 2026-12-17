@@ -23,6 +23,7 @@ coverage/
 
 # 本地数据库、原文快照、附件和导出文件
 /.pellucid/
+/.pellucid-preview/
 /*.db
 /*.db-*
 /*.sqlite

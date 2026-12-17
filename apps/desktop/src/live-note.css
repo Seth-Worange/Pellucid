@@ -1,0 +1,43 @@
+.organizer-draft-scroll.is-writing { flex-direction: column; }
+.organizer-draft-scroll.has-conflict .live-note { height: min(42vh, 380px); }
+.organizer-draft-scroll.is-writing > .note-sources { flex: none; max-height: 32%; overflow: auto; padding: 6px 16px; }
+.live-note { flex: 1; min-width: 0; min-height: 0; color: var(--ink); cursor: text; }
+.live-note .cm-editor { height: 100%; font-size: 1rem; }
+.live-note .cm-editor.cm-focused { outline: none; }
+.live-note .cm-editor .cm-scroller {
+  font-family: inherit; line-height: 1.8; overflow: auto; overscroll-behavior: contain;
+}
+.live-note .cm-editor .cm-content {
+  width: 100%; max-width: 76ch; min-width: 0; margin-inline: auto; box-sizing: border-box;
+  padding: 14px 16px 6em; caret-color: var(--ink); overflow-wrap: anywhere;
+}
+.center-note .live-note .cm-editor { font-size: 1.1rem; }
+.center-note .live-note .cm-content { max-width: 820px; padding: clamp(16px, 3vw, 46px) clamp(20px, 3vw, 46px) 8em; }
+.live-note .cm-editor .cm-line { padding: 0; }
+.live-note .cm-placeholder { color: var(--ink-muted); }
+.live-note .cm-editor .live-heading { line-height: 1.45; font-size: 1.12em; font-weight: 650; padding-block: .3em; }
+.live-note .live-heading.live-h1 { font-size: 1.65em; letter-spacing: -.02em; }
+.live-note .live-heading.live-h2 { font-size: 1.35em; letter-spacing: -.012em; }
+.live-note .live-heading.live-h3 { font-size: 1.2em; }
+.live-note .live-StrongEmphasis { font-weight: 700; }
+.live-note .live-Emphasis { font-style: italic; }
+.live-note .live-Strikethrough { text-decoration: line-through; }
+.live-note .live-InlineCode { font: .93em var(--ui-font-mono); background: var(--track); border-radius: 4px; padding: 1px .22em; }
+.live-note .live-link { color: var(--sky); text-decoration: underline; text-underline-offset: .16em; }
+.live-note .cm-editor .live-quote {
+  background: var(--track); border-inline-start: 3px solid var(--sky); color: var(--ink-secondary); padding-inline: .85em;
+}
+.live-note .cm-editor .live-bullet { padding-inline-start: 1.5em; position: relative; }
+.live-note .live-bullet::before {
+  content: ''; width: .36em; height: .36em; position: absolute; top: .72em; left: .45em;
+  border-radius: 50%; background: currentColor;
+}
+.live-note .live-inline { max-width: 100%; }
+.live-note .live-inline img { max-width: 100%; height: auto; }
+.live-note .live-block.prose { width: 100%; min-width: 0; max-width: none; margin: 0; padding: .35em 0; font-size: inherit; overflow-x: auto; }
+.live-note .live-block > :first-child { margin-top: 0; }
+.live-note .live-block > :last-child { margin-bottom: 0; }
+.note-tools { flex: none; display: flex; gap: 3px; padding: 5px 10px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.note-tools button.icon-btn { color: var(--ink-secondary); }
+.note-tools button.icon-btn:hover { color: var(--ink); background: var(--hover); }
+.note-tools button:nth-child(2), .note-tools button:nth-child(4) { margin-inline-start: 5px; }

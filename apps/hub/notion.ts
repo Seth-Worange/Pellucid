@@ -151,12 +151,12 @@ async function resolveExportTarget(store: Store, source: Source, config: NotionC
   }
   const target = {
     parentType, parentId: config.parentId, pageId: existing?.page_id || null,
-    confirmation: hash(JSON.stringify([source.id, source.title, targetKey, existing?.page_id ?? null, existing?.target_key ?? null])),
+    confirmation: hash(JSON.stringify([source.id, source.title, source.noteTitleOverride, targetKey, existing?.page_id ?? null, existing?.target_key ?? null])),
   } as const;
   return { notion, target, targetKey, parentField, parentId, existing, replacePage };
 }
 
-function notionNoteTitle(source: Source, body = '') { return (splitNoteTitle(body).title || source.title).slice(0, 200); }
+function notionNoteTitle(source: Source, body = '') { return (source.noteTitleOverride || splitNoteTitle(body).title || source.title).slice(0, 200); }
 
 function reservePage(store: Store, sourceId: string, targetKey: string, digest: string, noteRevision: number | null, replacedPageId?: string) {
   const reservation = store.db.prepare(`INSERT INTO notion_exports (source_id, target_key, page_id, hash, pending_hash, note_revision)

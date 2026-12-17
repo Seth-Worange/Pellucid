@@ -77,7 +77,7 @@ test('manual mode rechecks the cached file before shutting down the Hub', async 
 test('background updates wait for startup and cancel future checks when disabled', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { run, loads } = fixture(t);
-  t.mock.timers.tick(29999);
+  t.mock.timers.tick(3499);
   assert.equal(loads(), 0);
   await run('disable');
   t.mock.timers.tick(12 * 60 * 60 * 1000);
@@ -91,10 +91,22 @@ test('interrupted download can be retried without quitting or touching the Hub',
   const { run, service, installs } = fixture(t, { stopHub: () => assert.fail('no shutdown during download') });
   const good = service.downloadUpdate;
   service.downloadUpdate = async () => { throw new Error('disconnected'); };
-  assert.equal((await run('check')).phase, 'failed');
+  const interrupted = await run('check');
+  assert.equal(interrupted.phase, 'failed');
+  assert.equal(interrupted.next, '0.1.8');
   service.downloadUpdate = good;
   assert.equal((await run('check')).phase, 'ready');
   assert.deepEqual(installs, []);
+});
+
+test('the toolbar only retains a retry target after a validated update', async t => {
+  const { run, service } = fixture(t);
+  service.downloadUpdate = async () => { throw Error('offline'); };
+  assert.equal((await run('background')).next, '0.1.8');
+  service.checkForUpdates = async () => { throw Error('offline'); };
+  assert.equal((await run('check')).next, undefined);
+  service.checkForUpdates = async () => ({ isUpdateAvailable: false });
+  assert.equal((await run('check')).next, undefined);
 });
 
 test('legacy releases, untrusted paths and absent updates do not start downloads', async t => {
@@ -145,4 +157,16 @@ test('same and older versions are rejected even when the provider flags an updat
     service.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version, files: [file] } });
     assert.equal((await run('check')).phase, 'failed');
   }
+});
+
+test('window reopen checks immediately, coalesces rapid shows and respects manual mode', async t => {
+  const { service, run } = fixture(t);
+  let checks = 0;
+  service.checkForUpdates = async () => { checks++; return { isUpdateAvailable: false }; };
+  assert.equal((await run('resume')).phase, 'current');
+  await run('resume');
+  assert.equal(checks, 1);
+  const manual = fixture(t, { automatic: false });
+  await manual.run('resume');
+  assert.equal(manual.loads(), 0);
 });

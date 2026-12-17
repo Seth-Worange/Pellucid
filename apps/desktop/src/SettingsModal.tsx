@@ -8,7 +8,7 @@ import {
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
+import { HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from './CustomSelect.tsx';
@@ -1474,7 +1474,7 @@ export function SettingsModal({
                     <div className="section-head">
                       <div>
                         <div className="field-title">{L(locale, '本地核心服务（Hub）', 'Local Core Service (Hub)')}</div>
-                        <div className="field-hint mono">127.0.0.1:37741</div>
+                        <div className="field-hint mono">{new URL(import.meta.env.MODE === 'preview' ? PREVIEW_HUB_URL : HUB_URL).host}</div>
                       </div>
                       <span className="status-pill">
                         <span className={`dot${authError ? '' : ' online'}`} />

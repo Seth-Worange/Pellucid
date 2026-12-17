@@ -1,4 +1,5 @@
 export const HUB_URL = 'http://127.0.0.1:37741';
+export const PREVIEW_HUB_URL = 'http://127.0.0.1:37742';
 export const MAX_ARCHIVE_CHARS = 400_000;
 export const PDF_PENDING_ARCHIVE = '[PDF 正在建立全文索引]';
 export const WEB_LIVE_ARCHIVE = '[网页在线精读 · 仅收录链接]';
@@ -36,6 +37,14 @@ export interface PdfRect {
   h: number;
 }
 
+export interface PdfTextRun {
+  start: number;
+  end: number;
+  bold?: boolean;
+  textColor?: string;
+  fontSize?: number;
+}
+
 export interface PageDrawing {
   id: string;
   page: number;
@@ -45,6 +54,8 @@ export interface PageDrawing {
   fontSize?: number;
   textColor?: string;
   framed?: boolean;
+  bold?: boolean;
+  runs?: PdfTextRun[];
   rect?: PdfRect;
   line?: { x0: number; y0: number; x1: number; y1: number };
   points?: Array<{ x: number; y: number }>;
@@ -126,6 +137,7 @@ export interface Source {
   url: string;
   title: string;
   parseStatus?: ParseStatus;
+  noteTitleOverride?: string | null;
   pdfMetadataTitle?: string | null;
   pinned?: boolean;
   collection?: string;
@@ -147,7 +159,12 @@ export interface PdfIndexStatus {
   headings: PdfIndexHeading[];
 }
 
+export function isStandaloneNote(item?: Pick<Source, 'url'> | null) {
+  return !!item?.url.startsWith('local://note/');
+}
+
 export interface SourceSummary extends Source {
+  noteTitle?: string;
   annotationCount: number;
   insightCount: number;
   turnCount?: number;
@@ -643,7 +660,8 @@ export type BackgroundRequest =
   | { type: 'page:translate'; text: string }
   | { type: 'page:annotations' }
   | { type: 'page:appearance' }
-  | { type: 'page:capture'; capture: Capture; selection?: Anchor; open?: 'comment' | 'ask' }
+  | { type: 'page:ask'; url: string; selection: Anchor }
+  | { type: 'page:capture'; capture: Capture; open?: 'comment' }
   | { type: 'page:annotation-action'; annotationId: string; action: 'color' | 'comment'; color?: HighlightColor }
   | { type: 'panel:sync' };
 

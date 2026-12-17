@@ -25,13 +25,13 @@ import {
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { EXTENSION_ID } from '../../../../shared/extension-identity.ts';
-import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
+import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../../shared/note-editor.ts';
 import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
-  HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, ThemeMode, Turn,
+  HubStatus, HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, ThemeMode, Turn,
 } from '../../../../shared/protocol.ts';
 import { api, ApiError, errorMessage, request, storedToken, unwrap } from '../../lib/api';
 import { clampOverlayWidth, normalizePanelMode, normalizeThemeMode, OVERLAY_WIDTH_KEY, PANEL_MODE_KEY, type PanelMode } from '../../lib/overlay';
@@ -77,6 +77,27 @@ async function reader<T>(tabId: number, message: ReaderRequest): Promise<T> {
   return unwrap(await browser.tabs.sendMessage(tabId, message) as RequestResult<T>);
 }
 
+async function readCurrentPage(page: ActivePage, enabled: boolean): Promise<Capture> {
+  // activeTab permits a one-off read without permanently registering a content script.
+  let capture: Capture | undefined;
+  if (enabled) capture = await reader<Capture>(page.id, { type: 'reader:capture' });
+  else {
+    const [entry] = await browser.scripting.executeScript({
+      target: { tabId: page.id },
+      args: [MAX_ARCHIVE_CHARS],
+      func: (limit: number) => {
+        const root = document.querySelector<HTMLElement>('article,main') ?? document.body;
+        return { url: location.href, title: document.title.slice(0,400) || location.hostname,
+          markdown: root.innerText.trim().slice(0, limit) };
+      },
+    }).catch(() => []);
+    capture = entry?.result;
+  }
+  if (!capture?.markdown) throw new Error('无法读取网页。请启用划词，或关闭「当前网页」后直接提问。');
+  if (sourceUrl(capture.url) !== page.url) throw new Error('网页已变化，请刷新后再试');
+  return capture;
+}
+
 async function enableReader(page: ActivePage) {
   const url = new URL(page.url);
   const site = `${url.protocol}//${url.hostname}/*`;
@@ -116,13 +137,45 @@ function Panel() {
   const [input, setInput] = useState('');
   const [ready, setReady] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [ai, setAI] = useState(false);
+  const [status, setStatus] = useState<HubStatus>();
+  const [model, setModel] = useState('');
+  const [quickRequest, setQuickRequest] = useState(0);
+  const models = [...(status?.aiFavoriteModels ?? [])];
+  if (status?.aiModel && !models.some(item => item.id === status.aiModel)) models.unshift({ id: status.aiModel });
+  const selectedModel = models.some(item => item.id === model) ? model : '';
+  const chatProps = {
+    ai: !!status?.aiEnabled, model: selectedModel, quickRequest,
+    modelPicker: <select className="chat-model-select" aria-label="选择模型" title="选择模型"
+      value={selectedModel} onChange={e => setModel(e.target.value)}>
+      <option value="">{models.find(item => item.id === status?.aiModel)?.label || status?.aiModel || '默认模型'}</option>
+      {models.filter(item => item.id !== status?.aiModel).map(item =>
+        <option key={item.id} value={item.id}>{item.label || item.id}</option>)}
+    </select>,
+  };
+  useEffect(() => {
+    if (!connected || !token) return;
+    const controller = new AbortController();
+    const refresh = () => void api<HubStatus>('/v1/status', token, undefined, 'GET', controller.signal)
+      .then(value => { if (!controller.signal.aborted) setStatus(value); }).catch(() => {});
+    window.addEventListener('focus', refresh);
+    return () => { controller.abort(); window.removeEventListener('focus', refresh); };
+  }, [connected, token]);
   const [view, setView] = useState<'page' | 'library' | 'settings'>('page');
   const [pinnedSourceId, setPinnedSourceId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [modeNotice, setModeNotice] = useState('');
   const [page, setPage] = useState<ActivePage | null>(null);
   const tabRead = useRef(0);
+  useEffect(() => {
+    if (!page) return;
+    const selected: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area !== 'session' || !changes['selection:' + page.id]?.newValue && !changes['focus:' + page.id]?.newValue) return;
+      setView('page');
+      setPinnedSourceId(null);
+    };
+    browser.storage.onChanged.addListener(selected);
+    return () => browser.storage.onChanged.removeListener(selected);
+  }, [page]);
 
   const themeMode: ThemeMode = normalizeThemeMode(appearance.theme);
   const isDark = themeMode === 'dark' || (themeMode === 'system' && sysDark);
@@ -246,12 +299,12 @@ function Panel() {
   async function connect(value: string, save = false) {
     setError('');
     try {
-      const { aiEnabled } = await api<{ aiEnabled: boolean }>('/v1/status', value);
+      const nextStatus = await api<HubStatus>('/v1/status', value);
       if (save) await browser.storage.local.set({ token: value });
       setToken(value);
       setInput('');
       setConnected(true);
-      setAI(aiEnabled);
+      setStatus(nextStatus);
       setView('page');
       void readTab();
     } catch (failure) {
@@ -369,6 +422,10 @@ function Panel() {
         <img className="brand-wordmark" src="/assets/pellucid-wordmark.png" alt="Pellucid" />
       </div>
       <div data-liquid-glass="navigation" className="masthead-actions">
+        {connected && <button type="button" className="icon-btn" title="临时聊天" aria-label="临时聊天"
+          onClick={() => { setPinnedSourceId(null); setView('page'); setQuickRequest(v => v + 1); }}>
+          <MessageSquare size={15} strokeWidth={1.8}/>
+        </button>}
         {connected && (
           <button
             type="button"
@@ -562,31 +619,39 @@ function Panel() {
     </div>}
 
     {connected && view === 'library' && <div className="body fade-in">
-      <LibraryView token={token} onSelect={id => { setPinnedSourceId(id); setView('page'); }} />
+      <LibraryView token={token} onRemove={id => setPinnedSourceId(old => old === id ? null : old)} onSelect={id => { setPinnedSourceId(id); setView('page'); }} />
     </div>}
 
-    {connected && view === 'page' && (pinnedSourceId ? (
-      <ReadingPanel key={`source:${pinnedSourceId}`} sourceId={pinnedSourceId} page={page} token={token} ai={ai} interactiveVisuals={appearance.interactiveVisuals !== false} onBack={() => setPinnedSourceId(null)} />
-    ) : page ? (
-      <ReadingPanel key={`${page.id}:${page.url}`} page={page} token={token} ai={ai} interactiveVisuals={appearance.interactiveVisuals !== false} />
-    ) : (
-      <div className="body fade-in">
-        <section className="card stack empty-state">
-          <Highlighter size={20} strokeWidth={1.6} aria-hidden />
-          <h2>在网页上开始精读</h2>
-          <div className="actions">
-            <button type="button" onClick={() => void readTab()}><RefreshCw size={14} strokeWidth={1.8} /> 重新识别</button>
-            <button type="button" className="primary" onClick={() => setView('library')}><Library size={14} strokeWidth={1.8} /> 资料库</button>
-          </div>
-        </section>
-      </div>
-    ))}
+    {connected && <div style={{ display: view === 'page' ? 'contents' : 'none' }}><ReadingPanel key={pinnedSourceId || (page ? `${page.id}:${page.url}` : 'quick')}
+      {...chatProps} visible={view === 'page'} onQuickOpen={() => setQuickRequest(0)} page={page} token={token} sourceId={pinnedSourceId ?? undefined}
+      interactiveVisuals={appearance.interactiveVisuals !== false} onBack={pinnedSourceId ? () => setPinnedSourceId(null) : undefined} /></div>}
     <LiquidGlassFilters />
     <TooltipLayer />
   </div>;
 }
 
-function LibraryView({ token, onSelect }: { token: string; onSelect: (id: string) => void }) {
+function LibraryView({ token, onSelect, onRemove }: { token: string; onSelect: (id: string) => void; onRemove: (id: string) => void }) {
+  const [confirm, setConfirm] = useState('');
+  const [removed, setRemoved] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  async function trash(id: string, restore = false) {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      if (restore) await api('/v1/trash/' + id + '/restore', token, {});
+      else {
+        await api('/v1/sources/' + id, token, undefined, 'DELETE');
+        onRemove(id);
+        setSources(old => old.filter(item => item.id !== id));
+      }
+      setRemoved(restore ? '' : id);
+      setConfirm('');
+      setRefresh(v => v + 1);
+    } catch (failure) { setError(errorMessage(failure)); }
+    finally { setSaving(false); }
+  }
   const [query, setQuery] = useState('');
   const [sources, setSources] = useState<SourceSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -605,7 +670,7 @@ function LibraryView({ token, onSelect }: { token: string; onSelect: (id: string
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [query, token]);
+  }, [query, token, refresh]);
 
   return <section className="stack" aria-label="本地资料库">
     <div className="section-head">
@@ -617,25 +682,38 @@ function LibraryView({ token, onSelect }: { token: string; onSelect: (id: string
       <input type="search" aria-label="搜索本地资料库" placeholder="搜索标题或网址" value={query} onChange={event => setQuery(event.target.value)} />
     </div>
     {error && <p className="error" role="alert">{error}</p>}
+    {removed && <div className="section-head" role="status">已移至回收站<button className="ghost" type="button" disabled={saving} onClick={() => void trash(removed, true)}>撤销</button></div>}
     {loading && <p className="muted">正在读取…</p>}
     {!loading && sources.length === 0 && <p className="muted">暂无归档记录</p>}
     {sources.map(item => {
       const host = (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })();
-      return <button type="button" key={item.id} className="card library-item" onClick={() => onSelect(item.id)}>
-        <span className="library-title">{item.title}</span>
-        <span className="library-meta">
-          <span className="mono">{host}</span>
-          <span className="mono tabular">{item.annotationCount} 批注 · {item.insightCount} 精选</span>
-        </span>
-      </button>;
+      return <div key={item.id} className="card library-entry">
+        <button type="button" className="library-item" onClick={() => onSelect(item.id)}>
+          <span className="library-title">{item.title}</span>
+          {item.kind === 'web' && <span className="library-meta">{host}</span>}
+        </button>
+        <button type="button" className="icon-btn xs" disabled={saving} aria-label={'移至回收站 ' + item.title} title="移至回收站"
+          onClick={() => setConfirm(confirm === item.id ? '' : item.id)}><Trash2 size={14}/></button>
+        {confirm === item.id && <div className="library-confirm">
+          <span>将资料和关联笔记移至回收站？</span>
+          <button type="button" disabled={saving} onClick={() => setConfirm('')}>取消</button>
+          <button type="button" className="danger" disabled={saving} onClick={() => void trash(item.id)}>移至回收站</button>
+        </div>}
+      </div>;
     })}
   </section>;
 }
 
-function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }: {
+function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, quickRequest, onQuickOpen, interactiveVisuals, onBack }: {
+  visible: boolean; model: string; modelPicker: ReactNode; quickRequest: number; onQuickOpen: () => void;
   page: ActivePage | null; sourceId?: string; token: string; ai: boolean; interactiveVisuals: boolean; onBack?: () => void;
 }) {
   const [reading, setReading] = useState<Reading | null>(null);
+  const [loaded, setLoaded] = useState(!sourceId && !page);
+  const [temporary, setTemporary] = useState(false);
+  const [temporaryTurns, setTemporaryTurns] = useState<Turn[]>([]);
+  const [usePage, setUsePage] = useState(!!page && !sourceId);
+  const quick = temporary || !reading;
   const [enabled, setEnabled] = useState(false);
   const [section, setSection] = useState<Section>('annotations');
   const excerptRequest = useRef<AbortController | null>(null);
@@ -667,7 +745,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
   const [notice, setNotice] = useState('');
   const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(section === 'questions', Boolean(replacingTurnId));
+  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(quick || section === 'questions', Boolean(replacingTurnId));
 
   const pendingStream = useRef<AbortController | null>(null);
   const latestLoad = useRef(0);
@@ -689,6 +767,15 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
   const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const streaming = Boolean(askStatus || pendingStream.current);
   const chatBusy = busy || streaming;
+  useEffect(() => {
+    if (!quickRequest) return;
+    onQuickOpen();
+    if (streaming) { setSection('questions'); return; }
+    setTemporary(true);
+    setSection('questions');
+    setEvidence(undefined);
+    requestAnimationFrame(() => chatInputRef.current?.focus());
+  }, [quickRequest]);
 
   useEffect(() => noteEditor.activate(), [noteEditor]);
   useEffect(() => {
@@ -716,7 +803,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
   }, [page, sourceId, token]);
 
   useEffect(() => {
-    function refresh() { void load().catch(failure => setError(errorMessage(failure))); }
+    function refresh() { void load().catch(failure => setError(errorMessage(failure))).finally(() => setLoaded(true)); }
     function acceptSelection(value: { url: string; anchor: Anchor } | undefined) {
       if (page && value?.url === page.url) {
         setSelection(value.anchor);
@@ -726,6 +813,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
     }
     function acceptFocus(value: { url: string; annotationId: string } | undefined) {
       if (page && value?.url === page.url) {
+        setTemporary(false);
         setFocusAnnotationId(value.annotationId);
         setSection('annotations');
         void browser.storage.session.remove(focusKey);
@@ -752,6 +840,14 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
     };
   }, [focusKey, isLiveTab, load, page, selectionKey]);
 
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (visible && !wasVisible.current && !streaming) {
+      void load().then(syncTabHighlights).catch(e => setError(errorMessage(e)));
+    }
+    wasVisible.current = visible;
+  }, [visible, load, streaming]);
+
   const [confirmInsightId, setConfirmInsightId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
@@ -772,8 +868,8 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
 
   const activeSessionId = selectedSessionId !== null && sessionGroups.some(group => group.id === selectedSessionId)
     ? selectedSessionId : reading?.turns.at(-1)?.sessionId ?? '';
-  const visibleTurns = useMemo(() => (reading?.turns ?? []).filter(turn =>
-    (turn.sessionId ?? '') === activeSessionId), [reading?.turns, activeSessionId]);
+  const visibleTurns = useMemo(() => quick ? temporaryTurns : (reading?.turns ?? []).filter(turn =>
+    (turn.sessionId ?? '') === activeSessionId), [reading?.turns, activeSessionId, quick, temporaryTurns]);
 
   function selectSession(id: string, target?: Anchor) {
     setSelectedSessionId(id);
@@ -880,7 +976,8 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
     revision?: Pick<Question, 'replaceTurnId' | 'sessionId' | 'presentation' | 'sceneSource'>) {
     const clean = (overrideText ?? question).trim();
     const askedSourceId = reading?.source.id;
-    if (chatBusy || pendingStream.current || !clean || !ai || !askedSourceId) return;
+    if (chatBusy || pendingStream.current || !clean || !ai || (!quick && !askedSourceId)) return;
+    if (quick) setTemporary(true);
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
     const input: Question = {
       id: crypto.randomUUID(),
@@ -888,7 +985,10 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
       selection: usedSelection,
       mode: 'qa',
       interactiveVisuals,
-      ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+      model: model || undefined,
+      ...(quick ? { ephemeral: true, temporaryHistory: temporaryTurns.slice(-6).map(turn => ({
+        question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1200),
+      })) } : activeSessionId ? { sessionId: activeSessionId } : {}),
       ...revision,
     };
     if (!revision) { follow(); setQuestion(''); }
@@ -905,7 +1005,12 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
       let showingAnswer = false;
       let finished = false;
       try {
-        const response = await request(`${path}/ask`, token, {
+        if (quick && usePage && page && isLiveTab) {
+          const live = await readCurrentPage(page, enabled);
+          controller.signal.throwIfAborted();
+          input.livePage = { url: live.url, title: live.title, text: live.markdown.slice(0, 160000) };
+        }
+        const response = await request(quick ? '/v1/temporary/ask' : `${path}/ask`, token, {
           method: 'POST', signal: controller.signal, body: JSON.stringify(input),
         });
         await consumeSSE<AnswerEvent>(response, event => {
@@ -921,13 +1026,18 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
             preview.append('delta', event.text);
           }
           if (event.type === 'done') {
+            if (quick) {
+              setTemporaryTurns(turns => [...turns, event.turn]);
+              finished = true;
+              return false;
+            }
             if (event.note) {
               const saved = event.note;
               noteEditor.load(saved);
               setReading(current => current && { ...current, note: saved.body, noteRevision: saved.revision });
               setNotice('已加入阅读笔记');
             }
-            setReading(current => current?.source.id === askedSourceId ? {
+            setReading(current => current && current.source.id === askedSourceId ? {
               ...current,
               turns: current.turns.some(turn => turn.id === event.turn.id)
                 ? current.turns.map(turn => turn.id === event.turn.id ? event.turn : turn)
@@ -1035,7 +1145,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
   const prepareRef = useRef(prepareNote);
   prepareRef.current = prepareNote;
   useEffect(() => {
-    if (!basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || chatBusy || generating || !ai || !canEditNote || noteView.conflict) return;
+    if (!visible || !basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || chatBusy || generating || !ai || !canEditNote || noteView.conflict) return;
     const key = basis.basisKey;
     const timer = window.setTimeout(() => {
       if (autoAttempt.current === key) return;
@@ -1043,7 +1153,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
       prepareRef.current(true);
     }, 25_000);
     return () => window.clearTimeout(timer);
-  }, [basis, update, chatBusy, generating, ai, canEditNote, noteView.conflict]);
+  }, [visible, basis, update, chatBusy, generating, ai, canEditNote, noteView.conflict]);
 
   const chatActions = {
     open: (id: string) => { setSection('annotations'); setFocusAnnotationId(id); },
@@ -1121,12 +1231,23 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
         </button>
       )}
       <span className="source-strip-title" title={reading?.source.title || activeUrl}>
-        {reading?.source.title || '当前网页'}
+        {reading?.source.title || hostname || 'Pellucid'}
       </span>
-      {hostname && <span className="source-strip-host mono">{hostname}</span>}
+      {quick && loaded && <span className="quick-label" title="不会保存到资料库或历史会话">临时聊天</span>}
+      {reading && temporary && <button type="button" className="ghost" disabled={streaming}
+        onClick={() => { setTemporary(false); setEvidence(undefined); setSection('questions'); }}>返回问答</button>}
+      {!reading && loaded && page && isLiveTab && <button type="button" className="ghost" disabled={chatBusy}
+        onClick={() => void perform(async () => {
+          const capture = await readCurrentPage(page, enabled);
+          await api('/v1/captures', token, capture);
+          await load();
+          setTemporary(false);
+          setEvidence(undefined);
+          setSection('questions');
+        })}><Bookmark size={13}/> 归档网页</button>}
     </div>
 
-    {reading && (
+    {reading && !temporary && (
       <nav data-liquid-glass="navigation" className="tabs" aria-label="阅读工作台">
         <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} aria-hidden="true" />
         <button type="button" aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
@@ -1171,51 +1292,10 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
         </div>
       )}
 
-      {!reading ? (
-        <div className="body">
-          {isLiveTab && page && enabled && (
-            <section className="card stack empty-state fade-in">
-              <Highlighter size={20} strokeWidth={1.6} aria-hidden />
-              <h2>划选正文开始精读</h2>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => void perform(async () => {
-                    const capture = await reader<Capture>(page.id, { type: 'reader:capture' });
-                    await api('/v1/captures', token, capture);
-                    await load();
-                  })}
-                >
-                  归档当前网页
-                </button>
-              </div>
-            </section>
-          )}
-
-          {isLiveTab && page && !enabled && (
-            <section className="card stack empty-state fade-in">
-              <Highlighter size={20} strokeWidth={1.6} aria-hidden />
-              <h2>在此网站启用划词</h2>
-              <p className="muted">{hostname}</p>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => void perform(async () => { await enableReader(page); setEnabled(true); })}
-                >
-                  启用划词
-                </button>
-              </div>
-            </section>
-          )}
-        </div>
-      ) : (
+      {!loaded ? <div className="body" role="status">正在读取…</div> : (
         <div className="inspector-panes">
           {/* 1. Annotations Pane */}
-          {section === 'annotations' && (
+          {reading && !temporary && section === 'annotations' && (
             <div className="inspector-pane is-annotations fade-in">
               {reading.annotations.length === 0 ? (
                 <div className="empty-inline">
@@ -1267,9 +1347,9 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
           {/* 2. Chat Pane (Always mounted, zero-reflow visibility toggle) */}
           <div
             className="inspector-pane is-chat"
-            data-active={section === 'questions'}
-            aria-hidden={section !== 'questions'}
-            inert={section !== 'questions'}
+            data-active={quick || section === 'questions'}
+            aria-hidden={!quick && section !== 'questions'}
+            inert={!quick && section !== 'questions'}
           >
             <div className="chat-shell">
               {evidence && (
@@ -1290,7 +1370,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                         <a className="chat-action-btn" href={evidence.url} target="_blank" rel="noreferrer">
                           <ExternalLink size={12} /> 打开
                         </a>
-                      ) : (
+                      ) : !quick && (
                         <button type="button" className="chat-action-btn" disabled={busy} onClick={() => openCitationSource(evidence)}>
                           <FileText size={12} /> 归档
                         </button>
@@ -1304,7 +1384,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                 </div>
               )}
 
-              {sessionGroups.length > 1 && (
+              {!quick && sessionGroups.length > 1 && (
                 <div className="chat-session-bar">
                   <select
                     aria-label="切换对话会话"
@@ -1330,7 +1410,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                     </div>
                   )}
 
-                  {ai && visibleTurns.length === 0 && !streaming && (
+                  {ai && visibleTurns.length === 0 && !streaming && (!quick || usePage) && (
                     <div className="chat-empty-state">
                       <div className="chat-starters">
                         {STARTER_PROMPTS.map(prompt => (
@@ -1349,7 +1429,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                     </div>
                   )}
 
-                  <ChatPassages.Provider value={chatPassagesValue}>
+                  <ChatPassages.Provider value={quick ? null : chatPassagesValue}>
                     {visibleTurns.map(turn => (
                       <div key={turn.id} className="chat-turn-slot">
                         {replacingTurnId === turn.id
@@ -1360,14 +1440,15 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                           token={token}
                           savedCount={savedCountByTurnId.get(turn.id) ?? 0}
                           busy={chatBusy}
-                          canInsert={canInsertNote}
-                          canRegenerate={ai}
+                          canInsert={!quick && canInsertNote}
+                          canRegenerate={!quick && ai}
+                          temporary={quick}
                           onCite={stableCite}
                           onSave={stableSave}
                           onInsert={stableInsert}
                           onRegenerate={stableRegenerate}
                           onSwitchRevision={stableSwitchRevision}
-                          onDelete={stableDelete}
+                          onDelete={quick ? id => setTemporaryTurns(turns => turns.filter(turn => turn.id !== id)) : stableDelete}
                         />}
                       </div>
                     ))}
@@ -1414,7 +1495,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                       aria-label="提问输入框"
                       rows={1}
                       maxLength={4000}
-                      placeholder={selection ? '围绕选区提问…' : '针对当前网页提问…'}
+                      placeholder={selection ? '围绕选区提问…' : quick ? '发送临时消息…' : '针对当前资料提问…'}
                       value={question}
                       disabled={busy && !streaming}
                       onChange={event => setQuestion(event.target.value)}
@@ -1426,6 +1507,9 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
                       }}
                     />
                     <div className="chat-composer-foot">
+                      {modelPicker}
+                      {quick && isLiveTab && <button className="chat-page-toggle" type="button" disabled={streaming} aria-pressed={usePage}
+                        onClick={() => setUsePage(v => !v)} title="随消息发送当前网页正文">当前网页</button>}
                       {streaming ? (
                         <button
                           type="button"
@@ -1452,7 +1536,7 @@ function ReadingPanel({ page, sourceId, token, ai, interactiveVisuals, onBack }:
           </div>
 
           {/* 3. Note Workbench Pane */}
-          {section === 'note' && (
+          {reading && !temporary && section === 'note' && (
             <div className="inspector-pane is-note fade-in">
               <section className="organizer-workbench" aria-label="笔记工作台">
                 <section className="organizer-materials">
@@ -1910,7 +1994,7 @@ const AnnotationCard = memo(function AnnotationCard({
 });
 
 const ChatTurnCard = memo(function ChatTurnCard({
-  turn, token, savedCount, busy, canInsert, canRegenerate, onCite, onSave, onInsert, onRegenerate, onSwitchRevision, onDelete,
+  turn, token, savedCount, busy, temporary, canInsert, canRegenerate, onCite, onSave, onInsert, onRegenerate, onSwitchRevision, onDelete,
 }: {
   turn: Turn;
   token: string;
@@ -1919,6 +2003,7 @@ const ChatTurnCard = memo(function ChatTurnCard({
   canInsert: boolean;
   canRegenerate: boolean;
   onCite: (item: Citation) => void;
+  temporary: boolean;
   onSave: (turn: Turn, text: string) => Promise<boolean>;
   onInsert: (text: string) => void;
   onRegenerate: (turn: Turn, presentation?: Question['presentation']) => void;
@@ -2002,7 +2087,7 @@ const ChatTurnCard = memo(function ChatTurnCard({
               <RefreshCw size={12} /> 重答
             </button>
           )}
-          <button
+          {!temporary && <button
             type="button"
             className={`chat-action-btn${savedCount > 0 || justSaved ? ' is-saved' : ''}`}
             disabled={busy}
@@ -2018,7 +2103,7 @@ const ChatTurnCard = memo(function ChatTurnCard({
           >
             <Bookmark size={12} fill={savedCount > 0 || justSaved ? 'currentColor' : 'none'} />
             {justSaved ? '已收藏' : savedCount > 0 ? `已藏 ${savedCount}` : '收藏'}
-          </button>
+          </button>}
           {turn.citations.length > 0 && (
             <button type="button" className="chat-action-btn" onClick={() => setShowRefs(v => !v)}>
               {showRefs ? <ChevronDown size={12} /> : <ChevronRight size={12} />}

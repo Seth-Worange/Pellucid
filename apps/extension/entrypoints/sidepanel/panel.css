@@ -1425,3 +1425,22 @@ button.reference:hover:not(:disabled) {
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .shell, body[data-mode='floating'] .shell { background: var(--sidebar-bg); }
 }
+
+.source-strip .quick-label { flex: none; font-size: 12px; color: var(--ink-muted); }
+.source-strip .ghost { flex: none; min-height: 26px; font-size: 12px; gap: 4px; }
+.chat-composer-foot .chat-model-select {
+  margin-right: auto; width: auto; max-width: min(55%, 200px); min-width: 0;
+  height: 28px; padding: 0 6px; background: transparent; color: var(--ink-secondary);
+  border: 1px solid var(--divider); border-radius: 14px; font-size: 12px;
+  text-overflow: ellipsis; cursor: pointer; box-shadow: none;
+}
+.chat-composer-foot .chat-model-select option { background: var(--card-bg); color: var(--ink); }
+.chat-page-toggle { flex: none; min-height: 28px; font-size: 12px; border-radius: 14px; padding: 0 8px; color: var(--ink-muted); }
+.chat-page-toggle[aria-pressed=true] { color: var(--sky); background: color-mix(in srgb, var(--sky) 9%,transparent); border-color: color-mix(in srgb, var(--sky) 30%,transparent); }
+.library-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px 9px 4px 4px; gap: 4px; }
+.library-entry .library-item { height: auto; border: none; box-shadow: none; background: transparent; padding: 7px 9px; }
+.library-entry .library-item:hover { background: var(--hover); }
+.library-entry .library-title { overflow-wrap: anywhere; }
+.library-confirm { grid-column: 1/-1; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 6px; }
+.library-confirm span { margin-right: auto; font-size: 12px; }
+.library-confirm button { font-size: 12px; min-height: 28px; padding: 0 7px; }

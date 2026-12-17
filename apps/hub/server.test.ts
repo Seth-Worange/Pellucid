@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ChatProject } from '../../shared/protocol.ts';
 import { PDF_INDEX_BATCH, WEB_LIVE_ARCHIVE, type PdfIndexStatus } from '../../shared/protocol.ts';
 import { test, type TestContext } from 'node:test';
-import { HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
+import { HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { evaluateMathExpression, extractDocumentOutline, modelFromConfig, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
 import { createHub, type HubOptions } from './server.ts';
 import { exportMarkdown } from './export.ts';
@@ -22,6 +22,23 @@ import { parseChatComparison } from '../../shared/chat-comparison.ts';
 import { splitAnswerFigures } from '../../shared/answer-figures.ts';
 import { parseChatScene } from '../../shared/chat-scene.ts';
 import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../shared/pdf-geometry.ts';
+
+test('preview and production Hubs reject each other’s host and origin', async t => {
+  for (const preview of [true, false]) {
+    const dir = await mkdtemp(join(tmpdir(), 'pellucid-preview-'));
+    const token = randomBytes(24).toString('hex');
+    const hub = createHub({ dataDir: dir, token, preview });
+    t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
+    const own = new URL(preview ? PREVIEW_HUB_URL : HUB_URL);
+    const other = new URL(preview ? HUB_URL : PREVIEW_HUB_URL);
+    const get = (host: string, origin: string) => hub.inject({
+      url: '/v1/status', headers: { host, origin, authorization: `Bearer ${token}` },
+    });
+    assert.equal((await get(own.host, own.origin)).statusCode, 200);
+    assert.equal((await get(other.host, own.origin)).statusCode, 403);
+    assert.equal((await get(own.host, other.origin)).statusCode, 403);
+  }
+});
 
 test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-index-'));
@@ -906,7 +923,7 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   assert.deepEqual((await call(drawingsPath, migration, 'PUT')).json().drawings, [nextDrawing]);
   assert.deepEqual((await call(drawingsPath)).json().drawings, [nextDrawing]);
 
-  const moved = { ...nextDrawing, pos: { x: .73, y: .18 }, text: '修改后的便签', fontSize: 24, textColor: '#b63160', framed: false };
+  const moved = { ...nextDrawing, pos: { x: .73, y: .18 }, text: '修改后的便签', fontSize: 24, textColor: '#b63160', framed: false, bold: true, runs: [{ start: 1, end: 3, textColor: '#efffee', bold: false, fontSize: 16 }], rect: { x: .73, y: .18, w: .22, h: .1 } };
   for (const invalid of [{ fontSize: 50 }, { textColor: 'bad' }, { framed: 'false' }]) {
     assert.equal((await call(drawingsPath, { id: randomUUID(), upsert: [{ ...moved, ...invalid }], remove: [] }, 'PUT')).statusCode, 400);
   }
@@ -2771,4 +2788,72 @@ test('deduplicates favorite models, accepts rendered answer excerpts in organize
   assert.equal((await call(`/v1/trash/${src1.id}`, undefined, 'DELETE')).statusCode, 200);
   assert.equal(fs.existsSync(pathA), false);
   assert.equal(fs.existsSync(pathB), true);
+});
+
+test('standalone notes and reading notes share the index, save conflicts and trash recovery', async t => {
+  const { call, capture } = await fixture(t);
+  const page = await capture('original article');
+  const first = (await call('/v1/notes', { title: '未命名笔记' })).json().source;
+  const second = (await call('/v1/notes', { title: '未命名笔记' })).json().source;
+  assert.notEqual(first.id, second.id);
+  const path = '/v1/sources/' + first.id;
+  const body = '# 光与折射\n\n这是我写的笔记。';
+  assert.equal((await call(path + '/note', { body, baseRevision: 0 }, 'PUT')).json().saved, true);
+  await call('/v1/sources/' + page.id + '/note', { body: '# 摘要\n\n感想', baseRevision: 0 }, 'PUT');
+  const rows = (await call('/v1/sources?full=1')).json().sources;
+  assert.equal(rows.find((s: Source) => s.id === page.id).noteTitle, '摘要');
+  assert.equal(rows.find((s: Source) => s.id === first.id).title, '光与折射');
+  assert.equal((await call(path + '/archive')).json().markdown, body);
+  assert.equal((await call(path + '/note', { body: 'overwrite', baseRevision: 0 }, 'PUT')).statusCode, 409);
+  assert.equal((await call(path, undefined, 'DELETE')).statusCode, 200);
+  assert.equal((await call('/v1/trash/' + first.id + '/restore', {})).statusCode, 200);
+  assert.equal((await call(path)).json().reading.note, body);
+});
+
+test('manual note names survive edits without renaming linked articles or changing note revisions', async t => {
+  const { call, capture } = await fixture(t);
+  const article = await capture('original article');
+  const note = (await call('/v1/notes', { title: '未命名笔记' })).json().source;
+  for (const source of [article, note]) {
+    const path = '/v1/sources/' + source.id;
+    const name = source === note ? '我的笔记' : '自己的理解';
+    const body = '# 自动标题\n\n保留原话';
+    const read = async () => (await call(path)).json().reading;
+    await call(path + '/note', { body, baseRevision: 0 }, 'PUT');
+    const before = await read();
+    assert.equal((await call(path, { noteTitle: '  ' }, 'PUT')).statusCode, 400);
+    assert.equal((await call(path, { noteTitle: name }, 'PUT')).statusCode, 200);
+    const renamed = await read();
+    assert.equal(renamed.note, body);
+    assert.equal(renamed.noteRevision, before.noteRevision);
+    assert.equal((await call(path + '/note', { body: '# 新的首行', baseRevision: before.noteRevision }, 'PUT')).statusCode, 200);
+    const rows = (await call('/v1/sources?q=' + encodeURIComponent(name))).json().sources;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].noteTitle, name);
+    assert.equal(rows[0].title, source === note ? name : before.source.title);
+  }
+});
+
+test('temporary questions use the chosen model, optional page and short history without saving a source', async t => {
+  let calls = 0;
+  const { call } = await fixture(t, async function* (input, context, _signal, images, tools) {
+    calls++;
+    assert.equal(input.ephemeral, true);
+    assert.equal(input.model, 'demo');
+    assert.equal(tools, undefined);
+    assert.deepEqual(images, []);
+    assert.equal(context.history.length, input.livePage ? 1 : 0);
+    assert.equal(context.citations.some(item => item.text.includes('光的折射')), !!input.livePage);
+    yield '回答完成';
+  });
+  for (const page of [true, false]) {
+    const response = await call('/v1/temporary/ask', {
+      id: randomUUID(), question: '请解释', model: 'demo', includeLibrary: true,
+      ...(page ? { livePage: { url: article, text: '光的折射' }, temporaryHistory: [{ question:'前文', answer:'一次回答' }] } : {}),
+    });
+    assert.match(response.body, /"type":"done"/);
+  }
+  assert.equal(calls, 2);
+  assert.deepEqual((await call('/v1/sources')).json().sources, []);
+  assert.deepEqual((await call('/v1/chat-projects')).json().projects, []);
 });

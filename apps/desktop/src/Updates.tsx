@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useState } from 'react';
-import { Download, RefreshCw, RotateCw, Settings2 } from 'lucide-react';
+import { useEffect, useEffectEvent, useId, useState } from 'react';
+import { ArrowDown, Check, CircleArrowUp, Download, RefreshCw, RotateCw } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
@@ -38,37 +38,54 @@ function useUpdateStatus() {
   return status;
 }
 
-export function SettingsTrigger({ locale, warm, open }: { locale: Locale; warm: () => void; open: () => void }) {
-  const status = useUpdateStatus();
-  const title = L(locale, '设置', 'Settings');
-  const hint = status?.phase === 'ready' ? L(locale, '重启更新至', 'Restart to update to') + ' v' + status.next
-    : status?.phase === 'available' ? L(locale, '可下载', 'Download available') + ' v' + status.next
-    : status?.phase === 'downloading' ? L(locale, '正在下载更新', 'Downloading update') + ' ' + status.percent + '%'
-    : status?.reason === 'interrupted' ? L(locale, '上次更新未完成', 'Update interrupted') : '';
-  const label = hint ? title + ' · ' + hint : title;
-  return <button className="icon-btn sm settings-trigger" title={label} aria-label={label}
-    onPointerEnter={warm} onFocus={warm} onClick={open}>
-    <Settings2 size={16} strokeWidth={1.8} />
-    {status?.phase === 'downloading' ? <svg className="update-ring" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-      <circle cx="13" cy="13" r="12" stroke="currentColor" strokeWidth="1.5" fill="none" pathLength="100" strokeDasharray={`${status.percent} 100`} />
-    </svg> : hint && <span className="update-dot" />}
-  </button>;
+export function UpdateButton({ locale }: { locale: Locale }) {
+  const state = useUpdateStatus();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  // Keep the panel open through a retry, even while the target is being rechecked.
+  if (!state || (!state.next && state.reason !== 'interrupted' && !open)) return null;
+  const title = L(locale, '软件更新', 'Software update');
+  const downloading = state.phase === 'downloading';
+  const hint = downloading ? L(locale, '正在下载更新', 'Downloading update') + ' ' + state.percent + '%'
+    : state.phase === 'ready' ? L(locale, '更新已就绪', 'Update ready') + ' · v' + state.next
+    : state.phase === 'available' ? L(locale, '发现新版本', 'Update available') + ' · v' + state.next
+    : state.phase === 'failed' ? L(locale, '更新未完成', 'Update incomplete') : title;
+  return <>
+    <button type="button" className="icon-btn sm update-trigger" popoverTarget={id} aria-haspopup="dialog"
+      title={hint} aria-label={hint}>
+      {downloading ? <>
+        <ArrowDown size={14} />
+        <svg className="update-ring" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" strokeWidth="2" opacity=".2" />
+          <circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" strokeWidth="2"
+            pathLength="100" strokeDasharray="100" strokeDashoffset={100 - (state.percent ?? 0)} />
+        </svg>
+      </> : <CircleArrowUp size={19} strokeWidth={2.1} />}
+    </button>
+    <div id={id} popover="auto" role="dialog" aria-label={title} data-liquid-glass="popover" className="update-popover"
+      onBeforeToggle={e => setOpen(e.newState === 'open')}>
+      {open && <UpdatePanel locale={locale} state={state} compact />}
+    </div>
+  </>;
 }
 
 export function UpdateSettings({ locale }: { locale: Locale }) {
   const state = useUpdateStatus();
+  return state && <UpdatePanel locale={locale} state={state} />;
+}
+
+function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state: Status; compact?: boolean }) {
   const [warning, setWarning] = useState('');
-  if (!state) return null;
   const { phase, version, next, automatic } = state;
   const installing = phase === 'installing';
   const waiting = phase === 'checking' || phase === 'downloading' || installing;
   const ready = phase === 'ready';
   const label = {
     idle: L(locale, '检查更新', 'Check for updates'),
-    current: L(locale, '已是最新版', 'Up to date'),
+    current: L(locale, '检查更新', 'Check for updates'),
     checking: L(locale, '正在检查…', 'Checking…'),
     available: L(locale, '下载更新', 'Download'),
-    downloading: L(locale, '正在下载', 'Downloading') + ' ' + state.percent + '%',
+    downloading: L(locale, '正在下载', 'Downloading'),
     ready: L(locale, '重启并更新', 'Restart and update'),
     installing: L(locale, '正在重启…', 'Restarting…'),
     failed: L(locale, '重试', 'Retry'),
@@ -89,17 +106,26 @@ export function UpdateSettings({ locale }: { locale: Locale }) {
     : state.reason === 'installer' ? L(locale, '安装程序启动失败，请重试。', 'Could not launch the installer. Retry.')
     : phase === 'failed' ? L(locale, '更新失败，请检查网络或稍后重试。', 'Update failed. Check your connection or retry later.')
     : phase === 'unpublished' ? L(locale, '当前发布版本暂未提供自动更新。', 'The current release has no update feed yet.') : '');
-  return <section className="settings-card settings-rows update-settings">
-    <div className="setting-row">
-      <span className="field-title">Pellucid <span className="muted">v{version}{next && ' → ' + next}</span></span>
-      <button className={ready ? 'primary' : 'tool-btn'} disabled={waiting} type="button"
+  const controls = <>
+    <div className="setting-row update-controls">
+      <span className="field-title">Pellucid <span className="muted">v{version}{next && ' → ' + next}</span>
+        {phase === 'current' && <span className="update-current" role="status"><Check size={14} />{L(locale, '已是最新版', 'Up to date')}</span>}
+      </span>
+      {phase === 'downloading' ? <div className="update-progress" role="progressbar" aria-label={label} aria-valuenow={state.percent}>
+        <span>{label}</span><span>{state.percent}%</span>
+        <div><span style={{ width: `${state.percent}%` }} /></div>
+      </div> : <button className={ready || (compact && phase === 'available') ? 'primary' : 'tool-btn'} disabled={waiting} type="button"
         onClick={() => void action(ready ? 'install' : phase === 'available' ? 'download' : 'check')}>
-        {ready ? <RotateCw size={14} /> : phase === 'available' || phase === 'downloading' ? <Download size={14} />
+        {ready ? <RotateCw size={14} /> : phase === 'available' ? <Download size={14} />
           : <RefreshCw size={14} className={waiting ? 'spin' : ''} />}
         {label}
-      </button>
+      </button>}
     </div>
     {message && <div className="update-message" role="status">{message}</div>}
+  </>;
+  if (compact) return controls;
+  return <section className="settings-card settings-rows update-settings">
+    {controls}
     {(next || state.previous || phase === 'failed') && <div className="update-links">
       <button type="button" className="tool-btn" onClick={() => void bridge?.openExternal?.(
         'https://github.com/Seth-Worange/Pellucid/releases/tag/v' + (next ?? version))}>
