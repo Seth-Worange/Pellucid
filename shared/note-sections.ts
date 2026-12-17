@@ -32,6 +32,20 @@ export function cleanNoteReferences(text: string, known?: ReadonlySet<string>, o
     });
 }
 
+// Models vary the spelling of an evidence tag. Only normalize model output,
+// never a handwritten draft. Keep links, equations and literal identifiers intact.
+export function cleanGeneratedNote(text: string, onReference?: (id: string) => void) {
+  const marker = /(\x60{3,}[^]*?\x60{3,}|~~~[^]*?~~~|\x60[^\x60\n]*\x60|\$\$[^]*?\$\$|\$[^$\n]+\$|\{\{image:[EW]\d+\}\}|!?\[[^\]\n]*\]\([^\n)]*\)|https?:\/\/\S+)|[ \t]*(?:[【\[（(［]\s*(?:(?:来源|原文|证据|参考|引用|source)\s*[:：]?\s*)?[EW]\d+(?:[\s,，、;；–—-]+[EW]\d+)*\s*[】\]）)］](?!\(|:|\[[^EW])|(?:来源|证据|引用)\s*[:：]\s*[EW]\d+(?:[ \t,，、]+[EW]\d+)*|(?<![a-z0-9_])[EW]\d+(?:[ \t,，、]+[EW]\d+)*(?=[。！？；，,;!?]|[ \t]*$))/gim;
+  return text.replace(marker, (match, literal: string | undefined, offset: number) => {
+    if (literal) return literal;
+    // Expert names (MoE), dimensions, etc. can look like trailing evidence IDs.
+    if (/^[EW]\d/i.test(match.trimStart()) &&
+        /(?:专家|expert|变量|参数|权重|维生素|节点|通道|型号|编号|等级|错误码|单元格|[=+*/])\s*$/i.test(text.slice(Math.max(0, offset - 24), offset))) return match;
+    for (const id of match.match(/[EW]\d+/gi) ?? []) onReference?.(id.toUpperCase());
+    return '';
+  });
+}
+
 // Keep intact lines as context. Bound the comparison for very large pasted sections.
 export function noteDiff(before: string, after: string) {
   const old = before.match(/[^\n]+\n?|\n/g) ?? [];

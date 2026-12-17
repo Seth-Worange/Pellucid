@@ -22,5 +22,7 @@ contextBridge.exposeInMainWorld('pellucidDesktop', {
   openExternal: (url) => ipcRenderer.invoke('pellucid:open-external', url),
   pickFile: () => ipcRenderer.invoke('pellucid:pick-file'),
   pickDirectory: (title) => ipcRenderer.invoke('pellucid:pick-directory', title),
+  storage: () => ipcRenderer.invoke('pellucid:storage'),
+  changeStorage: english => ipcRenderer.invoke('pellucid:storage-change', english === true),
   setTheme: (mode) => ipcRenderer.invoke('pellucid:set-theme', mode),
 });

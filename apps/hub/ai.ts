@@ -1345,7 +1345,7 @@ class AgentSession {
     return {
       ...(allowNoteWrite && this.tools.stageNote ? {
         append_reading_note: tool({
-          description: 'Add one concise Markdown passage to the current reading note only at the user’s explicit request. Existing writing is preserved. Submit the complete addition once.',
+          description: 'Add one concise Markdown passage to the current reading note only at the user’s explicit request. Preserve existing writing. Omit internal source IDs and citation markers. Submit the complete addition once.',
           inputSchema: z.object({ markdown: z.string().trim().min(1).max(16000) }),
           execute: async ({ markdown }) => {
             this.tools.stageNote!(markdown);

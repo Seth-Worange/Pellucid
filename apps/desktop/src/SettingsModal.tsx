@@ -14,11 +14,13 @@ import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, 
 import { CustomSelect } from './CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
+import { HardDrive } from 'lucide-react';
+import { hasStorage, StorageSettings } from './StorageSettings.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood' | 'blossom';
-type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection';
+type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'storage';
 
 export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
   { id: 'codex', label: '墨石', labelEn: 'Graphite', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
@@ -78,6 +80,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: 
   { id: 'model', label: '模型接入', labelEn: 'Models', icon: Layers },
   { id: 'local', label: '本机服务', labelEn: 'Local AI', icon: Monitor },
   { id: 'export', label: '导出', labelEn: 'Export', icon: FileOutput },
+  ...(hasStorage ? [{ id: 'storage' as const, label: '存储', labelEn: 'Storage', icon: HardDrive }] : []),
   { id: 'connection', label: '连接', labelEn: 'Connection', icon: Cable },
 ];
 
@@ -556,6 +559,7 @@ export function SettingsModal({
           <div className="settings-scroll" key={tab}>
             <div className="settings-pane" aria-busy={!settingsReady && !errMsg}
               inert={!settingsReady && hasDesktopBridge && (tab === 'model' || tab === 'local' || tab === 'export')}>
+              {tab === 'storage' && <StorageSettings locale={locale} />}
               {tab === 'general' && <div className="settings-stack general-settings">
                   <div className="settings-card settings-rows">
                     <div className="setting-row">

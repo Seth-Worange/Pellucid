@@ -1,4 +1,4 @@
-import { cleanNoteReferences, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
+import { cleanGeneratedNote, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
 import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Anchor, Citation, ContextPreview, Question, Reading, ReadingMaterial, ReadingOrganizer } from '../../shared/protocol.ts';
@@ -247,11 +247,11 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
   const known = new Set(context.citations.map(c => c.id));
   const evidenceByHeading = new Map(noteSections(noteSectionHeadings(original.content)).map(section => {
     const ids = new Set<string>();
-    const heading = cleanNoteReferences(section.heading);
-    cleanNoteReferences(section.text, undefined, id => { if (known.has(id)) ids.add(id); });
+    const heading = cleanGeneratedNote(section.heading);
+    cleanGeneratedNote(section.text, id => { if (known.has(id)) ids.add(id); });
     return [heading, [...ids]];
   }));
-  const draft = cleanNoteReferences(generated.trim()).replace(/^\{\{image:(E\d+)\}\}[ \t]*$/gm, (_, id: string) => {
+  const draft = cleanGeneratedNote(generated.trim()).replace(/^\{\{image:(E\d+)\}\}[ \t]*$/gm, (_, id: string) => {
     const citation = context.citations.find(c => c.id === id);
     const asset = citation?.anchor?.imageAsset;
     return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';

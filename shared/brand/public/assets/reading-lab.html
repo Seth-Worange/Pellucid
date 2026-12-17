@@ -44,7 +44,7 @@
   }
   #lab {
     display: flow-root;
-    padding: 4px 1px 6px;
+    padding: clamp(10px, 3.4vw, 20px);
     max-width: 100%;
     overflow-x: auto;
     min-width: 0;
@@ -352,6 +352,61 @@
   @media (prefers-reduced-motion: reduce) {
     *,*::before,*::after { animation: none !important; transition: none !important; }
   }
+  #lab .ui-choices {
+    display: flex; align-items: stretch; flex-wrap: wrap; gap: 5px; padding: 4px;
+    background: var(--surface-2); border-radius: 14px;
+  }
+  #lab .ui-choices button {
+    min-width: 0; flex: 1 1 max-content; min-height: 32px; padding: 6px 10px;
+    border-radius: 10px; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.42;
+    white-space: normal; text-wrap: balance; background: transparent; border: 1px solid transparent;
+  }
+  #lab .ui-choices button[aria-pressed=false]:hover { background: var(--hover); }
+  #lab .ui-choices button[aria-pressed=true] {
+    color: var(--ink); font-weight: 600; background: var(--card-bg); border-color: var(--divider);
+    box-shadow: 0 1px 3px #14162210;
+  }
+  #lab select[data-enhanced] { display: none; }
+  #lab select:not([multiple]) {
+    appearance: none; padding: 7px 28px 7px 10px; border-radius: 10px;
+    background: linear-gradient(45deg,transparent 50%,var(--ink-muted) 51%) right 15px center/5px 5px no-repeat,
+      linear-gradient(135deg,var(--ink-muted) 50%,transparent 51%) right 10px center/5px 5px no-repeat, var(--surface);
+  }
+  #lab svg[viewBox]:not(.katex *,svg *,[height],.route-links):has(text) { max-height: min(320px, 74vw); margin: 10px auto; }
+  #lab .route-stage {
+    margin-top: 12px; isolation: isolate; border-radius: 14px; padding: 14px 6px;
+    background: radial-gradient(circle at 50% 54%,color-mix(in srgb, var(--sky) 6%,transparent),transparent 78%),
+      radial-gradient(circle,var(--divider) .7px,transparent .85px) center/14px 14px, var(--surface);
+  }
+  .route-stage .route-terminal {
+    width: fit-content; max-width: 90%; margin: auto; padding: 4px 15px; text-align: center;
+    line-height: 1.5; font-size: 12px; font-weight: 600; border-radius: 18px;
+    background: var(--card-bg); color: var(--ink); box-shadow: 0 0 0 1px var(--divider), 0 2px 5px #131a200c;
+  }
+  .route-stage .route-terminal:first-child { background: var(--primary); color: var(--primary-ink); }
+  #lab .route-stage svg.route-links { height: clamp(42px,13vw,76px); width: 100%; overflow: visible; }
+  .route-links path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .route-stage .route-nodes { display: flex; align-items: stretch; }
+  #lab .route-nodes button {
+    flex: 1 1 0; min-width: 0; margin: 0 clamp(2px,.65vw,5px); padding: 8px 2px;
+    background: var(--card-bg); color: var(--ink-muted); border-radius: 11px;
+    display: grid; justify-items: center; gap: 3px; line-height: 1.4; font-size: clamp(11px,3vw,13px);
+  }
+  #lab .route-nodes button[data-live=true] {
+    border-color: color-mix(in srgb,var(--branch) 52%,var(--divider)); color: var(--ink);
+    background: color-mix(in srgb,var(--branch) 9%,var(--card-bg));
+  }
+  .route-nodes button strong { color: inherit; font-size: 1.12em; font-variant-numeric: tabular-nums; font-weight: 650; }
+  #lab .route-nodes button[aria-pressed=true] { box-shadow: 0 0 0 2px var(--branch); }
+  .route-meter { height: 4px; width: 70%; border-radius: 8px; overflow: hidden; background: var(--track); }
+  .route-meter i { display: block; height: 100%; background: var(--branch); border-radius: inherit; }
+  .route-caption { color: var(--ink-secondary); font-size: 13px; margin-top: 10px; text-align: center; text-wrap: balance; }
+  @media (prefers-reduced-motion:no-preference) {
+    .route-meter i { transition: width .34s ease; }
+    .route-links path { transition: opacity .18s, stroke-width .32s ease; }
+    .route-links [data-trace] { stroke-dasharray: 2 100; animation: route-trace 900ms ease-in-out both; }
+    @keyframes route-trace { from { stroke-dashoffset: 2; } to { stroke-dashoffset: -100; opacity: 0; } }
+  }
 </style>
 <style id="katex-css"></style>
 <style id="custom"></style>
@@ -386,7 +441,7 @@
   #lab { max-height: 1600px; overflow: auto; }
   #lab .ui-canvas-wrap { overflow: auto; }
   #lab :is(svg, canvas):not(.katex *) { max-width: 100%; }
-  #lab svg[viewBox]:not(.katex *) { height: auto; }
+  #lab svg[viewBox]:not(.katex *, .route-links) { height: auto; }
   #lab button:focus-visible, #lab [tabindex]:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
   @media (max-width: 360px) {
     #lab .ui-bar { gap: 7px; }
@@ -679,6 +734,143 @@
 
   // Preserve outlying axis labels on generated diagrams. Measure once after fonts
   // settle; never recompute the viewBox during a drag or animation.
+  function choices(labels, onChoose) {
+    const bar = document.createElement('div');
+    bar.className = 'ui-choices';
+    bar.setAttribute('role','group');
+    const buttons = labels.map((label, index) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.onclick = () => onChoose(index);
+      bar.append(btn);
+      return btn;
+    });
+    return { bar, select: selected => buttons.forEach((btn, index) =>
+      btn.setAttribute('aria-pressed', String(selected === index))) };
+  }
+
+  // Keep existing model scripts attached to their select. Only promote short, static choices.
+  function enhanceChoices() {
+    for (const select of lab.querySelectorAll('select:not([multiple],[disabled],[size])')) {
+      const options = Array.from(select.options);
+      if (options.length < 2 || options.length > 4 || select.selectedIndex < 0 ||
+        !select.getClientRects().length || select.closest('.ui-seg, .ui-bar, [hidden]') ||
+        options.some(o => o.disabled || o.hidden || o.label.length > 18 || !o.label.trim())) continue;
+      const group = choices(options.map(o => o.label), index => {
+        if (select.selectedIndex === index) return;
+        select.selectedIndex = index;
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const label = select.labels?.[0]?.firstChild?.textContent?.trim() || select.getAttribute('aria-label');
+      if (label) group.bar.setAttribute('aria-label', label);
+      select.setAttribute('data-enhanced','');
+      select.after(group.bar);
+      const sync = () => {
+        if (options.length !== select.options.length || select.disabled ||
+          options.some((o,i) => o !== select.options[i] || o.disabled || o.label !== group.bar.children[i].textContent)) {
+          select.removeAttribute('data-enhanced');
+          group.bar.remove();
+          return;
+        }
+        group.select(select.selectedIndex);
+      };
+      select.addEventListener('change', sync);
+      select.addEventListener('input', sync);
+      sync();
+    }
+  }
+
+  // A weighted fan-out / fan-in. Only the model-supplied values determine the routes.
+  function route({ nodes, cases, source, sink }) {
+    if (!Array.isArray(nodes) || nodes.length < 2 || nodes.length > 5 ||
+        !Array.isArray(cases) || cases.length < 2 || cases.length > 6 ||
+        !nodes.every(label => typeof label === 'string' && label.length <= 22) ||
+        cases.some(c => !c.label || !Array.isArray(c.weights) || c.weights.length !== nodes.length ||
+          !c.weights.every(w => Number.isFinite(w) && w >= 0 && w <= 1e12) || !c.weights.some(w => w > 0))) {
+      throw Error('Invalid routing options');
+    }
+    const en = document.documentElement.lang === 'en';
+    function element(parent, tag, name, text) {
+      const node = document.createElement(tag);
+      if (name) node.className = name;
+      if (text) node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    const group = choices(cases.map(c => c.label), i => { active = i; focus = -1; paint(); });
+    lab.append(group.bar);
+    const panel = element(lab, 'div', 'route-stage');
+    element(panel, 'div', 'route-terminal', source || (en ? 'Input' : '输入'));
+    const colors = ['#5183da','#119d8d','#9770d9','#e68b36','#db6179'];
+    function links(inverted) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+      svg.setAttribute('class','route-links');
+      svg.setAttribute('aria-hidden','true');
+      svg.setAttribute('viewBox','0 0 100 60');
+      svg.setAttribute('preserveAspectRatio','none');
+      panel.append(svg);
+      return nodes.map((_,i) => {
+        const x = 100 * (i + .5) / nodes.length;
+        const p = document.createElementNS(svg.namespaceURI,'path');
+        const a = inverted ? x : 50, b = inverted ? 50 : x;
+        p.setAttribute('d','M'+a+' 0 C'+a+' 32 '+b+' 28 '+b+' 60');
+        p.setAttribute('pathLength','100');
+        svg.append(p);
+        return p;
+      });
+    }
+    let active = 0, focus = -1;
+    const incoming = links(false);
+    const row = element(panel,'div','route-nodes');
+    const cells = nodes.map((name,i) => {
+      const btn = element(row,'button');
+      btn.type = 'button';
+      btn.style.setProperty('--branch', colors[i]);
+      element(btn,'span','',name);
+      const weight = element(btn,'strong');
+      const bar = element(element(btn,'span','route-meter'),'i');
+      btn.onclick = () => { focus = focus === i ? -1 : i; paint(); };
+      return { btn, weight, bar };
+    });
+    const outgoing = links(true);
+    element(panel,'div','route-terminal', sink || (en ? 'Output' : '输出'));
+    const caption = element(lab,'div','route-caption');
+    caption.setAttribute('aria-live','polite');
+    function paint() {
+      group.select(active);
+      const scenario = cases[active];
+      const sum = scenario.weights.reduce((x,y) => x+y,0);
+      panel.querySelectorAll('[data-trace]').forEach(p => p.remove());
+      cells.forEach(({ btn, weight, bar }, i) => {
+        const value = scenario.weights[i] / sum;
+        const highlight = focus < 0 || focus === i;
+        weight.textContent = (Math.round(value*1000)/10) + '%';
+        btn.setAttribute('aria-pressed', String(focus === i));
+        btn.dataset.live = String(value > 0);
+        bar.style.width = value*100 + '%';
+        [incoming[i], outgoing[i]].forEach((path,j) => {
+          path.setAttribute('stroke', value ? colors[i] : 'var(--ink-muted)');
+          path.setAttribute('stroke-dasharray', value ? 'none' : '3 7');
+          path.setAttribute('stroke-width', String(1+value*6));
+          path.style.opacity = highlight ? (value ? '.8' : '.22') : '.1';
+          if (!highlight || !value || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+          const trace = path.cloneNode();
+          trace.setAttribute('data-trace','');
+          trace.setAttribute('stroke-width','3.5');
+          trace.setAttribute('stroke','var(--card-bg)');
+          trace.style.animationDelay = j * 540 + 'ms';
+          path.after(trace);
+        });
+      });
+      caption.textContent = focus < 0 ? scenario.caption || '' :
+        (source || (en ? 'Input' : '输入')) + ' → ' + nodes[focus] + ' · ' + cells[focus].weight.textContent;
+      caption.hidden = !caption.textContent;
+    }
+    paint();
+  }
+
   function fitDiagrams() {
     for (const svg of lab.querySelectorAll('svg[viewBox]:not(.katex *, svg *)')) {
       const vb = svg.viewBox.baseVal;
@@ -1185,6 +1377,7 @@
 
     return {
       colors: readColors,
+      route,
       math: mathApi,
       renderMath: (el = lab) => renderMathInTree(el),
       ease,
@@ -1227,6 +1420,7 @@
 
       custom.textContent = styles.join('\n');
       lab.replaceChildren(tpl.content);
+      enhanceChoices();
       paintRanges();
       renderMathInTree(lab);
 

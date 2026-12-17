@@ -73,7 +73,8 @@ export function readChatUi(raw: string): { ui: ChatUi } | { error: string } {
  */
 export function auditChatUiQuality(ui: ChatUi): string | null {
   const html = ui.html;
-  const hasGraphicStage = /<(?:svg|canvas)\b/i.test(html);
+  const hasGraphicStage = /<(?:svg|canvas)\b/i.test(html)
+    || /<script\b[^>]*>\s*P\.route\(\s*\{/i.test(html);
   if (!hasGraphicStage) {
     return 'reading-ui 缺少 <svg> 或 <canvas> 动画舞台，请不要只用文字卡片堆砌，改用 SVG/Canvas 画出移动、缩放或形变的动态视觉机制';
   }
@@ -126,7 +127,7 @@ export function auditChatUiQuality(ui: ChatUi): string | null {
       || /^(?:▶|⏸|⏯|↻|播放|暂停|重播|播放\/暂停|play|pause|replay)$/i.test(label);
     return !isPlayOnly;
   });
-  const hasDirectCanvasManipulation = /\bP\s*\.\s*(?:drag|tip)\s*\(/.test(scripts)
+  const hasDirectCanvasManipulation = /\bP\s*\.\s*(?:drag|tip|route)\s*\(/.test(scripts)
     || /\b(?:ui-hit|ui-handle)\b/.test(markupNoScript)
     || /\b(?:pointerdown|pointermove|mousedown|touchstart)\b/.test(scripts)
     || /\brole\s*=\s*["'](?:slider|tab|switch|radio)["']/i.test(markupNoScript)
@@ -136,7 +137,7 @@ export function auditChatUiQuality(ui: ChatUi): string | null {
     return '检测到图解仅为被动自动播放动画，缺少可由用户直接操作的交互（请增加可点击的 SVG/Canvas 元素 .ui-hit、可拖拽手柄 P.drag、悬停读数 P.tip，或参数滑块/方案对比切换，避免做成只能观看的视频）';
   }
 
-  if (!/\b(?:addEventListener|P\s*\.\s*(?:drag|tip|timeline))\s*\(|\bon(?:click|change|input|key\w+|mouse\w+|pointer\w+|touch\w+|focus)\s*=/i.test(scripts + '\n' + markupNoScript)
+  if (!/\b(?:addEventListener|P\s*\.\s*(?:drag|tip|timeline|route))\s*\(|\bon(?:click|change|input|key\w+|mouse\w+|pointer\w+|touch\w+|focus)\s*=/i.test(scripts + '\n' + markupNoScript)
       && !/:(?:checked|hover|focus)\b/.test(html)) {
     return '控件缺少交互事件，请让点击或输入实际改变图形与读数';
   }

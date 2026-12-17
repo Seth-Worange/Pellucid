@@ -114,6 +114,15 @@ export function ChatWidgetView({ widget, inline }: { widget: ChatWidget; inline:
       case 'controls': return <div key={i} className="widget-controls">{node.ids.map(field => {
         const f = widget.inputs.find(x => x.id === field)!;
         const value = values[field]!;
+        if (f.type === 'select' && f.options.length <= 4 && f.options.every(o => o.label.length <= 18)) {
+          return <div key={field} className="widget-field" role="group" aria-label={f.label}>
+            <span>{f.label}</span>
+            <div className="widget-choices">{f.options.map((o, j) =>
+              <button key={j} type="button" aria-pressed={o.value === value} onClick={() => commit(field, o.value)}>
+                {o.label}
+              </button>)}</div>
+          </div>;
+        }
         return <label key={field} className="widget-field">
           <span>{f.label}{f.type === 'range' && <span className="widget-control-value">{format(value)}{f.unit && ' ' + f.unit}</span>}</span>
           {f.type === 'range' ? <input type="range" value={Number(value)} min={f.min} max={f.max} step={f.step}

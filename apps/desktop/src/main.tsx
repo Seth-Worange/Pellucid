@@ -3,7 +3,7 @@ import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
-import { cleanNoteReferences, defaultOmissions } from '../../../shared/note-sections.ts';
+import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions } from '../../../shared/note-sections.ts';
 import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
@@ -281,6 +281,7 @@ function App() {
   const [showZotero, setShowZotero] = useState(false);
   const loadZotero = useCallback(() => api<ZoteroCatalog>('/v1/zotero', token), [token]);
   const [showImport, setShowImport] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
 
   const [locale, setLocale] = useState<Locale>(() => (localStorage.getItem('pellucid-locale') === 'en' ? 'en' : 'zh'));
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('pellucid-theme') as ThemeMode) || 'system');
@@ -808,6 +809,7 @@ function App() {
       setSelectedId(source.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : L(locale, '导入失败', 'Import failed'));
+      setShowImport(true);
     }
   }
 
@@ -1154,9 +1156,33 @@ function App() {
             aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
             <History size={16} strokeWidth={1.8} />
           </button>
-          <button className="tool-btn titlebar-import" aria-label={t(locale, 'btn.import')} title={L(locale, '导入本地文件或网页链接', 'Import PDF, Markdown, or Web URL')} onClick={() => { setShowImport(true); setImportError(''); }}>
-            <Plus size={15} strokeWidth={2} /> <span>{t(locale, 'btn.import')}</span>
+          <button ref={addButton} type="button" className="icon-btn sm add-trigger" aria-label={L(locale,'新建或导入','New or import')}
+            title={L(locale,'新建或导入','New or import')} popoverTarget="quick-add">
+            <Plus size={17} strokeWidth={1.9} />
           </button>
+          <div id="quick-add" popover="auto" className="quick-add" data-liquid-glass="popover"
+            onBeforeToggle={event => {
+              if (event.newState !== 'open') return;
+              const box = addButton.current!.getBoundingClientRect();
+              event.currentTarget.style.left = Math.max(8, Math.min(box.left - 12, innerWidth - 206)) + 'px';
+              event.currentTarget.style.top = box.bottom + 8 + 'px';
+            }}
+            onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.hidePopover(); }}>
+            <button disabled={creatingNote} onClick={() => void newNote()}><PenLine size={15}/>{L(locale,'新建笔记','New note')}</button>
+            {selectedId && sourcesById.has(selectedId) && !isStandaloneNote(sourcesById.get(selectedId)) &&
+              <button onClick={() => {
+                toggleNote(selectedId, false);
+                setShowRight(true);
+                setOpenSectionHint({ sourceId: selectedId, section: 'note', seq: Date.now() });
+              }}><BookOpen size={15}/>{L(locale,'随文笔记','Note beside source')}</button>}
+            <hr/>
+            <button onClick={() => {
+              if (desktopBridge) void pickNativeFile();
+              else document.getElementById('quick-file')?.click();
+            }}><FolderOpen size={15}/>{L(locale,'打开文件','Open file')}</button>
+            <button onClick={() => { setShowImport(true); setImportError(''); }}><Link2 size={15}/>{L(locale,'添加网页','Add website')}</button>
+          </div>
+          {!desktopBridge && <input id="quick-file" type="file" accept=".pdf,.md,.markdown,.txt" hidden onChange={e => void importByFile(e)}/>}
         </div>
       </div>
 
@@ -3263,7 +3289,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
         if (ai && part === 'answer') setNotice(L(locale, '正在整理选段…', 'Refining excerpt…'));
         const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, locale, controller.signal, hubRequest, consumeSSE) : text;
         controller.signal.throwIfAborted();
-        await appendNoteText(noteEditor, passage);
+        await appendNoteText(noteEditor, part === 'answer' ? cleanGeneratedNote(passage) : passage);
         setNotice(L(locale, '选段已加入笔记', 'Excerpt added to note'));
       } finally { excerptRequest.current = null; }
       setSection('note'); setReviewingProposal(false);
@@ -3346,12 +3372,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
                       if (assetMatch && token) return <AssetImage asset={assetMatch[1]!} token={token} alt={alt} locale={locale} />;
                       return <span className="muted">[{alt || src}]</span>;
                     },
-                    renderCitation: id => {
-                      const citation = visibleProposal.citations?.find(c => c.id === id);
-                      if (!citation) return `[${id}]`;
-                      return <button type="button" className={`reference${id.startsWith('W') ? ' web-ref' : ''}`}
-                        onClick={() => locateCitation(citation)}>{id}</button>;
-                    },
+                    renderCitation: () => null,
                     onOpenLink: openExternalHref,
                   }}
                 /> : <div className="prose organizer-paper">
@@ -3799,7 +3820,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
                       onCite={handleSelectCitation}
                       onInsert={() => {
                         if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
-                        const md = insightMarkdown(item, reading.turns);
+                        const md = cleanGeneratedNote(insightMarkdown(item, reading.turns));
                         const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
                         noteEditor.edit(next);
                         setReviewingProposal(false);
@@ -3918,6 +3939,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
               onCollectTurn={(turn, excerpt) => collectMaterial({ kind: 'answer', turnId: turn.id, createdAt: turn.createdAt, ...(excerpt ? { excerpt } : {}) })}
               onCollectSelection={anchor => collectMaterial({ kind: 'selection', anchor })}
               onInsertInsightToNote={md => {
+                md = cleanGeneratedNote(md);
                 if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
                 const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
                 noteEditor.edit(next);

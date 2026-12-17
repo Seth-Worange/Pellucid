@@ -145,6 +145,7 @@ interface DraftSelection {
   rects: PdfRect[];
   mode: 'create' | 'edit';
   anchor?: Anchor;
+  resolveImage?: () => Promise<Anchor>;
   annotation?: Annotation;
 }
 
@@ -767,7 +768,7 @@ export const PdfViewer = memo(function PdfViewer({
         if (!el) return;
         const rect = normToScreenRect(el.getBoundingClientRect(), draftSelection.rects, Number(el.dataset.pdfRotation));
         if (draftSelection.mode === 'create' && draftSelection.anchor) {
-          onToolbar({ mode: 'create', rect, anchor: draftSelection.anchor });
+          onToolbar({ mode: 'create', rect, anchor: draftSelection.anchor, resolveImage: draftSelection.resolveImage });
         } else if (draftSelection.mode === 'edit' && draftSelection.annotation) {
           onToolbar({ mode: 'edit', rect, annotation: draftSelection.annotation });
         }
@@ -1411,6 +1412,7 @@ export const PdfViewer = memo(function PdfViewer({
               onAddDrawings={addDrawings}
               activeAnnotationId={activeAnnotationId}
               draftRects={draftSelection?.mode === 'create' && draftSelection.page === pageNum ? draftSelection.rects : undefined}
+              snapshot={!!draftSelection?.resolveImage && draftSelection.page === pageNum}
               citeHighlight={activeCite?.page === pageNum ? activeCite : null}
               isSearchHit={matchSet.has(pageNum)}
               linkTarget={linkTarget?.page === pageNum ? linkTarget : undefined}
@@ -1457,7 +1459,7 @@ function renderPdfRegion(page: PDFPageProxy, viewport: PdfViewport, rect: PdfRec
 const PdfPageView = memo(function PdfPageView({
   locale, doc, pageNum, scale, rotation: viewRotation, estWidth, estHeight, tool, textArmed, drawColor, strokeWidth, noteStyle, noteFormatting, noteDraft, setNoteDraft,
   selectedDrawingId, onSelectDrawing, onDeleteDrawing, onUpdateDrawing, didPanRef, scrollerRef, token,
-  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, citeHighlight, isSearchHit, registerRef, observeVisibility, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
+  annotations, drawings, onAddDrawings, activeAnnotationId, draftRects, snapshot, citeHighlight, isSearchHit, registerRef, observeVisibility, linkTarget, onLink, onSelect, onOpenAnnotation, onShapeStarted, onNotice, onError,
 }: {
   locale: Locale;
   doc: PDFDocumentProxy;
@@ -1484,6 +1486,7 @@ const PdfPageView = memo(function PdfPageView({
   onAddDrawings: (items: PageDrawing[]) => void;
   activeAnnotationId?: string;
   draftRects?: PdfRect[];
+  snapshot?: boolean;
   citeHighlight?: { page: number; rects?: PdfRect[]; text?: string; seq: number } | null;
   isSearchHit: boolean;
   linkTarget?: { x: number; y: number; seq: number };
@@ -1952,7 +1955,9 @@ const PdfPageView = memo(function PdfPageView({
       const anchor: Anchor = { exact: L(locale, `第 ${pageNum} 页截图`, `Page ${pageNum} snapshot`),
         prefix: '', suffix: '', start: pageNum, page: pageNum, rects: [pageRect],
         pageHash: anchorPageHash(`pdf-area-${pageNum}-${JSON.stringify(pageRect)}`) };
-      onSelect({ mode: 'create', rect: bounds, anchor, resolveImage: async () => ({ ...anchor, imageAsset: await upload() }) }, null);
+      const resolveImage = async () => ({ ...anchor, imageAsset: await upload() });
+      onSelect({ mode: 'create', rect: bounds, anchor, resolveImage },
+        { mode: 'create', page: pageNum, rects: [pageRect], anchor, resolveImage });
       const bridge = (window as unknown as { pellucidDesktop?: { copyImage?: (url: string) => Promise<boolean> } }).pellucidDesktop;
       if (bridge?.copyImage) {
         if (!await bridge.copyImage(await blobToUploadableDataUrl(await png))) throw new Error(L(locale, '未能复制截图', 'Could not copy the snapshot'));
@@ -2202,7 +2207,7 @@ const PdfPageView = memo(function PdfPageView({
       {draftRects?.map((rect, idx) => (
         <div
           key={`draft-${idx}`}
-          className="pdf-draft-mark"
+          className={snapshot ? 'pdf-snapshot-outline' : 'pdf-draft-mark'}
           style={overlayStyle(rect)}
         />
       ))}

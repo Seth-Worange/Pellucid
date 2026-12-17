@@ -28,6 +28,20 @@
 }
 .widget-controls { display: grid; gap: 11px; align-self: start; }
 .widget-field { display: grid; gap: 5px; min-width: 0; }
+.widget-choices {
+  display: flex; gap: 4px; padding: 4px; flex-wrap: wrap;
+  background: var(--track); border-radius: 13px;
+}
+.widget-choices button {
+  min-width: 0; flex: 1 1 max-content; padding: 6px 10px; min-height: 32px;
+  white-space: normal; text-wrap: balance; overflow-wrap: anywhere;
+  background: transparent; border: 0; box-shadow: none; border-radius: 10px;
+  color: var(--ink-secondary); font: 500 .9em/1.5 var(--ui-font, system-ui, sans-serif);
+}
+.widget-choices button[aria-pressed=true] {
+  color: var(--ink); background: var(--card-bg);
+  box-shadow: 0 0 0 1px var(--divider), 0 1px 3px #14162210;
+}
 .widget-field > span {
   display: flex;
   justify-content: space-between;

@@ -9,7 +9,7 @@ import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
 import { parseChatComparison } from '../../../../shared/chat-comparison.ts';
 import { ChatComparisonView } from '../../../../shared/ChatComparisonView.tsx';
 import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
-import { cleanNoteReferences, defaultOmissions } from '../../../../shared/note-sections.ts';
+import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions } from '../../../../shared/note-sections.ts';
 import { NoteSources } from '../../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../../shared/NoteUpdateView.tsx';
 import '../../../../shared/note-diff.css';
@@ -1178,7 +1178,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
         if (ai && part === 'answer') setNotice('正在整理选段…');
         const passage = ai && part === 'answer' ? await refineChatExcerpt(path, token, text, 'zh', controller.signal, request, consumeSSE) : text;
         controller.signal.throwIfAborted();
-        await appendNoteText(noteEditor, passage);
+        await appendNoteText(noteEditor, part === 'answer' ? cleanGeneratedNote(passage) : passage);
         setNotice('已加入阅读笔记');
       } finally { excerptRequest.current = null; }
       setSection('note');
@@ -1607,7 +1607,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                                     aria-label="插入笔记"
                                     disabled={busy}
                                     onClick={() => void perform(async () => {
-                                      await appendNoteText(noteEditor, item.text);
+                                      await appendNoteText(noteEditor, cleanGeneratedNote(item.text));
                                       setNotice('已插入阅读笔记');
                                     })}
                                   >
@@ -1698,14 +1698,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                               if (assetMatch) return <PanelAssetImage asset={assetMatch[1]!} token={token} alt={alt} />;
                               return <span className="muted">[{alt || '图片'}]</span>;
                             },
-                            renderCitation: id => {
-                              const citation = update.citations?.find(c => c.id === id);
-                              return citation ? (
-                                <button type="button" className={`reference${citation.id.startsWith('W') ? ' web-ref' : ''}`} onClick={() => { setEvidence(citation); setSection('questions'); }} aria-label={`查看引用 ${id}`}>
-                                  {id}
-                                </button>
-                              ) : `[${id}]`;
-                            },
+                            renderCitation: () => null,
                           }}
                         />
                       ) : (

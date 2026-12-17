@@ -3,6 +3,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createUpdates, updateHistory } from './updates.mjs';
+import { copyLibrary, describeStorage, readLocation } from './storage.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, extname, join, resolve } from 'node:path';
@@ -26,11 +27,12 @@ if (preview) {
 }
 const envPath = join(isPackaged || preview ? app.getPath('userData') : repoRoot, '.env');
 const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
-const dataDir = preview ? join(app.getPath('userData'), 'data') : isPackaged
+const fixedLocation = !preview && !!(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR);
+const storageConfig = join(app.getPath('userData'), isPackaged ? 'storage.json' : 'storage-dev.json');
+let migrating = false;
+let dataDir = preview ? join(app.getPath('userData'), 'data') : isPackaged
   ? resolve(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR || join(app.getPath('userData'), 'data'))
   : resolve(repoRoot, (process.env.PELLUCID_DATA_DIR ?? fileEnv.PELLUCID_DATA_DIR) || '.pellucid');
-const tokenPath = join(dataDir, 'pairing-token');
-const settingsTokenPath = join(dataDir, 'settings-token');
 const HUB_URL = new URL(preview ? 'http://127.0.0.1:37742' : 'http://127.0.0.1:37741');
 const WORKBENCH = 'pellucid://workbench/';
 const dist = resolve(here, preview ? '../out/preview' : '../dist');
@@ -81,6 +83,7 @@ function openExtensions(browser) {
 }
 
 function readToken() {
+  const tokenPath = join(dataDir, 'pairing-token');
   return existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : '';
 }
 
@@ -245,6 +248,9 @@ async function startHub() {
     Promise.race([resolveSystemProxyEnv(), new Promise(resolve => setTimeout(resolve, 350, localProxyEnv))]),
   ]);
   if (running || quitting) return;
+  if (!fixedLocation && await readLocation(storageConfig, dataDir) !== dataDir) {
+    throw Error('资料目录已更改，请重启 Pellucid');
+  }
   const hubPathEnv = buildHubPath();
   const child = isPackaged
     ? spawn(process.execPath, ['--use-env-proxy', '--env-file-if-exists=' + envPath, hubBundle], {
@@ -255,8 +261,8 @@ async function startHub() {
       })
     : spawn('node', ['--use-env-proxy', '--env-file-if-exists=' + envPath, 'apps/hub/main.ts', ...(preview ? ['--pellucid-preview'] : [])], {
         cwd: repoRoot,
-        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv,
-          ...(preview && { PELLUCID_DATA_DIR: dataDir, PELLUCID_WORKBENCH_DIR: dist }) },
+        env: { ...process.env, ...proxyEnv, PATH: hubPathEnv, PELLUCID_DATA_DIR: dataDir,
+          ...(preview && { PELLUCID_WORKBENCH_DIR: dist }) },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
       });
@@ -331,6 +337,7 @@ async function serveWorkbench(incoming) {
       const needsSettingsToken = (incoming.method === 'PUT' && url.pathname === '/v1/settings')
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
         || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
+      const settingsTokenPath = join(dataDir, 'settings-token');
       const settingsToken = needsSettingsToken && existsSync(settingsTokenPath)
         ? readFileSync(settingsTokenPath, 'utf8').trim()
         : '';
@@ -586,6 +593,7 @@ function createWindow() {
   });
   mainWindow.webContents.on('did-finish-load', () => syncDisplayScale(true));
   mainWindow.on('close', event => {
+    if (migrating) { event.preventDefault(); return; }
     if (!quitting && !updating && tray) {
       event.preventDefault();
       mainWindow?.hide();
@@ -645,8 +653,44 @@ if (!singleLock) {
     });
   }
   handle('update', command => {
+    if (migrating && command === 'install') return null;
     if (!updates || !['state', 'check', 'enable', 'disable', 'download', 'install'].includes(command)) return null;
     return updates.run(command);
+  });
+  handle('storage', async () => ({ ...await describeStorage(dataDir), fixedLocation }));
+  handle('storage-change', async english => {
+    if (fixedLocation || migrating || updating || quitting) return false;
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory', 'createDirectory'],
+      title: english ? 'Choose a parent folder' : '选择存放资料库的文件夹',
+    });
+    const parent = pick.filePaths[0];
+    if (pick.canceled || !parent) return false;
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'question', buttons: english ? ['Cancel', 'Copy and restart'] : ['取消', '复制并重启'],
+      defaultId: 0, cancelId: 0,
+      message: english ? 'Use this location for your library?' : '将资料库转移到这里？',
+      detail: join(parent, 'Pellucid Data') + '\n\n' + (english
+        ? 'Includes private notes, files, settings and credentials. Choose a private folder. The old copy stays in place and will no longer sync.'
+        : '包含笔记、附件、设置和密钥，请使用私人文件夹。原目录保留备份，不再同步。'),
+    });
+    if (confirm.response !== 1 || migrating || updating || quitting) return false;
+    migrating = true;
+    mainWindow?.setEnabled(false);
+    try {
+      if (!await stopHubForUpdate()) throw Error(english ? 'Finish active tasks and retry.' : '请先结束进行中的任务，确认本地核心由桌面端启动');
+      await copyLibrary(dataDir, parent, storageConfig);
+    } catch (error) {
+      migrating = false;
+      mainWindow?.setEnabled(true);
+      updating = false;
+      if (!quitting && !hubProcess?.connected) await ensureHub();
+      throw error;
+    }
+    migrating = false;
+    app.relaunch();
+    app.quit();
+    return true;
   });
   handle('pick-file', async () => {
     const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
@@ -761,6 +805,7 @@ if (!singleLock) {
   app.whenReady().then(async () => {
     let history;
     try {
+      if (!fixedLocation) dataDir = await readLocation(storageConfig, dataDir);
       if (preview) {
         // Build only after acquiring the single-instance lock. Never replace files a live window is reading.
         await promisify(execFile)('node', ['node_modules/vite/bin/vite.js', 'build', '--mode', 'preview',
@@ -785,7 +830,7 @@ if (!singleLock) {
           persist: enabled => enabled ? rmSync(disabled, { force: true }) : writeFileSync(disabled, ''),
           stopHub: stopHubForUpdate,
           notify(state) {
-            if (state.phase === 'failed' && updating) {
+            if (state.phase === 'failed' && updating && !migrating) {
               updating = false;
               if (!quitting) void ensureHub().catch(() => {});
             }
@@ -808,7 +853,8 @@ if (!singleLock) {
     }
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
+    if (migrating) { quitting = false; event.preventDefault(); return; }
     quitting = true;
     updates?.dispose();
     if (displaySyncTimer) {

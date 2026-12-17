@@ -7,6 +7,12 @@ import { readChatWidget, widgetValue } from '../../shared/chat-widget.ts';
 import { modelFromConfig, type Answer, type AnswerChunk } from './ai.ts';
 import { readingUiGuide } from './reading-ui-guide.ts';
 
+test('the suggested routing diagram is accepted as an interactive answer', () => {
+  const route = readingUiGuide.split('\n').find(line => line.includes('<script>P.route('));
+  assert.ok(route);
+  assert.ok('answer' in validateWidgetAnswer(['```reading-ui', route, '```'].join('\n')));
+});
+
 const scene = { title: '从查询到片段', nodes: ['查询', '索引', '片段'], states: [
   { label: '检索', active: [0, 1], detail: '查询与索引匹配。' },
   { label: '召回', active: [2], detail: '返回相关的片段。' },

@@ -1,5 +1,5 @@
 import { noteFlowPattern } from '../../shared/note-flow.ts';
-import { cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
+import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
@@ -1275,7 +1275,7 @@ export function openStore(directory: string) {
         const current = noteVersion(id);
         const row = db.prepare('SELECT note_citations, owned_sections FROM reading_organizers WHERE source_id = ?').get(id);
         const prior = String(row?.note_citations ?? '[]');
-        const markdown = cleanNoteReferences(addition.markdown).trim();
+        const markdown = cleanGeneratedNote(addition.markdown).trim();
         if (!markdown) throw new HttpError(400, '没有可加入笔记的内容');
         const draft = splitNoteTitle(markdown);
         const body = current.body ? current.body + '\n\n' + noteSectionHeadings(markdown)

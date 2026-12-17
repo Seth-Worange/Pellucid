@@ -3,7 +3,7 @@ import { rotatePdfRect, rotatePdfPoint } from '../../../shared/pdf-geometry.ts';
 import type { PageDrawing, PdfRect } from '../../../shared/protocol.ts';
 import { bindNoteText, noteParts, runStyle, type NoteFormatting, type NoteStyle } from './pdf-note-text.ts';
 import { CustomSelect } from './CustomSelect.tsx';
-import { Bold, Square } from 'lucide-react';
+import { Bold, ChevronDown, ChevronUp, Square } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
 export const defaultNoteStyle: NoteStyle = { fontSize: 14, textColor: '#20242c', framed: false };
@@ -13,11 +13,23 @@ export function NoteControls({ locale, value, change }: {
   locale: Locale; value: NoteStyle; change: (patch: NoteStyle) => void;
 }) {
   const size = L(locale, '字号', 'Font size');
+  const px = value.fontSize ?? 12;
+  const choices = sizes.some(s => s.value === String(px)) ? sizes :
+    [...sizes, { value: String(px), label: px + ' px' }].sort((a, b) => Number(a.value) - Number(b.value));
   const color = L(locale, '文字颜色', 'Text color');
   const frame = L(locale, '文字外框', 'Text frame');
   return <div className="pdf-note-controls">
-    <CustomSelect size="sm" ariaLabel={size} value={String(value.fontSize ?? 12)}
-      options={sizes} onChange={n => change({ fontSize: Number(n) })} />
+    <CustomSelect size="sm" ariaLabel={size} value={String(px)}
+      options={choices} onChange={n => change({ fontSize: Number(n) })} />
+    <div className="pdf-size-stepper">
+      {([1, -1] as const).map(delta => {
+        const Icon = delta > 0 ? ChevronUp : ChevronDown;
+        const label = delta > 0 ? L(locale,'增大字号','Increase font size') : L(locale,'减小字号','Decrease font size');
+        return <button type="button" key={delta} aria-label={label} title={label}
+          disabled={px + delta < 8 || px + delta > 48} onMouseDown={e => e.preventDefault()}
+          onClick={() => change({ fontSize: px + delta })}><Icon size={13} /></button>;
+      })}
+    </div>
     <button type="button" className="icon-btn sm" aria-label={L(locale, '加粗', 'Bold')} title={L(locale, '加粗', 'Bold')}
       aria-pressed={!!value.bold} onClick={() => change({ bold: !value.bold })}><Bold size={15} /></button>
     <label title={color} className="pdf-note-ink">A

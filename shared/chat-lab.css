@@ -181,7 +181,10 @@
 }
 .chat-ui .chat-lab-actions { gap: 2px; }
 .chat-ui .chat-lab-actions > button { width: 28px; height: 28px; border-radius: 50%; }
-.chat-ui iframe { background: transparent; }
+.chat-ui iframe {
+  background: var(--card-bg); border-radius: 15px;
+  box-shadow: 0 0 0 1px var(--divider), 0 3px 12px rgb(0 0 0 / .035);
+}
 @media (prefers-reduced-motion: reduce) {
   .chat-ui > dialog:modal { animation: none; }
 }

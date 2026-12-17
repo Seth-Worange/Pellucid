@@ -1,5 +1,5 @@
 import type { PdfIndexStatus, Question } from '../../shared/protocol.ts';
-import { cleanNoteReferences } from '../../shared/note-sections.ts';
+import { cleanGeneratedNote } from '../../shared/note-sections.ts';
 import { trimToSentenceEnd, type Answer, type AnswerChunk } from './ai.ts';
 import { hash, HttpError, type Store } from './store.ts';
 
@@ -69,7 +69,7 @@ export async function* writeWholePdfNote(
       if (summary.length > 12_000) throw new HttpError(502, '分段摘要过长，请重试');
     }
     requireCurrentIndex();
-    summary = trimToSentenceEnd(cleanNoteReferences(summary).trim(), 750);
+    summary = trimToSentenceEnd(cleanGeneratedNote(summary).trim(), 750);
     if (!summary) throw new HttpError(502, '分段摘要为空，请重试');
     saveSummary.run(key, summary, index.versionId, index.digest);
     return summary;

@@ -1,4 +1,4 @@
-import { cleanNoteReferences, mergeNoteChanges, noteChanges, noteDiff, noteSectionHeadings } from '../../shared/note-sections.ts';
+import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteChanges, noteDiff, noteSectionHeadings } from '../../shared/note-sections.ts';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -380,6 +380,16 @@ test('chat excerpt refinement receives only the selected passage and does not ed
   const chat = { turnId: randomUUID(), part: 'answer', version: 'a1-15' };
   const saved = await call(path + '/annotations', { id: randomUUID(), anchor: { ...selection, chat } });
   assert.deepEqual(saved.json().annotations[0].anchor.chat, chat);
+});
+
+test('generated notes keep evidence out of prose while retaining links, math, images and code', () => {
+  const ids: string[] = [];
+  assert.equal(cleanGeneratedNote('说明 [E1][E2]。【来源：E3，W4】\n结论（E5） E6。', id => ids.push(id)), '说明。\n结论。');
+  assert.deepEqual(ids, ['E1', 'E2', 'E3', 'W4', 'E5', 'E6']);
+  const literal = '[E1](https://example.com) `[E2]` $[E3]$ {{image:E4}}\n```js\n[E5]\n```';
+  assert.equal(cleanGeneratedNote(literal), literal);
+  const terms = '激活专家 E1、E2。权重 W1，变量 E3。';
+  assert.equal(cleanGeneratedNote(terms), terms);
 });
 
 test('hides evidence markers in notes while preserving authored links, code and unknown legacy labels', () => {

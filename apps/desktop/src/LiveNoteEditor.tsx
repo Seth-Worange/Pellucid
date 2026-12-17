@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bold, Code2, Heading2, Italic, List, Quote } from 'lucide-react';
+import { Bold, Code2, Heading2, ImagePlus, Italic, List, ListChecks, LoaderCircle, Quote } from 'lucide-react';
+import { useUpdateGuard } from './Updates.tsx';
 import { Compartment, EditorState, StateEffect, StateField, Transaction, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -25,6 +26,36 @@ const external = StateEffect.define<null>();
 const editable = new Compartment();
 const writable = (enabled: boolean) => [EditorState.readOnly.of(!enabled), EditorView.editable.of(enabled)];
 const disposePreview = new WeakMap<HTMLElement, () => void>();
+const markInsert = StateEffect.define<number | null>();
+const pendingImage = StateField.define<number | null>({
+  create: () => null,
+  update(pos, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(markInsert)) return effect.value;
+      if (effect.is(external)) return null;
+    }
+    return pos === null ? null : tr.changes.mapPos(pos, -1);
+  },
+});
+
+class TaskBox extends WidgetType {
+  constructor(readonly checked: boolean, readonly locale: Locale, readonly disabled: boolean) { super(); }
+  eq(other: TaskBox) { return this.checked === other.checked && this.disabled === other.disabled && this.locale === other.locale; }
+  toDOM(view: EditorView) {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'live-check';
+    box.checked = this.checked;
+    box.disabled = this.disabled;
+    box.setAttribute('aria-label', L(this.locale, '完成任务', 'Complete task'));
+    box.onchange = () => {
+      const pos = view.posAtDOM(box);
+      if (view.state.readOnly || !/^\[[ xX]\]$/.test(view.state.doc.sliceString(pos, pos + 3))) return;
+      view.dispatch({ changes: { from: pos + 1, to: pos + 2, insert: box.checked ? 'x' : ' ' }, userEvent: 'input.task' });
+    };
+    return box;
+  }
+}
 
 // Widgets are views over exact source ranges. The Markdown is never reconstructed from HTML.
 class Preview extends WidgetType {
@@ -82,12 +113,16 @@ function layout(state: EditorState, focused: boolean, settings: Settings) {
       if (/^!\[[^\]]*\]\(assets\/[a-f0-9]{64}\.(png|jpg|webp)\)$/.test(doc.sliceString(from, to))) render(from, to, 'image');
       return false;
     }
-    if (/^ATXHeading[1-6]$/.test(name)) {
+    if (name === 'TaskMarker') {
+      if (!inside(from, to)) ranges.push(Decoration.replace({
+        widget: new TaskBox(doc.sliceString(from + 1, from + 2) !== ' ', settings.locale, state.readOnly),
+      }).range(from, to));
+    } else if (/^ATXHeading[1-6]$/.test(name)) {
       line(from, 'live-heading live-h' + name.at(-1));
     } else if (name === 'HeaderMark' || name === 'QuoteMark' || name === 'ListMark') {
       if (name === 'ListMark' && node.parent?.parent?.name !== 'BulletList') return;
       if (name === 'QuoteMark') line(from, 'live-quote');
-      if (name === 'ListMark') line(from, 'live-bullet');
+      if (name === 'ListMark' && !node.parent?.getChild('Task')) line(from, 'live-bullet');
       const end = doc.sliceString(to, to + 1) === ' ' ? to + 1 : to;
       hide(from, end);
     } else if (name === 'StrongEmphasis' || name === 'Emphasis' || name === 'Strikethrough' || name === 'InlineCode') {
@@ -126,7 +161,7 @@ function liveMarkdown(settings: Settings) {
     create: state => ({ focused: false, decorations: layout(state, false, settings) }),
     update(value, tr) {
       const change = tr.effects.find(e => e.is(focus));
-      if (!tr.docChanged && !tr.selection && !change && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
+      if (!tr.docChanged && !tr.selection && !tr.reconfigured && !change && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
       const focused = change?.value ?? value.focused;
       return { focused, decorations: layout(tr.state, focused, settings) };
     },
@@ -159,13 +194,16 @@ export default function LiveNoteEditor(props: Props) {
   const { host, locale, token, hint, disabled, autoFocus, value } = props;
   const current = useRef(props);
   const editor = useRef<EditorView | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  useUpdateGuard(() => uploading);
   useLayoutEffect(() => { current.current = props; });
   useLayoutEffect(() => {
     const view = new EditorView({
       parent: host.current!, doc: current.current.value,
       extensions: [
         markdown({ extensions: GFM }), liveMarkdown({ token, locale, openLink: url => current.current.openLink(url) }),
-        EditorView.lineWrapping, history(), editable.of(writable(!current.current.disabled)),
+        EditorView.lineWrapping, history(), pendingImage, editable.of(writable(!current.current.disabled)),
         EditorView.contentAttributes.of({ 'aria-label': L(locale, '编辑笔记', 'Edit note'), 'aria-multiline': 'true' }),
         placeholder(hint),
         EditorView.domEventHandlers({
@@ -212,34 +250,58 @@ export default function LiveNoteEditor(props: Props) {
     if (autoFocus && !disabled && !current.current.value) editor.current?.focus();
   }, [autoFocus, disabled]);
 
-  async function addImage(file: File, at?: number) {
+  async function addImages(input: FileList | File[], at?: number) {
     const view = editor.current;
-    if (!view || view.state.readOnly) return;
-    const doc = view.state.doc, pos = at ?? view.state.selection.main.from;
+    const files = Array.from(input).filter(f => f.type.startsWith('image/'));
+    if (!files.length || !view || view.state.readOnly || view.state.field(pendingImage) !== null) return;
+    setUploading(true);
+    view.dispatch({ effects: markInsert.of(at ?? view.state.selection.main.from) });
     try {
-      const image = await props.upload(file);
-      if (view !== editor.current || view.state.doc !== doc || view.state.readOnly) {
+      const blocks: string[] = [];
+      for (const file of files) {
+        if (view !== editor.current) return;
+        const asset = await props.upload(file);
+        blocks.push('![' + L(locale, '图片', 'Image') + '](assets/' + asset + ')');
+      }
+      const pos = view.state.field(pendingImage);
+      if (view !== editor.current || pos === null || view.state.readOnly) {
         throw Error(L(locale, '笔记已变化，请重新插入图片', 'Note changed. Insert the image again.'));
       }
-      const insert = '\n![' + L(locale, '图片', 'Image') + '](assets/' + image + ')\n';
-      view.dispatch({ changes: { from: pos, insert }, selection: { anchor: pos + insert.length }, userEvent: 'input.paste', scrollIntoView: true });
-      view.focus();
+      const insert = (pos ? '\n\n' : '') + blocks.join('\n\n') + '\n\n';
+      const same = pos === view.state.selection.main.from;
+      view.dispatch({ changes: { from: pos, insert }, selection: same ? { anchor: pos + insert.length } : undefined,
+        userEvent: 'input.paste', scrollIntoView: same });
+      if (same && current.current.host.current?.parentElement?.contains(document.activeElement)) view.focus();
     } catch (error) { current.current.onError(error instanceof Error ? error.message : String(error)); }
+    finally {
+      if (view === editor.current) view.dispatch({ effects: markInsert.of(null) });
+      setUploading(false);
+    }
   }
   return <>
     <div role="group" className="note-tools" aria-label={L(locale, '格式', 'Formatting')}>
       {([
         [Heading2,'## ','',L(locale,'小标题','Heading')], [Bold,'**','**',L(locale,'加粗','Bold')],
         [Italic,'*','*',L(locale,'斜体','Italic')], [List,'- ','',L(locale,'列表','List')],
+        [ListChecks,'- [ ] ','',L(locale,'待办清单','Checklist')],
         [Quote,'> ','',L(locale,'引用','Quote')], [Code2,'`','`',L(locale,'代码','Code')],
       ] as const).map(([Icon, prefix, suffix, label]) => <button type="button" key={prefix} className="icon-btn sm"
         title={label} aria-label={label} disabled={disabled} onMouseDown={event => event.preventDefault()}
         onClick={() => { if (editor.current) format(editor.current, prefix, suffix); }}><Icon size={15}/></button>)}
+      <button type="button" className="icon-btn sm" disabled={disabled || uploading}
+        aria-label={L(locale,'插入图片','Insert images')} title={L(locale,'插入图片','Insert images')}
+        onMouseDown={e => e.preventDefault()} onClick={() => picker.current?.click()}>
+        {uploading ? <LoaderCircle size={15} className="spin"/> : <ImagePlus size={15}/>}
+      </button>
+      <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
+        if (e.target.files) void addImages(e.target.files);
+        e.target.value = '';
+      }}/>
     </div>
     <div ref={host} className="live-note"
       onPasteCapture={e => {
         const file = Array.from(e.clipboardData.files).find(f => f.type.startsWith('image/'));
-        if (file) { e.preventDefault(); e.stopPropagation(); void addImage(file); }
+        if (file) { e.preventDefault(); e.stopPropagation(); void addImages(e.clipboardData.files); }
       }}
       onDragOver={e => {
         if (Array.from(e.dataTransfer.items).some(item => item.type.startsWith('image/'))) e.preventDefault();
@@ -249,7 +311,7 @@ export default function LiveNoteEditor(props: Props) {
         if (!file) return;
         e.preventDefault();
         e.stopPropagation();
-        void addImage(file, editor.current?.posAtCoords({ x: e.clientX, y: e.clientY }) ?? undefined);
+        void addImages(e.dataTransfer.files, editor.current?.posAtCoords({ x: e.clientX, y: e.clientY }) ?? undefined);
       }} />
   </>;
 }

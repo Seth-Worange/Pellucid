@@ -1087,6 +1087,19 @@ export function ChatPanel({
   );
 }
 
+// Keep ticking even when a local CLI buffers its next message. Only this span repaints.
+function WaitTime({ locale, since }: { locale: Locale; since?: number }) {
+  const [start] = useState(() => since ?? performance.now());
+  const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - start) / 1000));
+  useEffect(() => {
+    const tick = () => setSeconds(Math.floor((performance.now() - start) / 1000));
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, [start]);
+  return seconds > 0 ? <span className="tabular" aria-hidden="true"> · {seconds}{L(locale,' 秒','s')}</span> : null;
+}
+
 function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: string; live?: boolean; seconds?: number }) {
   const [open, setOpen] = useState(Boolean(live));
   const userToggledRef = useRef(false);
@@ -1106,7 +1119,7 @@ function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: 
         {live && <span className="ai-live-dot" aria-hidden="true" />}
         <span className={live ? 'ai-shimmer-text' : undefined}>
           {live
-            ? L(locale, `正在推理${seconds ? ` · ${seconds} 秒` : '…'}`, `Thinking${seconds ? ` · ${seconds}s` : '…'}`)
+            ? <>{L(locale, '正在推理', 'Thinking')}<WaitTime locale={locale} /></>
             : L(locale, `推理过程${seconds ? ` · ${seconds} 秒` : ''}`, `Thought process${seconds ? ` · ${seconds}s` : ''}`)}
         </span>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -1140,6 +1153,8 @@ function StreamingReplyBody({
   preview: ChatPreview;
 }) {
   const { text: partial, thinking: partialThinking, seconds: thinkingSeconds } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  const [started] = useState(() => performance.now());
+  const waiting = (!partialThinking || !!partial) && <WaitTime locale={locale} since={started} />;
   return (
     <div className="chat-ai-body">
       {(streamSteps?.length || streamStatus) ? (
@@ -1150,21 +1165,21 @@ function StreamingReplyBody({
               return (
                 <div key={`${i}-${step}`} className={`stream-step-item${isActive ? ' active' : ''}`}>
                   {isActive ? <span className="ai-live-dot" aria-hidden="true" /> : <Check size={12} />}
-                  <span className={isActive ? 'ai-shimmer-text' : undefined}>{step}</span>
+                  <span className={isActive ? 'ai-shimmer-text' : undefined}>{step}{isActive && waiting}</span>
                 </div>
               );
             })}
             {streamStatus && !streamSteps.includes(streamStatus) && (
               <div className="stream-step-item active">
                 <span className="ai-live-dot" aria-hidden="true" />
-                <span className="ai-shimmer-text">{streamStatus}</span>
+                <span className="ai-shimmer-text">{streamStatus}{waiting}</span>
               </div>
             )}
           </div>
         ) : streamStatus ? (
           <div className="stream-status-pill">
             <span className="ai-live-dot" aria-hidden="true" />
-            <span className="ai-shimmer-text">{streamStatus}</span>
+            <span className="ai-shimmer-text">{streamStatus}{waiting}</span>
           </div>
         ) : null
       ) : null}
@@ -1184,7 +1199,7 @@ function StreamingReplyBody({
       ) : !partialThinking && !streamStatus ? (
         <span className="thinking-live-row" role="status">
           <span className="ai-pulse-dots" aria-hidden="true"><i /><i /><i /></span>
-          <span className="ai-shimmer-text">{L(locale, '正在准备回答…', 'Preparing response…')}</span>
+          <span className="ai-shimmer-text">{L(locale, '正在准备回答…', 'Preparing response…')}{waiting}</span>
         </span>
       ) : null}
     </div>

@@ -306,10 +306,6 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .titlebar-left > * { -webkit-app-region: no-drag; }
 .titlebar-right { justify-self: end; margin-right: calc(10px + var(--window-buttons)); }
 .titlebar-center { min-width: 0; display: flex; justify-content: center; }
-@media (max-width: 1120px) {
-  .titlebar-import span { display: none; }
-  .titlebar .titlebar-import { width: 28px; padding: 0; }
-}
 .brand { display: inline-flex; align-items: center; gap: 7px; }
 .brand-symbol { width: 20px; height: 20px; flex-shrink: 0; display: block; }
 .brand-wordmark {
@@ -708,6 +704,12 @@ button.pdf-markup-trigger { display: none; }
 .pdf-note-tag :is([data-handle="nw"],[data-handle="se"]) { cursor: nwse-resize; }
 .pdf-note-tag :is([data-handle="ne"],[data-handle="sw"]) { cursor: nesw-resize; }
 .pdf-note-controls { display: flex; align-items: center; gap: 3px; }
+.pdf-size-stepper { display: grid; gap: 1px; }
+.pdf-size-stepper button {
+  min-height: 0; padding: 0; width: 22px; height: 14px;
+  background: var(--track); color: var(--ink); border: 0; border-radius: 4px; box-shadow: none;
+}
+.pdf-size-stepper button:hover:not(:disabled) { color: var(--sky); background: var(--hover); }
 .pdf-note-controls .custom-select-trigger.size-sm { min-width: 75px; height: 25px; min-height: 25px; border-radius: 9px; }
 .pdf-note-controls button[aria-pressed="true"] { color: var(--sky); background: var(--active-row); }
 .pdf-note-ink { position: relative; display: grid; justify-items: center; width: 27px; padding: 2px; font: 600 15px/17px system-ui; border-radius: 6px; }
@@ -742,6 +744,11 @@ button.pdf-markup-trigger { display: none; }
 .pdf-mark.is-area.mark-rose { border-color: var(--rose); background: rgba(228, 92, 112, 0.06); }
 .pdf-drag-box {
   position: absolute; border: 2px dashed var(--sky); background: rgba(43, 136, 235, 0.14); border-radius: 3px;
+}
+.pdf-snapshot-outline {
+  position: absolute; pointer-events: none; border-radius: 3px;
+  border: 2px solid var(--sky); background: color-mix(in srgb, var(--sky) 6%, transparent);
+  box-shadow: inset 0 0 0 1px #fffd, 0 0 0 1px #ffffffab;
 }
 .pdf-draft-mark {
   position: absolute; border-radius: 2px;
@@ -1084,6 +1091,18 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   border-right-color: rgba(255, 255, 255, 0.09);
 }
 
+.storage-settings { font-variant-numeric: tabular-nums; }
+.storage-summary { display: flex; gap: 8px 16px; align-items: baseline; flex-wrap: wrap; }
+.storage-summary strong { font-size: 1.8rem; letter-spacing: -.04em; }
+.storage-summary .muted { font-size: .87rem; }
+.storage-bar { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; background: var(--track); }
+.storage-bar i { min-width: 3px; }
+.storage-settings dl, .storage-settings dd { margin: 0; }
+.storage-settings dl > div, .storage-settings dt { display: flex; align-items: center; gap: 10px; }
+.storage-settings dl > div { justify-content: space-between; padding-block: 7px; }
+.storage-settings dt i { width: 9px; height: 9px; border-radius: 3px; }
+.storage-settings dd, .storage-path { color: var(--ink-secondary); overflow-wrap: anywhere; }
+.storage-path { user-select: text; font-size: .93rem; }
 .settings-sidebar-head {
   padding: 4px 12px 16px;
 }
@@ -1907,6 +1926,19 @@ button.reference.active, span.reference.active {
 
 /* Layout Preset Switcher & Swapped Inspector Order */
 .layout-menu-wrap { position: relative; }
+.add-trigger svg { transition: transform 180ms var(--ease); }
+.add-trigger:has(+ :popover-open) svg { transform: rotate(45deg); }
+.quick-add {
+  position: fixed; inset: auto; margin: 0; padding: 5px;
+  width: 196px; color: var(--ink); background: var(--card-bg); border-radius: 15px;
+  border: 1px solid var(--divider); box-shadow: var(--shadow-md); -webkit-app-region: no-drag;
+}
+.quick-add button {
+  width: 100%; display: flex; justify-content: flex-start; gap: 10px; min-height: 35px; padding: 0 11px;
+  color: inherit; font: inherit; border-radius: 10px; background: transparent; border: none; box-shadow: none;
+}
+.quick-add button:hover:not(:disabled) { background: var(--hover); }
+.quick-add hr { border: 0; border-top: 1px solid var(--divider); margin: 4px 9px; }
 .layout-popover {
   position: absolute; right: 0; top: calc(100% + 8px); z-index: 60;
   width: min(max(254px, 18rem), calc(100vw - 24px)); padding: 8px; border-radius: 16px;

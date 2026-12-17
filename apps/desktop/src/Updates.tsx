@@ -15,6 +15,7 @@ type Bridge = {
 };
 const bridge = (window as unknown as { pellucidDesktop?: Partial<Bridge> }).pellucidDesktop;
 const beforeInstall = 'pellucid-before-install';
+export const canRestart = () => window.dispatchEvent(new Event(beforeInstall, { cancelable: true }));
 
 // Every mounted tab gets a vote, including hidden workspaces with pending edits.
 export function useUpdateGuard(busy: () => boolean) {
@@ -93,7 +94,7 @@ function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state
   }[phase];
   async function action(command: Action) {
     setWarning('');
-    if (command === 'install' && !window.dispatchEvent(new Event(beforeInstall, { cancelable: true }))) {
+    if (command === 'install' && !canRestart()) {
       setWarning(L(locale, '请先保存修改并完成正在进行的任务。', 'Save edits and finish active tasks before restarting.'));
       return;
     }
