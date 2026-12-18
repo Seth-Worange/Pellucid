@@ -1,11 +1,11 @@
-import { useEffect, useEffectEvent, useId, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { ArrowDown, Check, Download, RotateCw } from 'lucide-react';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
 type Status = {
-  previous?: string; reason?: 'interrupted' | 'integrity' | 'installer' | 'storage';
+  notes?: string; previous?: string; reason?: 'offline' | 'interrupted' | 'integrity' | 'installer' | 'storage';
   version: string; automatic: boolean; next?: string; percent?: number; blocked?: boolean;
   phase: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'failed' | 'unpublished';
 };
@@ -73,10 +73,48 @@ export function UpdateButton({ locale }: { locale: Locale }) {
   </>;
 }
 
+// Resolve bundled notes on demand. Future updates can also carry the GitHub
+// feed's HTML. Extract text only, never mount feed markup in the document.
+const releaseFiles = import.meta.glob<string>('../../../docs/releases/v*.md', { query: '?raw', import: 'default' });
+function localizedNotes(text: string, locale: Locale) {
+  const plain = text.replace(/<h2\b[^>]*>/gi, '\n## ').replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/h2>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  const section = plain.split(/^##\s+/m).find(p => (locale === 'en' ? /^English\s/i : /^(简体中文|中文)\s/).test(p));
+  return section?.split(/\r?\n/).slice(1).map(s => s.trim().replace(/^[-*]\s+/, '')).filter(Boolean) ?? [];
+}
+
+function ReleaseNotes({ version, notes, locale, previous }: { version: string; notes?: string; locale: Locale; previous?: boolean }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [lines, setLines] = useState<string[]>();
+  const lang = /^zh\b/i.test(navigator.language) ? 'zh' : /^en\b/i.test(navigator.language) ? 'en' : locale;
+  const title = L(lang, '更新日志', 'Release notes');
+  async function show() {
+    dialog.current?.showModal();
+    const local = releaseFiles['../../../docs/releases/v' + version + '.md'];
+    const content = await local?.().catch(() => '') || notes || '';
+    setLines(localizedNotes(content, lang));
+  }
+  return <>
+    <button type="button" className="tool-btn" aria-haspopup="dialog" onClick={() => void show()}>
+      {previous ? L(locale, '上一版本', 'Previous release') : L(locale, '更新日志', 'Release notes')} · v{version}
+    </button>
+    <dialog className="release-history" ref={dialog} aria-label={title} onKeyDown={e => e.stopPropagation()}
+      onClick={e => { e.stopPropagation(); if (e.target === e.currentTarget) dialog.current?.close(); }}>
+      <article>
+        <div className="section-head"><strong>{title} · v{version}</strong>
+          <button type="button" className="icon-btn" aria-label={L(lang, '关闭', 'Close')} onClick={() => dialog.current?.close()}>×</button>
+        </div>
+        {lines?.length ? <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+          : <p>{lines ? L(lang, '此版本暂无更新说明。', 'No notes available for this release.') : '…'}</p>}
+      </article>
+    </dialog>
+  </>;
+}
+
 export function UpdateSettings({ locale }: { locale: Locale }) {
   const state = useUpdateStatus();
   return state ? <UpdatePanel locale={locale} state={state} />
-    : <section className="settings-card section-head"><strong>Pellucid</strong><span>v{import.meta.env.PELLUCID_VERSION}</span></section>;
+    : <section className="settings-card section-head"><strong>Pellucid</strong><ReleaseNotes locale={locale} version={import.meta.env.PELLUCID_VERSION} /></section>;
 }
 
 function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state: Status; compact?: boolean }) {
@@ -106,6 +144,7 @@ function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state
     catch { setWarning(L(locale, '操作失败，请重试。', 'Please try again.')); }
   }
   const message = warning || (state.blocked ? L(locale, '本地核心仍在使用中，请稍后重试。', 'The local Hub is busy. Try again shortly.')
+    : state.reason === 'offline' ? L(locale, '暂时无法确认最新版本。已保留下载，请联网重试。', 'Could not verify the latest version. Your download is saved. Retry when online.')
     : state.reason === 'storage' ? L(locale, '请先在「设置 → 存储」将资料库移出安装目录，再更新。', 'Move the library outside the installation folder in Settings → Storage before updating.')
     : state.reason === 'interrupted' ? L(locale, '上次更新未完成，当前版本仍可使用。', 'Update interrupted. You can keep using this version.')
     : state.reason === 'integrity' ? L(locale, '安装包校验失败，请重新下载。', 'Verification failed. Download the update again.')
@@ -132,16 +171,11 @@ function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state
   if (compact) return controls;
   return <section className="settings-card settings-rows update-settings">
     {controls}
-    {(next || state.previous || phase === 'failed') && <div className="update-links">
-      <button type="button" className="tool-btn" onClick={() => void bridge?.openExternal?.(
-        'https://github.com/Seth-Worange/Pellucid/releases/tag/v' + (next ?? version))}>
-        {L(locale, '更新日志', 'Release notes')}
-      </button>
-      {state.previous && <button type="button" className="tool-btn" onClick={() => void bridge?.openExternal?.(
-        'https://github.com/Seth-Worange/Pellucid/releases/tag/v' + state.previous)}>
-        {L(locale, '查看上一版本', 'Previous release')} v{state.previous}
-      </button>}
-    </div>}
+    <div className="update-links">
+      <ReleaseNotes version={next ?? version} notes={state.notes} locale={locale} key={next ?? version}/>
+      {state.previous && releaseFiles['../../../docs/releases/v' + state.previous + '.md'] &&
+        <ReleaseNotes version={state.previous} locale={locale} previous />}
+    </div>
     <div className="setting-row">
       <label className="field-title" htmlFor="auto-update">{L(locale, '自动检查并下载更新', 'Automatically check and download updates')}</label>
       <button id="auto-update" type="button" role="switch" className="toggle-switch" aria-checked={automatic}

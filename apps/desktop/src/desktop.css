@@ -2,10 +2,10 @@
 @import '../../../shared/liquid-glass.css';
 
 :root {
-  --glass-alpha: 0.14;
-  --glass-blur: 2px;
-  --toolbar-glass-alpha: 0.14;
-  --toolbar-glass-blur: 2px;
+  --glass-alpha: 0.38;
+  --glass-blur: 3px;
+  --toolbar-glass-alpha: 0.38;
+  --toolbar-glass-blur: 3px;
   --ui-font-en: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont;
   --ui-font-zh: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
   --ui-font: var(--ui-font-en), var(--ui-font-zh), system-ui, sans-serif;
@@ -1094,8 +1094,26 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .storage-settings { font-variant-numeric: tabular-nums; }
 .help-settings strong { display: inline-flex; align-items: center; gap: 9px; }
 .help-settings strong svg { color: var(--sky); }
+.title-copy-menu, .release-history {
+  color: var(--ink); background: var(--card-bg); border: 1px solid var(--divider);
+  box-shadow: 0 12px 42px #0002, 0 2px 8px #0001; border-radius: 18px; padding: 0;
+}
+.title-copy-menu { position: fixed; inset: auto; margin: 0; padding: 5px; border-radius: 13px; -webkit-app-region: no-drag; }
+.release-history { width: min(540px, 90vw); max-height: 78vh; overscroll-behavior: contain; }
+.release-history::backdrop { background: #10182642; }
+.release-history article { padding: 20px 24px; }
+.release-history ul { margin-bottom: 0; padding-inline-start: 1.2em; line-height: 1.65; color: var(--ink-secondary); }
+.release-history li + li { margin-top: .7em; }
+.release-history li::marker { color: var(--sky); }
+.pdf-document-heading h2[data-copy-title] { user-select: text; cursor: text; -webkit-app-region: no-drag; }
 .help-settings summary { cursor: pointer; padding-block: 5px; }
-.help-settings details div { margin: 12px 0 0 16px; }
+.help-guide .section-head { margin: 4px 0 10px; }
+.help-guide a { text-decoration: none; color: var(--sky); }
+.help-guide details { border-top: 1px solid var(--divider); }
+.help-guide details summary { padding: 10px 0; }
+.help-guide details[open] summary { font-weight: 600; }
+.help-guide ol { margin: 0 4px 14px; padding-left: 1.55em; color: var(--ink-secondary); line-height: 1.65; }
+.help-guide li + li { margin-top: 6px; }
 .help-settings p { margin: 3px 0 0; color: var(--ink-secondary); line-height: 1.65; }
 .help-settings kbd { font: inherit; font-size: .87rem; padding: 3px 8px; background: var(--track); border-radius: 6px; }
 .settings-shell > .settings-sidebar { min-height: 0; overflow-y: auto; scrollbar-width: thin; }

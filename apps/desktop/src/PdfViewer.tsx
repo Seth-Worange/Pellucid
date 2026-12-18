@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
+import { selectionLayer } from './pdf-selection.ts';
 import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -563,7 +564,7 @@ export const PdfViewer = memo(function PdfViewer({
       })
       .then(buf => {
         if (cancelled) return null;
-        loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+        loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf), fontExtraProperties: true });
         return loadingTask.promise;
       })
       .then(async pdf => {
@@ -1539,6 +1540,7 @@ const PdfPageView = memo(function PdfPageView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tileCanvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef<ReturnType<typeof selectionLayer> | null>(null);
   const lastPreview = useRef<{ page: PDFPageProxy; rotation: number; scale: number } | null>(null);
   const [links, setLinks] = useState<PdfLink[]>([]);
   const linkPress = useRef<{ x: number; y: number } | null>(null);
@@ -1614,12 +1616,14 @@ const PdfPageView = memo(function PdfPageView({
     const host = textLayerRef.current;
     if (!pdfPage || !unit || !host) return;
     const controller = new AbortController();
-    const builder = new TextLayerBuilder({ pdfPage, abortSignal: controller.signal });
+    const layer = selectionLayer(pdfPage, host, controller.signal);
+    selectionRef.current = layer;
+    const builder = new TextLayerBuilder({ pdfPage: layer.proxy, abortSignal: controller.signal });
     host.replaceChildren(builder.div);
     builder.render({ viewport: unit, images: null as never }).then(() => {
       if (!controller.signal.aborted) setTextLayerSeq(n => n + 1);
     }).catch(error => { if (!controller.signal.aborted) renderError(error); });
-    return () => { controller.abort(); builder.cancel(); };
+    return () => { selectionRef.current = null; controller.abort(); builder.cancel(); };
   }, [pdfPage, unit, renderError]);
 
   useEffect(() => {
@@ -1755,7 +1759,9 @@ const PdfPageView = memo(function PdfPageView({
     if (!textLayerRef.current || !textLayerRef.current.contains(range.startContainer) || !textLayerRef.current.contains(range.endContainer)) {
       return;
     }
-    const exact = range.toString().replace(/\s+/g, ' ').trim();
+    const raw = range.toString();
+    if (raw.length > MAX_QUOTE_CHARS * 2) { onSelect(null, null); return; }
+    const exact = selectionRef.current?.selected(range) ?? raw.replace(/\s+/g, ' ').trim();
     if (!exact || exact.length > MAX_QUOTE_CHARS) { onSelect(null, null); return; }
 
     const box = wrapRef.current.getBoundingClientRect();
@@ -1780,7 +1786,7 @@ const PdfPageView = memo(function PdfPageView({
       exact,
       prefix: '',
       suffix: '',
-      start: Math.max(0, pageText.indexOf(exact)),
+      start: Math.max(0, pageText.indexOf(raw)),
       pageHash: anchorPageHash(`pdf-${pageNum}-${pageText.length}`),
       page: pageNum,
       rects: extracted.rects,

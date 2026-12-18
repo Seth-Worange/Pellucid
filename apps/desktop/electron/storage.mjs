@@ -1,5 +1,5 @@
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, statfs, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
@@ -136,7 +136,7 @@ async function digest(path) {
 }
 
 // Run only after our Hub has exited. Never overwrite an existing folder, even an empty one.
-export async function copyLibrary(source, parent, config, appRoot) {
+export async function copyLibrary(source, parent, config, appRoot, { removeOriginal = false, onIncomplete } = {}) {
   const root = await realpath(source);
   const target = await migrationTarget(parent, appRoot);
   if (within(root, target)) throw Error('请选择当前资料目录之外的位置');
@@ -148,13 +148,44 @@ export async function copyLibrary(source, parent, config, appRoot) {
     if (err.code === 'EEXIST') throw Error('已存在 Pellucid Data 文件夹，请更换位置');
     throw err;
   });
+  const verified = [];
   for (const file of files) {
     const src = join(root, file), dest = join(target, file);
+    const stamp = removeOriginal ? await lstat(src, { bigint: true }) : null;
     await mkdir(join(dest, '..'), { recursive: true, mode: 0o700 });
     await copyFile(src, dest, constants.COPYFILE_EXCL);
     if (await digest(src) !== await digest(dest)) throw Error('文件校验未通过');
+    if (stamp && ownedFile(file)) verified.push({ src, stamp, dest, copy: await lstat(dest, { bigint: true }) });
   }
+  if (removeOriginal) await existingLibrary(target, appRoot);
   // A crash before the atomic switch leaves the original in use.
   await saveLocation(config, target, root);
+  if (removeOriginal) {
+    // Never roll back a committed move or recursively remove a user-selected folder.
+    try {
+      if (await readLocation(config, '') !== target) throw Error('Location changed');
+      for (const { src, stamp, dest, copy } of verified) {
+        await unchanged(src, stamp);
+        await unchanged(dest, copy);
+      }
+      for (const { src, stamp } of verified) {
+        await unchanged(src, stamp);
+        await unlink(src);
+      }
+      for (const dir of Object.keys(folders)) await rmdir(join(root, dir)).catch(() => {});
+      await rmdir(root).catch(() => {});
+    } catch { onIncomplete?.(); }
+  }
   return target;
+}
+
+function ownedFile(file) {
+  return required.includes(file) || ['settings.json', database + '-wal', database + '-shm'].includes(file)
+    || /^(?:pdfs\/[a-f0-9]{64}\.pdf|archive\/[a-f0-9]{64}\.md|assets\/[a-f0-9]{64}\.(?:png|jpg|webp))$/.test(file.split(sep).join('/'));
+}
+
+async function unchanged(file, before) {
+  const now = await lstat(file, { bigint: true });
+  if (!now.isFile() || await realpath(file) !== file ||
+      ['dev', 'ino', 'size', 'ctimeNs', 'mtimeNs'].some(k => now[k] !== before[k])) throw Error('File changed');
 }

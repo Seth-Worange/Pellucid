@@ -11,6 +11,8 @@
   <p>
     <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>访问官网</strong></a>
     &nbsp; · &nbsp;
+    <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site/guide.html">图文指南</a>
+    &nbsp; · &nbsp;
     <a href="#下载安装">下载安装</a>
     &nbsp; · &nbsp;
     <a href="#浏览器扩展">浏览器扩展</a>
@@ -113,7 +115,7 @@ Mac 用户可在「关于本机」查看芯片型号。当前安装包采用临�
 
 桌面端和扩展共用本机 Hub。资料、批注、问答和笔记保存在本机的 SQLite 数据库和文件目录中。
 
-在「设置 → 存储」查看占用空间或更改资料库位置。请选择安装目录之外的私人文件夹。迁移后，原目录保留迁移时的副本。
+在「设置 → 存储」查看占用空间或更改资料库位置。请选择安装目录之外的私人文件夹。迁移时默认保留原副本，也可以勾选在校验通过后永久删除原位置的资料库文件。
 
 使用在线模型、联网检索、划词翻译或 Notion 同步时，相关内容会发送给对应服务。本机安装的 AI 命令行工具也可能调用云端模型。需要离线阅读时，可使用本地文件或已保存的网页快照。
 

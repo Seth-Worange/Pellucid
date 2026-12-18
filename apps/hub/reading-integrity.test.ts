@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -13,6 +13,32 @@ test('Electron entry points parse without a TypeScript transpiler', () => {
   for (const entry of ['main.mjs', 'preload.cjs', 'webview-preload.cjs']) {
     execFileSync(process.execPath, ['--check', join(import.meta.dirname, '../desktop/electron', entry)]);
   }
+});
+
+test('source titles follow metadata or manual preferences without overwriting renamed sources', async t => {
+  let automatic = true;
+  const dir = await mkdtemp(join(tmpdir(), 'pellucid-titles-'));
+  const store = openStore(dir, () => automatic);
+  t.after(async () => { store.db.close(); await rm(dir, { recursive: true, force: true }); });
+  const path = join(dir, 'file.md');
+  await writeFile(path, '---\ntitle: "Front matter"\n---\n# Body');
+  const md = store.importMarkdown({ path });
+  assert.equal(md.title, 'Front matter');
+  store.updateSource(md.id, { title: 'My book' });
+  assert.equal(store.importMarkdown({ path }).title, 'My book');
+  const web = { url:'https://example.org/', title:'https://example.org/', markdown:'# Article' };
+  const captured = store.capture(web);
+  assert.equal(captured.title, 'Article');
+  store.updateSource(captured.id, { title: 'Personal title' });
+  assert.equal(store.capture({ ...web, title: 'Fetched again' }).title, 'Personal title');
+  assert.equal(store.importMarkdown({ title: 'Text', plainText:true, markdown:'First line\nContent' }).title, 'First line');
+  const upload = { title:'File', markdown:'~~~\n# Code\n~~~\nActual heading\n===' };
+  const source = store.importMarkdown(upload);
+  assert.equal(source.title, 'Actual heading');
+  automatic = false;
+  const manual = store.importMarkdown(upload);
+  assert.equal(manual.id, source.id);
+  assert.equal(manual.title, 'File');
 });
 
 async function fixture(t: TestContext) {

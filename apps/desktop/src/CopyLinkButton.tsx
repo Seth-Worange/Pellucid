@@ -1,20 +1,56 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Copy } from 'lucide-react';
 import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { L, type Locale } from './i18n.ts';
 
-export function CopyLinkButton({ url, locale, className, iconOnly = false }: {
-  url: string; locale: Locale; className?: string; iconOnly?: boolean;
+// A single native popover for every tab, including clipped titles.
+export function TitleMenu({ locale }: { locale: Locale }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [title, setTitle] = useState('');
+  useEffect(() => {
+    const popup = ref.current!;
+    const controller = new AbortController();
+    const target = (event: Event) => event.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-copy-title]') : null;
+    document.addEventListener('contextmenu', e => {
+      const el = target(e);
+      if (!el?.dataset.copyTitle) return;
+      e.preventDefault();
+      setTitle(el.dataset.copyTitle);
+      popup.style.left = Math.max(8, Math.min(e.clientX, innerWidth - 198)) + 'px';
+      popup.style.top = Math.max(8, Math.min(e.clientY, innerHeight - 62)) + 'px';
+      if (!popup.matches(':popover-open')) popup.showPopover();
+      popup.querySelector('button')?.focus();
+    }, { signal: controller.signal });
+    document.addEventListener('keydown', e => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c' || !window.getSelection()?.isCollapsed) return;
+      const el = target(e);
+      if (!el?.dataset.copyTitle) return;
+      e.preventDefault();
+      void writeClipboardText(el.dataset.copyTitle).catch(() => {});
+    }, { signal: controller.signal });
+    return () => controller.abort();
+  }, []);
+  return <div ref={ref} popover="auto" className="title-copy-menu">
+    <CopyLinkButton url={title} locale={locale} className="tool-btn" copyTitle />
+  </div>;
+}
+
+export function CopyLinkButton({ url, locale, className, iconOnly = false, copyTitle }: {
+  url: string; locale: Locale; className?: string; iconOnly?: boolean; copyTitle?: boolean;
 }) {
   const [result, setResult] = useState<{ url: string; copied: boolean }>();
   useEffect(() => {
     if (!result) return;
-    const timer = window.setTimeout(() => setResult(undefined), 1800);
+    const timer = window.setTimeout(() => {
+      if (copyTitle && result.copied && result.url === url) document.querySelector<HTMLElement>('.title-copy-menu:popover-open')?.hidePopover();
+      setResult(undefined);
+    }, copyTitle ? 700 : 1800);
     return () => window.clearTimeout(timer);
-  }, [result]);
+  }, [result, copyTitle, url]);
 
   const copied = result?.url === url ? result.copied : undefined;
-  const label = copied === undefined ? L(locale, '复制链接', 'Copy link')
+  const label = copied === undefined ? (copyTitle ? L(locale, '复制标题', 'Copy title') : L(locale, '复制链接', 'Copy link'))
     : copied ? L(locale, '已复制', 'Copied') : L(locale, '复制失败，重试', 'Copy failed, retry');
   const Icon = copied === undefined ? Copy : copied ? Check : CircleAlert;
   return <button type="button" className={className} disabled={!url.trim()}

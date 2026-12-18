@@ -745,16 +745,24 @@ if (!singleLock) {
       type: 'question', buttons: english ? ['Cancel', 'Copy and restart'] : ['取消', '复制并重启'],
       defaultId: 0, cancelId: 0,
       message: english ? 'Use this location for your library?' : '将资料库转移到这里？',
-      detail: target + '\n\n' + (english
-        ? 'Includes private notes, files, settings and credentials. Choose a private folder. The old copy stays in place and will no longer sync.'
-        : '包含笔记、附件、设置和密钥，请使用私人文件夹。原目录保留备份，不再同步。'),
+      detail: dataDir + '\n→ ' + target + '\n\n' + (english
+        ? 'Includes private notes, files, settings and credentials. Use a private folder. Keep the old copy unless you select deletion below.'
+        : '包含笔记、附件、设置和密钥，请使用私人文件夹。默认保留旧副本，不再同步。'),
+      checkboxLabel: english ? 'Delete original library files after verification (permanent)' : '校验通过后删除原位置的资料库文件（不可撤销）',
+      checkboxChecked: false,
     });
     if (confirm.response !== 1 || migrating || updating || quitting) return false;
     migrating = true;
     mainWindow?.setEnabled(false);
     try {
       if (!await stopHubForUpdate()) throw Error(english ? 'Finish active tasks and retry.' : '请先结束进行中的任务，确认本地核心由桌面端启动');
-      await copyLibrary(dataDir, parent, storageConfig, applicationRoot);
+      let incomplete = false;
+      await copyLibrary(dataDir, parent, storageConfig, applicationRoot, {
+        removeOriginal: confirm.checkboxChecked, onIncomplete: () => { incomplete = true; },
+      });
+      if (incomplete) await dialog.showMessageBox({
+        type: 'warning', message: english ? 'Library moved. Some original files were kept.' : '资料库已转移，部分原文件未删除。', detail: dataDir,
+      }).catch(() => {});
     } catch (error) {
       migrating = false;
       mainWindow?.setEnabled(true);

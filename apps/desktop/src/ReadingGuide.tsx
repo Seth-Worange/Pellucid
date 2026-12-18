@@ -23,9 +23,9 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
     coloring ? [tr('选一个颜色', 'Pick a color'), tr('点一下色点，选中的话会出现在「摘记」里。', 'Choose a swatch to save the selection to Clippings.'), tr('跳过划词', 'Skip highlighting')]
       : [tr('划出一句话', 'Select a sentence'), tr('按住鼠标拖过框内的文字，松开后选择颜色。', 'Drag across the outlined passage, then pick a highlight color.'), tr('跳过划词', 'Skip highlighting')],
     [tr('围绕原文提问', 'Ask about this page'), ai ? tr('打开「问答」，试着问“怎样判断自己真的读懂了？”', 'Open Chat and ask how you can test your understanding.')
-      : tr('打开「问答」可以配置模型。暂时不配置也能继续记笔记。', 'Open Chat to set up a model, or continue taking notes without one.'), tr('打开问答', 'Open Chat')],
+      : tr('已启动本地模型？在「设置 → 本机服务」扫描接入。也可以先跳过问答。', 'Running a local model? Scan for it in Settings → Local AI. You can also skip Chat.'), tr('打开问答', 'Open Chat')],
     [tr('写下自己的理解', 'Capture your thoughts'), tr('打开「笔记」就能直接写。AI 整理的修改由你决定是否采纳。', 'Open Note to write. You choose which AI suggestions to accept.'), tr('打开笔记', 'Open Note')],
-    [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开文件、网页或新建笔记。拖入第二份资料可以对照阅读。', 'Use + to open a file, a link or a new note. Drag in a second document to compare.'), tr('完成', 'Done')],
+    [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开 PDF，框选图表后点星芒就能带图提问。更多操作见「设置 → 帮助」。', 'Open a PDF with +, snip a figure and click the sparkle to ask about it. Find more in Settings → Help.'), tr('完成', 'Done')],
   ][step]!;
   useEffect(() => {
     if (section === 'note' && step < 4) setStep(4);

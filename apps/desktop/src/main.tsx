@@ -29,7 +29,7 @@ import type {
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { CollectionPicker } from './CollectionPicker.tsx';
-import { CopyLinkButton } from './CopyLinkButton.tsx';
+import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
@@ -280,7 +280,7 @@ function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const [autoPdfTitle, setAutoPdfTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
+  const [autoSourceTitle, setAutoSourceTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
   const [translateSelection, setTranslateSelection] = useState(() => localStorage.getItem('pellucid-translate-selection') === '1');
   const [showSettings, setShowSettings] = useState(false);
   const [guide, setGuide] = useState<{ id: string; seq: number }>();
@@ -511,6 +511,8 @@ function App() {
       inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
       google: "'Google Sans', 'Roboto', 'Segoe UI'",
       sf: "'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial",
+      arial: "Arial, 'Helvetica Neue', sans-serif",
+      verdana: "Verdana, 'DejaVu Sans', sans-serif",
       georgia: "Georgia, 'Times New Roman'",
       mono: "'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', Consolas",
     };
@@ -613,6 +615,11 @@ function App() {
     setAuthError('');
     try {
       const status = await api<Partial<HubStatus>>('/v1/status', value);
+      if (status.autoSourceTitle !== undefined) setAutoSourceTitle(status.autoSourceTitle);
+      else if (desktopBridge && localStorage.getItem('pellucid-auto-pdf-title') === '0') {
+        // Migrate the old desktop-only manual preference once, including extension imports.
+        await api('/v1/settings', value, { autoSourceTitle: false }, 'PUT').catch(() => {});
+      }
       if (save && !desktopBridge) localStorage.setItem('pellucid-token', value);
       setToken(value);
       setConnected(true);
@@ -885,7 +892,7 @@ function App() {
       if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error(L(locale, '仅支持导入 .pdf、.md、.markdown 或 .txt 文件', 'Only .pdf, .md, .markdown, or .txt files are supported'));
       const markdown = await file.text();
       const title = file.name.replace(/\.(md|markdown|txt)$/i, '');
-      const { source } = await api<{ source: Source }>('/v1/local/markdown', token, { title, markdown });
+      const { source } = await api<{ source: Source }>('/v1/local/markdown', token, { title, markdown, plainText: /\.txt$/i.test(file.name) });
       setShowImport(false);
       await loadSources();
       setSelectedId(source.id);
@@ -1262,7 +1269,7 @@ function App() {
                   close={() => setRenamingTab(current => current === id ? undefined : current)} /> :
                 <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
                   draggable onDragStart={e => split.begin(e, id)}
-                  className="source-tab-select" title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1}
+                  className="source-tab-select" data-copy-title={label} title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1}
                   onClick={() => active && isNote && source && showReader ? setRenamingTab(id) : setSelectedId(id)} onKeyDown={event => {
                     if (event.key === 'F2' && active && isNote && source) { event.preventDefault(); setRenamingTab(id); return; }
                     const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
@@ -1323,6 +1330,7 @@ function App() {
           onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
           <Settings2 size={16} strokeWidth={1.8} />
         </button>
+        <TitleMenu locale={locale} />
         <UpdateButton locale={locale} />
       </div>
     </header>
@@ -1912,7 +1920,7 @@ function App() {
           onRenameNote={renameNote}
           noteTab={noteTabs.has(id)}
           onToggleNote={toggleNote}
-          autoPdfTitle={autoPdfTitle}
+          autoSourceTitle={autoSourceTitle}
           translateSelection={translateSelection}
           active={id === selectedId}
           token={token}
@@ -2063,9 +2071,9 @@ function App() {
           setTranslateSelection(value);
           localStorage.setItem('pellucid-translate-selection', value ? '1' : '0');
         }}
-        autoPdfTitle={autoPdfTitle}
-        setAutoPdfTitle={value => {
-          setAutoPdfTitle(value);
+        autoSourceTitle={autoSourceTitle}
+        setAutoSourceTitle={value => {
+          setAutoSourceTitle(value);
           localStorage.setItem('pellucid-auto-pdf-title', value ? '1' : '0');
         }}
         token={token}
@@ -2112,7 +2120,7 @@ function App() {
   </div>;
 }
 
-const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   guideId?: number;
   endGuide: () => void;
   translateSelection: boolean;
@@ -2123,7 +2131,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
   splitHeader?: React.ReactNode;
   sideBySide?: boolean;
   showReader: boolean;
-  autoPdfTitle: boolean;
+  autoSourceTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
   noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
@@ -3424,12 +3432,12 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
     void attachImageToChat(img);
   }, [attachImageToChat]);
   const recordPdfTitle = useCallback(async (title: string) => {
-    const result = await api<{ source: Source; changed: boolean }>(`${path}/pdf-title`, token, { title, automatic: autoPdfTitle }, 'PUT');
+    const result = await api<{ source: Source; changed: boolean }>(`${path}/pdf-title`, token, { title, automatic: autoSourceTitle }, 'PUT');
     if (result.changed) {
       setReading(current => current && { ...current, source: { ...current.source, title: result.source.title, pdfMetadataTitle: title } });
       notifyLibraryChanged();
     }
-  }, [autoPdfTitle, path, token]);
+  }, [autoSourceTitle, path, token]);
   function removeReadingNote() {
     if (standalone || !reading || !canPublishDraft) return;
     void perform(async () => {
@@ -3497,6 +3505,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                   ? <NoteNameInput value={noteTitle || libraryTitle || reading.source.title} locale={locale}
                     save={name => onRenameNote(sourceId, name)} close={() => setRenamingNote(false)} />
                   : <h2><button className="note-name" type="button" draggable={!!splitHeader} title={L(locale, '重命名笔记', 'Rename note')}
+                    data-copy-title={noteTitle || libraryTitle || reading.source.title}
                     onClick={() => setRenamingNote(true)}>{noteTitle || libraryTitle || reading.source.title}</button></h2>)
                   : !proposal && <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
                 {proposal && !noteView.conflict && <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
@@ -3627,7 +3636,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
       {!centerNote && !splitHeader && isPdf && (
         <header className="pdf-document-heading">
           <PaneGrip pane="reader" title={L(locale, '拖动阅读栏', 'Move reader pane')} />
-          <h2 title={libraryTitle || reading.source.title}>{libraryTitle || reading.source.title}</h2>
+          <h2 data-copy-title={libraryTitle || reading.source.title} title={libraryTitle || reading.source.title}>{libraryTitle || reading.source.title}</h2>
         </header>
       )}
       {!reading || (!centerNote && !archiveVersion) ? (

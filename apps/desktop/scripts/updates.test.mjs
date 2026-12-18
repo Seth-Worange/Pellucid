@@ -66,6 +66,26 @@ test('an unsafe library blocks install before shutdown or any change to update h
   assert.deepEqual(installs, [[true, true]]);
 });
 
+test('skip intermediate installations and revalidate pending releases without a second identical download', async t => {
+  const { run, service, installs, file } = fixture(t, { version: '0.1.11', automatic: false });
+  let latest = '0.1.12';
+  const fetched = [];
+  service.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: {
+    version: latest, files: [{ ...file, url: 'Pellucid-Setup-' + latest + '.exe' }],
+  } });
+  service.downloadUpdate = async () => { fetched.push(latest); return ['setup.exe']; };
+  await run('check');
+  latest = '0.1.14';
+  assert.equal((await run('download')).next, latest);
+  assert.equal((await run('check')).phase, 'ready');
+  latest = '0.1.15';
+  assert.equal((await run('install')).phase, 'ready');
+  assert.deepEqual(installs, []);
+  assert.deepEqual(fetched, ['0.1.14', '0.1.15']);
+  await run('install');
+  assert.equal(installs.length, 1);
+});
+
 test('manual mode rechecks the cached file before shutting down the Hub', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'pellucid-update-'));
   t.after(() => rm(folder, { recursive: true, force: true }));

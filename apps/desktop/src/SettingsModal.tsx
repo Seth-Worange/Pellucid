@@ -13,6 +13,7 @@ import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
+import { UserGuide } from './UserGuide.tsx';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
 import { BookOpenCheck, CircleHelp, HardDrive, Keyboard } from 'lucide-react';
 import { hasStorage, StorageSettings } from './StorageSettings.tsx';
@@ -33,10 +34,10 @@ export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: 
 ];
 
 interface Props {
-  autoPdfTitle: boolean;
+  autoSourceTitle: boolean;
   translateSelection: boolean;
   setTranslateSelection: (value: boolean) => void;
-  setAutoPdfTitle: (automatic: boolean) => void;
+  setAutoSourceTitle: (automatic: boolean) => void;
   token: string;
   tokenInput: string;
   setTokenInput: (v: string) => void;
@@ -92,6 +93,8 @@ const EN_FONT_OPTIONS = [
   { value: 'inter', label: 'Inter', labelEn: 'Inter' },
   { value: 'google', label: 'Google Sans / Roboto', labelEn: 'Google Sans / Roboto' },
   { value: 'sf', label: 'SF Pro / Helvetica', labelEn: 'SF Pro / Helvetica' },
+  { value: 'arial', label: 'Arial', labelEn: 'Arial' },
+  { value: 'verdana', label: 'Verdana', labelEn: 'Verdana' },
   { value: 'georgia', label: 'Georgia（衬线）', labelEn: 'Georgia (Serif)' },
   { value: 'mono', label: 'JetBrains Mono（等宽）', labelEn: 'JetBrains Mono (Mono)' },
 ];
@@ -217,7 +220,7 @@ function AnimatedSegment<T extends string>({
 }
 
 export function SettingsModal({
-  autoPdfTitle, setAutoPdfTitle, translateSelection, setTranslateSelection,
+  autoSourceTitle, setAutoSourceTitle, translateSelection, setTranslateSelection,
   token, tokenInput, setTokenInput, authError, status,
   locale, setLocale, theme, setTheme, palette, setPalette,
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
@@ -304,7 +307,7 @@ export function SettingsModal({
     setModelLimit(120);
   }, [aiProtocol, aiBaseUrl, aiKey, clearAiKey, token]);
 
-  const [provider, setProvider] = useState<TranslatorProvider>('google-web');
+  const [provider, setProvider] = useState<TranslatorProvider>('bing');
   const [translatorKey, setTranslatorKey] = useState('');
   const [knownKeys, setKnownKeys] = useState<HubSettingsView['translatorKeys']>({});
   const [microsoftRegion, setMicrosoftRegion] = useState('');
@@ -313,7 +316,7 @@ export function SettingsModal({
   const [connectedZotero, setConnectedZotero] = useState('');
 
   const applyView = useCallback((settings: HubSettingsView) => {
-    setProvider(settings.translator ?? 'google-web');
+    setProvider(settings.translator ?? 'bing');
     setKnownKeys(settings.translatorKeys ?? {});
     setTranslatorKey('');
     setMicrosoftRegion(settings.microsoftRegion ?? '');
@@ -381,6 +384,7 @@ export function SettingsModal({
     try {
       const res = await apiFetch<{ settings: HubSettingsView; status: HubStatus }>('/v1/settings', token, patch, 'PUT');
       applyView(res.settings);
+      if (patch.autoSourceTitle !== undefined) setAutoSourceTitle(patch.autoSourceTitle);
       setAiKey('');
       setClearAiKey(false);
       setNotionToken('');
@@ -569,18 +573,7 @@ export function SettingsModal({
                     <strong><BookOpenCheck size={17}/>{L(locale, '阅读入门', 'Reading guide')}</strong>
                     <button type="button" className="primary" onClick={onGuide}>{L(locale, '开始引导', 'Start walkthrough')}</button>
                   </div>
-                  <details>
-                    <summary>{L(locale, '用户指南', 'User guide')}</summary>
-                    {[
-                      L(locale,'新建与导入','Create and import'), L(locale,'标注与问答','Highlight and ask'),
-                      L(locale,'对照阅读','Compare documents'), L(locale,'整理与导出','Notes and export'),
-                    ].map((heading, i) => <div key={heading}><b>{heading}</b><p>{[
-                      L(locale, '点左上角「＋」新建笔记、打开本地文件或粘贴网址。', 'Use + to create a note, open a local file or paste a URL.'),
-                      L(locale, '选中文字后点色点高亮，或点星形图标提问。可在「模型接入」中配置模型。', 'Select text and pick a highlight color or the sparkle to ask a question. Set up a model in Models.'),
-                      L(locale, '拖入第二份资料开始对照。拖动栏标题到边缘改变方向，拖动分隔线调整大小，双击均分。拖入第三份资料只替换目标栏。', 'Drag in a second document. Drag a title to an edge to rearrange, or drag the divider to resize. Double-click it to split evenly. A third document replaces the target view.'),
-                      L(locale, '从「全部笔记」打开笔记，点右上角「⋯」导出 Markdown 或 PDF。', 'Open a note from Notes and choose Markdown or PDF from its ⋯ menu.'),
-                    ][i]}</p></div>)}
-                  </details>
+                  <UserGuide locale={locale} />
                 </section>
                 <section className="settings-card settings-stack">
                   <strong><Keyboard size={17}/>{L(locale,'常用快捷键','Keyboard shortcuts')}</strong>
@@ -605,12 +598,12 @@ export function SettingsModal({
                         />
                       </div>
                     </div>
-                    <div className="setting-row" role="group" aria-label={L(locale, 'PDF 资料标题', 'PDF library titles')}>
-                      <span className="field-title">{L(locale, 'PDF 资料标题', 'PDF library titles')}</span>
+                    <div className="setting-row" role="group" aria-label={L(locale, '资料标题', 'Source titles')} inert={saving || (hasDesktopBridge && !settingsReady)}>
+                      <span className="field-title">{L(locale, '资料标题', 'Source titles')}</span>
                       <div className="seg-fixed">
                         <AnimatedSegment
-                          value={autoPdfTitle ? 'auto' : 'manual'}
-                          onChange={value => setAutoPdfTitle(value === 'auto')}
+                          value={autoSourceTitle ? 'auto' : 'manual'}
+                          onChange={value => hasDesktopBridge ? void savePatch({ autoSourceTitle: value === 'auto' }) : setAutoSourceTitle(value === 'auto')}
                           options={[
                             { value: 'auto', label: L(locale, '自动识别', 'Automatic') },
                             { value: 'manual', label: L(locale, '手动设置', 'Manual') },

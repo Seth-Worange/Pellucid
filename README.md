@@ -11,6 +11,8 @@
   <p>
     <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>Website</strong></a>
     &nbsp; · &nbsp;
+    <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site/guide.html">Illustrated guide (中文)</a>
+    &nbsp; · &nbsp;
     <a href="#installation">Download</a>
     &nbsp; · &nbsp;
     <a href="#browser-extension">Browser extension</a>
@@ -113,7 +115,7 @@ Existing standalone installations can keep their original folder and pairing. En
 
 The desktop app and extension share a local Hub. It stores sources, annotations, chats, and notes in SQLite and files on your computer.
 
-Open **Settings → Storage** to check disk usage or move your library. Choose a private folder outside the application directory. The previous folder keeps a copy of the library as it was when you moved it.
+Open **Settings → Storage** to check disk usage or move your library. Choose a private folder outside the application directory. The original copy stays in place by default. You can opt to permanently remove the original library files after verification.
 
 Online models, web search, translation, and Notion sync send relevant content to the services involved. A locally installed AI command-line tool may still use a cloud model. For offline reading, open a local file or a saved web snapshot.
 

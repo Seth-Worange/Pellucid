@@ -191,7 +191,7 @@ export function useReadingSplit(opts: {
       const close = L(locale, '收起此视图，保留标签页', 'Hide this view and keep the tab');
       return <div className="split-reader-head" draggable onDragStart={e => begin(e, id)}>
         <span className="pane-grip" title={L(locale, '拖到边缘调整对照方向', 'Drag to an edge to rearrange')}><GripVertical size={14}/></span>
-        <span title={label}>{label}</span>
+        <span data-copy-title={label} title={label}>{label}</span>
         {canUseColumns && <button className="icon-btn sm" type="button" aria-label={flip} title={flip}
           onClick={() => setPair({...pair, stacked: !stacked})}>{stacked ? <Columns2 size={14}/> : <Rows2 size={14}/>}</button>}
         <button className="icon-btn sm" type="button" aria-label={close} title={close} onClick={() => leave(id)}><X size={14}/></button>

@@ -25,8 +25,8 @@ export interface AppearanceSettings {
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   interactiveVisuals: true,
-  opacity: 0.14,
-  blur: 2,
+  opacity: 0.38,
+  blur: 3,
   theme: 'system',
 };
 
@@ -174,6 +174,7 @@ export interface SourceSummary extends Source {
 }
 
 export interface LocalMarkdownImport {
+  plainText?: boolean;
   path?: string;
   title?: string;
   markdown?: string;
@@ -520,6 +521,7 @@ export const NOTE_DESTINATIONS = ['local', 'obsidian', 'typora', 'notion'] as co
 export type NoteDestination = typeof NOTE_DESTINATIONS[number];
 
 export interface HubStatus {
+  autoSourceTitle?: boolean;
   zoteroEnabled?: boolean;
   aiEnabled: boolean;
   ocrEnabled: boolean;
@@ -556,6 +558,7 @@ export interface ZoteroCatalog {
 }
 
 export interface HubSettingsView {
+  autoSourceTitle?: boolean;
   translator: TranslatorProvider;
   translatorKeys: Partial<Record<TranslatorProvider, boolean>>;
   microsoftRegion: string;
@@ -585,6 +588,7 @@ export interface HubSettingsView {
 
 export interface HubSettingsPatch {
   aiOpenCodeModels?: import('./opencode.ts').OpenCodeModel[];
+  autoSourceTitle?: boolean;
   translator?: TranslatorProvider;
   translatorKey?: string;
   microsoftRegion?: string;

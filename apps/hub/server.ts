@@ -49,6 +49,7 @@ const capture = z.object({
   annotation: z.object({ id: uuid, anchor, color: color.optional() }).optional(),
 });
 const localMarkdown = z.object({
+  plainText: z.boolean().optional(),
   path: z.string().trim().min(1).max(2_048).optional(),
   title: z.string().trim().min(1).max(400).optional(),
   markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS).optional(),
@@ -200,6 +201,7 @@ const modelOptionSchema = z.object({
   }).optional(),
 });
 const settingsPatch = z.object({
+  autoSourceTitle: z.boolean().optional(),
   translator: z.enum(TRANSLATORS).optional(),
   translatorKey: z.string().trim().max(512).optional(),
   microsoftRegion: z.string().regex(/^[a-z0-9-]{0,64}$/).optional(),
@@ -298,8 +300,8 @@ export function createHub(options: HubOptions) {
   const hub = new URL(options.preview ? PREVIEW_HUB_URL : HUB_URL);
   const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
-  const store = openStore(options.dataDir);
   const runtime = createRuntimeConfig(options);
+  const store = openStore(options.dataDir, runtime.autoTitle);
   const translate = createSelectionTranslator(options.aiFetch);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
@@ -588,7 +590,10 @@ export function createHub(options: HubOptions) {
       const id = store.idForUrl(z.object({ url }).parse(request.query).url);
       return { sourceId: id ?? null, annotations: id ? store.annotations(id) : [] };
     });
-    api.post('/captures', request => ({ source: store.capture(capture.parse(request.body)) }));
+    api.post('/captures', request => {
+      const data = capture.parse(request.body);
+      return { source: store.capture(runtime.autoTitle() ? data : { ...data, title: data.url.slice(0, 400) }) };
+    });
     api.post('/web/import', async (request, reply) => {
       const body = z.object({
         url: z.string().trim().min(1).max(8_192),
@@ -610,7 +615,7 @@ export function createHub(options: HubOptions) {
           return {
             source: store.capture({
               url: meta.url,
-              title: body.title || meta.title,
+              title: body.title || (runtime.autoTitle() ? meta.title : body.url),
               markdown: WEB_LIVE_ARCHIVE,
             }),
           };
@@ -638,7 +643,7 @@ export function createHub(options: HubOptions) {
         const markdown = body.cacheImages
           ? await cacheMarkdownImages(fetched.markdown, fetched.url, dataUrl => store.saveAsset(dataUrl), options.aiFetch, 40, signal)
           : fetched.markdown;
-        return { source: store.capture({ url: fetched.url, title: body.title || fetched.title, markdown }) };
+        return { source: store.capture({ url: fetched.url, title: body.title || (runtime.autoTitle() ? fetched.title : fetched.url), markdown }) };
       } finally { cleanup(); }
     });
     api.get('/web/image', async (request, reply) => {

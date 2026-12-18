@@ -44,12 +44,12 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
   const previous = history?.previous;
   let state = { version, automatic, previous, phase: history?.interrupted ? 'failed' : 'idle',
     ...(history?.interrupted ? { reason: 'interrupted' } : {}) };
-  let updater, pending, digest, timer, disposed = false, failures = 0;
+  let updater, pending, digest, notes, timer, disposed = false, failures = 0;
   let lastCheck = -Infinity;
   function change(phase, fields = {}) {
     // Keep the retry entry for a verified update. A check starts without a target.
     if (phase === 'failed' && state.next) fields = { next: state.next, ...fields };
-    state = { version, automatic, previous, phase, ...fields };
+    state = { version, automatic, previous, phase, ...fields, ...(fields.next && notes ? { notes } : {}) };
     notify(state);
   }
   function schedule(delay) {
@@ -90,7 +90,7 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
   async function run(command) {
     if (command === 'state' || disposed) return state;
     if (command === 'resume') {
-      if (!automatic || state.phase === 'ready' || state.reason === 'interrupted' || Date.now() - lastCheck < 60000) return state;
+      if (!automatic || state.reason === 'interrupted' || Date.now() - lastCheck < 60000) return state;
       command = 'background';
     }
     if (command === 'enable' || command === 'disable') {
@@ -103,9 +103,39 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
       return state;
     }
     if (['checking', 'downloading', 'installing'].includes(state.phase)) return state;
+    const before = state;
+    const install = command === 'install' && before.phase === 'ready';
+    const requested = command === 'download' && before.phase === 'available';
+    if (!install && !requested && command !== 'check' && command !== 'background') return state;
     try {
-      if (command === 'install' && state.phase === 'ready') {
-        const next = state.next;
+      // A machine can stay open for several releases. Resolve the stable tag
+      // again before using either a pending download or a cached installer.
+      lastCheck = Date.now();
+      change('checking', before.phase === 'ready' ? { next: before.next } : {});
+      const result = await getUpdater().checkForUpdates();
+      if (disposed) return state;
+      if (!result) throw new Error('Updater unavailable');
+      if (!result.isUpdateAvailable) {
+        pending = digest = notes = undefined;
+        change('current');
+        return state;
+      }
+      const { version: next, files, releaseNotes } = result.updateInfo;
+      if (!newer(next, version) || files?.length !== 1 ||
+          files[0].url !== 'Pellucid-Setup-' + next + '.exe' || !/^[A-Za-z0-9+/]{86}==$/.test(files[0].sha512)) {
+        throw new Error('Unexpected release manifest');
+      }
+      if (before.next && newer(before.next, next)) throw new Error('Stale release manifest');
+      notes = typeof releaseNotes === 'string' ? releaseNotes.slice(0, 32768) : undefined;
+      const cached = before.phase === 'ready' && pending && before.next === next && digest === files[0].sha512;
+      if (!cached) {
+        pending = undefined;
+        digest = files[0].sha512;
+        change('available', { next });
+        if (automatic || requested || install) await download();
+      } else if (!install) {
+        change('ready', { next });
+      } else {
         change('installing', { next });
         // Verify again after the file has been sitting in the update cache.
         if (!await checkFile(pending, digest).catch(() => false)) {
@@ -129,27 +159,12 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
           history?.ready();
           change('ready', { next, blocked: true });
         } else if (!disposed && state.phase === 'installing') updater.quitAndInstall(true, true);
-      } else if (command === 'download' && state.phase === 'available') {
-        await download();
-      } else if ((command === 'check' || command === 'background') && state.phase !== 'ready') {
-        lastCheck = Date.now();
-        change('checking');
-        const result = await getUpdater().checkForUpdates();
-        if (!result) throw new Error('Updater unavailable');
-        if (!result.isUpdateAvailable) change('current');
-        else {
-          const { version: next, files } = result.updateInfo;
-          if (!newer(next, version) || files?.length !== 1 ||
-              files[0].url !== 'Pellucid-Setup-' + next + '.exe' || !/^[A-Za-z0-9+/]{86}==$/.test(files[0].sha512)) {
-            throw new Error('Unexpected release manifest');
-          }
-          digest = files[0].sha512;
-          change('available', { next });
-          if (automatic) await download();
-        }
       }
     } catch (error) {
       if (state.phase === 'installing') change('failed', { reason: 'installer' });
+      else if (state.phase === 'checking' && before.phase === 'ready') {
+        change('ready', { next: before.next, reason: 'offline' });
+      }
       else change(error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ? 'unpublished' : 'failed');
     } finally {
       // Transient network failures get two early retries. Never retry an install.

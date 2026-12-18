@@ -1,0 +1,47 @@
+import { ExternalLink } from 'lucide-react';
+import { L, type Locale } from './i18n.ts';
+
+const guideUrl = 'https://pellucid-reading.tranquilgoose9.chatgpt.site/guide.html';
+
+export function UserGuide({ locale }: { locale: Locale }) {
+  const tr = (zh: string, en: string) => L(locale, zh, en);
+  const topics = [
+    [tr('导入和查找资料', 'Import and find sources'),
+      tr('点左上角「＋」打开 PDF、Markdown 或 TXT，也可以粘贴网址。网页可在线阅读，或保存离线正文。', 'Use + to open a PDF, Markdown or TXT file, or paste a link. Read the live page or save an offline copy.'),
+      tr('在资料栏搜索，或把多份资料加入合集。右键点击标签页可以复制完整标题。', 'Search the library or group sources in a collection. Right-click a tab to copy the full title.')],
+    [tr('接入本机模型', 'Connect a local model'),
+      tr('使用 Ollama 或 LM Studio 时，先下载模型并启动本地服务。使用 Codex CLI 时，先在终端运行 codex login 完成登录。', 'For Ollama or LM Studio, download a model and start the local server. For Codex CLI, run codex login in a terminal first.'),
+      tr('打开「设置 → 本机服务」，点「重新扫描」，在目标服务旁点「一键接入」。回到问答框左下角选择模型。', 'Go to Settings → Local AI, choose Rescan, then Connect next to the service. Select a model in the bottom left of Chat.'),
+      tr('未找到服务时，确认服务端口或命令行可用，再重启 Pellucid。CLI 可能将内容发送给云端模型。', 'If missing, check the server port or CLI in a terminal, then restart Pellucid. A CLI may send content to a cloud model.')],
+    [tr('通过 API 使用模型', 'Connect an API'),
+      tr('在「模型接入」选择与服务商相符的协议，填入接口地址和密钥，获取模型，选择后保存。也可以手填模型 ID。', 'In Models, select the provider protocol, enter the endpoint and key, fetch or enter a model ID and save.'),
+      tr('打开一份资料，在问答里试问「作者的主要结论是什么？」。点击回答中的引用可回到原文。', 'Open a document and ask “What is the main finding?” Select a citation to jump to the passage.')],
+    [tr('把 PDF 图表或公式发给 AI', 'Ask about a PDF figure or equation'),
+      tr('在 PDF 工具条选择「截图」，拖出矩形，连同图例、坐标轴和图注一起框住。窄窗口里先展开「标注」。', 'Select Snip on the PDF toolbar and drag around the figure, axes and caption. On narrow screens open the annotation menu first.'),
+      tr('点浮动工具条的星芒图标。确认问答框出现图片后，选择支持图片的模型，输入问题或直接发送。', 'Click the sparkle button. Check the image thumbnail in Chat, choose a vision model and send it with or without a question.'),
+      tr('复杂公式复制后有误，也可框选公式，请模型转成 LaTeX 并解释符号。', 'If a complex equation copies incorrectly, snip it and ask the model to transcribe it into LaTeX and explain the symbols.')],
+    [tr('高亮、批注和翻译', 'Highlight, annotate and translate'),
+      tr('划词后点颜色高亮，点气泡写批注。在「摘记」点击条目回到原文，双击原文标记可查看批注。', 'Select text and choose a color or the comment bubble. Select a clipping to return to the source, or double-click a mark to find its annotation.'),
+      tr('在「常规」打开划词翻译。默认必应，选中的内容会发送给所选翻译服务。', 'Turn on Selection translation in General. Selected text goes to the chosen translator, Bing by default.')],
+    [tr('对照阅读', 'Read side by side'),
+      tr('把第二份资料或标签拖到阅读区边缘。拖动栏标题改变方向，拖动分隔线调整大小，双击均分。第三份资料替换目标栏。', 'Drag a source or tab to a reader edge. Drag a title to rearrange, resize using the divider or double-click to split evenly. A third source replaces the target pane.')],
+    [tr('整理与导出笔记', 'Write and export notes'),
+      tr('在「笔记」填写阅读目的，生成后检查增删，再采纳需要的内容。也可以用「＋」直接新建独立笔记。', 'In Note, set a reading goal, generate the note, review changes and accept what you want. Use + for a standalone note.'),
+      tr('从「全部笔记」打开笔记，用右上角「⋯」导出 Markdown 或 PDF。在「设置 → 导出」配置 Notion、Obsidian 或 Typora。', 'Open Notes and use ⋯ to export Markdown or PDF. Set up Notion, Obsidian or Typora in Settings → Export.')],
+    [tr('使用浏览器扩展', 'Use the browser extension'),
+      tr('在「设置 → 连接」打开扩展目录。在浏览器扩展页开启开发者模式，选择「加载已解压的扩展程序」。', 'Open the extension folder from Settings → Connection. Enable developer mode on the browser extensions page and choose Load unpacked.'),
+      tr('核对两端配对码。单独下载的扩展可在「连接」复制令牌手动配对。打开网页，点「启用划词」，或直接开始临时问答。', 'Match the codes, or copy the token from Connection to pair a separate extension manually. Enable selection on a web page or start a temporary chat.')],
+  ];
+  return <div className="help-guide">
+    <div className="section-head"><strong>{tr('用户指南','User guide')}</strong>
+      <a className="tool-btn" href={guideUrl} target="_blank" rel="noreferrer" onClick={e => {
+        const bridge = (window as unknown as { pellucidDesktop?: { openExternal?: (url: string) => Promise<boolean> } }).pellucidDesktop;
+        if (bridge?.openExternal) { e.preventDefault(); void bridge.openExternal(guideUrl); }
+      }}>{tr('官网图文教程', 'Illustrated guide (中文)')} <ExternalLink size={14} /></a>
+    </div>
+    {topics.map(([heading, ...steps]) => <details key={heading} name="guide-topic">
+      <summary>{heading}</summary>
+      <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>
+    </details>)}
+  </div>;
+}

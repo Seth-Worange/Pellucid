@@ -19,6 +19,28 @@ async function fixture(t) {
   return { root, source, config, app, custom };
 }
 
+test('opt-in cleanup only removes verified library files and keeps unrelated content', async t => {
+  const { source, root, app, config } = await fixture(t);
+  const asset = join('assets', 'a'.repeat(64) + '.png');
+  await writeFile(join(source, asset), 'image');
+  await writeFile(join(source, 'assets', 'mine.png'), 'user');
+  let incomplete = false;
+  const target = await copyLibrary(source, root, config, app, { removeOriginal: true, onIncomplete: () => { incomplete = true; } });
+  assert.equal(incomplete, false);
+  assert.equal(await readLocation(config, source), target);
+  assert.equal(await readFile(join(target, asset), 'utf8'), 'image');
+  assert.equal(await readFile(join(source, 'assets', 'mine.png'), 'utf8'), 'user');
+  for (const file of ['pellucid.sqlite', 'pairing-token', asset]) await assert.rejects(readFile(join(source, file)), { code: 'ENOENT' });
+});
+
+test('failed validation keeps the original library and pointer', async t => {
+  const { source, root, app, config } = await fixture(t);
+  await writeFile(join(source, 'pairing-token'), 'invalid');
+  await assert.rejects(copyLibrary(source, root, config, app, { removeOriginal: true }));
+  assert.equal(await readLocation(config, source), source);
+  assert.equal(await readFile(join(source, 'pairing-token'), 'utf8'), 'invalid');
+});
+
 test('the chooser and copy both reject the install tree, including junctions, but allow siblings', async t => {
   const { root, source, config, app, custom } = await fixture(t);
   const alias = join(root, 'alias');

@@ -259,9 +259,28 @@ export function rankPassagesByRelevance(
     .map(item => item.text);
 }
 
-function inferMarkdownTitle(markdown: string, fallback: string) {
-  const heading = markdown.match(/^\s*#\s+(.+)$/m)?.[1]?.trim();
-  return (heading || fallback || '未命名文档').slice(0, 400);
+function inferMarkdownTitle(markdown: string, fallback: string, plain = false) {
+  const lines = markdown.slice(0, 16384).split(/\r?\n/);
+  let start = 0;
+  if (lines[0]?.trim() === '---') {
+    const end = lines.findIndex((s, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(s));
+    if (end > 0) {
+      const title = lines.slice(1, end).find(s => /^title\s*:/i.test(s))?.replace(/^title\s*:\s*/i, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (title && !/^[>|]/.test(title)) return title.slice(0, 400);
+      start = end + 1;
+    }
+  }
+  let fence = '', first = '';
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    const mark = /^(`{3,}|~{3,})/.exec(line)?.[1];
+    if (mark) { if (!fence) fence = mark; else if (line.startsWith(fence)) fence = ''; continue; }
+    if (!line || fence) continue;
+    first ||= line;
+    const heading = line.match(/^#\s+(.+)/)?.[1] || (/^=+\s*$/.test(lines[i + 1] ?? '') ? line : '');
+    if (heading) return heading.replace(/\s+#+$/, '').trim().slice(0, 400);
+  }
+  return ((plain && first.length <= 120 && first) || fallback || '未命名文档').slice(0, 400);
 }
 
 function readLocalMarkdownFile(rawPath: string) {
@@ -275,12 +294,12 @@ function readLocalMarkdownFile(rawPath: string) {
   const markdown = content.length > MAX_ARCHIVE_CHARS ? content.slice(0, MAX_ARCHIVE_CHARS) : content;
   const fallback = basename(resolved, ext);
   return {
-    url: pathToFileURL(resolved).href, title: inferMarkdownTitle(markdown, fallback), markdown,
+    url: pathToFileURL(resolved).href, fallback, markdown,
     digest: hash(bytes), writable: content.length <= MAX_ARCHIVE_CHARS && Buffer.from(decoded).equals(bytes), decoded,
   };
 }
 
-export function openStore(directory: string) {
+export function openStore(directory: string, autoTitle = () => true) {
   const archiveDir = join(directory, 'archive');
   const assetsDir = join(directory, 'assets');
   const pdfsDir = join(directory, 'pdfs');
@@ -445,7 +464,7 @@ export function openStore(directory: string) {
     const nextCollection = patch.collection !== undefined ? patch.collection.trim().slice(0, 60) : (current.collection ?? '');
     db.prepare(`UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?,
       note_title_override = coalesce(?, note_title_override),
-      pdf_title_manual = CASE WHEN kind = 'pdf' AND ? THEN 1 ELSE pdf_title_manual END,
+      pdf_title_manual = CASE WHEN ? THEN 1 ELSE pdf_title_manual END,
       updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, name?.trim() ?? null, Number(patch.title !== undefined), id);
     return source(id);
   }
@@ -738,7 +757,9 @@ export function openStore(directory: string) {
       db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title) VALUES (?, ?, ?, ?)').run(id, 'web', url, input.title);
       const retained = input.markdown === WEB_LIVE_ARCHIVE ? existingRow : undefined;
       const versionId = retained?.versionId ?? upsertVersion(id, input.markdown);
-      db.prepare('UPDATE sources SET versionId = ?, title = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, retained?.title ?? input.title, id);
+      const title = !autoTitle() ? existingRow?.title ?? input.title
+        : /^https?:\/\//i.test(input.title) ? inferMarkdownTitle(input.markdown, input.title) : input.title;
+      db.prepare('UPDATE sources SET versionId = ?, title = CASE WHEN pdf_title_manual = 1 THEN title ELSE ? END, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, retained?.title ?? title, id);
       if (annotation) {
         db.prepare('INSERT INTO annotations (id, source_id, versionId, anchor, color) VALUES (?, ?, ?, ?, ?)')
           .run(annotation.id, id, versionId, JSON.stringify(annotation.anchor), annotation.color ?? 'amber');
@@ -797,7 +818,15 @@ Rereading a paragraph makes it feel familiar. Close the page and try explaining 
 
 ## Keep reading
 
-Use **+** to open a PDF, Markdown file or web page. Drag another document into the reader to compare the two. To revisit this walkthrough, open **Settings → Help**.` :
+Use **+** to open a PDF, Markdown file or web page. Drag another document into the reader to compare the two.
+
+## Ask about a figure
+
+1. Start your local model server or sign in to your CLI. Open **Settings → Local AI**, rescan and connect. If you have an API key, choose **Models** instead.
+2. Open a PDF. Hold **Alt** (Option on Mac) and drag across the figure and its caption.
+3. Click the sparkle on the floating toolbar. In Chat, choose a vision model and ask which comparison supports the conclusion.
+
+Find the walkthrough and illustrated guide in **Settings → Help**.` :
           `# 欢迎使用 Pellucid
 
 一份值得重读的笔记，往往从一个你想弄明白的问题开始。
@@ -814,7 +843,15 @@ Use **+** to open a PDF, Markdown file or web page. Drag another document into t
 
 ## 继续阅读
 
-用左上角的 **＋** 打开 PDF、Markdown 或网页。把第二份资料拖进阅读区，就能对照阅读。想再走一遍引导，打开 **设置 → 帮助**。`;
+用左上角的 **＋** 打开 PDF、Markdown 或网页。把第二份资料拖进阅读区，就能对照阅读。
+
+## 用论文里的图提问
+
+1. 启动本地模型服务或登录命令行工具。打开 **设置 → 本机服务**，重新扫描，点「一键接入」。有 API 密钥也可以在「模型接入」配置。
+2. 打开 PDF，按住 **Alt**（Mac 用 Option）拖动，框住图表和图注。
+3. 点悬浮工具条的星芒图标。在问答里选择支持图片的模型，试问「哪一组对比最能支持作者的结论？」。
+
+在 **设置 → 帮助** 可以重走引导，也能打开完整图文教程。`;
         db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, text), id);
       }
       const result = source(id);
@@ -834,7 +871,7 @@ Use **+** to open a PDF, Markdown file or web page. Drag another document into t
     if (input.path?.trim()) {
       const file = readLocalMarkdownFile(input.path);
       url = file.url;
-      title = input.title?.trim() || file.title;
+      title = input.title?.trim() || (autoTitle() ? inferMarkdownTitle(file.markdown, file.fallback, /\.txt$/i.test(file.url)) : file.fallback);
       markdown = file.markdown;
       fileHash = file.digest;
       if (!markdown) throw new HttpError(400, '文件内容为空');
@@ -843,6 +880,8 @@ Use **+** to open a PDF, Markdown file or web page. Drag another document into t
       title = inferMarkdownTitle(markdown, input.title?.trim() || '本地笔记');
       const slug = title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'note';
       url = `local://markdown/${slug}-${hash(markdown).slice(0, 10)}`;
+      if (!autoTitle()) title = input.title?.trim() || '本地笔记';
+      else if (input.plainText) title = inferMarkdownTitle(markdown, title, true);
     } else {
       throw new HttpError(400, '请提供本地文件路径或 Markdown 正文');
     }
@@ -853,7 +892,7 @@ Use **+** to open a PDF, Markdown file or web page. Drag another document into t
       const id = existing ?? randomUUID();
       db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title) VALUES (?, ?, ?, ?)').run(id, 'markdown', url, title);
       const versionId = upsertVersion(id, markdown);
-      db.prepare('UPDATE sources SET versionId = ?, title = ?, local_file_hash = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      db.prepare('UPDATE sources SET versionId = ?, title = CASE WHEN pdf_title_manual = 1 THEN title ELSE ? END, local_file_hash = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(versionId, title, fileHash, id);
       db.exec('COMMIT');
       return source(id);
@@ -994,7 +1033,8 @@ Use **+** to open a PDF, Markdown file or web page. Drag another document into t
       if (current.kind !== 'markdown' && current.kind !== 'pdf' && current.kind !== 'web') {
         throw new HttpError(400, '不支持更新此来源的正文索引');
       }
-      const title = current.kind === 'markdown' ? inferMarkdownTitle(clean, current.title) : current.title;
+      const title = current.kind === 'markdown' && autoTitle() && !db.prepare('SELECT pdf_title_manual FROM sources WHERE id = ?').get(id)?.pdf_title_manual
+        ? inferMarkdownTitle(clean, current.title, /\.txt$/i.test(current.url)) : current.title;
       const localPath = current.kind === 'markdown' && current.url.startsWith('file://') ? fileURLToPath(current.url) : null;
       if ((localPath || baseVersion !== undefined) && baseVersion !== current.versionId) {
         throw new HttpError(409, '正文版本已更新，请重新载入后再保存');

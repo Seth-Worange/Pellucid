@@ -37,7 +37,8 @@ test('translation keys stay with their service and only status is returned to th
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-translation-'));
   t.after(() => rm(dir,{recursive:true,force:true}));
   let runtime = createRuntimeConfig({dataDir:dir});
-  assert.equal(runtime.view().translator,'google-web');
+  assert.equal(runtime.view().translator,'bing');
+  assert.equal(runtime.translation.provider,'bing');
   for (const translator of WEB_TRANSLATORS) {
     runtime.update({translator});
     assert.equal(runtime.translation.provider, translator);

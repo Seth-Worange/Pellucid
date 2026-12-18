@@ -13,6 +13,7 @@ import { HttpError, replaceFile } from './store.ts';
 import { openCodePlan, openCodeRoute, sameOpenCodeService, type OpenCodeModel } from '../../shared/opencode.ts';
 
 interface StoredSettings {
+  autoSourceTitle?: boolean;
   translator?: TranslatorProvider;
   translatorKeys?: Partial<Record<TranslatorProvider, string>>;
   microsoftRegion?: string;
@@ -255,7 +256,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function view(): HubSettingsView {
     const cfg = effective();
     return {
-      translator: stored.translator ?? 'google-web',
+      autoSourceTitle: stored.autoSourceTitle,
+      translator: stored.translator ?? 'bing',
       translatorKeys: Object.fromEntries(Object.entries(stored.translatorKeys ?? {}).map(([name,key]) => [name, Boolean(key)])),
       microsoftRegion: stored.microsoftRegion ?? '',
       tencentId: stored.tencentId ?? '',
@@ -303,6 +305,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiReasoningEffort: active.aiReasoningEffort,
       aiVisionModel: active.aiVisionModel || undefined,
       aiFavoriteModels: favorites,
+      autoSourceTitle: stored.autoSourceTitle,
       interactiveVisuals: active.interactiveVisuals,
     };
   }
@@ -316,6 +319,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function update(patch: HubSettingsPatch) {
     const next: StoredSettings = { ...stored };
     if (patch.zoteroDirectory !== undefined) next.zoteroDirectory = patch.zoteroDirectory.trim() ? zoteroRoot(patch.zoteroDirectory) : '';
+    if (patch.autoSourceTitle !== undefined) next.autoSourceTitle = patch.autoSourceTitle;
     if (patch.translator) {
       next.translator = patch.translator;
       if (patch.translatorKey !== undefined) next.translatorKeys = { ...next.translatorKeys, [patch.translator]: patch.translatorKey.trim() };
@@ -402,8 +406,9 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   }
 
   return {
+    autoTitle: () => stored.autoSourceTitle !== false,
     get translation() {
-      const provider = stored.translator ?? 'google-web';
+      const provider = stored.translator ?? 'bing';
       return { provider, key: stored.translatorKeys?.[provider] ?? '', region: stored.microsoftRegion, secretId: stored.tencentId };
     },
     get zoteroDirectory() { return stored.zoteroDirectory; },
