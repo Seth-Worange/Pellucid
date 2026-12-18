@@ -78,6 +78,9 @@ export default defineContentScript({
         display: flex;
         border-radius: 21px;
         --panel-paper: #f7f8fa;
+        --panel-blur: 2px;
+        --panel-tint: 64%;
+        color-scheme: light dark;
         background: linear-gradient(transparent 90px, var(--panel-paper) 128px);
         box-shadow:
           0 0 0 0.5px rgba(15, 23, 42, 0.10),
@@ -117,8 +120,6 @@ export default defineContentScript({
         pointer-events: none;
         --glass-lens: initial;
         --lg-scatter: 7px;
-        --panel-blur: 2px;
-        --panel-tint: 64%;
         background: linear-gradient(transparent 34%, var(--panel-paper) 93%),
           color-mix(in srgb, var(--panel-paper) var(--panel-tint), transparent);
         backdrop-filter: blur(var(--panel-blur)) saturate(135%) var(--glass-lens, blur(var(--lg-scatter)));
@@ -180,6 +181,8 @@ export default defineContentScript({
         opacity: 1;
         background: #2b88eb;
       }
+      .drawer[data-theme='light'] { color-scheme: light; }
+      .drawer[data-theme='dark'] { color-scheme: dark; }
       .ext-tooltip {
         position: absolute;
         top: 50%;
@@ -190,16 +193,14 @@ export default defineContentScript({
         padding: 6px 11px;
         border-radius: 10px;
         border: 0;
-        background:
-          linear-gradient(152deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.12) 100%),
-          rgba(255, 255, 255, 0.78);
-        -webkit-backdrop-filter: blur(18px) saturate(190%);
-        backdrop-filter: blur(18px) saturate(190%);
-        color: #111827;
+        background: linear-gradient(to bottom, light-dark(#fff9, #fff2), transparent 48%),
+          color-mix(in srgb, var(--panel-paper) max(82%, var(--panel-tint)), transparent);
+        backdrop-filter: blur(min(12px, var(--panel-blur) * 4)) saturate(135%);
+        color: light-dark(#111827, #f3f4f6);
         box-shadow:
-          0 0 0 0.5px rgba(15, 23, 42, 0.09),
-          0 8px 24px rgba(15, 23, 42, 0.14),
-          inset 0 1px 1px rgba(255, 255, 255, 0.88);
+          0 0 0 .6px light-dark(#0f172a21, #ffffff24),
+          0 5px 16px -5px light-dark(#0f172a38, #0009),
+          inset 0 1px 1px light-dark(#fffe, #fff3);
         font: 500 12px/1.4 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
         animation: tipIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -220,18 +221,6 @@ export default defineContentScript({
       .drawer[data-theme='dark'] .resize-handle::after {
         background: rgba(255, 255, 255, 0.24);
       }
-      .drawer[data-theme='dark'] .ext-tooltip {
-        background:
-          linear-gradient(152deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%),
-          rgba(26, 28, 34, 0.84);
-        -webkit-backdrop-filter: blur(18px) saturate(160%);
-        backdrop-filter: blur(18px) saturate(160%);
-        color: #f3f4f6;
-        box-shadow:
-          0 0 0 0.5px rgba(255, 255, 255, 0.14),
-          0 10px 28px rgba(0, 0, 0, 0.52),
-          inset 0 1px 0 rgba(255, 255, 255, 0.16);
-      }
       @media (prefers-color-scheme: dark) {
         .drawer:not([data-theme='light']) {
           --panel-paper: #111111;
@@ -245,18 +234,6 @@ export default defineContentScript({
         }
         .drawer:not([data-theme='light']) .resize-handle::after {
           background: rgba(255, 255, 255, 0.24);
-        }
-        .drawer:not([data-theme='light']) .ext-tooltip {
-          background:
-            linear-gradient(152deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 100%),
-            rgba(26, 28, 34, 0.84);
-          -webkit-backdrop-filter: blur(18px) saturate(160%);
-          backdrop-filter: blur(18px) saturate(160%);
-          color: #f3f4f6;
-          box-shadow:
-            0 0 0 0.5px rgba(255, 255, 255, 0.14),
-            0 10px 28px rgba(0, 0, 0, 0.52),
-            inset 0 1px 0 rgba(255, 255, 255, 0.16);
         }
       }
       @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
@@ -274,9 +251,9 @@ export default defineContentScript({
 
     const materials = new LiquidGlassController(shadow, 'panel-lg', false);
     const applyGlass = ({ blur = DEFAULT_APPEARANCE.blur, opacity = DEFAULT_APPEARANCE.opacity }: typeof DEFAULT_APPEARANCE) => {
-      glass.style.setProperty('--panel-blur', `${blur}px`);
+      drawer.style.setProperty('--panel-blur', `${blur}px`);
       glass.style.setProperty('--lg-scatter', `${Math.min(7, blur * 3.5)}px`);
-      glass.style.setProperty('--panel-tint', `${Math.min(100, 50 + opacity * 100)}%`);
+      drawer.style.setProperty('--panel-tint', `${Math.min(100, 50 + opacity * 100)}%`);
     };
     let width = DEFAULT_OVERLAY_WIDTH;
     let open = false;

@@ -1353,29 +1353,7 @@ button.reference:hover:not(:disabled) {
   overflow: auto;
 }
 
-/* Unified Rounded Tooltip Layer (Desktop Parity) */
-@keyframes tooltipIn {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.app-tooltip {
-  position: fixed;
-  z-index: 10000;
-  pointer-events: none;
-  margin: 0;
-  inset: auto;
-  overflow: visible;
-  max-width: min(240px, calc(100vw - 16px));
-  padding: 6px 11px;
-  border-radius: 10px;
-  border: 0;
-  color: var(--lg-ink, var(--ink));
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.42;
-  white-space: pre-line;
-  animation: tooltipIn var(--dur-fast) var(--ease);
-}
+.app-tooltip { --tooltip-width: 240px; font-size: 12px; }
 :root[data-theme='dark'] button.primary {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 12px -4px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }

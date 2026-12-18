@@ -40,6 +40,10 @@
     linear-gradient(160deg, var(--chrome-glint), transparent 68%),
     color-mix(in srgb, var(--pill-active) 93%, white);
   --chrome-well: color-mix(in srgb, var(--ink) 5%, transparent);
+  /* Repeated image tools and short-lived drop targets need readable ink
+     over arbitrary pixels without allocating a lens for every item. */
+  --chrome-overlay: color-mix(in srgb, var(--card-bg) min(98%, 76% + var(--glass-alpha, .14) * 70%), transparent);
+  --chrome-overlay-filter: blur(min(10px, var(--glass-blur, 2px) * 4)) saturate(135%);
 }
 
 /* One outline per group. Highlight the current position inside the well. */
@@ -61,7 +65,7 @@
   box-shadow: none;
   border-color: transparent;
 }
-:is(.titlebar-tools, .chat-header, .reader-subbar, .home-capture-actions) button.tool-btn:not(:hover, [aria-pressed='true']) {
+:is(.titlebar-tools, .chat-header, .reader-subbar, .home-capture-actions) button.tool-btn:not(:hover, [aria-pressed='true'], [data-active='true']) {
   background: transparent;
 }
 :is(.titlebar-tools, .titlebar-right, .masthead-actions) button[aria-pressed='true'] {
@@ -117,8 +121,8 @@
   box-shadow: inset 0 1px 0 var(--chrome-fill);
 }
 :is(.chat-ui > dialog:modal) .chat-ui-head {
-  background: color-mix(in srgb, var(--card-bg) 86%, transparent);
-  backdrop-filter: blur(var(--glass-blur, 2px)) saturate(135%);
+  background: var(--chrome-overlay);
+  backdrop-filter: var(--chrome-overlay-filter);
 }
 
 .glass-adjustments { display: grid; gap: 12px 24px; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
@@ -155,12 +159,13 @@
     --chrome-surface: var(--card-bg);
     --chrome-selection: var(--pill-active);
     --chrome-well: var(--sidebar-bg);
+    --chrome-overlay: var(--card-bg);
+    --chrome-overlay-filter: none;
     --chrome-rim: inset 0 0 0 1px var(--divider);
     --chrome-shadow: var(--chrome-rim);
     --chrome-fill: transparent;
     --chrome-glint: transparent;
   }
-  .chat-ui > dialog:modal .chat-ui-head { background: var(--card-bg); backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   :is(.tab-pill, .sliding-pill, .anim-seg-pill, .source-tab.active, .seg-btn[aria-pressed='true']) {

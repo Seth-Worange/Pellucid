@@ -3682,7 +3682,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
         />
       ) : (
         <div className="md-shell">
-          <div className="reader-subbar" data-liquid-glass="control">
+          <div className="reader-subbar" data-liquid-glass={readerMode === 'read' ? 'control' : 'navigation'}>
             <div className="subbar-group">
               <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
               {isWeb && desktopBridge && (

@@ -1182,7 +1182,7 @@ export const PdfViewer = memo(function PdfViewer({
   const activeWidth = selectedDrawing ? selectedDrawing.strokeWidth ?? 2.5 : strokeWidth;
   const showStyleBar = ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool);
   return <div className="pdf-shell" data-pdf-toolbar={sideBySide ? 'inline' : stacked ? 'stack' : 'single'}>
-    <div ref={toolsRef} className="reader-subbar" data-liquid-glass="navigation">
+    <div ref={toolsRef} className="reader-subbar" data-liquid-glass={sideBySide ? 'navigation' : 'control'}>
       <div className="subbar-group">
         {outline.length > 0 && (
           <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
@@ -1293,7 +1293,9 @@ export const PdfViewer = memo(function PdfViewer({
     </div>
 
     {(editingNote || selectedDrawing || showStyleBar) && (
-      <div data-liquid-glass="navigation" onMouseDown={e => { if ((e.target as HTMLElement).closest("button")) e.preventDefault(); }} className={`pdf-annot-bar${showStyleBar ? '' : ' floating'}`} role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
+      <div data-liquid-glass={sideBySide && showStyleBar ? 'navigation' : 'control'}
+        onMouseDown={e => { if ((e.target as HTMLElement).closest("button")) e.preventDefault(); }}
+        className={`pdf-annot-bar${showStyleBar ? '' : ' floating'}`} role="toolbar" aria-label={L(locale, '标注属性', 'Annotation style')}>
         <div className="annot-colors">
           {(stylingNote ? ['#20242c', ...DRAW_COLORS] : DRAW_COLORS).map(c => {
             const active = (stylingNote ? activeNoteStyle.textColor : selectedDrawing?.color ?? drawColor) === c;
@@ -1302,8 +1304,8 @@ export const PdfViewer = memo(function PdfViewer({
               <button
                 key={c}
                 type="button"
-                className={`annot-color-dot${active ? ' active' : ''}`}
-                style={{ background: c }}
+                className="glass-swatch"
+                style={{ '--dot': c, '--ring': c + '55' } as CSSProperties}
                 aria-label={colorName}
                 aria-pressed={active}
                 title={colorName}

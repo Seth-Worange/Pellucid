@@ -24,6 +24,7 @@
 /* Theme-level base tokens (light default) */
 :root {
   --lg-tint-color: #ffffff;
+  --lg-control-cover: .33;
   --lg-thin: 0.06;
   --lg-dense: 0.22;
   --lg-sat: 1.8;
@@ -58,6 +59,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     --lg-tint-color: rgb(20 20 24);
+    --lg-control-cover: .66;
     --lg-thin: 0.16;
     --lg-dense: 0.38;
     --lg-sat: 1.6;
@@ -86,6 +88,7 @@
 
 :root[data-theme='dark'] {
   --lg-tint-color: rgb(20 20 24);
+  --lg-control-cover: .66;
   --lg-thin: 0.16;
   --lg-dense: 0.38;
   --lg-sat: 1.6;
@@ -220,11 +223,14 @@
   --lg-blur-src: var(--toolbar-glass-blur, 2px);
 }
 
+/* Reading controls move over text and sometimes white paper in dark mode.
+   Keep ink stable without sampling a PDF canvas on scroll. */
 [data-liquid-glass="control"] {
   --lg-elevation: 0 6px 16px -10px;
   --lg-shadow-k: .84;
   --lg-catch: .78;
-  --lg-tint-a: min(.94, calc(var(--lg-k) * .42));
+  --lg-scatter: min(6px, var(--lg-blur-src) * 3);
+  --lg-legibility: var(--lg-control-cover);
 }
 
 /* Protect action labels over dense text, especially in native top-layer
@@ -234,10 +240,15 @@
   --lg-scatter: min(7px, var(--lg-blur-src) * 3.5);
   --lg-legibility: .28;
 }
+/* Small menu items and search results can sit directly above printed text. */
+[data-liquid-glass="popover"]:is(.pdf-markup-menu, .find-bar, .custom-select-menu,
+    .quick-add, .source-action-menu, .note-export-menu, .composer-model-popover, .effort-popover) {
+  --lg-legibility: max(.52, var(--lg-control-cover));
+}
 [data-liquid-glass="modal"]:not(.glass-preview-panel) {
   --lg-legibility: .4;
 }
-[data-liquid-glass="popover"], [data-liquid-glass="modal"]:not(.glass-preview-panel) {
+[data-liquid-glass="control"], [data-liquid-glass="popover"], [data-liquid-glass="modal"]:not(.glass-preview-panel) {
   /* Leave the full opacity range adjustable after applying the text veil. */
   --lg-cover: max(var(--lg-floor, 0), var(--lg-legibility));
   --lg-tint-a: min(.97, calc(
@@ -254,6 +265,25 @@
 .chat-stage button.chat-scroll-bottom-btn {
   --lg-tint-a: clamp(.78, var(--lg-alpha-src), .96);
   --lg-elevation: 0 5px 15px -6px;
+}
+
+/* Both hosts use TooltipLayer. Keep long titles and URLs inside narrow panels. */
+.app-tooltip {
+  position: fixed; z-index: 10000; pointer-events: none;
+  margin: 0; inset: auto; overflow: visible;
+  width: max-content; max-width: min(var(--tooltip-width, 22rem), calc(100vw - 16px));
+  overflow-wrap: anywhere; white-space: pre-line;
+  padding: 6px 11px; border-radius: 10px; border: 0;
+  color: var(--lg-ink, var(--ink));
+  font-size: .8571rem; font-weight: 500; line-height: 1.42;
+  --lg-tint-a: clamp(.74, var(--lg-alpha-src), .96);
+  --lg-elevation: 0 6px 16px -7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-tooltip { animation: glass-tip-in var(--dur-fast) var(--ease); }
+}
+@keyframes glass-tip-in {
+  from { opacity: 0; transform: translateY(3px); }
 }
 
 /* Layer 6: Text & icon ink blending (multiply on light glass, plus-lighter on dark glass) */

@@ -10,11 +10,9 @@
 }
 .guide-position { width: min(306px, 100vw - 24px); }
 .guide-position .guide-card {
-  pointer-events: auto; padding: 12px 16px 14px;
-  border: 1px solid var(--divider); border-radius: 19px; color: var(--ink);
-  background: color-mix(in srgb, var(--card-bg) 95%, transparent);
-  backdrop-filter: blur(22px) saturate(1.2);
-  box-shadow: var(--chrome-rim), 0 12px 40px rgba(15,23,42,.14), 0 2px 7px rgba(15,23,42,.08);
+  position: relative; pointer-events: auto; padding: 12px 16px 14px;
+  border-radius: 19px; color: var(--ink);
+  --lg-legibility: max(.58, var(--lg-control-cover));
 }
 .guide-card :is(header,footer) { display: flex; align-items: center; gap: 8px; }
 .guide-card header strong { flex: 1; font-size: 1rem; }

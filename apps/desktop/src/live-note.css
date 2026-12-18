@@ -68,8 +68,9 @@
 }
 .live-note .image-sizes {
   display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 3;
-  padding: 3px; gap: 1px; border-radius: 10px; border: 1px solid var(--divider);
-  background: var(--card-bg); box-shadow: 0 2px 12px #0002;
+  padding: 3px; gap: 1px; border-radius: 11px;
+  background: var(--chrome-overlay); box-shadow: var(--chrome-shadow);
+  backdrop-filter: var(--chrome-overlay-filter);
 }
 .live-note .note-image:focus-within .image-sizes { display: flex; bottom: calc(100% + 3px); }
 .live-note .cm-line:first-child .note-image:focus-within .image-sizes { top: 4px; bottom: auto; left: 4px; }
@@ -80,6 +81,7 @@
   background: transparent; box-shadow: none; border: 0; white-space: nowrap; cursor: pointer;
 }
 .live-note :is(.image-sizes,.grid-actions) button:hover { background: var(--hover); color: var(--ink); }
+.live-note :is(.image-sizes,.grid-actions) button:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
 .live-note .image-sizes button[aria-pressed=true] { color: var(--sky); background: var(--track); }
 .live-note .note-math [role=button] { cursor: pointer; }
 .live-note .note-math textarea { display: block; width: 100%; font: .93em var(--ui-font-mono); }

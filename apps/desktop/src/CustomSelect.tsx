@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import { usePresence } from './motion.tsx';
@@ -32,12 +32,15 @@ export function CustomSelect({
   disabled = false,
 }: CustomSelectProps) {
   const [open, setOpen] = useState(false);
+  const menuId = useId();
   const menuView = usePresence(open ? true : null, 140);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [pos, setPos] = useState<{ left: number; top: number; minWidth: number }>({
+  const [pos, setPos] = useState({
     left: -9999,
     top: -9999,
     minWidth: 120,
+    maxHeight: 260,
+    above: false,
   });
 
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -109,22 +112,39 @@ export function CustomSelect({
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;
     const tr = triggerRef.current.getBoundingClientRect();
-    const mb = menuRef.current.getBoundingClientRect();
+    // Clear the entire floating toolbar. Measure before the opening scale
+    // animation so a menu above its trigger keeps the same gap after settling.
+    const anchor = triggerRef.current.closest('[role="toolbar"]')?.getBoundingClientRect() ?? tr;
+    const menu = menuRef.current;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const minWidth = Math.max(tr.width, 132);
-    const width = Math.max(mb.width, minWidth);
+    const minWidth = Math.min(Math.max(tr.width, 132), vw - 16);
+    const width = Math.max(menu.offsetWidth, minWidth);
 
     let left = tr.left;
     if (left + width > vw - 8) left = Math.max(8, vw - width - 8);
     if (left < 8) left = 8;
 
-    let top = tr.bottom + 4;
-    if (top + mb.height > vh - 8 && tr.top - 4 - mb.height >= 8) {
-      top = tr.top - 4 - mb.height;
-    }
-    setPos({ left: Math.round(left), top: Math.round(top), minWidth: Math.round(minWidth) });
+    const gap = 6;
+    const below = vh - anchor.bottom - gap - 8;
+    const above = anchor.top - gap - 8;
+    const height = Math.min(260, menu.scrollHeight);
+    const flip = height > below && above > below;
+    const maxHeight = Math.max(0, Math.floor(Math.min(260, flip ? above : below)));
+    const top = flip ? anchor.top - gap - Math.min(height, maxHeight) : anchor.bottom + gap;
+    setPos({ left: Math.round(left), top: Math.round(top), minWidth: Math.round(minWidth), maxHeight, above: flip });
   }, [open, options.length]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const option = menu?.children[activeIdx] as HTMLElement | undefined;
+    if (!menu || !option) return;
+    if (option.offsetTop < menu.scrollTop) menu.scrollTop = option.offsetTop;
+    else if (option.offsetTop + option.offsetHeight > menu.scrollTop + menu.clientHeight) {
+      menu.scrollTop = option.offsetTop + option.offsetHeight - menu.clientHeight;
+    }
+  }, [open, activeIdx, pos.maxHeight]);
 
   return (
     <>
@@ -134,6 +154,8 @@ export function CustomSelect({
         role="combobox"
         aria-expanded={open}
         aria-haspopup="listbox"
+        aria-controls={open ? menuId : undefined}
+        aria-activedescendant={open && options[activeIdx] ? `${menuId}-${activeIdx}` : undefined}
         aria-label={ariaLabel}
         disabled={disabled}
         className={`custom-select-trigger size-${size} variant-${variant}${assigned ? ' assigned' : ''}${open ? ' open' : ''}${className ? ` ${className}` : ''}`}
@@ -146,17 +168,20 @@ export function CustomSelect({
       {menuView.value !== null && createPortal(
         <div
           ref={menuRef}
+          id={menuId}
           role="listbox"
           aria-label={ariaLabel}
           data-liquid-glass="popover" className="custom-select-menu"
           data-state={menuView.closing ? 'closed' : 'open'}
-          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth }}
+          style={{ left: pos.left, top: pos.top, minWidth: pos.minWidth, maxHeight: pos.maxHeight,
+            transformOrigin: pos.above ? 'bottom left' : 'top left' }}
         >
           {options.map((opt, idx) => {
             const isSelected = opt.value === value;
             return (
               <button
                 key={opt.value}
+                id={`${menuId}-${idx}`}
                 type="button"
                 role="option"
                 aria-selected={isSelected}
