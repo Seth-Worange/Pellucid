@@ -60,6 +60,8 @@ On a Mac, check **About This Mac** to identify your chip. Current builds are ad 
 
 Drag a second document from the library or tab bar into the reader to compare two sources side by side or vertically. Drop another document onto either view to replace it while keeping the original tab. Use the controls at either end of the title bar to hide and reopen the side panes.
 
+Drag a view’s title to the left or right edge to place it beside the other document, or to the top or bottom to stack them. Drag the divider to resize the views. Double-click it to split the space evenly.
+
 <p align="center">
   <img src="docs/images/workflow-en.png" width="100%" alt="Open a source, annotate, ask questions, and write a note" />
 </p>

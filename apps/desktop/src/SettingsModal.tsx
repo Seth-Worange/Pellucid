@@ -577,7 +577,7 @@ export function SettingsModal({
                     ].map((heading, i) => <div key={heading}><b>{heading}</b><p>{[
                       L(locale, '点左上角「＋」新建笔记、打开本地文件或粘贴网址。', 'Use + to create a note, open a local file or paste a URL.'),
                       L(locale, '选中文字后点色点高亮，或点星形图标提问。可在「模型接入」中配置模型。', 'Select text and pick a highlight color or the sparkle to ask a question. Set up a model in Models.'),
-                      L(locale, '将资料或标签页拖到阅读区边缘。已有两栏时，拖入的资料会替换目标栏，原标签保留。', 'Drag a source or tab to a reader edge. When both views are open, drop to replace one and keep its tab.'),
+                      L(locale, '拖入第二份资料开始对照。拖动栏标题到边缘改变方向，拖动分隔线调整大小，双击均分。拖入第三份资料只替换目标栏。', 'Drag in a second document. Drag a title to an edge to rearrange, or drag the divider to resize. Double-click it to split evenly. A third document replaces the target view.'),
                       L(locale, '从「全部笔记」打开笔记，点右上角「⋯」导出 Markdown 或 PDF。', 'Open a note from Notes and choose Markdown or PDF from its ⋯ menu.'),
                     ][i]}</p></div>)}
                   </details>

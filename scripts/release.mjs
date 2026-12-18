@@ -71,7 +71,7 @@ function main() {
   });
   files.forEach((file, i) => writeFileSync(resolve(root, file), updated[i]));
   git('commit', '-m', 'chore: release ' + tag, '--', ...files);
-  git('tag', '-a', tag, '-m', 'Pellucid ' + tag, '-m', notes);
+  git('tag', '-a', tag, '--cleanup=whitespace', '-m', 'Pellucid ' + tag, '-m', notes);
   git('push', '--atomic', 'origin', 'refs/heads/main', 'refs/tags/' + tag);
   console.log('已推送 ' + tag + '，请查看 GitHub Actions 构建结果。');
 }

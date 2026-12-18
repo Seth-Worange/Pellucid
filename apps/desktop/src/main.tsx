@@ -1896,6 +1896,8 @@ function App() {
         />
       )}
 
+      {showReader && split.divider}
+      {showReader && split.preview}
       {tabIds.map(id => (id === selectedId || visited.has(id) || split.ids?.includes(id)) && (
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
@@ -3494,7 +3496,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                 {centerNote && !visibleProposal ? (renamingNote
                   ? <NoteNameInput value={noteTitle || libraryTitle || reading.source.title} locale={locale}
                     save={name => onRenameNote(sourceId, name)} close={() => setRenamingNote(false)} />
-                  : <h2><button className="note-name" type="button" title={L(locale, '重命名笔记', 'Rename note')}
+                  : <h2><button className="note-name" type="button" draggable={!!splitHeader} title={L(locale, '重命名笔记', 'Rename note')}
                     onClick={() => setRenamingNote(true)}>{noteTitle || libraryTitle || reading.source.title}</button></h2>)
                   : !proposal && <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
                 {proposal && !noteView.conflict && <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
@@ -3622,6 +3624,12 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
   return <>
     <main className="reader-pane">
       {!centerNote && splitHeader}
+      {!centerNote && !splitHeader && isPdf && (
+        <header className="pdf-document-heading">
+          <PaneGrip pane="reader" title={L(locale, '拖动阅读栏', 'Move reader pane')} />
+          <h2 title={libraryTitle || reading.source.title}>{libraryTitle || reading.source.title}</h2>
+        </header>
+      )}
       {!reading || (!centerNote && !archiveVersion) ? (
         <div className="reader-load-message" role="status">
           <span>{loadError || L(locale, '正在打开资料…', 'Opening source…')}</span>
@@ -3631,6 +3639,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
         <Suspense fallback={<div className="muted" aria-busy="true">{L(locale, '加载 PDF…', 'Loading PDF…')}</div>}>
         <PdfViewer
           sideBySide={sideBySide}
+          stacked={!!splitHeader && !sideBySide}
           active={active}
           locale={locale}
           sourceId={sourceId}

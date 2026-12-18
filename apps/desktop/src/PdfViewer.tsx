@@ -21,7 +21,6 @@ import { useUpdateGuard } from './Updates.tsx';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
-import { PaneGrip } from './PaneLayout.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -245,6 +244,7 @@ function hitTestDrawing(d: PageDrawing, nx: number, ny: number, tol = 0.014): bo
 interface PdfViewerProps {
   locale: Locale;
   sideBySide?: boolean;
+  stacked?: boolean;
   active?: boolean;
   sourceId: string;
   token: string;
@@ -267,7 +267,7 @@ const EMPTY_ANNOTATIONS: Annotation[] = [];
 const EMPTY_DRAWINGS: PageDrawing[] = [];
 
 export const PdfViewer = memo(function PdfViewer({
-  locale, active = true, sideBySide, sourceId, token, annotations,
+  locale, active = true, sideBySide, stacked, sourceId, token, annotations,
   activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -424,6 +424,20 @@ export const PdfViewer = memo(function PdfViewer({
   const [activeCite, setActiveCite] = useState<{ page: number; rects?: PdfRect[]; text?: string; seq: number } | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = toolsRef.current;
+    if (sideBySide || !bar) return;
+    const shell = bar.parentElement!;
+    const update = () => {
+      const height = bar.offsetHeight;
+      if (height) shell.style.setProperty('--pdf-bar-height', height + 'px');
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    return () => { observer.disconnect(); shell.style.removeProperty('--pdf-bar-height'); };
+  }, [sideBySide]);
   const autoScrollRegionRef = useRef<HTMLDivElement>(null);
   useEffect(() => { setAutoScroll(null); }, [active, sourceId]);
 
@@ -880,7 +894,7 @@ export const PdfViewer = memo(function PdfViewer({
     if (!el) return;
     const w = rotation % 180 === 0 ? baseSize.width : baseSize.height;
     const h = rotation % 180 === 0 ? baseSize.height : baseSize.width;
-    zoomTo(Math.min((el.clientWidth - 48) / w, (el.clientHeight - 40) / h));
+    zoomTo(Math.min((el.clientWidth - 48) / w, (el.clientHeight - parseFloat(getComputedStyle(el).paddingTop) - 20) / h));
   }, [baseSize.height, baseSize.width, rotation, zoomTo]);
 
   useEffect(() => {
@@ -1167,10 +1181,9 @@ export const PdfViewer = memo(function PdfViewer({
   }
   const activeWidth = selectedDrawing ? selectedDrawing.strokeWidth ?? 2.5 : strokeWidth;
   const showStyleBar = ['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note'].includes(tool);
-  return <div className="pdf-shell">
-    <div className="reader-subbar" data-liquid-glass="navigation">
+  return <div className="pdf-shell" data-pdf-toolbar={sideBySide ? 'inline' : stacked ? 'stack' : 'single'}>
+    <div ref={toolsRef} className="reader-subbar" data-liquid-glass="navigation">
       <div className="subbar-group">
-        <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
         {outline.length > 0 && (
           <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
             <ListTree size={14} strokeWidth={1.8} /><span>{t(locale, 'pdf.outline')}</span>
@@ -1590,7 +1603,7 @@ const PdfPageView = memo(function PdfPageView({
     const point = rotatePdfPoint(linkTarget, rotation);
     const left = box.left + box.width * point.x - view.left;
     const top = box.top + box.height * point.y - view.top;
-    scroller.scrollTop += top - 16;
+    scroller.scrollTop += top - 16 - (parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0);
     if (left < 0 || left > scroller.clientWidth - 20) scroller.scrollLeft += left - 16;
   }, [linkTarget, pdfPage, rotation, scrollerRef]);
 
@@ -2000,7 +2013,8 @@ const PdfPageView = memo(function PdfPageView({
         scrolledCiteSeqRef.current = citeHighlight.seq;
         const rect = normToScreenRect(page.getBoundingClientRect(), [citeHighlight.rects[0]!], rotation);
         const viewport = scroller.getBoundingClientRect();
-        scroller.scrollBy({ top: (rect.top + rect.bottom - viewport.top - viewport.bottom) / 2,
+        const inset = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+        scroller.scrollBy({ top: (rect.top + rect.bottom - viewport.top - viewport.bottom - inset) / 2,
           left: (rect.left + rect.right - viewport.left - viewport.right) / 2, behavior: 'instant' });
       }
       return;
