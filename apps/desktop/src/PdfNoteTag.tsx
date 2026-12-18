@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { rotatePdfRect, rotatePdfPoint } from '../../../shared/pdf-geometry.ts';
 import type { PageDrawing, PdfRect } from '../../../shared/protocol.ts';
 import { bindNoteText, noteParts, runStyle, type NoteFormatting, type NoteStyle } from './pdf-note-text.ts';
-import { CustomSelect } from './CustomSelect.tsx';
+import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { Bold, ChevronDown, ChevronUp, Square } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 

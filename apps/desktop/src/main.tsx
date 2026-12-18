@@ -46,7 +46,7 @@ import type { ColorPalette } from './SettingsModal.tsx';
 import { NotionPublishDialog } from './NotionPublishDialog.tsx';
 import { TooltipLayer } from '../../../shared/TooltipLayer.tsx';
 import { LiquidGlassFilters } from '../../../shared/LiquidGlassFilters.tsx';
-import { Presence } from './motion.tsx';
+import { Presence } from '../../../shared/motion.tsx';
 import { lastSavedPageVersion, WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 import {

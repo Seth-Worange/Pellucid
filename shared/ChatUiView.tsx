@@ -34,7 +34,7 @@ export const ChatUiView = memo(function ChatUiView({ ui, en }: { ui: ChatUi; en:
       el.close();
       el.show();
       el.parentElement!.style.removeProperty('height');
-      el.scrollTop = 0;
+      el.querySelector('.chat-ui-content')!.scrollTop = 0;
       setExpanded(false);
     } else {
       el.parentElement!.style.height = el.offsetHeight + 'px';
@@ -53,21 +53,25 @@ export const ChatUiView = memo(function ChatUiView({ ui, en }: { ui: ChatUi; en:
           const r = e.currentTarget.getBoundingClientRect();
           if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) toggle();
         }}>
-        <header className="chat-ui-head">
-          <span id={id}>{ui.title}</span>
-          <span className="chat-lab-actions">
-            {status !== 'loading' && <button type="button" aria-label={resetLabel} title={resetLabel}
-              onClick={() => setReset(n => n + 1)}><RotateCcw size={14} aria-hidden="true" /></button>}
-            {(status === 'ready' || expanded) && <button type="button" aria-label={expandLabel} title={expandLabel}
-              aria-expanded={expanded} onClick={toggle}>
-              {expanded ? <X size={16} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
-            </button>}
-          </span>
-        </header>
-        {preview}
-        {status === 'error' && <div className="chat-lab-fallback" role="status">
-          <span>{en ? 'Interactive preview unavailable' : '交互图解暂不可用'}</span>
-        </div>}
+        {/* Keep SVG backdrop displacement off the ancestor of the live iframe. */}
+        <div className="chat-ui-material" aria-hidden="true" data-liquid-glass={expanded ? 'modal' : undefined} />
+        <div className="chat-ui-content">
+          <header className="chat-ui-head">
+            <span id={id}>{ui.title}</span>
+            <span className="chat-lab-actions">
+              {status !== 'loading' && <button type="button" aria-label={resetLabel} title={resetLabel}
+                onClick={() => setReset(n => n + 1)}><RotateCcw size={14} aria-hidden="true" /></button>}
+              {(status === 'ready' || expanded) && <button type="button" aria-label={expandLabel} title={expandLabel}
+                aria-expanded={expanded} onClick={toggle}>
+                {expanded ? <X size={16} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+              </button>}
+            </span>
+          </header>
+          {preview}
+          {status === 'error' && <div className="chat-lab-fallback" role="status">
+            <span>{en ? 'Interactive preview unavailable' : '交互图解暂不可用'}</span>
+          </div>}
+        </div>
       </dialog>
     </figure>
   );

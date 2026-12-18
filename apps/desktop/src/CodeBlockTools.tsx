@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Braces } from 'lucide-react';
-import { CustomSelect, type SelectOption } from './CustomSelect.tsx';
+import { CustomSelect, type SelectOption } from '../../../shared/CustomSelect.tsx';
 import { CopyTextButton } from './CopyLinkButton.tsx';
 import { codeLanguages, languageChoice } from './code-style.ts';
 import { L, type Locale } from './i18n.ts';

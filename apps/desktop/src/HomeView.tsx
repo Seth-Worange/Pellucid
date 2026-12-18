@@ -4,9 +4,9 @@ import {
   PenLine, Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
-import { CustomSelect } from './CustomSelect.tsx';
+import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
-import { AnimatedNumber } from './motion.tsx';
+import { AnimatedNumber } from '../../../shared/motion.tsx';
 import './home-guide.css';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';

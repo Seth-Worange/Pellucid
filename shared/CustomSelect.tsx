@@ -57,7 +57,7 @@ export function CustomSelect({
     if (!open) return;
     const idx = options.findIndex(opt => opt.value === value);
     setActiveIdx(idx >= 0 ? idx : 0);
-  }, [open, options, value]);
+  }, [open, options.length, value]);
 
   useEffect(() => {
     if (!open) return;
@@ -133,7 +133,7 @@ export function CustomSelect({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const minWidth = Math.min(Math.max(tr.width, 132), vw - 16);
-    const width = Math.max(menu.offsetWidth, minWidth);
+    const width = Math.min(vw - 16, Math.max(menu.offsetWidth, minWidth));
 
     let left = tr.left;
     if (left + width > vw - 8) left = Math.max(8, vw - width - 8);
@@ -171,6 +171,7 @@ export function CustomSelect({
         aria-controls={open ? menuId : undefined}
         aria-activedescendant={open && options[activeIdx] ? `${menuId}-${activeIdx}` : undefined}
         aria-label={ariaLabel}
+        title={selected?.label}
         disabled={disabled}
         className={`custom-select-trigger size-${size} variant-${variant}${assigned ? ' assigned' : ''}${open ? ' open' : ''}${className ? ` ${className}` : ''}`}
         onClick={() => setOpen(v => !v)}
@@ -184,6 +185,7 @@ export function CustomSelect({
           ref={menuRef}
           id={menuId}
           role="listbox"
+          inert={!open}
           aria-label={ariaLabel}
           data-liquid-glass="popover" className="custom-select-menu"
           data-state={menuView.closing ? 'closed' : 'open'}
@@ -198,12 +200,15 @@ export function CustomSelect({
                 id={`${menuId}-${idx}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
+                title={opt.label}
                 aria-selected={isSelected}
                 className={`custom-select-option${isSelected ? ' selected' : ''}${idx === activeIdx ? ' focused' : ''}`}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => {
                   onChange(opt.value);
                   setOpen(false);
+                  triggerRef.current?.focus({ preventScroll: true });
                 }}
               >
                 <span className="custom-select-option-label">{opt.label}</span>

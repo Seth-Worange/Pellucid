@@ -54,7 +54,10 @@ if (process.argv[2] === 'app-server') {
       || !args.includes('shell_tool') || !args.includes('hooks') || !args.includes('model_reasoning_effort=low')) process.exit(4);
     if (input.includes('CLI_FIXTURE')) {
       const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
-      const reply = input.includes('unique page content') ? 'Answer [E1]' :
+      const reply = input.includes('CLI_FIXTURE_LOOKUP') ?
+        (input.includes('unique public evidence') ? 'Web answer [W1]' :
+          input.includes('请先调用 web_search') ? tag + JSON.stringify({ name:'web_search', input:{query:'public paper'} }) : 'No lookup') :
+        input.includes('unique page content') ? 'Answer [E1]' :
         tag + JSON.stringify({ name:'read_document_page', input:{startPage:2} });
       send({ type: 'item.updated', item: { id:'answer', type:'agent_message', text:reply.slice(0,5) } });
       send({ type: 'item.completed', item: { id:'answer', type:'agent_message', text:reply } });
@@ -110,6 +113,18 @@ if (process.argv[2] === 'app-server') {
   assert.match(JSON.stringify(chunks),/unique page content/);
   assert.doesNotMatch(JSON.stringify(chunks),/pellucid-call/);
   assert.equal(chunks.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Answer [E1]');
+  const webChunks = [];
+  for await (const part of ask({id:'lookup',question:'CLI_FIXTURE_LOOKUP 有后续研究吗？'}, {
+    title:'PDF',sourceId:'s',versionId:'v',hash:'h',history:[],imageAssets:[],citations:[],
+    toolScope:{document:true,notes:false,web:true,library:false},
+  },AbortSignal.timeout(15000),undefined,{
+    searchDocument:async()=>[],readPageRange:async()=>[],
+    getNotesAndAnnotations:async()=>({annotations:[],note:'',insightCount:0}),searchLibrary:async()=>[],
+    searchWeb:async query=>{assert.equal(query,'public paper'); return [{title:'Paper',url:'https://example.org/paper',snippet:'unique public evidence'}]},
+    fetchWebpage:async()=>null,
+  })) webChunks.push(part);
+  assert.ok(webChunks.some(c=>typeof c!=='string' && c.kind==='citation' && c.citation.id==='W1'));
+  assert.equal(webChunks.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Web answer [W1]');
   for await (const _ of runCodexCli('answer', undefined, AbortSignal.timeout(15_000), undefined, 'low')) { /* CLI default also supports low */ }
   await assert.rejects(async () => {
     for await (const _ of runCodexCli('fail', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) { /* consume */ }

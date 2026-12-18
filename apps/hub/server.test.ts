@@ -2199,6 +2199,10 @@ test('agent honors tool scope, saves web citations, and falls back when tools ar
   const src = (await call('/v1/local/markdown', { markdown: '# 本地研究\n\n第一段基础内容。' })).json<{ source: Source }>().source;
   const openQuestion = { id: randomUUID(), question: '对比公开 Agent Memory 基准', webSearch: true };
   const openContext = (await call(`/v1/sources/${src.id}/context`, openQuestion)).json<ContextPreview>();
+  const automatic = (await call(`/v1/sources/${src.id}/context`, {
+    id: randomUUID(), question: '和其他团队的结果相比有什么不同？',
+  })).json<ContextPreview>();
+  assert.equal(automatic.toolScope?.web, true);
   const q1 = { ...openQuestion, excludeCitationIds: openContext.citations.map(citation => citation.id) };
   const c1 = (await call(`/v1/sources/${src.id}/context`, q1)).json<ContextPreview>();
   assert.equal(c1.citations.length, 0);
@@ -2211,6 +2215,13 @@ test('agent honors tool scope, saves web citations, and falls back when tools ar
   assert.equal(savedTurn.citations[0]?.url, 'https://docs.example.org/memory');
   assert.equal(savedTurn.citations[0]?.versionId, src.versionId);
   assert.ok(Array.isArray(seenToolPayloads[0]?.tools));
+  const verify = { id: randomUUID(), question: 'Agent Memory 有哪些后续研究？' };
+  chatCall = 0;
+  const before = seenToolPayloads.length;
+  const verified = await call(`/v1/sources/${src.id}/ask`, verify);
+  assert.match(verified.body, /结合基准测试，详见 \[W1\]。/);
+  assert.deepEqual(seenToolPayloads[before]?.tool_choice, { type: 'function', function: { name: 'web_search' } });
+  assert.notDeepEqual(seenToolPayloads[before + 1]?.tool_choice, seenToolPayloads[before]?.tool_choice);
 
   // Verify HTTP 400 tool fallback
   forceTools400 = true;

@@ -58,6 +58,15 @@ test('text tool fallback respects note scopes and can stage one authorized addit
   await run(command,available,context=>assert.match(context,/ready_to_save_with_reply/),{...base.toolScope,notes:true});
   assert.deepEqual(notes,['保留原文，补上结论。']);
 });
+test('automatic web tools reject private queries and arbitrary addresses before dispatch', async () => {
+  let requests = 0;
+  const available = {...tools,searchWeb:async()=>{requests++; return []},fetchWebpage:async()=>{requests++;return null}};
+  for (const frame of ['TAG{"name":"web_search","input":{"query":"reader@example.org"}}',
+    'TAG{"name":"fetch_webpage","input":{"url":"https://example.org/?draft=private"}}']) {
+    await run(frame, available, context=>assert.match(context,/关键词|请先搜索/), {...base.toolScope,web:true});
+  }
+  assert.equal(requests,0);
+});
 test('authorized text search yields a web citation without leaking the tool frame',async()=>{
   const reply=await run('TAG{"name":"web_search","input":{"query":"research"}}',
     {...tools,searchWeb:async query=>[{title:'Paper',url:'https://example.org/paper',snippet:query}]},

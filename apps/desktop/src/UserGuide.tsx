@@ -1,7 +1,10 @@
-import { ExternalLink } from 'lucide-react';
+import { useId, useState } from 'react';
+import { BookOpen, ChevronDown, ExternalLink } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
 export function UserGuide({ locale }: { locale: Locale }) {
+  const [expanded, setExpanded] = useState(false);
+  const panel = useId();
   const tr = (zh: string, en: string) => L(locale, zh, en);
   const guideUrl = 'https://pellucid-reading.tranquilgoose9.chatgpt.site/' + tr('guide.html', 'guide-en.html');
   const topics = [
@@ -15,6 +18,9 @@ export function UserGuide({ locale }: { locale: Locale }) {
     [tr('通过 API 使用模型', 'Connect an API'),
       tr('在「模型接入」选择与服务商相符的协议，填入接口地址和密钥，获取模型，选择后保存。也可以手填模型 ID。', 'In Models, select the provider protocol, enter the endpoint and key, fetch or enter a model ID and save.'),
       tr('打开一份资料，在问答里试问「作者的主要结论是什么？」。点击回答中的引用可回到原文。', 'Open a document and ask “What is the main finding?” Select a citation to jump to the passage.')],
+    [tr('核对外部资料', 'Check external sources'),
+      tr('直接问「这篇论文有哪些后续研究？」。问答会按需检索，点击回答中的 [W1] 等标记可查看网页来源。', 'Ask “What follow-up work has been published?” Chat can look up related work. Select a citation such as [W1] to see the web source.'),
+      tr('检索会把关键词发给搜索服务。如需限定范围，在问题里写「仅根据原文」或「不要联网」。', 'Search terms go to the search provider. To stay within your document, add “Use only the paper” or “Do not browse” to your question.')],
     [tr('把 PDF 图表或公式发给 AI', 'Ask about a PDF figure or equation'),
       tr('在 PDF 工具条选择「截图」，拖出矩形，连同图例、坐标轴和图注一起框住。窄窗口里先展开「标注」。', 'Select Snip on the PDF toolbar and drag around the figure, axes and caption. On narrow screens open the annotation menu first.'),
       tr('点浮动工具条的星芒图标。确认问答框出现图片后，选择支持图片的模型，输入问题或直接发送。', 'Click the sparkle button. Check the image thumbnail in Chat, choose a vision model and send it with or without a question.'),
@@ -37,15 +43,21 @@ export function UserGuide({ locale }: { locale: Locale }) {
       tr('核对两端配对码。单独下载的扩展可在「连接」复制令牌手动配对。打开网页，点「启用划词」，或直接开始临时问答。', 'Match the codes, or copy the token from Connection to pair a separate extension manually. Enable selection on a web page or start a temporary chat.')],
   ];
   return <div className="help-guide">
-    <div className="section-head"><strong>{tr('用户指南','User guide')}</strong>
+    <div className="section-head">
+      <button type="button" className="guide-toggle" aria-expanded={expanded} aria-controls={panel}
+        onClick={() => setExpanded(open => !open)}>
+        <BookOpen size={17} />{tr('用户指南','User guide')}<ChevronDown size={14} />
+      </button>
       <a className="tool-btn" href={guideUrl} target="_blank" rel="noreferrer" onClick={e => {
         const bridge = (window as unknown as { pellucidDesktop?: { openExternal?: (url: string) => Promise<boolean> } }).pellucidDesktop;
         if (bridge?.openExternal) { e.preventDefault(); void bridge.openExternal(guideUrl); }
       }}>{tr('官网图文教程', 'Illustrated guide')} <ExternalLink size={14} /></a>
     </div>
-    {topics.map(([heading, ...steps]) => <details key={heading} name="guide-topic">
-      <summary>{heading}</summary>
-      <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>
-    </details>)}
+    <div id={panel} hidden={!expanded} className="guide-topics">
+      {topics.map(([heading, ...steps]) => <details key={heading} name={panel}>
+        <summary>{heading}<ChevronDown size={14} /></summary>
+        <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>
+      </details>)}
+    </div>
   </div>;
 }

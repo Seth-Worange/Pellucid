@@ -11,7 +11,7 @@ import type {
 import { HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
-import { CustomSelect } from './CustomSelect.tsx';
+import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
 import { UserGuide } from './UserGuide.tsx';
 import { setOutlineSide, useOutlineSide } from './note-outline-side.ts';

@@ -1,5 +1,6 @@
 @import '../../../shared/toggle-switch.css';
 @import '../../../shared/liquid-glass.css';
+@import '../../../shared/custom-select.css';
 
 :root {
   --glass-alpha: 0.38;
@@ -1138,11 +1139,29 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .release-history li::marker { color: var(--sky); }
 .pdf-document-heading h2[data-copy-title] { user-select: text; cursor: text; -webkit-app-region: no-drag; }
 .help-settings summary { cursor: pointer; padding-block: 5px; }
-.help-guide .section-head { margin: 4px 0 10px; }
+.help-guide { border-top: 1px solid var(--divider); padding-top: 12px; }
+.help-guide .guide-toggle {
+  flex: 1; justify-content: flex-start; gap: 9px; color: var(--ink); font: inherit; font-weight: 600;
+  padding: 4px 0; background: transparent; border: 0; box-shadow: none;
+}
+.help-guide .guide-toggle:hover:enabled { background: transparent; box-shadow: none; color: var(--sky); }
+.help-guide .guide-toggle svg:first-child { color: var(--sky); }
+.help-guide :is(summary,.guide-toggle) svg:last-child { flex: none; color: var(--ink-muted); }
+.help-guide :is(details[open] summary,.guide-toggle[aria-expanded=true]) svg:last-child { transform: rotate(180deg); }
 .help-guide a { text-decoration: none; color: var(--sky); }
-.help-guide details { border-top: 1px solid var(--divider); }
-.help-guide details summary { padding: 10px 0; }
-.help-guide details[open] summary { font-weight: 600; }
+.guide-topics { margin-top: 8px; }
+.help-guide details + details { border-top: 1px solid var(--divider); }
+.help-guide details summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 4px 9px 26px; color: var(--ink-secondary); list-style: none;
+}
+.help-guide details[open] summary, .help-guide summary:hover { color: var(--sky); }
+.help-guide details ol { margin-left: 26px; }
+@media (prefers-reduced-motion: no-preference) {
+  .help-guide :is(summary,.guide-toggle) svg:last-child { transition: transform .18s ease; }
+  .guide-topics:not([hidden]), .help-guide details[open] ol { animation: guideReveal .16s ease-out; }
+}
+@keyframes guideReveal { from { opacity: 0; transform: translateY(-3px); } }
 .help-guide ol { margin: 0 4px 14px; padding-left: 1.55em; color: var(--ink-secondary); line-height: 1.65; }
 .help-guide li + li { margin-top: 6px; }
 .help-settings p { margin: 3px 0 0; color: var(--ink-secondary); line-height: 1.65; }
@@ -2544,40 +2563,6 @@ button.chat-delete-confirm:hover:not(:disabled) { border-color: var(--negative);
   .url-quick-bar input { min-width: 0; }
 }
 
-/* Custom Rounded Dropdowns (Replacing all Native Browser Select Menus) */
-.custom-select-trigger {
-  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
-  border-radius: 8px; border: 1px solid var(--divider); background: var(--input-bg); color: var(--ink);
-  font-size: 0.9286rem; font-weight: 500; text-align: left;
-  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.custom-select-trigger.size-md { height: 34px; min-height: 34px; padding: 0 10px 0 12px; }
-.custom-select-trigger.size-sm { height: 28px; min-height: 28px; padding: 0 8px 0 10px; font-size: 0.8929rem; }
-.custom-select-trigger.variant-ghost {
-  width: 100%; border-color: transparent; background: transparent; color: var(--ink-secondary);
-}
-.custom-select-trigger.variant-ghost.assigned { background: var(--track); color: var(--ink); }
-.custom-select-trigger:hover:not(:disabled),
-.custom-select-trigger.open { border-color: var(--sky); background: var(--card-bg); color: var(--ink); }
-.custom-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-.custom-select-chevron { flex-shrink: 0; color: var(--ink-muted); transition: transform var(--dur-fast) var(--ease); }
-.custom-select-trigger.open .custom-select-chevron { transform: rotate(180deg); color: var(--sky); }
-
-.custom-select-menu {
-  position: fixed; z-index: 9800; padding: 5px; border-radius: 14px; border: 0;
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-width: calc(100vw - 16px); overflow-y: auto;
-}
-.custom-select-option {
-  width: 100%; min-height: 30px; height: auto; padding: 5px 10px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--ink-secondary);
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left;
-  font-size: 0.9286rem; font-weight: 400;
-}
-.custom-select-option.focused,
-.custom-select-option:hover { background: var(--hover); color: var(--ink); }
-.custom-select-option.selected { background: var(--active-row); color: var(--sky); font-weight: 500; }
-.custom-select-option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.custom-select-check { flex-shrink: 0; color: var(--sky); }
 
 /* Home / Notion + Zotero Reading Desk */
 .home-workspace {

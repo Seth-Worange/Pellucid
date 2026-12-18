@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import type { Anchor, Annotation, HighlightColor, TranslationResult } from '../../../shared/protocol.ts';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
 import { L, type Locale } from './i18n.ts';
-import { usePresence } from './motion.tsx';
+import { usePresence } from '../../../shared/motion.tsx';
 
 export type FloatingToolbarState =
   | { mode: 'create'; rect: { left: number; right: number; top: number; bottom: number }; anchor: Anchor; resolveImage?: () => Promise<Anchor> }

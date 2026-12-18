@@ -1,3 +1,4 @@
+import { CustomSelect } from '../../../../shared/CustomSelect.tsx';
 import { GlassAdjustments } from '../../../../shared/GlassAdjustments.tsx';
 import { createChatPreview, type ChatPreview } from '../../../../shared/chat-preview.ts';
 import { canRecoverChatScene, sceneSource } from '../../../../shared/chat-recovery.ts';
@@ -146,12 +147,12 @@ function Panel() {
   const selectedModel = models.some(item => item.id === model) ? model : '';
   const chatProps = {
     ai: !!status?.aiEnabled, model: selectedModel, quickRequest,
-    modelPicker: <select className="chat-model-select" aria-label="选择模型" title="选择模型"
-      value={selectedModel} onChange={e => setModel(e.target.value)}>
-      <option value="">{models.find(item => item.id === status?.aiModel)?.label || status?.aiModel || '默认模型'}</option>
-      {models.filter(item => item.id !== status?.aiModel).map(item =>
-        <option key={item.id} value={item.id}>{item.label || item.id}</option>)}
-    </select>,
+    modelPicker: <CustomSelect className="chat-model-select" ariaLabel="选择模型" size="sm" typeAhead
+      value={selectedModel} onChange={setModel}
+      options={[
+        { value: '', label: models.find(item => item.id === status?.aiModel)?.label || status?.aiModel || '默认模型' },
+        ...models.filter(item => item.id !== status?.aiModel).map(item => ({ value: item.id, label: item.label || item.id })),
+      ]}/>,
   };
   useEffect(() => {
     if (!connected || !token) return;
@@ -1387,18 +1388,9 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
 
               {!quick && sessionGroups.length > 1 && (
                 <div className="chat-session-bar">
-                  <select
-                    aria-label="切换对话会话"
-                    value={activeSessionId}
-                    disabled={chatBusy}
-                    onChange={event => selectSession(event.target.value)}
-                  >
-                    {sessionGroups.map((group, idx) => (
-                      <option key={group.id || '__default__'} value={group.id}>
-                        {`${idx + 1}. ${group.label}`}
-                      </option>
-                    ))}
-                  </select>
+                  <CustomSelect ariaLabel="切换对话会话" size="sm" value={activeSessionId} disabled={chatBusy}
+                    onChange={selectSession}
+                    options={sessionGroups.map((group, idx) => ({ value: group.id, label: `${idx + 1}. ${group.label}` }))}/>
                 </div>
               )}
 

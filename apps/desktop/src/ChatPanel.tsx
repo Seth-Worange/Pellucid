@@ -24,7 +24,7 @@ import {
   type DraggedImagePayload,
 } from './imageUtils.ts';
 import { RichText } from './MarkdownView.tsx';
-import { Presence } from './motion.tsx';
+import { Presence } from '../../../shared/motion.tsx';
 import { AssetImage } from './AssetImage.tsx';
 
 function protocolBadge(locale: Locale, protocol: AiProtocol): string {

@@ -1,5 +1,6 @@
 @import '../../../../shared/toggle-switch.css';
 @import '../../../../shared/liquid-glass.css';
+@import '../../../../shared/custom-select.css';
 
 /* Pellucid Browser Extension — Unified with Desktop Design System */
 :root {
@@ -1244,7 +1245,7 @@ button.reference:hover:not(:disabled) {
   padding: 6px 10px 2px;
   flex-shrink: 0;
 }
-.chat-session-bar select {
+.chat-session-bar .custom-select-trigger.size-sm {
   width: 100%;
   height: 30px;
   padding: 0 10px;
@@ -1406,13 +1407,21 @@ button.reference:hover:not(:disabled) {
 
 .source-strip .quick-label { flex: none; font-size: 12px; color: var(--ink-muted); }
 .source-strip .ghost { flex: none; min-height: 26px; font-size: 12px; gap: 4px; }
-.chat-composer-foot .chat-model-select {
+.chat-composer-foot .chat-model-select.size-sm {
   margin-right: auto; width: auto; max-width: min(55%, 200px); min-width: 0;
   height: 28px; padding: 0 6px; background: transparent; color: var(--ink-secondary);
   border: 1px solid var(--divider); border-radius: 14px; font-size: 12px;
   text-overflow: ellipsis; cursor: pointer; box-shadow: none;
 }
-.chat-composer-foot .chat-model-select option { background: var(--card-bg); color: var(--ink); }
+.chat-composer-foot .chat-model-select:is(:hover,.open) { color: var(--ink); background: var(--chrome-well); }
+.custom-select-menu .custom-select-option { font-size: 13px; border-radius: 9px; }
+.custom-select-menu .custom-select-option:enabled:hover { box-shadow: none; background: var(--hover); }
+.custom-select-menu .custom-select-option.selected:enabled { color: var(--sky); background: var(--active-row); }
+@media (prefers-reduced-motion: no-preference) {
+  .custom-select-menu { animation: panelSelect .16s ease-out; }
+  .custom-select-menu[data-state=closed] { animation: panelSelect .14s ease-in reverse forwards; }
+}
+@keyframes panelSelect { from { opacity: 0; transform: translateY(2px) scale(.975); } to { opacity: 1; transform: none; } }
 .chat-page-toggle { flex: none; min-height: 28px; font-size: 12px; border-radius: 14px; padding: 0 8px; color: var(--ink-muted); }
 .chat-page-toggle[aria-pressed=true] { color: var(--sky); background: color-mix(in srgb, var(--sky) 9%,transparent); border-color: color-mix(in srgb, var(--sky) 30%,transparent); }
 .library-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px 9px 4px 4px; gap: 4px; }
