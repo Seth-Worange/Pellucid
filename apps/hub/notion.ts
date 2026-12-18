@@ -1,3 +1,4 @@
+import { stripTableLayouts } from '../../shared/note-table.ts';
 import { reconcilePublishedNote, splitNoteTitle } from '../../shared/note-sections.ts';
 import type { NoteVersion, NotionExportResult, NotionExportTarget, Source } from '../../shared/protocol.ts';
 import { hash, HttpError, type Store } from './store.ts';
@@ -266,7 +267,7 @@ async function* childBlocks(notion: ReturnType<typeof notionClient>, pageId: str
 export async function exportNotion(
   store: Store, source: Source, { body, revision: noteRevision }: NoteVersion, config: NotionConfig, confirmation: string,
 ): Promise<NotionExportResult> {
-  const clean = body.trim().replace(/\r\n?/g, '\n');
+  const clean = stripTableLayouts(body.trim().replace(/\r\n?/g, '\n'));
   if (!clean) throw new HttpError(400, '笔记内容为空，无法同步到 Notion');
   const parts = snapshotParts(clean);
   if (parts.some(part => !/^ {0,3}(`{3,}|~{3,})/.test(part) && INLINE_LOCAL_IMAGE.test(part) && !LOCAL_IMAGE.test(part))) {

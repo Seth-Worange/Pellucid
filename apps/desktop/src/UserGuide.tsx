@@ -1,10 +1,9 @@
 import { ExternalLink } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
-const guideUrl = 'https://pellucid-reading.tranquilgoose9.chatgpt.site/guide.html';
-
 export function UserGuide({ locale }: { locale: Locale }) {
   const tr = (zh: string, en: string) => L(locale, zh, en);
+  const guideUrl = 'https://pellucid-reading.tranquilgoose9.chatgpt.site/' + tr('guide.html', 'guide-en.html');
   const topics = [
     [tr('导入和查找资料', 'Import and find sources'),
       tr('点左上角「＋」打开 PDF、Markdown 或 TXT，也可以粘贴网址。网页可在线阅读，或保存离线正文。', 'Use + to open a PDF, Markdown or TXT file, or paste a link. Read the live page or save an offline copy.'),
@@ -25,6 +24,10 @@ export function UserGuide({ locale }: { locale: Locale }) {
       tr('在「常规」打开划词翻译。默认必应，选中的内容会发送给所选翻译服务。', 'Turn on Selection translation in General. Selected text goes to the chosen translator, Bing by default.')],
     [tr('对照阅读', 'Read side by side'),
       tr('把第二份资料或标签拖到阅读区边缘。拖动栏标题改变方向，拖动分隔线调整大小，双击均分。第三份资料替换目标栏。', 'Drag a source or tab to a reader edge. Drag a title to rearrange, resize using the divider or double-click to split evenly. A third source replaces the target pane.')],
+    [tr('编辑笔记与表格', 'Edit notes and tables'),
+      tr('点击行首的「＋」插入内容。用标题菜单设置级别，再从「笔记目录」跳转至对应章节。', 'Click + beside a line to insert a block. Choose a heading level, then use the note outline to jump to a section.'),
+      tr('插入表格时，在网格上拖选行列。拖动单元格边界可调整行高和列宽，选中单元格后可增删行列。', 'Drag across the grid to choose a table size. Drag cell borders to resize rows or columns. Select a cell to insert or delete rows and columns.'),
+      tr('点击公式按钮，输入 LaTeX 并核对预览。点击已有公式可修改。', 'Choose the formula button, enter LaTeX and check the preview. Click an existing formula to edit it.')],
     [tr('整理与导出笔记', 'Write and export notes'),
       tr('在「笔记」填写阅读目的，生成后检查增删，再采纳需要的内容。也可以用「＋」直接新建独立笔记。', 'In Note, set a reading goal, generate the note, review changes and accept what you want. Use + for a standalone note.'),
       tr('从「全部笔记」打开笔记，用右上角「⋯」导出 Markdown 或 PDF。在「设置 → 导出」配置 Notion、Obsidian 或 Typora。', 'Open Notes and use ⋯ to export Markdown or PDF. Set up Notion, Obsidian or Typora in Settings → Export.')],
@@ -37,7 +40,7 @@ export function UserGuide({ locale }: { locale: Locale }) {
       <a className="tool-btn" href={guideUrl} target="_blank" rel="noreferrer" onClick={e => {
         const bridge = (window as unknown as { pellucidDesktop?: { openExternal?: (url: string) => Promise<boolean> } }).pellucidDesktop;
         if (bridge?.openExternal) { e.preventDefault(); void bridge.openExternal(guideUrl); }
-      }}>{tr('官网图文教程', 'Illustrated guide (中文)')} <ExternalLink size={14} /></a>
+      }}>{tr('官网图文教程', 'Illustrated guide')} <ExternalLink size={14} /></a>
     </div>
     {topics.map(([heading, ...steps]) => <details key={heading} name="guide-topic">
       <summary>{heading}</summary>

@@ -386,6 +386,9 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
 
   const canBackHome = canBack || normalizeUrl(url) !== normalizeUrl(rootUrl);
 
+  const updatingArchive = hasOfflineArchive && normalizeUrl(url) === normalizeUrl(rootUrl);
+  const archiveLabel = savingSnapshot ? L(locale,'保存中…','Saving…') : updatingArchive
+    ? L(locale,'更新离线快照','Update offline snapshot') : L(locale,'存当前页到本地','Save current page offline');
   return (
     <div className="web-live-shell">
       <div className="reader-subbar web-live-bar" data-liquid-glass="navigation">
@@ -435,47 +438,48 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
         </div>
         <div className="subbar-group">
           {onRestoreOffline && normalizeUrl(failedUrl || url) === normalizeUrl(rootUrl) && (
-            <button type="button" className="tool-btn" disabled={savingSnapshot} onClick={onRestoreOffline}
+            <button type="button" className="tool-btn reader-icon" disabled={savingSnapshot} onClick={onRestoreOffline}
+              aria-label={L(locale, '恢复离线正文', 'Restore offline text')}
               title={L(locale, '将收录页上次问答时保存的正文恢复为离线归档', 'Restore the saved text of the original page for offline reading')}>
-              <FileText size={13} /> <span>{L(locale, '恢复离线正文', 'Restore offline text')}</span>
+              <FileText size={16} />
             </button>
           )}
           {hasOfflineArchive && (
             <div className="seg-group">
-              <button type="button" className="seg-btn" aria-pressed="true" title={L(locale, '在线', 'Live')}>
-                <Globe size={13} strokeWidth={1.8} /> <span>{L(locale, '在线', 'Live')}</span>
+              <button type="button" className="seg-btn reader-icon" aria-pressed="true" aria-label={L(locale, '在线', 'Live')} title={L(locale, '在线', 'Live')}>
+                <Globe size={16} strokeWidth={1.8} />
               </button>
-              <button type="button" className="seg-btn" aria-pressed="false" title={L(locale, '离线', 'Offline')} onClick={onSwitchToArchive}>
-                <FileText size={13} strokeWidth={1.8} /> <span>{L(locale, '离线', 'Offline')}</span>
+              <button type="button" className="seg-btn reader-icon" aria-pressed="false" aria-label={L(locale, '离线', 'Offline')} title={L(locale, '离线', 'Offline')} onClick={onSwitchToArchive}>
+                <FileText size={16} strokeWidth={1.8} />
               </button>
             </div>
           )}
           {canCaptureRect && onCaptureRect && (
             <button
               type="button"
-              className="tool-btn"
-              aria-pressed={captureMode}
+              className="tool-btn reader-icon"
+              aria-pressed={captureMode} aria-label={L(locale, '区域截图', 'Snip')}
               title={L(locale, '框选网页区域截图以向 AI 提问 (Esc 取消)', 'Snip a region of this page to ask AI (Esc to cancel)')}
               onClick={() => {
                 onToolbar(null);
                 setCaptureMode(v => !v);
               }}
             >
-              <Crop size={13} strokeWidth={1.8} /> <span>{L(locale, '区域截图', 'Snip')}</span>
+              <Crop size={16} strokeWidth={1.8} />
             </button>
           )}
           <button
             type="button"
-            className="tool-btn"
+            className="tool-btn reader-icon"
             disabled={savingSnapshot || !!failedUrl || !ready}
-            title={L(locale, '将当前浏览的这一页及图片保存到本地离线归档', 'Save current page and images to local offline archive')}
+            title={archiveLabel} aria-label={archiveLabel} aria-busy={savingSnapshot}
             onClick={() => void handleSaveCurrent()}
           >
             {savingSnapshot
-              ? <><Loader2 size={13} className="spin" /> <span>{L(locale, '保存中…', 'Saving…')}</span></>
-              : hasOfflineArchive && normalizeUrl(url) === normalizeUrl(rootUrl)
-                ? <><BookmarkCheck size={13} strokeWidth={1.8} /> <span>{L(locale, '更新离线快照', 'Update Offline')}</span></>
-                : <><Download size={13} strokeWidth={1.8} /> <span>{L(locale, '存当前页到本地', 'Save Offline')}</span></>}
+              ? <Loader2 size={16} className="spin" />
+              : updatingArchive
+                ? <BookmarkCheck size={16} strokeWidth={1.8} />
+                : <Download size={16} strokeWidth={1.8} />}
           </button>
           {onOpenExternal && (
             <button type="button" className="icon-btn sm" title={L(locale, '在系统浏览器中打开', 'Open in default browser')}

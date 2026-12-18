@@ -545,12 +545,11 @@ button.pdf-markup-trigger { display: none; }
   .pdf-shell .pdf-edit-tools { display: none; }
   button.pdf-markup-trigger { display: inline-flex; gap: 5px; }
 }
-@container pdf-reader (max-width: 53rem) {
-  .pdf-mode-btn span { display: none; }
-  button.pdf-mode-btn { min-width: 28px; padding-inline: 4px; }
+button.pdf-mode-btn, .reader-subbar button.reader-icon {
+  min-width: 30px; min-height: 28px; padding-inline: 6px; justify-content: center; gap: 0;
 }
+.reader-subbar button.pdf-markup-trigger { gap: 2px; padding-inline: 6px; }
 @container pdf-reader (max-width: 45rem) {
-  .pdf-markup-trigger span { display: none; }
   .pdf-view-controls { gap: 4px; }
 }
 
@@ -4377,7 +4376,6 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
   .app-body .source-tab-panel .pdf-shell .reader-subbar .pdf-view-controls,
   .app-body .source-tab-panel .pdf-view-tools { padding-inline-start: 3px; }
   .app-body .source-tab-panel .pdf-markup-trigger { padding-inline: 4px; gap: 1px; }
-  .app-body .source-tab-panel .pdf-markup-trigger span { display: none; }
   .app-body .source-tab-panel .pdf-shell .page-jump { gap: 3px; }
   .app-body .source-tab-panel .pdf-shell .page-input { width: 4ch; }
   .app-body .source-tab-panel .pdf-shell .zoom-readout { width: 6ch; }

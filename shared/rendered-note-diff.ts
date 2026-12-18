@@ -1,3 +1,4 @@
+import { stripTableLayouts } from './note-table.ts';
 import { normalizeMathDelimiters, type NoteChange } from './protocol.ts';
 import { splitMarkdownTableRow } from './markdown-utils.ts';
 import { noteSections, splitNoteTitle } from './note-sections.ts';
@@ -69,7 +70,7 @@ function isTableSeparator(line: string): boolean {
 
 /** Parse note Markdown into clean structural blocks for rendered WYSIWYG diffing. */
 export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
-  const normalized = normalizeMathDelimiters(markdown);
+  const normalized = normalizeMathDelimiters(stripTableLayouts(markdown));
   const lines = normalized.split(/\r?\n/);
   const blocks: MarkdownBlock[] = [];
   let i = 0;

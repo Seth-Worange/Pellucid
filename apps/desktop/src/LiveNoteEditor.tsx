@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bold, Code2, Heading2, ImagePlus, Italic, List, ListChecks, LoaderCircle, Quote, Table2 } from 'lucide-react';
+import { hasTableLayout } from '../../../shared/note-table.ts';
+import { NoteTools, lineHandle } from './NoteTools.tsx';
 import { useUpdateGuard } from './Updates.tsx';
 import { Compartment, EditorState, StateEffect, StateField, Transaction, findClusterBreak, type Range } from '@codemirror/state';
-import { Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
+import { BlockType, Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
@@ -147,7 +148,9 @@ function layout(state: EditorState, settings: Settings, inline: boolean) {
   }
   syntaxTree(state).iterate({ enter({ name, from, to, node }) {
     if (!inline && name === 'Table') {
-      render(from, to, 'table');
+      const last=doc.lineAt(to);
+      const next=last.number < doc.lines ? doc.line(last.number+1) : null;
+      render(from, next && hasTableLayout(next.text) ? next.to : to, 'table');
       return false;
     }
     if (name === 'FencedCode' || name === 'CodeBlock') {
@@ -234,11 +237,30 @@ const applyMark = EditorState.transactionFilter.of(tr => {
 function format(view: EditorView, prefix: string, suffix = '') {
   if (view.state.readOnly) return false;
   const { doc, selection: { main: { from, to } } } = view.state;
-  const a = suffix ? from : doc.lineAt(from).from;
+  if (!suffix) {
+    const start = doc.lineAt(from).number;
+    const last = doc.lineAt(to);
+    const endLine = last.from === to && to > from ? last.number - 1 : last.number;
+    const edits = [];
+    for(let n=start;n<=endLine;n++){
+      const row=doc.line(n);
+      const node=syntaxTree(view.state).resolveInner(row.from,1);
+      if (node.resolve(row.from,1).name==='TableDelimiter' || view.lineBlockAt(row.from).type!==BlockType.Text)continue;
+      const old=/^(?:#{1,6}[ \t]+|[-+*] \[[ xX]\] |[-+*] |> )/.exec(row.text)?.[0] ?? '';
+      const insert=old===prefix?'':prefix;
+      if(old||insert)edits.push({from:row.from,to:row.from+old.length,insert});
+    }
+    if(!edits.length)return true;
+    const changes=view.state.changes(edits);
+    view.dispatch({changes,selection:{anchor:changes.mapPos(from,1),head:changes.mapPos(to,1)},
+      userEvent:'input.format',scrollIntoView:true});
+    view.focus();
+    return true;
+  }
+  const a = from;
   const chunk = doc.sliceString(a, to);
-  const rows = chunk.split('\n');
-  const unwrap = suffix ? from >= prefix.length && doc.sliceString(from - prefix.length, from) === prefix
-    && doc.sliceString(to, to + suffix.length) === suffix : rows.every(row => row.startsWith(prefix));
+  const unwrap = from >= prefix.length && doc.sliceString(from - prefix.length, from) === prefix
+    && doc.sliceString(to, to + suffix.length) === suffix;
   if (suffix && from === to && !unwrap) {
     if (doc.sliceString(from, from + suffix.length) === suffix) view.dispatch({ selection: { anchor: from + suffix.length } });
     else view.dispatch({ effects: arm.of(view.state.field(pendingMark) === prefix ? '' : prefix) });
@@ -247,8 +269,7 @@ function format(view: EditorView, prefix: string, suffix = '') {
   }
   const start = suffix && unwrap ? from - prefix.length : a;
   const end = suffix && unwrap ? to + suffix.length : to;
-  const insert = suffix ? (unwrap ? chunk : prefix + chunk + suffix)
-    : rows.map(row => unwrap ? row.slice(prefix.length) : prefix + row).join('\n');
+  const insert = unwrap ? chunk : prefix + chunk + suffix;
   view.dispatch({ changes: { from: start, to: end, insert },
     selection: { anchor: Math.max(start, from + (unwrap ? -1 : 1) * prefix.length),
       head: start + insert.length - (unwrap ? 0 : suffix.length) },
@@ -315,6 +336,7 @@ export default function LiveNoteEditor(props: Props) {
   const current = useRef(props);
   const editor = useRef<EditorView | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const imageAt = useRef<number|undefined>(undefined);
   const [uploading, setUploading] = useState(false);
   useUpdateGuard(() => uploading);
   useLayoutEffect(() => { current.current = props; });
@@ -354,7 +376,8 @@ export default function LiveNoteEditor(props: Props) {
       ],
     });
     editor.current = view;
-    return () => { editor.current = null; view.destroy(); };
+    const unbind=lineHandle(view);
+    return () => { unbind(); editor.current = null; view.destroy(); };
   }, [host, locale, token, hint]);
   useLayoutEffect(() => {
     const view = editor.current!;
@@ -398,43 +421,12 @@ export default function LiveNoteEditor(props: Props) {
     }
   }
   return <>
-    <div role="group" className="note-tools" aria-label={L(locale, '格式', 'Formatting')}>
-      {([
-        [Heading2,'## ','',L(locale,'小标题','Heading')], [Bold,'**','**',L(locale,'加粗','Bold')],
-        [Italic,'*','*',L(locale,'斜体','Italic')], [List,'- ','',L(locale,'列表','List')],
-        [ListChecks,'- [ ] ','',L(locale,'待办清单','Checklist')],
-        [Quote,'> ','',L(locale,'引用','Quote')], [Code2,'`','`',L(locale,'代码','Code')],
-      ] as const).map(([Icon, prefix, suffix, label]) => <button type="button" key={prefix} className="icon-btn sm"
-        title={label} aria-label={label} disabled={disabled} onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          const target = document.activeElement;
-          const cell = target instanceof HTMLElement && host.current?.contains(target) && target.closest('.cell-editor')
-            ? EditorView.findFromDOM(target) : null;
-          const view = cell || editor.current;
-          if (view && (!cell || suffix)) format(view, prefix, suffix);
-        }}><Icon size={15}/></button>)}
-      <button type="button" className="icon-btn sm" disabled={disabled || uploading}
-        aria-label={L(locale,'插入图片','Insert images')} title={L(locale,'插入图片','Insert images')}
-        onMouseDown={e => e.preventDefault()} onClick={() => picker.current?.click()}>
-        {uploading ? <LoaderCircle size={15} className="spin"/> : <ImagePlus size={15}/>}
-      </button>
-      <button type="button" className="icon-btn sm" disabled={disabled}
-        aria-label={L(locale,'插入表格','Insert table')} title={L(locale,'插入表格','Insert table')}
-        onMouseDown={e => e.preventDefault()} onClick={() => {
-          const view = editor.current;
-          if (!view || view.state.readOnly) return;
-          const from = view.state.selection.main.from;
-          const table = '|   |   |   |\n| --- | --- | --- |\n|   |   |   |\n|   |   |   |';
-          const insert = (from ? '\n\n' : '') + table + '\n\n';
-          view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length },
-            scrollIntoView: true, userEvent: 'input.table' });
-          view.focus();
-        }}><Table2 size={15}/></button>
-      <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
-        if (e.target.files) void addImages(e.target.files);
-        e.target.value = '';
-      }}/>
-    </div>
+    <NoteTools editor={editor} disabled={disabled} locale={locale} uploading={uploading} format={format}
+      chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />
+    <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
+      if (e.target.files) void addImages(e.target.files,imageAt.current);
+      e.target.value = '';
+    }}/>
     <div ref={host} className="live-note"
       onPasteCapture={e => {
         const file = Array.from(e.clipboardData.files).find(f => f.type.startsWith('image/'));

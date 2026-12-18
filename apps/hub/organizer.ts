@@ -1,3 +1,4 @@
+import { preserveTableLayouts } from '../../shared/note-table.ts';
 import { cleanGeneratedNote, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
 import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
@@ -260,7 +261,7 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
   const next = splitNoteTitle(draft);
   const pendingTitle = !current.title && readOrganizer(store, reading.source.id).proposal?.noteTitle;
   const noteTitle = current.title || pendingTitle || next.title || reading.source.title.replace(/\s+/g, ' ').trim() || '阅读笔记';
-  const content = noteSectionHeadings(next.content);
+  const content = preserveTableLayouts(current.content, noteSectionHeadings(next.content));
   const body = '# ' + noteTitle + '\n\n' + content;
   if (!next.content.trim() || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
   const changes = noteChanges(current.content, content, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note)

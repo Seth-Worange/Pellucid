@@ -3696,34 +3696,34 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
               <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
               {isWeb && desktopBridge && (
                 <div className="seg-group">
-                  <button className="seg-btn" aria-pressed={false} onClick={() => { setToolbar(null); setWebLiveUrl(reading?.source.url || ''); setWebViewMode('live'); }}>
-                    <Globe size={13} strokeWidth={1.8} /> {L(locale, '在线', 'Live')}
+                  <button className="seg-btn reader-icon" title={L(locale, '在线', 'Live')} aria-label={L(locale, '在线', 'Live')} aria-pressed={false} onClick={() => { setToolbar(null); setWebLiveUrl(reading?.source.url || ''); setWebViewMode('live'); }}>
+                    <Globe size={16} strokeWidth={1.8} />
                   </button>
-                  <button className="seg-btn" aria-pressed={true}>
-                    <FileText size={13} strokeWidth={1.8} /> {L(locale, '离线', 'Offline')}
+                  <button className="seg-btn reader-icon" title={L(locale, '离线', 'Offline')} aria-label={L(locale, '离线', 'Offline')} aria-pressed={true}>
+                    <FileText size={16} strokeWidth={1.8} />
                   </button>
                 </div>
               )}
               {headings.length > 0 && (
-                <button className="tool-btn" aria-pressed={showOutline} onClick={() => setShowOutline(v => !v)}>
-                  <ListTree size={14} strokeWidth={1.8} /> {t(locale, 'pdf.outline')}
+                <button className="tool-btn reader-icon" title={t(locale, 'pdf.outline')} aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} onClick={() => setShowOutline(v => !v)}>
+                    <ListTree size={16} strokeWidth={1.8} />
                 </button>
               )}
               {isWeb && reading?.source.url && (
                 <CopyLinkButton url={reading.source.url} locale={locale} className="icon-btn sm" iconOnly />
               )}
               {isWeb && !desktopBridge && reading?.source.url && (
-                <button className="tool-btn" onClick={() => window.open(reading.source.url, '_blank', 'noopener,noreferrer')}>
-                  <ExternalLink size={13} strokeWidth={1.8} /> {L(locale, '打开原网页', 'Open Original')}
+                <button className="tool-btn reader-icon" title={L(locale, '打开原网页', 'Open Original')} aria-label={L(locale, '打开原网页', 'Open Original')} onClick={() => window.open(reading.source.url, '_blank', 'noopener,noreferrer')}>
+                    <ExternalLink size={16} strokeWidth={1.8} />
                 </button>
               )}
               {(reading?.source.kind === 'markdown' || (isWeb && !isLinkOnlyWeb)) && (
                 <div className="seg-group">
-                  <button className="seg-btn" aria-pressed={readerMode === 'read'} onClick={() => setReaderMode('read')}>
-                    <Eye size={13} strokeWidth={1.8} /> {L(locale, '阅读', 'Read')}
+                  <button className="seg-btn reader-icon" title={L(locale, '阅读', 'Read')} aria-label={L(locale, '阅读', 'Read')} aria-pressed={readerMode === 'read'} onClick={() => setReaderMode('read')}>
+                    <Eye size={16} strokeWidth={1.8} />
                   </button>
-                  <button className="seg-btn" aria-pressed={readerMode === 'source'} onClick={() => { setToolbar(null); setReaderMode('source'); }}>
-                    <Code2 size={13} strokeWidth={1.8} /> {isWeb ? L(locale, '编辑', 'Edit') : L(locale, '源码', 'Source')}
+                  <button className="seg-btn reader-icon" title={isWeb ? L(locale, '编辑', 'Edit') : L(locale, '源码', 'Source')} aria-label={isWeb ? L(locale, '编辑', 'Edit') : L(locale, '源码', 'Source')} aria-pressed={readerMode === 'source'} onClick={() => { setToolbar(null); setReaderMode('source'); }}>
+                    <Code2 size={16} strokeWidth={1.8} />
                   </button>
                 </div>
               )}
@@ -3738,15 +3738,15 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
               {readerMode === 'read' && desktopBridge?.captureRect && (
                 <button
                   type="button"
-                  className="tool-btn"
-                  aria-pressed={mdCaptureMode}
+                  className="tool-btn reader-icon"
+                  aria-label={L(locale, '区域截图', 'Snip')} aria-pressed={mdCaptureMode}
                   title={L(locale, '框选文档区域截图以向 AI 提问 (Esc 取消)', 'Snip a region of this document to ask AI (Esc to cancel)')}
                   onClick={() => {
                     setToolbar(null);
                     setMdCaptureMode(v => !v);
                   }}
                 >
-                  <Crop size={13} strokeWidth={1.8} /> {L(locale, '区域截图', 'Snip')}
+                  <Crop size={16} strokeWidth={1.8} />
                 </button>
               )}
               <button className="icon-btn sm" title={L(locale, '缩小字号', 'Decrease font size')} onClick={() => setFontSize(s => Math.max(13, s - 1))}>

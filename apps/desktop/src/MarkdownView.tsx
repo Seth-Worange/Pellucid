@@ -6,6 +6,7 @@ import { lazy, Suspense, memo, useMemo, useRef, useState, type ReactNode } from 
 import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../shared/markdown-utils.ts';
+import { hasTableLayout, tableSize } from '../../../shared/note-table.ts';
 import { L, type Locale } from './i18n.ts';
 import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
 import { AssetImage, useReaderImage } from './AssetImage.tsx';
@@ -389,15 +390,18 @@ function renderBlocks(
         rows.push(splitMarkdownTableRow(lines[i]!));
         i++;
       }
+      const meta = hasTableLayout(lines[i] ?? '') ? tableSize(lines[i++]!, headers.length, rows.length + 1) : null;
+      const total = meta?.widths.reduce((sum,w)=>sum + (w || 120),0);
       blocks.push(
         <div key={`tbl-${i}`} className="md-table-wrap">
-          <table className="md-table">
+          <table className="md-table" style={meta ? { tableLayout:'fixed',width:'100%' } : undefined}>
+            {meta && total && <colgroup>{meta.widths.map((w,c)=><col key={c} style={{width: (w || 120) * 100 / total + '%'}} />)}</colgroup>}
             <thead>
-              <tr>{headers.map((h, idx) => <th key={idx}>{renderInline(h, inlineOpts)}</th>)}</tr>
+              <tr style={{height:meta?.heights[0] || undefined}}>{headers.map((h, idx) => <th key={idx}>{renderInline(h, inlineOpts)}</th>)}</tr>
             </thead>
             <tbody>
               {rows.map((row, rIdx) => (
-                <tr key={rIdx}>{headers.map((_, cIdx) => <td key={cIdx}>{renderInline(row[cIdx] ?? '', inlineOpts)}</td>)}</tr>
+                <tr key={rIdx} style={{height:meta?.heights[rIdx+1] || undefined}}>{headers.map((_, cIdx) => <td key={cIdx}>{renderInline(row[cIdx] ?? '', inlineOpts)}</td>)}</tr>
               ))}
             </tbody>
           </table>

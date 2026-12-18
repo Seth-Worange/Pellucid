@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { listAvailableModels } from './ai.ts';
+import { listAvailableModels, modelFromConfig } from './ai.ts';
 import { knownCodexModels, runCodexCli, runWorkCli, scanLocalAiProviders } from './local-ai.ts';
 
 test('Codex discovery follows the executable on PATH and shares its model catalog with settings', async t => {
@@ -52,6 +52,15 @@ if (process.argv[2] === 'app-server') {
     const args = process.argv.slice(2);
     if (!args.includes('read-only') || !args.includes('--ephemeral') || !args.includes('--ignore-user-config')
       || !args.includes('shell_tool') || !args.includes('hooks') || !args.includes('model_reasoning_effort=low')) process.exit(4);
+    if (input.includes('CLI_FIXTURE')) {
+      const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
+      const reply = input.includes('unique page content') ? 'Answer [E1]' :
+        tag + JSON.stringify({ name:'read_document_page', input:{startPage:2} });
+      send({ type: 'item.updated', item: { id:'answer', type:'agent_message', text:reply.slice(0,5) } });
+      send({ type: 'item.completed', item: { id:'answer', type:'agent_message', text:reply } });
+      send({ type:'turn.completed' });
+      return;
+    }
     send({ type: 'item.completed', item: { id: 'progress', type: 'agent_message', phase: 'commentary', text: 'Reading' } });
     send({ type: 'item.updated', item: { id: '1', type: 'agent_message', text: '第一' } });
     send({ type: 'item.completed', item: { id: '1', type: 'agent_message', text: '第一段' } });
@@ -88,6 +97,19 @@ if (process.argv[2] === 'app-server') {
     if (typeof chunk !== 'string' && chunk.kind === 'text') text += chunk.text;
   }
   assert.equal(text, '第一段\n\n第二段');
+  const ask = modelFromConfig({protocol:'codex-cli',model:'codex-actual-a',reasoningEffort:'low'});
+  const chunks = [];
+  for await (const part of ask({id:'test',question:'CLI_FIXTURE'}, {
+    title:'PDF',sourceId:'s',versionId:'v',hash:'h',history:[],imageAssets:[],citations:[],
+    toolScope:{document:true,notes:false,web:false,library:false},
+  },AbortSignal.timeout(15000),undefined,{
+    searchDocument:async()=>[],readPageRange:async start=>{assert.equal(start,2);return [{text:'unique page content',page:2}]},
+    getNotesAndAnnotations:async()=>({annotations:[],note:'',insightCount:0}),searchLibrary:async()=>[],
+    searchWeb:async()=>[],fetchWebpage:async()=>null,
+  })) chunks.push(part);
+  assert.match(JSON.stringify(chunks),/unique page content/);
+  assert.doesNotMatch(JSON.stringify(chunks),/pellucid-call/);
+  assert.equal(chunks.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Answer [E1]');
   for await (const _ of runCodexCli('answer', undefined, AbortSignal.timeout(15_000), undefined, 'low')) { /* CLI default also supports low */ }
   await assert.rejects(async () => {
     for await (const _ of runCodexCli('fail', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) { /* consume */ }

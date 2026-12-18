@@ -1187,17 +1187,17 @@ export const PdfViewer = memo(function PdfViewer({
       <div className="subbar-group">
         {outline.length > 0 && (
           <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
-            <ListTree size={14} strokeWidth={1.8} /><span>{t(locale, 'pdf.outline')}</span>
+            <ListTree size={16} strokeWidth={1.8} />
           </button>
         )}
         <div className="seg-group" role="group" aria-label={L(locale, 'PDF 工具', 'PDF tools')}>
           <button className="seg-btn pdf-mode-btn" aria-label={t(locale, 'pdf.pan')} aria-pressed={tool === 'pan'} title={L(locale, '拖曳平移 (H) · 双击文字切换为划词光标', 'Pan (H) · Double-click text to switch to Select')}
             onClick={() => switchTool('pan')}>
-            <Hand size={14.5} strokeWidth={1.85} /><span>{t(locale, 'pdf.pan')}</span>
+            <Hand size={16} strokeWidth={1.85} />
           </button>
           <button className="seg-btn pdf-mode-btn" aria-label={t(locale, 'pdf.text')} aria-pressed={tool === 'text'} title={L(locale, '划词高亮与批注 (S) · 按住空格可临时拖曳', 'Select & highlight text (S) · Hold Space to pan')}
             onClick={() => switchTool('text')}>
-            <MousePointer2 size={14.5} strokeWidth={1.85} /><span>{t(locale, 'pdf.text')}</span>
+            <MousePointer2 size={16} strokeWidth={1.85} />
           </button>
         </div>
 
@@ -1206,7 +1206,7 @@ export const PdfViewer = memo(function PdfViewer({
         </div>
         <button type="button" ref={markupTrigger} popoverTarget={markupMenuId} className="tool-btn pdf-markup-trigger"
           data-active={Boolean(activeMarkup)} aria-label={activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')} title={L(locale, '选择标注工具', 'Choose annotation tool')}>
-          <MarkupIcon size={15} /><span>{activeMarkup ? L(locale, activeMarkup.label[0], activeMarkup.label[1]) : L(locale, '标注', 'Annotate')}</span><ChevronDown size={12} />
+          <MarkupIcon size={16} /><ChevronDown size={12} />
         </button>
         <div ref={markupMenu} id={markupMenuId} popover="auto" data-liquid-glass="popover" className="pdf-markup-menu" role="group" aria-label={L(locale, '标注工具', 'Annotation tools')}>
           {markupButtons(true)}

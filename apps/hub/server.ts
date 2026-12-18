@@ -1,4 +1,5 @@
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
+import { stripTableLayouts } from '../../shared/note-table.ts';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -317,9 +318,8 @@ export function createHub(options: HubOptions) {
       || !pdf?.textPages || pdf.indexedPages !== pdf.totalPages)) {
       throw new HttpError(409, '整份整理需要等待 PDF 索引完成，且至少有一页可检索文字');
     }
-    const protocol = runtime.status().aiProtocol;
     const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
-      && !input.excludeCitationIds?.length && !isCliProtocol(protocol);
+      && !input.excludeCitationIds?.length;
     const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, 12_000) : runtime.maxContextChars;
     const context = input.mode === 'synthesize' && input.organizer
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
@@ -1125,7 +1125,7 @@ export function createHub(options: HubOptions) {
                 comment: a.comment,
                 ...(a.anchor.page ? { page: a.anchor.page } : {}),
               })),
-              note: (latest.note ?? '').slice(0, 4_000),
+              note: stripTableLayouts(latest.note ?? '').slice(0, 4_000),
               insightCount: latest.insights.length,
             };
           },
