@@ -40,7 +40,7 @@ async function verifyInstaller(path, digest) {
 
 // Only the NSIS build carries the updater module and app-update.yml.
 // Never load its dependency tree on the startup path or in a portable build.
-export function createUpdates({ version, load, notify, automatic, persist, stopHub, history, checkFile = verifyInstaller }) {
+export function createUpdates({ version, load, notify, automatic, persist, stopHub, history, canInstall, checkFile = verifyInstaller }) {
   const previous = history?.previous;
   let state = { version, automatic, previous, phase: history?.interrupted ? 'failed' : 'idle',
     ...(history?.interrupted ? { reason: 'interrupted' } : {}) };
@@ -117,6 +117,10 @@ export function createUpdates({ version, load, notify, automatic, persist, stopH
             await unlink(pending).catch(() => {});
           }
           change('failed', { reason: 'integrity' });
+          return state;
+        }
+        if (canInstall && !await canInstall()) {
+          change('ready', { next, reason: 'storage' });
           return state;
         }
         if (disposed || state.phase !== 'installing') return state;

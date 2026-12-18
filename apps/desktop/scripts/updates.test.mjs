@@ -45,6 +45,27 @@ test('lazy update checks coalesce, wait for explicit restart and honor a busy Hu
   assert.deepEqual(installs, [[true, true]]);
 });
 
+test('an unsafe library blocks install before shutdown or any change to update history', async t => {
+  let safe = false, stops = 0, historyWrites = 0;
+  const { run, installs } = fixture(t, {
+    canInstall: async () => safe,
+    stopHub: async () => { stops++; return true; },
+    history: { beforeInstall: () => { historyWrites++; } },
+  });
+  await run('check');
+  const blocked = await run('install');
+  assert.equal(blocked.phase, 'ready');
+  assert.equal(blocked.reason, 'storage');
+  assert.equal(stops, 0);
+  assert.equal(historyWrites, 0);
+  assert.deepEqual(installs, []);
+  safe = true;
+  await run('install');
+  assert.equal(stops, 1);
+  assert.equal(historyWrites, 1);
+  assert.deepEqual(installs, [[true, true]]);
+});
+
 test('manual mode rechecks the cached file before shutting down the Hub', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'pellucid-update-'));
   t.after(() => rm(folder, { recursive: true, force: true }));

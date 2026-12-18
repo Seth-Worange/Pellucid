@@ -1,5 +1,5 @@
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, statfs, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, statfs, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
@@ -45,13 +45,88 @@ export async function readLocation(config, fallback) {
     return null;
   });
   if (saved === null) return fallback;
-  const path = JSON.parse(saved).path;
+  const path = JSON.parse(saved)?.path;
   if (typeof path !== 'string' || !isAbsolute(path)) throw Error('资料目录配置无效');
+  await checkFiles(path);
+  return path;
+}
+
+async function checkFiles(path) {
   for (const file of required) {
     const info = await lstat(join(path, file)).catch(() => null);
     if (!info?.isFile() || !info.size) throw Error('资料目录不可用，请检查存储设备后重试\n' + path);
   }
-  return path;
+}
+
+function within(root, path) {
+  const rel = relative(root, path);
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+}
+
+// Windows upgrades replace the entire application tree, including arbitrary
+// subdirectories. Check the physical path as well as the chosen spelling.
+export async function insideApplication(path, appRoot) {
+  if (!appRoot) return false;
+  const [root, actual] = await Promise.all([realpath(appRoot), realpath(path)]);
+  return within(appRoot, path) || within(root, actual);
+}
+
+export async function migrationTarget(parent, appRoot) {
+  if (await insideApplication(parent, appRoot)) {
+    throw Error('请在 Pellucid 安装目录之外存放资料库，更新会替换安装目录');
+  }
+  return join(await realpath(parent), 'Pellucid Data');
+}
+
+// A missing external drive and an interrupted upgrade must never silently
+// create a blank library or switch the user to an older copy.
+export async function existingLibrary(path, appRoot) {
+  if (typeof path !== 'string' || !isAbsolute(path)) throw Error('请选择已有资料库');
+  const root = await realpath(path);
+  if (await insideApplication(path, appRoot)) throw Error('请选择安装目录之外的资料库');
+  await checkFiles(root);
+  for (const file of required.slice(1)) {
+    if (!/^[a-f0-9]{48}$/.test((await readFile(join(root, file), 'utf8')).trim())) throw Error('资料库凭据无效');
+  }
+  // Only load SQLite when reconnecting, never on the normal startup path.
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(root, database), { readOnly: true });
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sources'").get() ||
+        db.prepare('PRAGMA quick_check(1)').get().quick_check !== 'ok') throw Error('资料库无效');
+  } finally { db.close(); }
+  return root;
+}
+
+async function saveLocation(config, path, previous) {
+  const temporary = config + '.' + randomUUID();
+  try {
+    await writeFile(temporary, JSON.stringify({ path, previous }), { flag: 'wx', mode: 0o600, flush: true });
+    await readLocation(temporary, path);
+    await rename(temporary, config);
+  } catch (err) {
+    await unlink(temporary).catch(() => {});
+    throw err;
+  }
+}
+
+export async function reconnectLibrary(config, path, appRoot) {
+  const root = await existingLibrary(path, appRoot);
+  // Preserve the old pointer even when it could not be parsed.
+  await copyFile(config, config + '.unavailable-' + randomUUID(), constants.COPYFILE_EXCL);
+  await saveLocation(config, root);
+  return root;
+}
+
+export async function previousLibrary(config, fallback, appRoot) {
+  let previous;
+  try { previous = JSON.parse(await readFile(config, 'utf8'))?.previous; } catch { /* older or damaged config */ }
+  for (const candidate of new Set([previous, fallback])) {
+    if (!candidate) continue;
+    const root = await existingLibrary(candidate, appRoot).catch(() => null);
+    if (root) return root;
+  }
+  return null;
 }
 
 async function digest(path) {
@@ -61,11 +136,10 @@ async function digest(path) {
 }
 
 // Run only after our Hub has exited. Never overwrite an existing folder, even an empty one.
-export async function copyLibrary(source, parent, config) {
+export async function copyLibrary(source, parent, config, appRoot) {
   const root = await realpath(source);
-  const target = join(await realpath(parent), 'Pellucid Data');
-  const rel = relative(root, target);
-  if (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)) throw Error('请选择当前资料目录之外的位置');
+  const target = await migrationTarget(parent, appRoot);
+  if (within(root, target)) throw Error('请选择当前资料目录之外的位置');
   const { files, total } = await inventory(root, true);
   if (!required.every(file => files.includes(file))) throw Error('资料库不完整');
   const disk = await statfs(parent);
@@ -81,9 +155,6 @@ export async function copyLibrary(source, parent, config) {
     if (await digest(src) !== await digest(dest)) throw Error('文件校验未通过');
   }
   // A crash before the atomic switch leaves the original in use.
-  const temporary = config + '.' + randomUUID();
-  await writeFile(temporary, JSON.stringify({ path: target }), { flag: 'wx', mode: 0o600, flush: true });
-  await readLocation(temporary, root);
-  await rename(temporary, config);
+  await saveLocation(config, target, root);
   return target;
 }

@@ -4,7 +4,7 @@ import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
 type Status = {
-  previous?: string; reason?: 'interrupted' | 'integrity' | 'installer';
+  previous?: string; reason?: 'interrupted' | 'integrity' | 'installer' | 'storage';
   version: string; automatic: boolean; next?: string; percent?: number; blocked?: boolean;
   phase: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'failed' | 'unpublished';
 };
@@ -104,6 +104,7 @@ function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state
     catch { setWarning(L(locale, '操作失败，请重试。', 'Please try again.')); }
   }
   const message = warning || (state.blocked ? L(locale, '本地核心仍在使用中，请稍后重试。', 'The local Hub is busy. Try again shortly.')
+    : state.reason === 'storage' ? L(locale, '请先在「设置 → 存储」将资料库移出安装目录，再更新。', 'Move the library outside the installation folder in Settings → Storage before updating.')
     : state.reason === 'interrupted' ? L(locale, '上次更新未完成，当前版本仍可使用。', 'Update interrupted. You can keep using this version.')
     : state.reason === 'integrity' ? L(locale, '安装包校验失败，请重新下载。', 'Verification failed. Download the update again.')
     : state.reason === 'installer' ? L(locale, '安装程序启动失败，请重试。', 'Could not launch the installer. Retry.')

@@ -1,10 +1,80 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { copyLibrary, describeStorage, readLocation } from '../electron/storage.mjs';
+import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from '../electron/storage.mjs';
 import { openStore } from '../../hub/store.ts';
+
+async function fixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pellucid-path-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, 'profile', 'data'), config = join(root, 'profile', 'storage.json');
+  const app = join(root, 'Pellucid'), custom = join(app, 'data');
+  await mkdir(custom, { recursive: true });
+  const store = openStore(source);
+  store.createNote('笔记');
+  store.db.close();
+  for (const name of ['pairing-token', 'settings-token']) await writeFile(join(source, name), 'a'.repeat(48));
+  return { root, source, config, app, custom };
+}
+
+test('the chooser and copy both reject the install tree, including junctions, but allow siblings', async t => {
+  const { root, source, config, app, custom } = await fixture(t);
+  const alias = join(root, 'alias');
+  await symlink(custom, alias, 'junction');
+  for (const path of [app, custom, alias]) {
+    assert.equal(await insideApplication(path, app), true);
+    await assert.rejects(migrationTarget(path, app), /安装目录/);
+    await assert.rejects(copyLibrary(source, path, config, app), /安装目录/);
+  }
+  assert.deepEqual(await readdir(custom), []);
+  assert.equal(await readLocation(config, source), source);
+  const sibling = join(root, 'Pellucid Library');
+  await mkdir(sibling);
+  assert.equal(await insideApplication(sibling, app), false);
+  assert.equal(await copyLibrary(source, sibling, config, app), join(sibling, 'Pellucid Data'));
+});
+
+test('a legacy path removed by an upgrade can be explicitly reconnected without discarding the old pointer', async t => {
+  const { source, config, app, custom } = await fixture(t);
+  const original = JSON.stringify({ path: join(custom, 'Pellucid Data') });
+  await writeFile(config, original);
+  await assert.rejects(readLocation(config, source), /不可用/);
+  assert.equal(await previousLibrary(config, source, app), source);
+  assert.equal(await readFile(config, 'utf8'), original);
+  await assert.rejects(reconnectLibrary(config, custom, app), /安装目录/);
+  assert.equal(await reconnectLibrary(config, source, app), source);
+  assert.equal(await readLocation(config, source), source);
+  const [backup] = (await readdir(join(source, '..'))).filter(name => name.startsWith('storage.json.unavailable-'));
+  assert.equal(await readFile(join(source, '..', backup), 'utf8'), original);
+});
+
+test('temporarily disconnected drives are not replaced on startup, even after two library moves', async t => {
+  const { root, source, config, app } = await fixture(t);
+  const first = await copyLibrary(source, root, config, app);
+  const drive = join(root, '外接盘');
+  await mkdir(drive);
+  const second = await copyLibrary(first, drive, config, app);
+  const offline = join(root, 'offline');
+  await rename(drive, offline);
+  await assert.rejects(readLocation(config, source), /不可用/);
+  assert.equal(await previousLibrary(config, source, app), first);
+  await rename(offline, drive);
+  assert.equal(await readLocation(config, source), second);
+});
+
+test('reconnection rejects empty, partial and corrupted libraries and preserves malformed configuration', async t => {
+  const { root, source, config, app } = await fixture(t);
+  await writeFile(config, '{');
+  await assert.rejects(readLocation(config, source));
+  await assert.rejects(reconnectLibrary(config, root, app), /不可用/);
+  for (const file of ['pairing-token', 'settings-token', 'pellucid.sqlite']) await writeFile(join(root, file), 'a'.repeat(48));
+  await assert.rejects(reconnectLibrary(config, root, app));
+  assert.equal(await readFile(config, 'utf8'), '{');
+  assert.equal(await previousLibrary(config, root, app), null);
+  assert.equal(await reconnectLibrary(config, source, app), source);
+});
 
 test('a moved library opens its own editable notes and attachments', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-move-'));

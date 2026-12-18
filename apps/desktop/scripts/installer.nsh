@@ -5,6 +5,65 @@
 
 !define PELLUCID_RUN "Software\Microsoft\Windows\CurrentVersion\Run"
 
+# Old uninstallers recursively remove the registered install directory, even
+# when the new version is installed elsewhere. Check it BEFORE invoking them.
+!macro libraryGuard prefix
+  Function ${prefix}CheckLibraryTree
+    Exch $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+    System::Call 'kernel32::GetFileAttributesW(w r0) i .r3'
+    IntOp $3 $3 & 0x400
+    StrCmp $3 0 +2
+      Goto unsafe
+    ClearErrors
+    FindFirst $1 $2 "$0\*"
+    IfErrors unsafe
+    scan:
+      StrCmp $2 "" done
+      StrCmp $2 "." next
+      StrCmp $2 ".." next
+      StrCmp $2 "pellucid.sqlite" unsafe
+      StrCmp $2 "Pellucid Data" unsafe
+      StrCpy $3 "$0\$2"
+      StrLen $4 $3
+      IntCmp $4 1000 unsafe +1 unsafe
+      System::Call 'kernel32::GetFileAttributesW(w r3) i .r4'
+      StrCmp $4 -1 unsafe
+      IntOp $4 $4 & 0x10
+      StrCmp $4 0 next
+      Push $3
+      Call ${prefix}CheckLibraryTree
+    next:
+      FindNext $1 $2
+      Goto scan
+    unsafe:
+      MessageBox MB_OK|MB_ICONSTOP "$(LibraryInside)$\r$\n$0"
+      SetErrorLevel 2
+      Quit
+    done:
+      FindClose $1
+      Pop $4
+      Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
+      ClearErrors
+  FunctionEnd
+!macroend
+
+!macro customHeader
+  LangString LibraryInside 1033 "Cannot safely replace this folder. Move any Pellucid libraries and backups outside the installation folder first."
+  LangString LibraryInside 2052 "为保护资料，已停止操作。请先将资料库和备份移出安装目录，再重试。"
+  !ifdef BUILD_UNINSTALLER
+    !insertmacro libraryGuard "un."
+  !else
+    !insertmacro libraryGuard ""
+  !endif
+!macroend
+
 !ifndef BUILD_UNINSTALLER
   LangString PathTitle 1033 "Install Pellucid"
   LangString PathTitle 2052 "安装 Pellucid"
@@ -118,6 +177,12 @@
 !macroend
 
 !macro customInit
+  ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\*"
+    Push $0
+    Call CheckLibraryTree
+  ${EndIf}
   ReadRegStr $wantExtension HKCU "${INSTALL_REGISTRY_KEY}" BundleExtension
   ${If} $wantExtension == ""
     StrCpy $wantExtension ${BST_CHECKED}
@@ -152,6 +217,8 @@
 !macroend
 
 !macro customUnInstall
+  Push $INSTDIR
+  Call un.CheckLibraryTree
   ${IfNot} ${isUpdated}
     DeleteRegValue HKCU "${PELLUCID_RUN}" "Pellucid"
   ${EndIf}

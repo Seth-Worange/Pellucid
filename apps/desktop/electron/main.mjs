@@ -3,7 +3,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createUpdates, updateHistory } from './updates.mjs';
-import { copyLibrary, describeStorage, readLocation } from './storage.mjs';
+import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from './storage.mjs';
 import { noteFilename, saveNoteFile } from './note-files.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
@@ -30,10 +30,12 @@ const envPath = join(isPackaged || preview ? app.getPath('userData') : repoRoot,
 const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
 const fixedLocation = !preview && !!(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR);
 const storageConfig = join(app.getPath('userData'), isPackaged ? 'storage.json' : 'storage-dev.json');
+const applicationRoot = isPackaged ? resolve(process.resourcesPath, isMac ? '../..' : '..') : undefined;
 let migrating = false;
-let dataDir = preview ? join(app.getPath('userData'), 'data') : isPackaged
+const defaultDir = preview ? join(app.getPath('userData'), 'data') : isPackaged
   ? resolve(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR || join(app.getPath('userData'), 'data'))
   : resolve(repoRoot, (process.env.PELLUCID_DATA_DIR ?? fileEnv.PELLUCID_DATA_DIR) || '.pellucid');
+let dataDir = defaultDir;
 const HUB_URL = new URL(preview ? 'http://127.0.0.1:37742' : 'http://127.0.0.1:37741');
 const WORKBENCH = 'pellucid://workbench/';
 const dist = resolve(here, preview ? '../out/preview' : '../dist');
@@ -236,6 +238,46 @@ function buildHubPath(currentPath = process.env.PATH || '') {
   return merged.join(delimiter);
 }
 
+async function startupLocation() {
+  const en = !app.getLocale().startsWith('zh');
+  for (;;) {
+    try { return await readLocation(storageConfig, defaultDir); }
+    catch (error) {
+      const previous = await previousLibrary(storageConfig, defaultDir, applicationRoot);
+      const buttons = en ? ['Retry', 'Choose library…'] : ['重试', '选择已有资料库…'];
+      if (previous) buttons.push(en ? 'Use previous library…' : '使用原资料库…');
+      buttons.push(en ? 'Quit' : '退出');
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true,
+        message: en ? 'Cannot open your library' : '无法打开资料库',
+        detail: en ? 'Reconnect the drive or choose a folder containing pellucid.sqlite.\n' + error.message.split('\n').slice(1).join('\n')
+          : (error.message.includes('\n') ? error.message : '请检查存储设备，或选择包含 pellucid.sqlite 的资料库文件夹。'),
+      });
+      if (response === buttons.length - 1) return null;
+      if (response === 0) continue;
+      let path = previous;
+      if (response === 1) {
+        const picked = await dialog.showOpenDialog({ properties: ['openDirectory'],
+          title: en ? 'Choose a library containing pellucid.sqlite' : '选择包含 pellucid.sqlite 的资料库文件夹' });
+        if (picked.canceled) continue;
+        path = picked.filePaths[0];
+      } else {
+        const confirm = await dialog.showMessageBox({
+          type: 'question', buttons: en ? ['Cancel', 'Use library'] : ['取消', '使用此资料库'],
+          defaultId: 0, cancelId: 0,
+          message: en ? 'Switch to the previous library?' : '切换到原资料库？',
+          detail: path + '\n\n' + (en ? 'This copy may lack recent edits. The unavailable library will not be changed.'
+            : '这份资料库可能不包含迁移后的修改。当前无法连接的资料库会保留原样。'),
+        });
+        if (confirm.response !== 1) continue;
+      }
+      try { return await reconnectLibrary(storageConfig, path, applicationRoot); }
+      catch { dialog.showErrorBox(en ? 'Cannot use this folder' : '无法使用此文件夹',
+        en ? 'Choose a complete Pellucid library outside the installation folder.' : '请选择安装目录之外的完整 Pellucid 资料库。'); }
+    }
+  }
+}
+
 function ensureHub() {
   startingHub ??= startHub().finally(() => { startingHub = undefined; });
   return startingHub;
@@ -249,7 +291,7 @@ async function startHub() {
     Promise.race([resolveSystemProxyEnv(), new Promise(resolve => setTimeout(resolve, 350, localProxyEnv))]),
   ]);
   if (running || quitting) return;
-  if (!fixedLocation && await readLocation(storageConfig, dataDir) !== dataDir) {
+  if (!fixedLocation && await readLocation(storageConfig, defaultDir) !== dataDir) {
     throw Error('资料目录已更改，请重启 Pellucid');
   }
   const hubPathEnv = buildHubPath();
@@ -694,11 +736,16 @@ if (!singleLock) {
     });
     const parent = pick.filePaths[0];
     if (pick.canceled || !parent) return false;
+    let target;
+    try { target = await migrationTarget(parent, applicationRoot); }
+    catch (error) {
+      throw Error(english ? 'Choose a folder outside the Pellucid installation. Updates replace the installation folder.' : error.message);
+    }
     const confirm = await dialog.showMessageBox(mainWindow, {
       type: 'question', buttons: english ? ['Cancel', 'Copy and restart'] : ['取消', '复制并重启'],
       defaultId: 0, cancelId: 0,
       message: english ? 'Use this location for your library?' : '将资料库转移到这里？',
-      detail: join(parent, 'Pellucid Data') + '\n\n' + (english
+      detail: target + '\n\n' + (english
         ? 'Includes private notes, files, settings and credentials. Choose a private folder. The old copy stays in place and will no longer sync.'
         : '包含笔记、附件、设置和密钥，请使用私人文件夹。原目录保留备份，不再同步。'),
     });
@@ -707,7 +754,7 @@ if (!singleLock) {
     mainWindow?.setEnabled(false);
     try {
       if (!await stopHubForUpdate()) throw Error(english ? 'Finish active tasks and retry.' : '请先结束进行中的任务，确认本地核心由桌面端启动');
-      await copyLibrary(dataDir, parent, storageConfig);
+      await copyLibrary(dataDir, parent, storageConfig, applicationRoot);
     } catch (error) {
       migrating = false;
       mainWindow?.setEnabled(true);
@@ -833,7 +880,11 @@ if (!singleLock) {
   app.whenReady().then(async () => {
     let history;
     try {
-      if (!fixedLocation) dataDir = await readLocation(storageConfig, dataDir);
+      if (!fixedLocation) {
+        const location = await startupLocation();
+        if (!location) { app.quit(); return; }
+        dataDir = location;
+      }
       if (preview) {
         // Build only after acquiring the single-instance lock. Never replace files a live window is reading.
         await promisify(execFile)('node', ['node_modules/vite/bin/vite.js', 'build', '--mode', 'preview',
@@ -856,7 +907,8 @@ if (!singleLock) {
           load: () => createRequire(import.meta.url)(updaterPath),
           automatic: !existsSync(disabled),
           persist: enabled => enabled ? rmSync(disabled, { force: true }) : writeFileSync(disabled, ''),
-          stopHub: stopHubForUpdate,
+          stopHub: () => !migrating && !savingFile && !updating && stopHubForUpdate(),
+          canInstall: async () => !(await insideApplication(dataDir, applicationRoot)),
           notify(state) {
             if (state.phase === 'failed' && updating && !migrating) {
               updating = false;
