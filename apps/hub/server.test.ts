@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatProject } from '../../shared/protocol.ts';
-import { PDF_INDEX_BATCH, WEB_LIVE_ARCHIVE, type PdfIndexStatus } from '../../shared/protocol.ts';
+import { normalizeMathDelimiters, PDF_INDEX_BATCH, WEB_LIVE_ARCHIVE, type PdfIndexStatus } from '../../shared/protocol.ts';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
 import { evaluateMathExpression, extractDocumentOutline, modelFromConfig, refineCitationsForAnswer, searchDocumentPassages } from './ai.ts';
@@ -380,6 +380,18 @@ test('chat excerpt refinement receives only the selected passage and does not ed
   const chat = { turnId: randomUUID(), part: 'answer', version: 'a1-15' };
   const saved = await call(path + '/annotations', { id: randomUUID(), anchor: { ...selection, chat } });
   assert.deepEqual(saved.json().annotations[0].anchor.chat, chat);
+});
+
+test('Markdown transforms leave long, tilde and still-streaming code fences intact', () => {
+  const literal = '# Sample\n[E1] \\(x\\)';
+  for (const block of ['~~~~py\r\n~~~\r\n' + literal + '\r\n~~~~', '````md\n```\n' + literal + '\n`````', '~~~\n' + literal]) {
+    const text = 'Read [E2]\n# Example \\(y\\)\n' + block;
+    assert.equal(cleanGeneratedNote(text), text.replace(' [E2]', ''));
+    assert.equal(cleanNoteReferences(text), text.replace(' [E2]', ''));
+    assert.equal(noteSectionHeadings(text), text.replace('# Example', '## Example'));
+    assert.equal(normalizeMathDelimiters(text), text.replace('\\(y\\)', '$y$'));
+  }
+  assert.equal(cleanGeneratedNote('~~~\n[E1]\n~~~\nRead [E2]'), '~~~\n[E1]\n~~~\nRead');
 });
 
 test('generated notes keep evidence out of prose while retaining links, math, images and code', () => {

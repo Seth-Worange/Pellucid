@@ -1,6 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bump, releaseNotes } from '../../../scripts/release.mjs';
+import { bump, releaseCommitArgs, releaseNotes } from '../../../scripts/release.mjs';
+
+test('single-commit releases only amend one unpushed child of remote main', () => {
+  const files = ['apps/desktop/package.json', 'apps/extension/package.json'];
+  const args = (parents, refs = '') => releaseCommitArgs('v1.0.0', true, 'base', parents, refs);
+  assert.deepEqual(args('base'), ['commit', '--amend', '--no-edit', '--', ...files]);
+  assert.throws(() => args('older'));
+  assert.throws(() => args('base other'));
+  assert.throws(() => args('base', 'refs/remotes/origin/other'));
+  assert.throws(() => args('base', 'refs/tags/v0.9.9'));
+  assert.deepEqual(releaseCommitArgs('v1.0.0', false), ['commit', '-m', 'chore: release v1.0.0', '--', ...files]);
+});
 
 test('release version increments one segment and stays compatible with Chrome', () => {
   assert.equal(bump('0.1.7', 'patch'), '0.1.8');

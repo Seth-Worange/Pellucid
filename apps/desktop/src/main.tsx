@@ -1,4 +1,5 @@
 import { PaneGrip, startPaneDrag, usePaneLayout } from './PaneLayout.tsx';
+import { LIBRARY_SOURCE, useLibraryDrop } from './library-drop.ts';
 import { useReadingSplit } from './ReadingSplit.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { createChatPreview } from '../../../shared/chat-preview.ts';
@@ -361,7 +362,6 @@ function App() {
   const [newCollectionInput, setNewCollectionInput] = useState('');
   const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
   const [renameCollectionDraft, setRenameCollectionDraft] = useState('');
-  const [dragTargetKey, setDragTargetKey] = useState<string | null>(null);
   const [noteTabs, setNoteTabs] = useState<Set<string>>(() => {
     try {
       const items: unknown = JSON.parse(localStorage.getItem('pellucid-note-tabs') || '[]');
@@ -446,6 +446,7 @@ function App() {
       setSelectedId(id);
     },
   });
+  const libraryDrop = useLibraryDrop(split.libraryDrag);
   const tabsRef = useRef<HTMLDivElement>(null);
   const activeIndex = selectedId ? tabIds.indexOf(selectedId) : -1;
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
@@ -646,6 +647,9 @@ function App() {
   const [confirmDissolveCol, setConfirmDissolveCol] = useState<string | null>(null);
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+  }, []);
 
   const loadSourcesSeqRef = useRef(0);
   const loadSources = useCallback(async () => {
@@ -908,14 +912,21 @@ function App() {
     if (file) await importRawFile(file);
   }
 
-  async function removeSource(id: string) {
+  const dropInTrash = (id: string) => void removeSource(id, false);
+
+  async function removeSource(id: string, showUndo = true) {
     setLibraryError('');
     try {
       const target = allSources.find(s => s.id === id);
       await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
       closeTab(id);
       await loadSources();
-      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+      if (!showUndo) {
+        undoTimerRef.current = null;
+        setUndoTrash(null);
+        return;
+      }
       setUndoTrash({ id, title: target?.title || L(locale, '该资料', 'Item') });
       undoTimerRef.current = window.setTimeout(() => { setUndoTrash(null); undoTimerRef.current = null; }, 7000);
     } catch (err) {
@@ -1165,7 +1176,7 @@ function App() {
 
   const canAcceptExternalImportDrag = (dt: DataTransfer): boolean => {
     if (isInternalDragActive()) return false;
-    if (dt.types.includes('application/x-pellucid-source') || dt.types.includes(PELLUCID_IMAGE_MIME)) return false;
+    if (dt.types.includes(LIBRARY_SOURCE) || dt.types.includes(PELLUCID_IMAGE_MIME)) return false;
     if (dt.types.includes('Files')) {
       const items = Array.from(dt.items || []).filter(item => item.kind === 'file');
       // External image files should be dropped onto the AI chat box rather than opening the document import overlay.
@@ -1440,20 +1451,10 @@ function App() {
               </div>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}${dragTargetKey === '__pin__' ? ' drop-target' : ''}`}
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}`}
                 aria-current={collectionFilter === 'all' && kindFilter === 'pinned' ? 'true' : undefined}
                 onClick={() => selectLibraryView('pinned')}
-                onDragOver={e => {
-                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
-                  e.preventDefault();
-                  setDragTargetKey('__pin__');
-                }}
-                onDragLeave={() => setDragTargetKey(cur => (cur === '__pin__' ? null : cur))}
-                onDrop={e => {
-                  const id = e.dataTransfer.getData('application/x-pellucid-source');
-                  setDragTargetKey(null);
-                  if (id) { e.preventDefault(); void updateSourceMeta(id, { pinned: true }); }
-                }}
+                {...libraryDrop(id => void updateSourceMeta(id, { pinned: true }))}
               >
                 <Star size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.pinned')}</span>
@@ -1469,20 +1470,10 @@ function App() {
               </button>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}${dragTargetKey === '__unfiled__' ? ' drop-target' : ''}`}
+                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}`}
                 aria-current={collectionFilter === 'all' && kindFilter === 'unfiled' ? 'true' : undefined}
                 onClick={() => selectLibraryView('unfiled')}
-                onDragOver={e => {
-                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
-                  e.preventDefault();
-                  setDragTargetKey('__unfiled__');
-                }}
-                onDragLeave={() => setDragTargetKey(cur => (cur === '__unfiled__' ? null : cur))}
-                onDrop={e => {
-                  const id = e.dataTransfer.getData('application/x-pellucid-source');
-                  setDragTargetKey(null);
-                  if (id) { e.preventDefault(); void updateSourceMeta(id, { collection: '' }); }
-                }}
+                {...libraryDrop(id => void updateSourceMeta(id, { collection: '' }))}
               >
                 <Inbox size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.unfiled')}</span>
@@ -1556,20 +1547,10 @@ function App() {
                   <div key={col} className="lib-col-item">
                     <button
                       type="button"
-                      className={`lib-nav-row${collectionFilter === col ? ' active' : ''}${dragTargetKey === col ? ' drop-target' : ''}`}
+                      className={`lib-nav-row${collectionFilter === col ? ' active' : ''}`}
                       aria-current={collectionFilter === col ? 'true' : undefined}
                       onClick={() => selectLibraryView('all', collectionFilter === col ? 'all' : col)}
-                      onDragOver={e => {
-                        if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
-                        e.preventDefault();
-                        setDragTargetKey(col);
-                      }}
-                      onDragLeave={() => setDragTargetKey(cur => (cur === col ? null : cur))}
-                      onDrop={e => {
-                        const id = e.dataTransfer.getData('application/x-pellucid-source');
-                        setDragTargetKey(null);
-                        if (id) { e.preventDefault(); void updateSourceMeta(id, { collection: col }); }
-                      }}
+                      {...libraryDrop(id => void updateSourceMeta(id, { collection: col }))}
                     >
                       <Folder size={14} strokeWidth={1.7} />
                       <span className="lib-nav-label">{col}</span>
@@ -1619,20 +1600,10 @@ function App() {
               <div className="lib-trash-sep" />
               <button
                 type="button"
-                className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}${dragTargetKey === '__trash__' ? ' drop-target' : ''}`}
+                className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}`}
                 aria-current={collectionFilter === 'all' && kindFilter === 'trash' ? 'true' : undefined}
                 onClick={() => { selectLibraryView('trash'); setConfirmEmptyTrash(false); }}
-                onDragOver={e => {
-                  if (!e.dataTransfer.types.includes('application/x-pellucid-source')) return;
-                  e.preventDefault();
-                  setDragTargetKey('__trash__');
-                }}
-                onDragLeave={() => setDragTargetKey(cur => (cur === '__trash__' ? null : cur))}
-                onDrop={e => {
-                  const id = e.dataTransfer.getData('application/x-pellucid-source');
-                  setDragTargetKey(null);
-                  if (id) { e.preventDefault(); void removeSource(id); }
-                }}
+                {...libraryDrop(dropInTrash)}
               >
                 <Trash2 size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.trash')}</span>
@@ -1769,7 +1740,7 @@ function App() {
                   key={item.id}
                   draggable={!isExpanded}
                   onDragStart={e => {
-                    if (!linkedNote) e.dataTransfer.setData('application/x-pellucid-source', item.id);
+                    if (!linkedNote) e.dataTransfer.setData(LIBRARY_SOURCE, item.id);
                     split.begin(e, item.id, kindFilter === 'notes');
                   }}
                   className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
@@ -1890,6 +1861,9 @@ function App() {
               <span className="library-status-title" title={statusTitle}>{statusTitle}</span>
               <span className="library-status-detail">{statusDetail}</span>
             </footer>
+            <div className="library-trash-drop" data-visible={!!split.libraryDrag} aria-hidden="true" {...libraryDrop(dropInTrash)}>
+              <span><Trash2 size={16} />{L(locale, '移至回收站', 'Move to Trash')}</span>
+            </div>
         </aside>
       </div>
       {showLeft && !fillLibrary && (

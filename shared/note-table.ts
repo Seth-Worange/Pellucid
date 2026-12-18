@@ -11,6 +11,29 @@ export const limitSize = (axis: TableAxis, px: number) => {
   const [min,max] = axis === 'widths' ? columnLimits : rowLimits;
   return Math.round(Math.min(max, Math.max(min, px)));
 };
+
+// Scale from the original measured sizes on every frame. Distribute rounding
+// error and any space left by clamped cells without accumulating drag drift.
+export function scaleTableAxis(axis: TableAxis, sizes: number[], delta: number) {
+  const total = sizes.reduce((sum,n) => sum+n, 0);
+  if (!total || !delta) return sizes;
+  const [min,max] = axis === 'widths' ? columnLimits : rowLimits;
+  const goal = Math.min(max*sizes.length, Math.max(min*sizes.length, Math.round(total+delta)));
+  const next = sizes.map(n => limitSize(axis, n*goal/total));
+  let remaining = goal - next.reduce((sum,n) => sum+n, 0);
+  if (remaining) {
+    const bound = remaining > 0 ? max : min;
+    let room = bound*sizes.length - (goal-remaining);
+    for (let i=0; i<next.length && remaining; i++) {
+      const available = bound-next[i]!;
+      const adjustment = Math.round(remaining*available/room);
+      next[i]! += adjustment;
+      room -= available;
+      remaining -= adjustment;
+    }
+  }
+  return next;
+}
 export function tableSize(line: string, cols: number, rows: number): TableSize {
   const match = layoutLine.exec(line);
   function sizes(axis: TableAxis, value: string | undefined, length: number) {
@@ -22,6 +45,13 @@ export function tableSize(line: string, cols: number, rows: number): TableSize {
 export function layoutSuffix({widths, heights}: TableSize) {
   if (!widths.some(Boolean) && !heights.some(Boolean)) return '';
   return '\n<!--pellucid-table:' + widths.join(',') + '/' + heights.join(',') + '-->';
+}
+
+// A geometry-only change must not reformat user-written Markdown.
+export function withTableSize(text: string, size: TableSize) {
+  const last = text.lastIndexOf('\n');
+  const base = last >= 0 && hasTableLayout(text.slice(last+1)) ? text.slice(0,last) : text;
+  return base + layoutSuffix(size);
 }
 
 export function parseTable(text: string) {

@@ -146,7 +146,9 @@ On macOS, you can also double-click [mac-start.command](scripts/mac-start.comman
 | `corepack pnpm package:setup` | Build the Windows installer and update files without replacing the portable copy |
 | `corepack pnpm package:mac` | Build the app, DMG, and ZIP on macOS |
 
-Write the release notes in English and Simplified Chinese in `docs/releases/v<version>.md`. Run `node scripts/release.mjs patch` on a clean `main` to preview them. Add `--publish` to bump both packages and push the branch and tag together to trigger GitHub Actions. Use `minor` or `major` for larger releases.
+Commit the changes and bilingual notes in `docs/releases/v<version>.md` together on `main` (English first, then Simplified Chinese). Keep that commit local. Preview with `node scripts/release.mjs patch`, then run `node scripts/release.mjs patch --publish --amend` to include both package versions in the same commit and push the branch and tag together. GitHub Actions builds the release. Use `minor` or `major` for larger releases.
+
+Single-commit publishing requires one unpushed, untagged commit directly above the remote `main`. If the changes are already public, omit `--amend` to preserve history.
 
 Set `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` in GitHub Actions secrets to sign the Windows installer. When configured, an invalid signature blocks publication.
 

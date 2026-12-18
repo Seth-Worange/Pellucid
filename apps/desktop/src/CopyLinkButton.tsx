@@ -39,29 +39,36 @@ export function TitleMenu({ locale }: { locale: Locale }) {
 export function CopyLinkButton({ url, locale, className, iconOnly = false, copyTitle }: {
   url: string; locale: Locale; className?: string; iconOnly?: boolean; copyTitle?: boolean;
 }) {
-  const [result, setResult] = useState<{ url: string; copied: boolean }>();
+  return <CopyTextButton text={url} locale={locale} className={className} iconOnly={iconOnly} copyTitle={copyTitle}
+    label={copyTitle ? L(locale, '复制标题', 'Copy title') : L(locale, '复制链接', 'Copy link')} />;
+}
+
+export function CopyTextButton({ text, locale, label: action, className, iconOnly = false, copyTitle }: {
+  text: string; locale: Locale; label: string; className?: string; iconOnly?: boolean; copyTitle?: boolean;
+}) {
+  const [result, setResult] = useState<{ text: string; copied: boolean }>();
   useEffect(() => {
     if (!result) return;
     const timer = window.setTimeout(() => {
-      if (copyTitle && result.copied && result.url === url) document.querySelector<HTMLElement>('.title-copy-menu:popover-open')?.hidePopover();
+      if (copyTitle && result.copied && result.text === text) document.querySelector<HTMLElement>('.title-copy-menu:popover-open')?.hidePopover();
       setResult(undefined);
     }, copyTitle ? 700 : 1800);
     return () => window.clearTimeout(timer);
-  }, [result, copyTitle, url]);
+  }, [result, copyTitle, text]);
 
-  const copied = result?.url === url ? result.copied : undefined;
-  const label = copied === undefined ? (copyTitle ? L(locale, '复制标题', 'Copy title') : L(locale, '复制链接', 'Copy link'))
+  const copied = result?.text === text ? result.copied : undefined;
+  const label = copied === undefined ? action
     : copied ? L(locale, '已复制', 'Copied') : L(locale, '复制失败，重试', 'Copy failed, retry');
   const Icon = copied === undefined ? Copy : copied ? Check : CircleAlert;
-  return <button type="button" className={className} disabled={!url.trim()}
+  return <button type="button" className={className} disabled={!text.trim()} data-copied={copied}
     title={iconOnly ? label : undefined} aria-label={label} aria-live="polite"
     onClick={async event => {
       event.stopPropagation();
       try {
-        await writeClipboardText(url);
-        setResult({ url, copied: true });
+        await writeClipboardText(text);
+        setResult({ text, copied: true });
       } catch {
-        setResult({ url, copied: false });
+        setResult({ text, copied: false });
       }
     }}>
     <Icon size={13} strokeWidth={1.8} aria-hidden="true" />{!iconOnly && label}

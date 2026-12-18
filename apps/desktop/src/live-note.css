@@ -135,20 +135,16 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
 .live-note .cm-editor .live-pre {
   font: .94em/1.6 var(--ui-font-mono); background: var(--track); padding-inline: .85em;
 }
-.live-note .cm-editor .live-code-top { border-radius:9px 9px 0 0; padding-top:3px; }
+.live-note .cm-editor .live-code-top { border-radius:9px 9px 0 0; padding:5px 8px; }
+.live-code-header { display:inline-block; width:100%; vertical-align:middle; line-height:1; }
 .live-note .cm-editor .live-code-bottom { border-radius:0 0 9px 9px; }
-.live-note .live-code-handle, .live-note .live-rule {
+.live-note .live-rule {
   border:0; box-shadow:none; background:transparent; min-height:0; cursor:pointer; color:var(--ink-muted);
+  width:100%; height:18px; padding:0; border-radius:6px; vertical-align:middle;
 }
-.live-note .live-code-handle {
-  font:600 .83em var(--ui-font-mono); height:22px; padding:0 6px; border-radius:5px;
-  color:var(--code-accent); background:color-mix(in srgb,var(--code-accent) 8%,transparent);
-}
-.live-note .live-rule { width:100%; height:18px; padding:0; border-radius:6px; vertical-align:middle; }
 .live-note .live-rule::before { content:''; display:block; height:1px; background:var(--divider); }
 .live-note .live-rule:is(:hover,:focus)::before { background:var(--sky); }
-.live-note .live-code-handle:hover { color:var(--sky); background:var(--hover); }
-.live-note .live-code-handle:focus, .live-note .live-rule:focus,
+.live-note .live-rule:focus,
 .live-note :is(.live-inline,.note-math [role=button])[data-note-object]:focus {
   outline:2px solid var(--sky); outline-offset:1px; background:var(--active-row); border-radius:5px;
 }
@@ -194,7 +190,8 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
 .live-note .note-math [role=button] > .math-inline { pointer-events:none; }
 .live-note .note-math [role=button]:hover { border-radius:5px; background:var(--hover); }
 .live-note .note-math textarea { display: block; width: 100%; font: .93em var(--ui-font-mono); }
-.live-note .note-grid { max-width:100%; padding-top:.2em; font-size:.95em; white-space:normal; outline:none; }
+.live-note .note-grid { max-width:100%; padding:.2em 0 7px; font-size:.95em; white-space:normal; outline:none; }
+.note-grid-frame { position:relative; max-width:100%; }
 .note-grid-scroll { border: 1px solid var(--divider); border-radius: 9px; overflow: auto; }
 .note-grid table { table-layout:fixed; width: 100%; border-spacing: 0; border-collapse: separate; text-align: start; font: inherit; }
 .note-grid :is(td,th) {
@@ -202,6 +199,7 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
   vertical-align: top; border: 0; text-align: start; overflow-wrap: anywhere; height: 2.5em;
 }
 .note-grid th { background: var(--track); font-weight: 600; }
+.note-grid tr[style*="height"] > :is(td,th) { height:auto; padding-block:3px; vertical-align:middle; }
 .note-grid :is(td,th) + :is(td,th) { border-left: 1px solid var(--divider); }
 .note-grid td { border-top: 1px solid var(--divider); }
 .note-grid :is(td,th):is(:focus-visible,:focus-within) { outline: 2px solid var(--sky); outline-offset: -2px; }
@@ -234,6 +232,19 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
 .note-grid [data-axis=heights] { cursor:row-resize; inset:auto 0 -1px 0; height:6px; }
 .note-grid [data-axis=widths]:hover { box-shadow: inset -2px 0 var(--sky); }
 .note-grid [data-axis=heights]:hover { box-shadow: inset 0 -2px var(--sky); }
+.note-grid .grid-corner {
+  right:-5px; bottom:-5px; width:19px; height:19px; cursor:nwse-resize;
+  display:grid; place-items:center; color:var(--ink-muted); border-radius:6px;
+}
+.note-grid .grid-corner::after {
+  content:''; width:10px; height:10px; border-radius:0 0 3px;
+  background:linear-gradient(135deg,transparent 36%,currentColor 38% 48%,transparent 50% 62%,currentColor 64% 74%,transparent 76%);
+}
+.note-grid .grid-corner:is(:hover,:focus-visible), .note-grid [data-drag=table] .grid-corner {
+  color:var(--sky); background:var(--card-bg); box-shadow:0 0 0 1px var(--sky);
+}
+.note-grid-frame[data-drag=table] { cursor:nwse-resize; }
+.note-grid-frame[data-drag=table] .note-grid-scroll { border-color:var(--sky); }
 .note-grid [data-drag=widths] { cursor:col-resize; }
 .note-grid [data-drag=heights] { cursor:row-resize; }
 .note-grid [data-drag] { user-select:none; }

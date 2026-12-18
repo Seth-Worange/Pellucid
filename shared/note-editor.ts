@@ -120,9 +120,10 @@ export function createNoteEditor(
       return;
     }
     if (remote.revision <= (view.conflict?.revision ?? saved.revision)) return;
-    if ((view.body !== saved.body || uncertainWrite) && view.body !== remote.body) {
+    if ((view.conflict || view.body !== saved.body || uncertainWrite) && view.body !== remote.body) {
       update({ body: view.body, status: 'conflict', conflict: remote });
       clearTimeout(timer);
+      retain(saved.revision);
       return;
     }
     saved = remote;
@@ -156,6 +157,7 @@ export function createNoteEditor(
     if (!saved) throw new Error('笔记尚未加载');
     if (view.conflict) throw new Error('请先核对并合并另一个窗口的修改');
     if (view.body === saved.body && !uncertainWrite) {
+      if (view.status === 'saved') return saved;
       clearRecovery();
       update({ body: saved.body, status: 'saved' });
       return saved;

@@ -1,6 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { detectLanguage, styleCode } from '../src/code-style.ts';
+import { codeLanguages, codeTagEdit, detectLanguage, languageChoice, styleCode } from '../src/code-style.ts';
+
+test('language picker values round-trip, including aliases and plain text', () => {
+  for (const {value,label} of codeLanguages) {
+    assert.equal(detectLanguage('',value).name, label);
+    assert.equal(languageChoice(value),value);
+  }
+  assert.equal(languageChoice('language-TSX filename=example.tsx'),'typescript');
+  assert.equal(languageChoice('plaintext'),'text');
+  assert.equal(languageChoice('AUTO'),'');
+  assert.equal(detectLanguage('print("hi")','auto title=x').name,'Python');
+});
+
+test('changing a code language preserves code, indentation, metadata and long fences', () => {
+  function edit(block, value) {
+    const change = codeTagEdit(block,value);
+    return !change ? block : block.slice(0,change.from)+change.insert+block.slice(change.to);
+  }
+  const fence = '\x60'.repeat(4);
+  const raw = fence + '\n  print("中文")\n\n\x60\x60\x60\n' + fence;
+  const tagged = edit(raw,'python');
+  assert.equal(tagged, fence+'python'+raw.slice(fence.length));
+  assert.equal(edit(tagged,''), raw);
+  assert.equal(edit('~~~ js title=a\nx\n~~~','javascript'),'~~~ js title=a\nx\n~~~');
+  assert.equal(edit('~~~ js title=a\nx\n~~~','cpp'),'~~~ cpp title=a\nx\n~~~');
+  assert.equal(edit('~~~ js title=a\nx\n~~~',''),'~~~ auto title=a\nx\n~~~');
+  assert.equal(edit('plain text','python'),'plain text');
+});
 
 test('untagged code is recognized from common language features with distinct accents', () => {
   const cases = {

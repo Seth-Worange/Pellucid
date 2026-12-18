@@ -1,3 +1,4 @@
+import { LIBRARY_SOURCE } from './library-drop.ts';
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { Columns2, GripVertical, Rows2, X } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
@@ -5,7 +6,7 @@ import type { Pane } from './PaneLayout.tsx';
 import { comparisonDrop, placeReader, splitPercent, type Side } from './comparison.ts';
 
 type Pair = { ids: [string, string]; stacked?: boolean };
-type Drag = { id: string; note?: boolean };
+type Drag = { id: string; note?: boolean; library?: { id: string; x: number; y: number } };
 const mime = 'application/x-pellucid-reader';
 const slot = (e: DragEvent) => (e.target as Element).closest<HTMLElement>('.reader-pane');
 
@@ -96,7 +97,8 @@ export function useReadingSplit(opts: {
   function begin(e: DragEvent, id: string, note?: boolean) {
     e.dataTransfer.setData(mime, id);
     e.dataTransfer.effectAllowed = 'copyMove';
-    setDrag({id, note});
+    const library = e.dataTransfer.types.includes(LIBRARY_SOURCE) ? { id, x: e.clientX, y: e.clientY } : undefined;
+    setDrag({id, note, library});
   }
   function destination(e: DragEvent) {
     const el = slot(e);
@@ -138,6 +140,7 @@ export function useReadingSplit(opts: {
   } : {};
   return {
     ids, grid, begin, clear, leave, reset: () => setPair(undefined),
+    libraryDrag: drag?.library,
     divider: ids && <ComparisonDivider key={String(stacked)} locale={locale} stacked={stacked}/>,
     preview: placing && <div className="compare-preview" data-placement={placing}>
       <div><span>{({ left: L(locale, '放在左侧', 'Move left'), right: L(locale, '放在右侧', 'Move right'),

@@ -1,13 +1,14 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasTableLayout } from '../../../shared/note-table.ts';
 import { NoteTools, lineHandle } from './NoteTools.tsx';
 import { NoteOutline, type NoteHeading } from './NoteOutline.tsx';
-import { styleCode } from './code-style.ts';
+import { codeTagEdit, styleCode } from './code-style.ts';
+import { CodeBlockTools } from './CodeBlockTools.tsx';
 import { useUpdateGuard } from './Updates.tsx';
 import { Compartment, EditorState, StateEffect, StateField, Transaction, findClusterBreak, type Range } from '@codemirror/state';
-import { BlockType, Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { BlockType, Decoration, EditorView, WidgetType, keymap, placeholder, runScopeHandlers } from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
@@ -26,6 +27,7 @@ type Props = {
 type Settings = Pick<Props, 'token' | 'locale' | 'openLink'>;
 const external = StateEffect.define<null>();
 const editable = new Compartment();
+const presentation = new Compartment();
 const writable = (enabled: boolean) => [EditorState.readOnly.of(!enabled), EditorView.editable.of(enabled)];
 const previews = new WeakMap<HTMLElement, { render: (widget: Preview) => void; destroy: () => void }>();
 const markInsert = StateEffect.define<number | null>();
@@ -74,27 +76,77 @@ function objectKeys(el: HTMLElement, view: EditorView, text: string) {
   };
 }
 
-class BlockControl extends WidgetType {
-  constructor(readonly text: string, readonly label: string, readonly disabled: boolean, readonly code?: string) { super(); }
-  eq(other: BlockControl) { return this.text === other.text && this.label === other.label && this.code === other.code && this.disabled === other.disabled; }
+class Divider extends WidgetType {
+  constructor(readonly text: string, readonly label: string, readonly disabled: boolean) { super(); }
+  eq(other: Divider) { return this.text === other.text && this.label === other.label && this.disabled === other.disabled; }
   toDOM(view: EditorView) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = this.code ? 'live-code-handle' : 'live-rule';
+    button.className = 'live-rule';
     button.dataset.noteObject = '';
     button.title = this.label;
     button.setAttribute('aria-label', this.label);
     button.disabled = this.disabled;
-    if (this.code) button.textContent = this.code;
-    button.onclick = () => {
-      if (!this.code) return button.focus({preventScroll:true});
-      const from = view.posAtDOM(button);
-      if (view.state.sliceDoc(from, from + this.text.length) !== this.text) return;
-      view.dispatch({ selection:{anchor:from, head:from + this.text.length} });
-      view.focus();
-    };
+    button.onclick = () => button.focus({preventScroll:true});
     objectKeys(button, view, this.text);
     return button;
+  }
+}
+
+// Focusable widgets normally swallow editor shortcuts. Leave the independent
+// editor in an active cell in charge of its own typing history.
+function bindEditorShortcuts(el: HTMLElement, view: EditorView) {
+  el.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || !/^[syz]$/i.test(event.key)
+      || (event.target as Element).closest('.cell-editor')) return;
+    if (runScopeHandlers(view,event,'editor')) {
+      event.preventDefault();
+      event.stopPropagation();
+      view.focus();
+    }
+  });
+}
+
+// Keep the header mounted while typing. Resolve positions on demand, as edits
+// elsewhere in the note can move this block without rebuilding its widget.
+const codeRoots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
+class CodeHeader extends WidgetType {
+  constructor(readonly text: string, readonly code: string, readonly tag: string, readonly language: string | undefined,
+    readonly locale: Locale, readonly disabled: boolean) { super(); }
+  eq(other: CodeHeader) {
+    return this.text === other.text && this.disabled === other.disabled && this.locale === other.locale;
+  }
+  toDOM(view: EditorView) {
+    const el = document.createElement('span');
+    el.className = 'live-code-header';
+    bindEditorShortcuts(el,view);
+    codeRoots.set(el, createRoot(el));
+    this.updateDOM(el, view);
+    return el;
+  }
+  updateDOM(el: HTMLElement, view: EditorView) {
+    const root = codeRoots.get(el);
+    if (!root) return false;
+    const apply = (value?: string) => {
+      if (view.state.readOnly || !view.dom.contains(el)) return;
+      const from = view.posAtDOM(el), to = from + this.text.length;
+      if (view.state.sliceDoc(from,to) !== this.text) return;
+      if (value === undefined) view.dispatch({selection:{anchor:from, head:to}});
+      else {
+        const change = codeTagEdit(this.text, value);
+        if (change) view.dispatch({changes:{from:from+change.from, to:from+change.to, insert:change.insert},
+          userEvent:'input.language', annotations:isolateHistory.of('full')});
+      }
+      view.focus();
+    };
+    root.render(<CodeBlockTools code={this.code} tag={this.tag} language={this.language} locale={this.locale}
+      disabled={this.disabled} onLanguage={apply} onSelect={() => apply()}/>);
+    return true;
+  }
+  destroy(el: HTMLElement) {
+    const root = codeRoots.get(el);
+    codeRoots.delete(el);
+    if (root) queueMicrotask(() => root.unmount());
   }
 }
 
@@ -132,6 +184,7 @@ class Preview extends WidgetType {
     const block = this.kind === 'table' || (this.kind === 'math' && this.text.startsWith('$$'));
     const el = document.createElement(block ? 'div' : 'span');
     el.className = block ? 'live-block' : 'live-inline';
+    if (this.kind === 'table') bindEditorShortcuts(el,view);
     const root = createRoot(el);
     let expected = this.text, revision = 0;
     const mount = (parent: HTMLElement, text: string, label: string, change: (next: string) => boolean) =>
@@ -213,26 +266,39 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
     }
     if (name === 'FencedCode' || name === 'CodeBlock') {
       blocked.push([from, to]);
-      const info = node.getChild('CodeInfo'), body = node.getChild('CodeText');
+      const info = node.getChild('CodeInfo'), parts = node.getChildren('CodeText');
       const raw = doc.sliceString(from,to);
-      const snippet = previous?.get(raw) ?? styleCode(body ? doc.sliceString(body.from,body.to) : '', info ? doc.sliceString(info.from,info.to) : '');
+      const tag = info ? doc.sliceString(info.from,info.to) : '';
+      const code = parts.map(part => doc.sliceString(part.from,part.to)).join('');
+      const snippet = previous?.get(raw) ?? styleCode(code, tag);
       snippets.set(raw, snippet);
       const attrs = snippet.lang?.hue ? {style:'--code-hue:'+snippet.lang.hue} : undefined;
       const codeLine = Decoration.line({class:'live-pre',attributes:attrs});
       const end = doc.lineAt(to).number;
       for (let n=doc.lineAt(from).number;n<=end;n++) ranges.push(codeLine.range(doc.line(n).from));
-      if (body) for (const token of snippet.spans) {
-        style(body.from+token.from, body.from+token.to, 'syntax-'+token.kind);
+      let offset = 0, tokenIndex = 0;
+      for (const part of parts) {
+        const endOffset = offset + part.to - part.from;
+        while (tokenIndex < snippet.spans.length) {
+          const token = snippet.spans[tokenIndex];
+          if (token.from >= endOffset) break;
+          style(part.from+Math.max(0,token.from-offset), Math.min(part.to,part.from+token.to-offset), 'syntax-'+token.kind);
+          if (token.to > endOffset) break;
+          tokenIndex++;
+        }
+        offset = endOffset;
       }
       if (!inline && name === 'FencedCode') {
-        const widget = new BlockControl(raw, L(settings.locale,'选中代码块','Select code block'), state.readOnly,
-          snippet.lang?.name || L(settings.locale,'代码','Code'));
+        const widget = new CodeHeader(raw, code, tag, snippet.lang?.name, settings.locale, state.readOnly);
         ranges.push(Decoration.widget({widget,side:-1}).range(from));
         line(from, 'live-code-top');
         line(to, 'live-code-bottom');
       }
     }
-    if (name === 'CodeInfo') hide(from, to);
+    if (name === 'CodeMark' && node.parent?.name === 'FencedCode' && from === node.parent.from) {
+      hide(from, doc.lineAt(from).to);
+      return false;
+    }
     if (name === 'Image') {
       render(from, to, localImage.test(doc.sliceString(from, to)) ? 'image' : 'remote');
       return false;
@@ -243,7 +309,7 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
       }).range(from, to));
     } else if (name === 'HorizontalRule' && !inline) {
       line(from, 'live-divider');
-      const widget = new BlockControl(doc.sliceString(from,to), L(settings.locale,'选中分割线','Select divider'), state.readOnly);
+      const widget = new Divider(doc.sliceString(from,to), L(settings.locale,'选中分割线','Select divider'), state.readOnly);
       atoms.push(Decoration.replace({widget}).range(from,to));
     } else if (!inline && /^ATXHeading[1-6]$/.test(name)) {
       line(from, 'live-heading live-h' + name.at(-1));
@@ -419,21 +485,31 @@ export default function LiveNoteEditor(props: Props) {
   const { host, locale, token, hint, disabled, autoFocus, value } = props;
   const current = useRef(props);
   const editor = useRef<EditorView | null>(null);
+  const renderedBody = useRef(value);
   const picker = useRef<HTMLInputElement>(null);
   const imageAt = useRef<number|undefined>(undefined);
   const [uploading, setUploading] = useState(false);
   const [headings, setHeadings] = useState<NoteHeading[]>([]);
   useUpdateGuard(() => uploading);
   useLayoutEffect(() => { current.current = props; });
-  useLayoutEffect(() => {
+  const display = useMemo(() => {
     const live = liveMarkdown({ token, locale, openLink: url => current.current.openLink(url) });
+    return { field: live[0], extensions: [
+      live, placeholder(hint),
+      EditorView.contentAttributes.of({ 'aria-label': L(locale, '编辑笔记', 'Edit note'), 'aria-multiline': 'true' }),
+      EditorView.updateListener.of(update => {
+        const next = update.state.field(live[0]).headings;
+        if (next !== update.startState.field(live[0], false)?.headings) setHeadings(next);
+      }),
+    ] };
+  }, [locale, token, hint]);
+  useLayoutEffect(() => {
+    renderedBody.current = current.current.value;
     const view = new EditorView({
-      parent: host.current!, doc: current.current.value,
+      parent: host.current!, doc: renderedBody.current,
       extensions: [
-        markdown({ extensions: GFM }), live,
+        markdown({ extensions: GFM }), presentation.of(display.extensions),
         EditorView.lineWrapping, history(), pendingImage, pendingMark, applyMark, editable.of(writable(!current.current.disabled)),
-        EditorView.contentAttributes.of({ 'aria-label': L(locale, '编辑笔记', 'Edit note'), 'aria-multiline': 'true' }),
-        placeholder(hint),
         EditorView.domEventHandlers({
           mousedown(e) {
             if (!(e.ctrlKey || e.metaKey) || e.button !== 0 || !(e.target instanceof Element)) return false;
@@ -446,7 +522,7 @@ export default function LiveNoteEditor(props: Props) {
         }),
         EditorState.changeFilter.of(tr => {
           if (tr.newDoc.length <= MAX_NOTE_CHARS) return true;
-          queueMicrotask(() => current.current.onError(L(locale, '笔记已超过字数上限', 'Note length limit exceeded')));
+          queueMicrotask(() => current.current.onError(L(current.current.locale, '笔记已超过字数上限', 'Note length limit exceeded')));
           return false;
         }),
         keymap.of([
@@ -455,27 +531,34 @@ export default function LiveNoteEditor(props: Props) {
           ...historyKeymap, ...defaultKeymap,
         ]),
         EditorView.updateListener.of(update => {
-          const next = update.state.field(live[0]).headings;
-          if (next !== update.startState.field(live[0]).headings) setHeadings(next);
           if (update.docChanged && !update.transactions.some(t => t.effects.some(e => e.is(external)))) {
-            current.current.onChange(update.state.doc.toString());
+            renderedBody.current = update.state.doc.toString();
+            current.current.onChange(renderedBody.current);
           }
         }),
       ],
     });
     editor.current = view;
-    setHeadings(view.state.field(live[0]).headings);
+    setHeadings(view.state.field(display.field).headings);
     const unbind=lineHandle(view);
     return () => { unbind(); editor.current = null; view.destroy(); };
-  }, [host, locale, token, hint]);
+  }, [host]);
+  // Keep selection, scroll position and undo history when display settings change.
+  useLayoutEffect(() => {
+    const view = editor.current!;
+    if (presentation.get(view.state) !== display.extensions) {
+      view.dispatch({ effects: presentation.reconfigure(display.extensions) });
+    }
+  }, [display]);
   useLayoutEffect(() => {
     const view = editor.current!;
     if (view.state.readOnly !== disabled) view.dispatch({ effects: editable.reconfigure(writable(!disabled)) });
-    const old = view.state.doc.toString();
+    const old = renderedBody.current;
     if (value === old) return;
     const append = value.startsWith(old);
     view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
       annotations: Transaction.addToHistory.of(false), effects: external.of(null) });
+    renderedBody.current = view.state.doc.toString();
   }, [value, disabled]);
   useLayoutEffect(() => {
     if (autoFocus && !disabled && !current.current.value) editor.current?.focus();

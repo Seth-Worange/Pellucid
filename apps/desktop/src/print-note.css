@@ -21,6 +21,8 @@
   .note-print-sheet :is(.md-table-wrap,.code-block,pre,.katex-display) { overflow: visible; max-height: none; }
   .note-print-sheet :is(pre,code) { white-space: pre-wrap; word-break: break-word; background: #f4f6f9; color: var(--ink); }
   .note-print-sheet :is(.code-block,.code-block-head) { background: #f4f6f9; color: var(--ink); }
+  .note-print-sheet .code-print-label { display:inline; font:600 .88em var(--ui-font-mono); }
+  .note-print-sheet .code-block { --syntax-lightness:.47; }
   .note-print-sheet table.md-table { table-layout: fixed; width: 100%; min-width: 0; }
   .note-print-sheet table.md-table :is(th,td) { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
 }

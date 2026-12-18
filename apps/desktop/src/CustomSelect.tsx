@@ -6,6 +6,7 @@ import { usePresence } from './motion.tsx';
 export interface SelectOption {
   value: string;
   label: string;
+  triggerLabel?: string;
 }
 
 interface CustomSelectProps {
@@ -15,6 +16,7 @@ interface CustomSelectProps {
   ariaLabel?: string;
   size?: 'sm' | 'md';
   variant?: 'default' | 'ghost';
+  typeAhead?: boolean;
   assigned?: boolean;
   className?: string;
   disabled?: boolean;
@@ -27,6 +29,7 @@ export function CustomSelect({
   ariaLabel,
   size = 'md',
   variant = 'default',
+  typeAhead = false,
   assigned = false,
   className = '',
   disabled = false,
@@ -69,7 +72,9 @@ export function CustomSelect({
       if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
       setOpen(false);
     };
+    let search = '', lastKey = 0;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -93,6 +98,15 @@ export function CustomSelect({
         if (chosen) onChange(chosen.value);
         setOpen(false);
         triggerRef.current?.focus();
+      } else if (typeAhead && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        e.preventDefault();
+        const key = e.key.toLowerCase();
+        search = (e.timeStamp-lastKey < 700 ? search : '') + key;
+        lastKey = e.timeStamp;
+        const match = (s:string) => options.findIndex(o => o.label.toLowerCase().startsWith(s));
+        let index = match(search);
+        if (index < 0) { search = key; index = match(key); }
+        if (index >= 0) setActiveIdx(index);
       }
     };
 
@@ -107,7 +121,7 @@ export function CustomSelect({
       document.removeEventListener('scroll', onResizeOrScroll, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onChange, open, options]);
+  }, [onChange, open, options, typeAhead]);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;
@@ -161,7 +175,7 @@ export function CustomSelect({
         className={`custom-select-trigger size-${size} variant-${variant}${assigned ? ' assigned' : ''}${open ? ' open' : ''}${className ? ` ${className}` : ''}`}
         onClick={() => setOpen(v => !v)}
       >
-        <span className="custom-select-label">{selected?.label ?? value}</span>
+        <span className="custom-select-label">{selected?.triggerLabel ?? selected?.label ?? value}</span>
         <ChevronDown size={size === 'sm' ? 13 : 14} className="custom-select-chevron" />
       </button>
 

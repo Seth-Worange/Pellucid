@@ -39,8 +39,18 @@ export function releaseNotes(messages, draft) {
   return "## What's new\n\n" + [...notes].join('\n');
 }
 
+export function releaseCommitArgs(tag, amend, remoteHead, parents, publishedRefs) {
+  if (!amend) return ['commit', '-m', 'chore: release ' + tag, '--', ...files];
+  if (!remoteHead || parents !== remoteHead || publishedRefs) {
+    throw Error('单提交发布只允许合并远端 main 之上的一个未推送、未打标签的普通提交');
+  }
+  return ['commit', '--amend', '--no-edit', '--', ...files];
+}
+
 function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { publish: { type: 'boolean' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+    publish: { type: 'boolean' }, amend: { type: 'boolean' },
+  } });
   if (positionals.length > 1) throw Error('仅指定一个升级级别');
   const sources = files.map(file => readFileSync(resolve(root, file), 'utf8'));
   const current = JSON.parse(sources[0]).version;
@@ -64,13 +74,15 @@ function main() {
   const head = remote.split('\n').find(line => line.endsWith('\trefs/heads/main'))?.split('\t')[0];
   if (!head) throw Error('找不到远端 main');
   git('merge-base', '--is-ancestor', head, 'HEAD');
+  const commit = releaseCommitArgs(tag, values.amend, head, git('show', '-s', '--format=%P', 'HEAD'),
+    git('for-each-ref', '--contains=HEAD', '--format=%(refname)', 'refs/remotes', 'refs/tags'));
   const updated = sources.map(source => {
     const result = source.replace(/("version"\s*:\s*")[^"]+"/, (_, prefix) => prefix + next + '"');
     if (JSON.parse(result).version !== next) throw Error('版本变更失败');
     return result;
   });
   files.forEach((file, i) => writeFileSync(resolve(root, file), updated[i]));
-  git('commit', '-m', 'chore: release ' + tag, '--', ...files);
+  git(...commit);
   git('tag', '-a', tag, '--cleanup=whitespace', '-m', 'Pellucid ' + tag, '-m', notes);
   git('push', '--atomic', 'origin', 'refs/heads/main', 'refs/tags/' + tag);
   console.log('已推送 ' + tag + '，请查看 GitHub Actions 构建结果。');

@@ -146,7 +146,9 @@ corepack pnpm desktop
 | `corepack pnpm package:setup` | 仅生成 Windows 安装包和更新文件，保留已有便携版 |
 | `corepack pnpm package:mac` | 在 macOS 上生成应用、DMG 和 ZIP |
 
-维护者将英文和简体中文更新说明按顺序写入 `docs/releases/v<版本号>.md`，在干净的 `main` 上运行 `node scripts/release.mjs patch` 预览。追加 `--publish` 会同步桌面与扩展版本，提交并一起推送分支和标签，触发 GitHub Actions。也支持 `minor` 和 `major`。
+将更新说明按英文、简体中文的顺序写入 `docs/releases/v<版本号>.md`，与功能改动一起提交到本地 `main`，暂不推送。运行 `node scripts/release.mjs patch` 预览，再运行 `node scripts/release.mjs patch --publish --amend`，把桌面端和扩展的版本号纳入同一个提交，同时推送分支和标签，由 GitHub Actions 构建发布。也支持 `minor` 和 `major`。
+
+单提交发布要求本地只比远端 `main` 多一个未推送、未打标签的普通提交。若改动已经推送，省略 `--amend` 即可保留已有历史。
 
 可在 GitHub Actions Secrets 中配置 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 为 Windows 安装包签名。配置证书后，签名无效将阻止发布。
 

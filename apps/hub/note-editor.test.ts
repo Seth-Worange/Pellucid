@@ -14,6 +14,26 @@ function memoryStorage() {
   };
 }
 
+test('refreshing a conflict preserves edits back to the original text until resolved', async () => {
+  const storage = memoryStorage();
+  const create = () => createNoteEditor('paper', storage, async () => assert.fail('unexpected save'));
+  const editor = create();
+  editor.load({ body: 'original', revision: 1 });
+  editor.edit('draft');
+  editor.load({ body: 'other', revision: 2 });
+  editor.edit('original');
+  const latest = { body: 'newer', revision: 3 };
+  editor.load(latest);
+  assert.deepEqual(editor.getSnapshot(), { body: 'original', status: 'conflict', conflict: latest });
+  await assert.rejects(editor.save(), /合并/);
+  const reopened = create();
+  reopened.load(latest);
+  assert.deepEqual(reopened.getSnapshot(), editor.getSnapshot());
+  reopened.load({ body: 'original', revision: 4 });
+  assert.equal(reopened.getSnapshot().status, 'saved');
+  assert.equal(storage.length, 0);
+});
+
 test('recovers an unsaved draft and keeps both sides of a version conflict', async () => {
   const storage = memoryStorage();
   const previous = createNoteEditor('paper', storage, async () => { throw new Error('offline'); });

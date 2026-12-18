@@ -1,3 +1,4 @@
+import { mapOutsideFences } from './markdown-utils.ts';
 import type { NoteChange } from './protocol.ts';
 
 export function splitNoteTitle(body: string) {
@@ -9,41 +10,33 @@ export function splitNoteTitle(body: string) {
 
 // Additional headings in generated prose are sections of the same note.
 export function noteSectionHeadings(body: string) {
-  let fence = '';
-  return body.replace(/^ {0,3}(?:(\x60{3,}|~{3,})([^\r\n]*)|#(?=[ \t]))/gm, (line, marker?: string, suffix?: string) => {
-    if (marker) {
-      if (!fence) fence = marker;
-      else if (marker.startsWith(fence) && !suffix?.trim()) fence = '';
-      return line;
-    }
-    return fence ? line : line + '#';
-  });
+  return mapOutsideFences(body, prose => prose.replace(/^ {0,3}#(?=[ \t])/gm, line => line + '#'));
 }
 
 // Strip generated evidence markers while retaining Markdown links, code and image placeholders.
 export function cleanNoteReferences(text: string, known?: ReadonlySet<string>, onReference?: (id: string) => void) {
-  return text.replace(/(`{3,}[^]*?`{3,}|~~~[^]*?~~~|`[^`\n]*`)|[ \t]*\[(?:[EW]\d+)(?:\s*[,，、]\s*[EW]\d+)*\](?![(:\[])/g,
+  return mapOutsideFences(text, prose => prose.replace(/(`[^`\n]*`)|[ \t]*\[(?:[EW]\d+)(?:\s*[,，、]\s*[EW]\d+)*\](?![(:\[])/g,
     (match, code: string | undefined) => {
       if (code) return code;
       const ids = match.match(/[EW]\d+/g) ?? [];
       if (known && !ids.every(id => known.has(id))) return match;
       ids.forEach(id => onReference?.(id));
       return '';
-    });
+    }));
 }
 
 // Models vary the spelling of an evidence tag. Only normalize model output,
 // never a handwritten draft. Keep links, equations and literal identifiers intact.
 export function cleanGeneratedNote(text: string, onReference?: (id: string) => void) {
-  const marker = /(\x60{3,}[^]*?\x60{3,}|~~~[^]*?~~~|\x60[^\x60\n]*\x60|\$\$[^]*?\$\$|\$[^$\n]+\$|\{\{image:[EW]\d+\}\}|!?\[[^\]\n]*\]\([^\n)]*\)|https?:\/\/\S+)|[ \t]*(?:[【\[（(［]\s*(?:(?:来源|原文|证据|参考|引用|source)\s*[:：]?\s*)?[EW]\d+(?:[\s,，、;；–—-]+[EW]\d+)*\s*[】\]）)］](?!\(|:|\[[^EW])|(?:来源|证据|引用)\s*[:：]\s*[EW]\d+(?:[ \t,，、]+[EW]\d+)*|(?<![a-z0-9_])[EW]\d+(?:[ \t,，、]+[EW]\d+)*(?=[。！？；，,;!?]|[ \t]*$))/gim;
-  return text.replace(marker, (match, literal: string | undefined, offset: number) => {
+  const marker = /(\x60[^\x60\n]*\x60|\$\$[^]*?\$\$|\$[^$\n]+\$|\{\{image:[EW]\d+\}\}|!?\[[^\]\n]*\]\([^\n)]*\)|https?:\/\/\S+)|[ \t]*(?:[【\[（(［]\s*(?:(?:来源|原文|证据|参考|引用|source)\s*[:：]?\s*)?[EW]\d+(?:[\s,，、;；–—-]+[EW]\d+)*\s*[】\]）)］](?!\(|:|\[[^EW])|(?:来源|证据|引用)\s*[:：]\s*[EW]\d+(?:[ \t,，、]+[EW]\d+)*|(?<![a-z0-9_])[EW]\d+(?:[ \t,，、]+[EW]\d+)*(?=[。！？；，,;!?]|[ \t]*$))/gim;
+  return mapOutsideFences(text, prose => prose.replace(marker, (match, literal: string | undefined, offset: number) => {
     if (literal) return literal;
     // Expert names (MoE), dimensions, etc. can look like trailing evidence IDs.
     if (/^[EW]\d/i.test(match.trimStart()) &&
-        /(?:专家|expert|变量|参数|权重|维生素|节点|通道|型号|编号|等级|错误码|单元格|[=+*/])\s*$/i.test(text.slice(Math.max(0, offset - 24), offset))) return match;
+        /(?:专家|expert|变量|参数|权重|维生素|节点|通道|型号|编号|等级|错误码|单元格|[=+*/])\s*$/i.test(prose.slice(Math.max(0, offset - 24), offset))) return match;
     for (const id of match.match(/[EW]\d+/gi) ?? []) onReference?.(id.toUpperCase());
     return '';
-  });
+  }));
 }
 
 // Keep intact lines as context. Bound the comparison for very large pasted sections.

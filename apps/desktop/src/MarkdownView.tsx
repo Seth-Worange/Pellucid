@@ -1,9 +1,9 @@
 import { parseChatFlow } from '../../../shared/chat-flow.ts';
 import { renderAnswerFigures } from '../../../shared/AnswerFigures.tsx';
-import { writeClipboardText } from '../../../shared/clipboard.ts';
+import { CodeBlockTools } from './CodeBlockTools.tsx';
 import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
 import { lazy, Suspense, memo, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
+import { ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../shared/markdown-utils.ts';
 import { hasTableLayout, tableSize } from '../../../shared/note-table.ts';
@@ -96,9 +96,11 @@ export const MathBlock = memo(function MathBlock({ expr, display }: { expr: stri
 });
 
 const CodeBlock = memo(function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {
-  const [copied, setCopied] = useState(false);
+  // Reading and chat views only change the displayed language, never the original message.
+  const [choice, setChoice] = useState<{source: string; tag: string}>();
+  const tag = choice?.source === code ? choice.tag : lang;
   const styled = useMemo(() => {
-    const {lang: language, spans} = styleCode(code,lang);
+    const {lang: language, spans} = styleCode(code,tag);
     const parts: ReactNode[] = [];
     let pos = 0;
     for (const {from,to,kind} of spans) {
@@ -108,23 +110,12 @@ const CodeBlock = memo(function CodeBlock({ lang, code, locale = 'zh' }: { lang:
     }
     parts.push(code.slice(pos));
     return {language, parts};
-  },[code,lang]);
+  },[code,tag]);
   return (
     <div className="code-block" style={styled.language?.hue ? {'--code-hue':styled.language.hue} as React.CSSProperties : undefined}>
       <div className="code-block-head">
-        <span className="mono">{styled.language?.name || L(locale,'代码','Code')}</span>
-        <button
-          type="button"
-          className="code-copy-btn"
-          onClick={() => {
-            void writeClipboardText(code).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            }).catch(() => {});
-          }}
-        >
-          {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-        </button>
+        <CodeBlockTools code={code} tag={tag} language={styled.language?.name} locale={locale}
+          onLanguage={value => setChoice({source:code, tag:value})}/>
       </div>
       <pre><code>{styled.parts}</code></pre>
     </div>
@@ -406,7 +397,8 @@ function renderBlocks(
       const meta = hasTableLayout(lines[i] ?? '') ? tableSize(lines[i++]!, headers.length, rows.length + 1) : null;
       const total = meta?.widths.reduce((sum,w)=>sum + (w || 120),0);
       blocks.push(
-        <div key={`tbl-${i}`} className="md-table-wrap">
+        <div key={`tbl-${i}`} className="md-table-wrap"
+          style={total && meta?.widths.some(Boolean) ? {width:total+2,maxWidth:'100%'} : undefined}>
           <table className="md-table" style={meta ? { tableLayout:'fixed',width:'100%' } : undefined}>
             {meta && total && <colgroup>{meta.widths.map((w,c)=><col key={c} style={{width: (w || 120) * 100 / total + '%'}} />)}</colgroup>}
             <thead>

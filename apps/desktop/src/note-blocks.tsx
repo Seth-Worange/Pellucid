@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
-import { changeGrid, limitSize, parseTable, serializeTable, type TableAxis } from '../../../shared/note-table.ts';
+import { changeGrid, limitSize, parseTable, scaleTableAxis, serializeTable, withTableSize, type TableAxis, type TableSize } from '../../../shared/note-table.ts';
 import { AssetImage } from './AssetImage.tsx';
 import { MathBlock, renderInline } from './MarkdownView.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -112,11 +112,58 @@ function CellInput({ mount, text, label, change }: { mount: CellEditor; text: st
   return <div className="cell-editor" ref={host}/>;
 }
 
-type Drag = {
-  axis: TableAxis; index: number; origin: number; value: number; initial: number[];
-  table: HTMLTableElement; target: HTMLElement; oldSize: string; oldTotal: string;
-};
 type GridPart = TableAxis | 'table';
+const tableWidth = (widths: number[]) => widths.some(Boolean) ? widths.reduce((sum,w)=>sum+(w || 120),0) : 0;
+
+function measureGrid(frame: HTMLElement, axis: GridPart, index: number, size: TableSize) {
+  const table = frame.querySelector('table')!;
+  const columns = Array.from(table.querySelectorAll('col'));
+  const rows = axis === 'table' ? Array.from(table.rows) : [];
+  // Adjacent rounded edges keep the total exact even with fractional columns.
+  const widths = axis === 'heights' ? size.widths : Array.from(table.rows[0].cells, cell => {
+    const rect = cell.getBoundingClientRect();
+    return Math.round(rect.right)-Math.round(rect.left);
+  });
+  const heights = rows.map(row => {
+    const rect = row.getBoundingClientRect();
+    return Math.round(rect.bottom)-Math.round(rect.top);
+  });
+  const rowHeight = axis === 'heights' ? table.rows[index].offsetHeight : 0;
+  function resize(dx: number, dy: number): TableSize {
+    if (axis === 'table') return {
+      widths: dx ? scaleTableAxis('widths', widths, dx) : size.widths,
+      heights: dy ? scaleTableAxis('heights', heights, dy) : size.heights,
+    };
+    if (axis === 'widths' && dx) {
+      const next = widths.slice();
+      next[index] = limitSize(axis, widths[index] + dx);
+      return {...size, widths:next};
+    }
+    if (axis === 'heights' && dy) {
+      const next = size.heights.slice();
+      next[index] = limitSize(axis, rowHeight + dy);
+      return {...size, heights:next};
+    }
+    return size;
+  }
+  // Preview in the DOM only. Serialize once on pointer-up, with one undo step.
+  function paint(next: TableSize) {
+    if (axis !== 'heights') {
+      const width = tableWidth(next.widths);
+      frame.style.width = width ? (width+2)+'px' : '';
+      table.style.width = width ? width+'px' : '';
+      table.style.minWidth = width ? '' : columns.length*96+'px';
+      columns.forEach((col,i) => { col.style.width = next.widths[i] ? next.widths[i]+'px' : ''; });
+    }
+    if (axis === 'heights') table.rows[index].style.height = next.heights[index] ? next.heights[index]+'px' : '';
+    else rows.forEach((row,i) => { row.style.height = next.heights[i] ? next.heights[i]+'px' : ''; });
+  }
+  return {resize,paint};
+}
+
+type Drag = ReturnType<typeof measureGrid> & {
+  id:number; frame:HTMLElement; x:number; y:number; dx:number; dy:number; raf:number;
+};
 export function NoteTable({ text, locale, token, disabled, replace, mount, focusEditor }: Block & { mount: CellEditor; focusEditor: () => void }) {
   const [active, activate] = useState<number | null>(null);
   const [part, pick] = useState<{axis: GridPart; index: number} | null>(null);
@@ -131,7 +178,9 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
   const c = part?.axis === 'widths' ? part.index : (active ?? count-1)%cols;
   const marked = confirm ?? part?.axis;
   const tr = (zh: string, en: string) => L(locale,zh,en);
-  const total = size.widths.some(Boolean) ? size.widths.reduce((sum,w)=>sum+(w || 120),0) : 0;
+  const total = tableWidth(size.widths);
+  const resizeLabel = tr('调整整张表格大小','Resize table');
+  useLayoutEffect(() => () => finish(false), [size,disabled]);
   function select(value: number | null) { ask(null); pick(null); activate(value); }
   function choose(axis: GridPart, index = 0) {
     root.current?.focus({preventScroll:true});
@@ -169,45 +218,52 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
         : (active === null ? 0 : r)*(last+1)+Math.min(index,last));
     }
   }
-  function start(e: React.PointerEvent<HTMLTableElement>) {
-    const axis = (e.target as HTMLElement).dataset.axis as TableAxis | undefined;
-    if (!axis || disabled || e.button !== 0) return;
+  function start(e: React.PointerEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement;
+    const axis = target.dataset.axis as GridPart | undefined;
+    if (!axis || disabled || confirm || drag.current || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const table = e.currentTarget;
-    const cell = (e.target as HTMLElement).closest('td,th') as HTMLTableCellElement;
-    const horizontal = axis === 'widths';
-    const index = horizontal ? cell.cellIndex : (cell.parentElement as HTMLTableRowElement).rowIndex;
-    const target = horizontal ? table.querySelectorAll('col')[index] : table.rows[index];
-    const initial = horizontal ? Array.from(table.rows[0].cells, e=>e.offsetWidth) : size.heights.slice();
-    if (!horizontal) initial[index] = target.offsetHeight;
-    drag.current = { axis,index,origin:horizontal?e.clientX:e.clientY,value:initial[index],initial,table,target,
-      oldSize: target.style.cssText, oldTotal: table.style.width };
-    table.setPointerCapture(e.pointerId);
-    table.dataset.drag = axis;
+    const frame = e.currentTarget;
+    const cell = target.closest<HTMLTableCellElement>('td,th');
+    const index = !cell ? 0 : axis === 'widths' ? cell.cellIndex : (cell.parentElement as HTMLTableRowElement).rowIndex;
+    drag.current = { ...measureGrid(frame,axis,index,size), frame, id:e.pointerId,
+      x:e.clientX, y:e.clientY, dx:0, dy:0, raf:0 };
+    frame.setPointerCapture(e.pointerId);
+    frame.dataset.drag = axis;
+    root.current?.focus({preventScroll:true});
   }
-  function move(e: React.PointerEvent<HTMLTableElement>) {
+  function move(e: React.PointerEvent<HTMLDivElement>) {
     const d = drag.current;
-    if (!d || !d.table.hasPointerCapture(e.pointerId)) return;
-    const horizontal = d.axis === 'widths';
-    const delta = (horizontal ? e.clientX : e.clientY)-d.origin;
-    d.value = limitSize(d.axis,d.initial[d.index]+delta);
-    if (horizontal) {
-      d.table.style.width = (d.initial.reduce((a,b)=>a+b,0)+d.value-d.initial[d.index])+'px';
-      d.target.style.width = d.value+'px';
-    } else d.target.style.height = d.value+'px';
+    if (!d || d.id !== e.pointerId) return;
+    d.dx = Math.round(e.clientX-d.x);
+    d.dy = Math.round(e.clientY-d.y);
+    if (!d.raf) d.raf = requestAnimationFrame(() => {
+      d.raf = 0;
+      d.paint(d.resize(d.dx,d.dy));
+    });
   }
-  function finish(commit: boolean) {
+  function finish(commit: boolean, event?: React.PointerEvent<HTMLDivElement>) {
     const d = drag.current;
-    if (!d) return;
-    drag.current=null;
-    delete d.table.dataset.drag;
-    d.table.style.width=d.oldTotal;
-    d.target.style.cssText=d.oldSize;
-    if (!commit || disabled || d.value === d.initial[d.index]) return;
-    const values = d.initial.slice();
-    values[d.index]=d.value;
-    replace(serializeTable({...grid,size:{...size,[d.axis]:values}}));
+    if (!d || (event && event.pointerId !== d.id)) return;
+    drag.current = null;
+    cancelAnimationFrame(d.raf);
+    delete d.frame.dataset.drag;
+    if (d.frame.hasPointerCapture(d.id)) d.frame.releasePointerCapture(d.id);
+    if (!commit || disabled || !event) return d.paint(size);
+    const next = d.resize(Math.round(event.clientX-d.x),Math.round(event.clientY-d.y));
+    if (next.widths === size.widths && next.heights === size.heights) return d.paint(size);
+    d.paint(next);
+    if (!replace(withTableSize(text,next))) d.paint(size);
+  }
+  function resizeKey(e: React.KeyboardEvent<HTMLSpanElement>) {
+    if (disabled || drag.current || confirm || !e.key.startsWith('Arrow')) return;
+    e.preventDefault(); e.stopPropagation();
+    const step = e.shiftKey ? 32 : 8;
+    const dx = e.key==='ArrowLeft' ? -step : e.key==='ArrowRight' ? step : 0;
+    const dy = e.key==='ArrowUp' ? -step : e.key==='ArrowDown' ? step : 0;
+    const next = measureGrid(e.currentTarget.parentElement!, 'table', 0, size).resize(dx,dy);
+    replace(withTableSize(text,next));
   }
   function renderRow(row: string[], rowIndex: number) {
     const Cell = rowIndex ? 'td' : 'th';
@@ -271,7 +327,9 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))select(null)}}
     onKeyDown={e=>{
       if (disabled || e.nativeEvent.isComposing) return;
-      if (e.key==='Escape' && (confirm || part)) {
+      if (e.key==='Escape' && drag.current) {
+        e.preventDefault(); e.stopPropagation(); finish(false);
+      } else if (e.key==='Escape' && (confirm || part)) {
         e.stopPropagation(); select(null); focusEditor();
       } else if (part && e.target===root.current && (e.key==='Delete' || e.key==='Backspace')) {
         e.preventDefault(); e.stopPropagation(); requestDelete(part.axis);
@@ -292,18 +350,22 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
         {actions('widths')}
         {(!part || part.axis==='table') && <>
           {text.includes('<!--pellucid-table:') && <button type="button" title={tr('重置尺寸','Reset size')} aria-label={tr('重置尺寸','Reset size')}
-            onClick={()=>replace(serializeTable({...grid,size:{widths:[],heights:[]}}))}><RotateCcw size={13}/></button>}
+            onClick={()=>replace(withTableSize(text,{widths:[],heights:[]}))}><RotateCcw size={13}/></button>}
           <button type="button" aria-label={trashLabel} title={trashLabel} onClick={()=>requestDelete('table')}><Trash2 size={13}/></button>
         </>}
       </>}
     </div>}
-    <div className="note-grid-scroll">
-      <table onPointerDown={start} onPointerMove={move} onPointerUp={()=>finish(true)} onLostPointerCapture={()=>finish(false)}
-        style={{ width:total?total:undefined,minWidth:total?undefined:cols*96 }}>
-        <colgroup>{size.widths.map((width,i)=><col key={i} style={{width:width || undefined}}/>)}</colgroup>
-        <thead>{renderRow(rows[0],0)}</thead>
-        <tbody>{rows.slice(1).map((row,i)=>renderRow(row,i+1))}</tbody>
-      </table>
+    <div className="note-grid-frame" style={{width:total ? total+2 : undefined}}
+      onPointerDown={start} onPointerMove={move} onPointerUp={e=>finish(true,e)} onLostPointerCapture={e=>finish(false,e)}>
+      <div className="note-grid-scroll">
+        <table style={{width:total || undefined,minWidth:total ? undefined : cols*96}}>
+          <colgroup>{size.widths.map((width,i)=><col key={i} style={{width:width || undefined}}/>)}</colgroup>
+          <thead>{renderRow(rows[0],0)}</thead>
+          <tbody>{rows.slice(1).map((row,i)=>renderRow(row,i+1))}</tbody>
+        </table>
+      </div>
+      {!disabled && !confirm && <span className="grid-corner" data-axis="table" role="group" tabIndex={0}
+        aria-label={resizeLabel} title={resizeLabel} onKeyDown={resizeKey}/>}
     </div>
   </div>;
 }

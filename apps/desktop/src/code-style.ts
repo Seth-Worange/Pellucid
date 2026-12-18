@@ -30,6 +30,28 @@ language('YAML', 339, 'yml', 'hash');
 language('R', 237, 'rscript', 'hash');
 language('MATLAB', 26, 'octave', 'matlab');
 
+const preferredTags: Record<string,string> = { 'C++':'cpp', 'C#':'csharp', Shell:'sh' };
+const tagFor = (lang: Language) => preferredTags[lang.name] ?? lang.name.toLowerCase();
+export const codeLanguages = Array.from(new Set(languages.values()), lang => ({
+  value: tagFor(lang), label: lang.name,
+})).sort((a,b) => a.label.localeCompare(b.label, 'en'));
+
+export function languageChoice(tag: string) {
+  const key = tag.trim().split(/\s+/,1)[0].replace(/^language-/i,'').toLowerCase();
+  if (!key || key === 'auto') return '';
+  if (key === 'plain' || key === 'plaintext' || key === 'txt') return 'text';
+  const lang = languages.get(key);
+  return lang ? tagFor(lang) : key;
+}
+
+// Edit only the info string's first word. Preserve fence length, attributes and body.
+export function codeTagEdit(block: string, value: string) {
+  const opening = /^(\x60{3,}|~{3,})([ \t]*)(\S*)[ \t]*([^\n]*)/.exec(block);
+  if (!opening || languageChoice(opening[3]) === value) return;
+  const from = opening[1].length + opening[2].length;
+  return {from, to:from + opening[3].length, insert:value || (opening[4] ? 'auto' : '')};
+}
+
 const patterns: [string, RegExp][] = [
   ['php', /<\?php\b/],
   ['json', /^\s*(?:\[\s*)?\{\s*"[^"\n]+"\s*:/],
@@ -56,7 +78,7 @@ const patterns: [string, RegExp][] = [
 ];
 export function detectLanguage(code: string, tag = ''): Language | undefined {
   const explicit = tag.trim().split(/\s+/,1)[0].replace(/^language-/i,'');
-  if (explicit) return languages.get(explicit.toLowerCase()) ?? {name:explicit, hue:0, family:'c'};
+  if (explicit && explicit.toLowerCase() !== 'auto') return languages.get(explicit.toLowerCase()) ?? {name:explicit, hue:0, family:'c'};
   const sample = code.slice(0, 2400);
   const match = patterns.find(([,pattern]) => pattern.test(sample));
   return match ? languages.get(match[0]) : undefined;

@@ -1,3 +1,5 @@
+import { mapOutsideFences } from './markdown-utils.ts';
+
 export const HUB_URL = 'http://127.0.0.1:37741';
 export const PREVIEW_HUB_URL = 'http://127.0.0.1:37742';
 export const MAX_ARCHIVE_CHARS = 400_000;
@@ -617,13 +619,12 @@ export interface HubSettingsPatch {
 // Normalize LaTeX \(...\) and \[...\] into $...$ and $$...$$ while skipping code spans/fences.
 export function normalizeMathDelimiters(input: string): string {
   if (!input.includes('\\(') && !input.includes('\\[')) return input;
-  const parts = input.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
-  return parts.map((part, idx) => {
+  return mapOutsideFences(input, prose => prose.split(/(\x60[^\x60\n]+\x60)/g).map((part, idx) => {
     if (idx % 2 === 1) return part;
     return part
       .replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `$$\n${expr.trim()}\n$$`)
       .replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
-  }).join('');
+  }).join(''));
 }
 
 export interface ContextPreview {
