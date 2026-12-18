@@ -1141,14 +1141,16 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .settings-pane[aria-busy='true'][inert] { visibility: hidden; }
 .general-settings > .settings-rows { padding-block: 2px; }
 .titlebar-right button.update-trigger {
-  position: relative; background: color-mix(in srgb, var(--sky) 13%, transparent);
-  color: color-mix(in oklab, var(--sky) 80%, var(--ink));
+  display: grid; place-items: center; position: relative; flex: none; padding: 0; gap: 0;
+  background: #087e61; color: white; border: 0; border-radius: 50%;
+  box-shadow: inset 0 1px 0 #ffffff29, 0 1px 3px #003e3620;
 }
 .titlebar-right button.update-trigger:hover,
 .titlebar-right:has(.update-popover:popover-open) button.update-trigger {
-  background: color-mix(in srgb, var(--sky) 22%, transparent);
+  background: #06674f; color: white;
 }
-.update-ring { position: absolute; pointer-events: none; transform: rotate(-90deg); }
+.titlebar-right button.update-trigger > svg { display: block; margin: 0; grid-area: 1 / 1; }
+.update-ring { pointer-events: none; transform: rotate(-90deg); }
 .update-ring circle { transition: stroke-dashoffset var(--dur-fast) linear; }
 .update-popover {
   position: fixed; inset: 50px calc(10px + var(--window-buttons)) auto auto; margin: 0;
@@ -4218,3 +4220,74 @@ dialog.chat-delete-dialog[data-liquid-glass] { --lg-tint-a: max(.62, var(--lg-al
 .app-body[data-pane-target="library"] .library-sidebar,
 .app-body[data-pane-target="reader"] :is(.reader-pane,.home-workspace),
 .app-body[data-pane-target="studio"] .inspector { outline: 2px solid var(--sky); outline-offset: -2px; }
+
+.note-export-menu {
+  position: fixed; inset: auto; margin: 0; width: 208px; padding: 5px; border: 1px solid var(--divider);
+  background: var(--card-bg); color: var(--ink); border-radius: 14px; box-shadow: var(--shadow-lg);
+}
+.note-export-menu:popover-open { animation: subtlePopIn var(--dur-fast) var(--ease); }
+.note-export-menu button {
+  display: flex; width: 100%; min-height: 35px; gap: 10px; align-items: center; justify-content: flex-start;
+  border: 0; padding: 0 10px; background: transparent; color: inherit; border-radius: 9px; box-shadow: none;
+}
+.note-export-menu button:enabled:hover { background: var(--hover); }
+.note-export-menu hr { margin: 4px 7px; border: none; border-top: 1px solid var(--divider); }
+.organizer-draft-banner { overflow-wrap: anywhere; }
+
+/* Shared tab panels keep their editor, scroll position and pending saves. */
+.app-body[data-comparing] { display: grid; }
+.app-body[data-comparing] > .sidebar-drawer { grid-area: library; }
+.app-body[data-comparing] > .pane-resizer { grid-area: divider; }
+.app-body[data-comparing] .inspector-group { grid-area: studio; min-width: 0; }
+.app-body[data-comparing] .source-tab-panel[data-current=false] > .inspector-group { display: none; }
+.source-tab-panel[data-slot=first] > .reader-pane { grid-area: first; }
+.source-tab-panel[data-slot=second] > .reader-pane { grid-area: second; }
+.source-tab-panel[data-slot] > .reader-pane { position: relative; }
+.source-tab-panel[data-slot] .reader-subbar .pane-grip { display: none; }
+.organizer-header .split-reader-head { display: contents; }
+.organizer-header .split-reader-head > span { display: none; }
+.source-tab-panel[data-slot] .organizer-header .actions { gap: 1px; }
+.split-reader-head {
+  min-height: calc(var(--pane-bar-height) + 1px);
+  display: flex; align-items: center; flex: none; min-width: 0; padding: 3px 9px; gap: 5px;
+  font-size: .88rem; color: var(--ink-secondary); border-bottom: 1px solid var(--divider);
+}
+.split-reader-head > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-current=true] .split-reader-head { color: var(--ink); font-weight: 600; }
+[data-current=true] .split-reader-head .pane-grip { color: var(--sky); }
+.app-body:is([data-source-drag],[data-pane-drag]) webview { pointer-events: none; }
+.source-tab-panel[data-split-target] > .reader-pane { position: relative; }
+.source-tab-panel[data-split-target] > .reader-pane::after {
+  content: ''; position: absolute; pointer-events: none; inset: 6px; z-index: 70;
+  border-radius: calc(var(--pane-radius) - 5px); border: 1.5px solid var(--sky);
+  background: color-mix(in srgb, var(--sky) 12%, transparent);
+}
+.source-tab-panel[data-split-target=left] > .reader-pane::after { right: 50%; }
+.source-tab-panel[data-split-target=right] > .reader-pane::after { left: 50%; }
+.source-tab-panel[data-split-target=top] > .reader-pane::after { bottom: 50%; }
+.source-tab-panel[data-split-target=bottom] > .reader-pane::after { top: 50%; }
+.pane-close-zone {
+  position: fixed; pointer-events: none; inset: auto 0 0; height: 108px; z-index: 3000;
+  display: grid; place-items: center;
+}
+.pane-close-zone::before {
+  content: ''; position: absolute; inset: 0;
+  backdrop-filter: blur(14px); background: color-mix(in srgb, var(--bg) 76%, transparent);
+  mask-image: linear-gradient(transparent, black 80%);
+}
+.pane-close-zone > div {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  position: relative; pointer-events: auto; padding: 0 34px; height: 52px; border-radius: 26px;
+  background: var(--card-bg); color: var(--ink-secondary); border: 1px dashed var(--ink-muted);
+  font-weight: 550; transition: background .14s, color .14s, border-color .14s;
+}
+.pane-close-zone > div > svg { pointer-events: none; }
+.pane-close-zone > div[data-over=true] {
+  color: var(--ink); border-color: var(--sky); background: color-mix(in srgb, var(--sky) 16%, var(--card-bg));
+}
+
+.studio-header .tabs.note-in-center { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tabs.note-in-center .tab-pill { width: calc((100% - 4px) / 2); }
+.center-note .organizer-draft > .organizer-materials { flex: none; max-height: 40%; overflow: auto; border: 0; border-radius: 0; }
+.note-export-menu button.danger { color: var(--danger, #d13f43); }
+.note-export-menu button.danger:enabled:hover { background: color-mix(in srgb, currentColor 9%, transparent); }

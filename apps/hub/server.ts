@@ -940,6 +940,12 @@ export function createHub(options: HubOptions) {
         if (running.has(sourceId)) throw new HttpError(409, '请等待当前问答完成');
         return { reading: store.clearTurns(sourceId, sessionId === 'original' ? null : sessionId) };
       });
+      api.delete('/note', request => {
+        const sourceId = id(request);
+        const { revision } = publishNote.parse(request.body);
+        const basis = readingNoteBasis(store, store.reading(sourceId));
+        return { note: store.deleteReadingNote(sourceId, revision, basis.basisKey!) };
+      });
       api.put('/note', (request, reply) => {
         const { body, baseRevision } = note.parse(request.body);
         const result = store.saveNote(id(request), body, baseRevision);

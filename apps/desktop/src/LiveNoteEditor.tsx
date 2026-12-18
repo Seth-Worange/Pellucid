@@ -1,16 +1,16 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Bold, Code2, Heading2, ImagePlus, Italic, List, ListChecks, LoaderCircle, Quote } from 'lucide-react';
+import { Bold, Code2, Heading2, ImagePlus, Italic, List, ListChecks, LoaderCircle, Quote, Table2 } from 'lucide-react';
 import { useUpdateGuard } from './Updates.tsx';
-import { Compartment, EditorState, StateEffect, StateField, Transaction, type Range } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, StateField, Transaction, findClusterBreak, type Range } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
 import { MAX_NOTE_CHARS } from '../../../shared/protocol.ts';
-import { DocumentMarkdown, MathBlock } from './MarkdownView.tsx';
-import { AssetImage } from './AssetImage.tsx';
+import { DocumentMarkdown } from './MarkdownView.tsx';
+import { NoteImage, NoteMath, NoteTable, localImage } from './note-blocks.tsx';
 import { L, type Locale } from './i18n.ts';
 import './live-note.css';
 
@@ -21,11 +21,10 @@ type Props = {
   upload: (file: File) => Promise<string>; openLink: (url: string) => void;
 };
 type Settings = Pick<Props, 'token' | 'locale' | 'openLink'>;
-const focus = StateEffect.define<boolean>();
 const external = StateEffect.define<null>();
 const editable = new Compartment();
 const writable = (enabled: boolean) => [EditorState.readOnly.of(!enabled), EditorView.editable.of(enabled)];
-const disposePreview = new WeakMap<HTMLElement, () => void>();
+const previews = new WeakMap<HTMLElement, { render: (widget: Preview) => void; destroy: () => void }>();
 const markInsert = StateEffect.define<number | null>();
 const pendingImage = StateField.define<number | null>({
   create: () => null,
@@ -57,69 +56,119 @@ class TaskBox extends WidgetType {
   }
 }
 
-// Widgets are views over exact source ranges. The Markdown is never reconstructed from HTML.
-class Preview extends WidgetType {
-  constructor(readonly text: string, readonly kind: 'block' | 'math' | 'image', readonly settings: Settings) { super(); }
-  eq(other: Preview) { return this.text === other.text && this.kind === other.kind && this.settings === other.settings; }
-  toDOM(view: EditorView) {
-    const { token, locale, openLink } = this.settings;
-    const block = this.kind === 'block';
-    const el = document.createElement(block ? 'div' : 'span');
-    el.className = block ? 'live-block prose' : 'live-inline';
-    el.addEventListener('mousedown', e => {
-      if (!(e instanceof MouseEvent) || e.button !== 0 || (e.target as Element).closest('button,a,input,select,textarea')) return;
-      e.preventDefault();
-      const pos = view.posAtDOM(el);
-      view.dispatch({ selection: { anchor: Math.min(pos + 1, view.state.doc.length) } });
-      view.focus();
-    });
-    const root = createRoot(el);
-    const asset = /^!\[([^\]]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))\)$/.exec(this.text);
-    root.render(asset ? <AssetImage asset={asset[2]} alt={asset[1]} token={token} locale={locale} />
-      : this.kind === 'math' ? <MathBlock expr={this.text.slice(1, -1)} display={false} />
-      : <DocumentMarkdown markdown={this.text} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openLink} />);
-    const observer = new ResizeObserver(() => view.requestMeasure());
-    observer.observe(el);
-    disposePreview.set(el, () => { observer.disconnect(); queueMicrotask(() => root.unmount()); });
-    return el;
-  }
-  destroy(dom: HTMLElement) { disposePreview.get(dom)?.(); disposePreview.delete(dom); }
+// Keep a single editing surface for the active cell. Other cells are static text.
+function mountCell(parent: HTMLElement, text: string, label: string, change: (next: string) => boolean, settings: Settings) {
+  const cell = new EditorView({
+    parent, doc: text,
+    extensions: [
+      markdown(), liveMarkdown(settings, true), history(), pendingMark, applyMark, EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ 'aria-label': label }),
+      EditorView.clipboardInputFilter.of(value => value.replace(/[\r\n\t]+/g, ' ')),
+      keymap.of([...inlineKeys, ...historyKeymap, ...defaultKeymap.filter(k => k.key !== 'Enter')]),
+      EditorView.updateListener.of(update => {
+        if (!update.docChanged || update.transactions.some(t => t.effects.some(e => e.is(external)))) return;
+        const next = update.state.doc.toString();
+        if (next.includes('\n') || !change(next)) queueMicrotask(() => {
+          if (cell.dom.isConnected && cell.state === update.state) cell.dispatch({
+            changes: { from: 0, to: next.length, insert: update.startState.doc.toString() }, effects: external.of(null),
+          });
+        });
+      }),
+    ],
+  });
+  cell.dispatch({ selection: { anchor: text.length } });
+  cell.focus();
+  return () => cell.destroy();
 }
 
-function layout(state: EditorState, focused: boolean, settings: Settings) {
-  const { doc, selection: { main } } = state;
+// Keep widgets mounted across edits, including IME composition inside a table.
+class Preview extends WidgetType {
+  constructor(readonly text: string, readonly kind: 'table' | 'math' | 'image' | 'remote', readonly settings: Settings, readonly disabled: boolean) { super(); }
+  eq(other: Preview) { return this.text === other.text && this.kind === other.kind && this.settings === other.settings && this.disabled === other.disabled; }
+  toDOM(view: EditorView) {
+    const { token, locale, openLink } = this.settings;
+    const block = this.kind === 'table' || (this.kind === 'math' && this.text.startsWith('$$'));
+    const el = document.createElement(block ? 'div' : 'span');
+    el.className = block ? 'live-block' : 'live-inline';
+    const root = createRoot(el);
+    const mount = (parent: HTMLElement, text: string, label: string, change: (next: string) => boolean) =>
+      mountCell(parent, text, label, change, this.settings);
+    function render(widget: Preview) {
+      const { text, kind, disabled } = widget;
+      function replace(next: string) {
+        if (view.state.readOnly || !view.dom.contains(el)) return false;
+        const from = view.posAtDOM(el);
+        const to = from + text.length;
+        if (view.state.doc.sliceString(from, to) !== text) return false;
+        if (text === next) return true;
+        const tr = view.state.update({ changes: { from, to, insert: next }, userEvent: 'input.' + kind });
+        if (!tr.docChanged) return false;
+        view.dispatch(tr);
+        return true;
+      }
+      const props = { text, token, locale, disabled, replace };
+      root.render(kind === 'table' ? <NoteTable {...props} mount={mount} />
+        : kind === 'image' ? <NoteImage {...props} />
+        : kind === 'math' ? <NoteMath {...props} />
+        : <DocumentMarkdown markdown={text} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openLink} />);
+    }
+    render(this);
+    const observer = new ResizeObserver(() => view.requestMeasure());
+    observer.observe(el);
+    previews.set(el, { render, destroy: () => { observer.disconnect(); queueMicrotask(() => root.unmount()); } });
+    return el;
+  }
+  updateDOM(el: HTMLElement, _view: EditorView, old: this) {
+    if (old.kind !== this.kind || old.settings !== this.settings || !previews.has(el)) return false;
+    previews.get(el)!.render(this);
+    return true;
+  }
+  destroy(dom: HTMLElement) { previews.get(dom)?.destroy(); previews.delete(dom); }
+}
+
+function layout(state: EditorState, settings: Settings, inline: boolean) {
+  const { doc } = state;
   const ranges: Range<Decoration>[] = [];
-  const inside = (a: number, b: number) => focused && main.empty && main.head > a && main.head < b;
+  const atoms: Range<Decoration>[] = [];
   const line = (pos: number, name: string) => ranges.push(Decoration.line({ class: name }).range(doc.lineAt(pos).from));
   const style = (a: number, b: number, name: string) => {
     if (b > a) ranges.push(Decoration.mark({ class: name }).range(a, b));
   };
   function hide(a: number, b: number) {
-    if (b > a && !inside(a, b)) ranges.push(Decoration.replace({}).range(a, b));
+    if (b > a) atoms.push(Decoration.replace({}).range(a, b));
   }
   const blocked: [number, number][] = [];
   function render(a: number, b: number, kind: Preview['kind']) {
     blocked.push([a, b]);
-    if (!inside(a, b)) ranges.push(Decoration.replace({
-      widget: new Preview(doc.sliceString(a, b), kind, settings), block: kind === 'block',
+    const text = doc.sliceString(a, b);
+    atoms.push(Decoration.replace({
+      widget: new Preview(text, kind, settings, state.readOnly), block: kind === 'table' || (kind === 'math' && text.startsWith('$$')),
     }).range(a, b));
   }
   syntaxTree(state).iterate({ enter({ name, from, to, node }) {
-    if (name === 'Table' || name === 'FencedCode' || name === 'CodeBlock') {
-      render(from, to, 'block');
+    if (!inline && name === 'Table') {
+      render(from, to, 'table');
       return false;
     }
+    if (name === 'FencedCode' || name === 'CodeBlock') {
+      blocked.push([from, to]);
+      for (let n = doc.lineAt(from).number; n <= doc.lineAt(to).number; n++) line(doc.line(n).from, 'live-pre');
+    }
+    if (name === 'CodeInfo') hide(from, to);
     if (name === 'Image') {
-      if (/^!\[[^\]]*\]\(assets\/[a-f0-9]{64}\.(png|jpg|webp)\)$/.test(doc.sliceString(from, to))) render(from, to, 'image');
+      render(from, to, localImage.test(doc.sliceString(from, to)) ? 'image' : 'remote');
       return false;
     }
     if (name === 'TaskMarker') {
-      if (!inside(from, to)) ranges.push(Decoration.replace({
+      atoms.push(Decoration.replace({
         widget: new TaskBox(doc.sliceString(from + 1, from + 2) !== ' ', settings.locale, state.readOnly),
       }).range(from, to));
-    } else if (/^ATXHeading[1-6]$/.test(name)) {
+    } else if (name === 'HorizontalRule' && !inline) {
+      line(from, 'live-divider');
+      hide(from, to);
+    } else if (!inline && /^ATXHeading[1-6]$/.test(name)) {
       line(from, 'live-heading live-h' + name.at(-1));
-    } else if (name === 'HeaderMark' || name === 'QuoteMark' || name === 'ListMark') {
+    } else if (!inline && (name === 'HeaderMark' || name === 'QuoteMark' || name === 'ListMark')) {
       if (name === 'ListMark' && node.parent?.parent?.name !== 'BulletList') return;
       if (name === 'QuoteMark') line(from, 'live-quote');
       if (name === 'ListMark' && !node.parent?.getChild('Task')) line(from, 'live-bullet');
@@ -132,7 +181,7 @@ function layout(state: EditorState, focused: boolean, settings: Settings) {
       hide(from, to);
     } else if (name === 'Link') {
       const end = node.getChildren('LinkMark')[1]?.from;
-      if (end && end > from + 1 && !inside(from, to)) {
+      if (end && end > from + 1) {
         const url = node.getChild('URL');
         const href = url && doc.sliceString(url.from, url.to);
         const attributes = href && /^https?:\/\//i.test(href) ? { 'data-note-link': href, title: 'Ctrl / ⌘ + ' + L(settings.locale, '单击打开链接', 'click to open link') } : undefined;
@@ -140,8 +189,6 @@ function layout(state: EditorState, focused: boolean, settings: Settings) {
         hide(from, from + 1);
         hide(end, to);
       }
-      blocked.push([from, to]);
-      return false;
     }
   }});
   const text = doc.toString();
@@ -149,26 +196,40 @@ function layout(state: EditorState, focused: boolean, settings: Settings) {
   for (const m of text.matchAll(/^\$\$[\s\S]+?\$\$[ \t]*$|(?<![\\$])\$(?![\s$])(?:\\.|[^$\n\\])+?\$(?!\$)/gm)) {
     const a = m.index, b = a + m[0].length;
     while (i < blocked.length && blocked[i][1] <= a) i++;
-    if (blocked[i]?.[0] < b) continue;
-    if (!inside(a, b)) ranges.push(Decoration.replace({ widget: new Preview(m[0], m[0].startsWith('$$') ? 'block' : 'math', settings),
+    if (blocked[i]?.[0] < b || (inline && m[0].startsWith('$$'))) continue;
+    atoms.push(Decoration.replace({ widget: new Preview(m[0], 'math', settings, state.readOnly),
       block: m[0].startsWith('$$') }).range(a, b));
   }
-  return Decoration.set(ranges, true);
+  return { decorations: Decoration.set([...ranges, ...atoms], true), atoms: Decoration.set(atoms, true) };
 }
 
-function liveMarkdown(settings: Settings) {
-  const field = StateField.define<{ focused: boolean; decorations: ReturnType<typeof layout> }>({
-    create: state => ({ focused: false, decorations: layout(state, false, settings) }),
+function liveMarkdown(settings: Settings, inline = false) {
+  const field = StateField.define<ReturnType<typeof layout>>({
+    create: state => layout(state, settings, inline),
     update(value, tr) {
-      const change = tr.effects.find(e => e.is(focus));
-      if (!tr.docChanged && !tr.selection && !tr.reconfigured && !change && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
-      const focused = change?.value ?? value.focused;
-      return { focused, decorations: layout(tr.state, focused, settings) };
+      if (!tr.docChanged && !tr.reconfigured && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
+      return layout(tr.state, settings, inline);
     },
     provide: f => EditorView.decorations.from(f, value => value.decorations),
   });
-  return [field, EditorView.focusChangeEffect.of((_state, on) => focus.of(on))];
+  return [field, EditorView.atomicRanges.of(view => view.state.field(field).atoms)];
 }
+
+// With no selection arm the next input instead of inserting empty delimiter pairs.
+const arm = StateEffect.define<string>();
+const pendingMark = StateField.define<string>({
+  create: () => '',
+  update: (mark, tr) => tr.effects.find(e => e.is(arm))?.value ?? (tr.selection || tr.docChanged ? '' : mark),
+});
+const applyMark = EditorState.transactionFilter.of(tr => {
+  const mark = tr.startState.field(pendingMark);
+  if (!mark || !tr.isUserEvent('input.type') || !tr.docChanged) return tr;
+  const pos = tr.startState.selection.main.head;
+  const end = tr.changes.mapPos(pos, 1);
+  if (end <= pos || !tr.newDoc.sliceString(pos, end).trim()) return tr;
+  return [tr, { sequential: true, changes: [{from: pos, insert: mark}, {from: end, insert: mark}],
+    selection: {anchor: end + mark.length} }];
+});
 
 function format(view: EditorView, prefix: string, suffix = '') {
   if (view.state.readOnly) return false;
@@ -178,6 +239,12 @@ function format(view: EditorView, prefix: string, suffix = '') {
   const rows = chunk.split('\n');
   const unwrap = suffix ? from >= prefix.length && doc.sliceString(from - prefix.length, from) === prefix
     && doc.sliceString(to, to + suffix.length) === suffix : rows.every(row => row.startsWith(prefix));
+  if (suffix && from === to && !unwrap) {
+    if (doc.sliceString(from, from + suffix.length) === suffix) view.dispatch({ selection: { anchor: from + suffix.length } });
+    else view.dispatch({ effects: arm.of(view.state.field(pendingMark) === prefix ? '' : prefix) });
+    view.focus();
+    return true;
+  }
   const start = suffix && unwrap ? from - prefix.length : a;
   const end = suffix && unwrap ? to + suffix.length : to;
   const insert = suffix ? (unwrap ? chunk : prefix + chunk + suffix)
@@ -189,6 +256,59 @@ function format(view: EditorView, prefix: string, suffix = '') {
   view.focus();
   return true;
 }
+
+// A default deletion at a hidden closing mark would expose the opening mark.
+// Delete one visible grapheme, or remove the pair when its content is gone.
+function eraseInline(view: EditorView, forward: boolean) {
+  const { state } = view;
+  if (state.readOnly || view.composing) return false;
+  const { from, to } = state.selection.main;
+  let node = syntaxTree(state).resolveInner(forward ? to : from, forward ? 1 : -1);
+  while (!['StrongEmphasis','Emphasis','Strikethrough','InlineCode','Link'].includes(node.name)) {
+    if (!node.parent) return false;
+    node = node.parent;
+  }
+  const start = node.firstChild?.to;
+  const end = node.name === 'Link' ? node.getChildren('LinkMark')[1]?.from : node.lastChild?.from;
+  if (start === undefined || end === undefined || start >= end) return false;
+  const content = state.doc.sliceString(start, end);
+  let a = from, b = to;
+  if (a === b) {
+    if (forward ? a === end : a === start) {
+      view.dispatch({ changes: [{from:node.from, to:start}, {from:end, to:node.to}], userEvent:'delete' });
+      return true;
+    }
+    if (forward ? a !== node.from && a !== start : b !== node.to && b !== end) return false;
+    a = forward ? start : start + findClusterBreak(content, content.length, false);
+    b = forward ? start + findClusterBreak(content, 0, true) : end;
+    // At a nested style boundary, unwrap the outer style without splitting an inner mark.
+    if (forward ? node.childAfter(start)?.from === start : node.childBefore(end)?.to === end) {
+      view.dispatch({ changes: [{from:node.from, to:start}, {from:end, to:node.to}], userEvent:'delete' });
+      return true;
+    }
+  } else if (a > start || b < end || a < node.from || b > node.to) return false;
+  if (a <= start && b >= end) { a = node.from; b = node.to; }
+  else if (node.name !== 'Link' && node.name !== 'InlineCode') {
+    // Whitespace cannot sit against the inside of an emphasis delimiter.
+    const rest = state.sliceDoc(start, a) + state.sliceDoc(b, end);
+    if (rest.trim() !== rest) {
+      const insert = rest.trim() ? rest.slice(0, rest.length - rest.trimStart().length)
+        + state.doc.sliceString(node.from, start) + rest.trim() + state.doc.sliceString(end, node.to)
+        + rest.slice(rest.trimEnd().length) : rest;
+      view.dispatch({changes:{from:node.from, to:node.to, insert}, selection:{anchor:node.from + (forward ? 0 : insert.length)}, userEvent:'delete'});
+      return true;
+    }
+  }
+  view.dispatch({ changes: {from: a, to: b}, selection: {anchor:a}, userEvent: forward ? 'delete.forward' : 'delete.backward' });
+  return true;
+}
+
+const inlineKeys = [
+  { key: 'Backspace', run: (v: EditorView) => eraseInline(v, false) },
+  { key: 'Delete', run: (v: EditorView) => eraseInline(v, true) },
+  { key: 'Mod-b', run: (v: EditorView) => format(v, '**', '**'), stopPropagation: true },
+  { key: 'Mod-i', run: (v: EditorView) => format(v, '*', '*'), stopPropagation: true },
+];
 
 export default function LiveNoteEditor(props: Props) {
   const { host, locale, token, hint, disabled, autoFocus, value } = props;
@@ -203,7 +323,7 @@ export default function LiveNoteEditor(props: Props) {
       parent: host.current!, doc: current.current.value,
       extensions: [
         markdown({ extensions: GFM }), liveMarkdown({ token, locale, openLink: url => current.current.openLink(url) }),
-        EditorView.lineWrapping, history(), pendingImage, editable.of(writable(!current.current.disabled)),
+        EditorView.lineWrapping, history(), pendingImage, pendingMark, applyMark, editable.of(writable(!current.current.disabled)),
         EditorView.contentAttributes.of({ 'aria-label': L(locale, '编辑笔记', 'Edit note'), 'aria-multiline': 'true' }),
         placeholder(hint),
         EditorView.domEventHandlers({
@@ -222,8 +342,7 @@ export default function LiveNoteEditor(props: Props) {
           return false;
         }),
         keymap.of([
-          { key: 'Mod-b', run: v => format(v, '**', '**'), stopPropagation: true },
-          { key: 'Mod-i', run: v => format(v, '*', '*'), stopPropagation: true },
+          ...inlineKeys,
           { key: 'Mod-s', run: () => { current.current.onSave(); return true; }, stopPropagation: true },
           ...historyKeymap, ...defaultKeymap,
         ]),
@@ -287,12 +406,30 @@ export default function LiveNoteEditor(props: Props) {
         [Quote,'> ','',L(locale,'引用','Quote')], [Code2,'`','`',L(locale,'代码','Code')],
       ] as const).map(([Icon, prefix, suffix, label]) => <button type="button" key={prefix} className="icon-btn sm"
         title={label} aria-label={label} disabled={disabled} onMouseDown={event => event.preventDefault()}
-        onClick={() => { if (editor.current) format(editor.current, prefix, suffix); }}><Icon size={15}/></button>)}
+        onClick={() => {
+          const target = document.activeElement;
+          const cell = target instanceof HTMLElement && host.current?.contains(target) && target.closest('.cell-editor')
+            ? EditorView.findFromDOM(target) : null;
+          const view = cell || editor.current;
+          if (view && (!cell || suffix)) format(view, prefix, suffix);
+        }}><Icon size={15}/></button>)}
       <button type="button" className="icon-btn sm" disabled={disabled || uploading}
         aria-label={L(locale,'插入图片','Insert images')} title={L(locale,'插入图片','Insert images')}
         onMouseDown={e => e.preventDefault()} onClick={() => picker.current?.click()}>
         {uploading ? <LoaderCircle size={15} className="spin"/> : <ImagePlus size={15}/>}
       </button>
+      <button type="button" className="icon-btn sm" disabled={disabled}
+        aria-label={L(locale,'插入表格','Insert table')} title={L(locale,'插入表格','Insert table')}
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          const view = editor.current;
+          if (!view || view.state.readOnly) return;
+          const from = view.state.selection.main.from;
+          const table = '|   |   |   |\n| --- | --- | --- |\n|   |   |   |\n|   |   |   |';
+          const insert = (from ? '\n\n' : '') + table + '\n\n';
+          view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length },
+            scrollIntoView: true, userEvent: 'input.table' });
+          view.focus();
+        }}><Table2 size={15}/></button>
       <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
         if (e.target.files) void addImages(e.target.files);
         e.target.value = '';

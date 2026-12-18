@@ -21,6 +21,7 @@ import { useUpdateGuard } from './Updates.tsx';
 import { usePdfDrawings } from './pdf-drawings.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
+import { PaneGrip } from './PaneLayout.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -43,7 +44,7 @@ async function readPdfTitle(doc: PDFDocumentProxy) {
   for (const value of [xmp, (info as { Title?: unknown }).Title]) {
     if (typeof value !== 'string') continue;
     const title = value.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
-    if (title && title.length <= 400 && !/^(?:untitled(?: document)?|unknown|无标题|未命名(?:文档)?|Microsoft Word|\S+\.(?:docx?|tex|dvi|pdf))$/i.test(title)) return title;
+    if (title && title.length <= 400 && !/^(?:about:blank|untitled(?: document)?|unknown|无标题|未命名(?:文档)?|Microsoft Word|\S+\.(?:docx?|tex|dvi|pdf))$/i.test(title)) return title;
   }
   return '';
 }
@@ -243,6 +244,7 @@ function hitTestDrawing(d: PageDrawing, nx: number, ny: number, tol = 0.014): bo
 
 interface PdfViewerProps {
   locale: Locale;
+  sideBySide?: boolean;
   active?: boolean;
   sourceId: string;
   token: string;
@@ -265,7 +267,7 @@ const EMPTY_ANNOTATIONS: Annotation[] = [];
 const EMPTY_DRAWINGS: PageDrawing[] = [];
 
 export const PdfViewer = memo(function PdfViewer({
-  locale, active = true, sourceId, token, annotations,
+  locale, active = true, sideBySide, sourceId, token, annotations,
   activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -856,6 +858,23 @@ export const PdfViewer = memo(function PdfViewer({
     zoomTo((el.clientWidth - 48) / w);
   }, [baseSize.height, baseSize.width, rotation, zoomTo]);
 
+  // Fit the narrower track once, without fighting the user's zoom or pane resizing.
+  const pairedZoom = useRef<{ previous: number; fitted: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!doc || !el || el.clientWidth < 240) return;
+    if (sideBySide && !pairedZoom.current) {
+      const width = rotation % 180 ? baseSize.height : baseSize.width;
+      const fitted = Math.min(scale, Math.max(.25, Math.floor((el.clientWidth - 48) / width * 100) / 100));
+      pairedZoom.current = { previous: scale, fitted };
+      if (fitted < scale) zoomTo(fitted);
+    } else if (!sideBySide && pairedZoom.current) {
+      const { previous, fitted } = pairedZoom.current;
+      pairedZoom.current = null;
+      if (scale === fitted && previous !== fitted) zoomTo(previous);
+    }
+  }, [active, sideBySide, doc, baseSize, rotation, scale, zoomTo]);
+
   const fitPage = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
@@ -1151,6 +1170,7 @@ export const PdfViewer = memo(function PdfViewer({
   return <div className="pdf-shell">
     <div className="reader-subbar" data-liquid-glass="navigation">
       <div className="subbar-group">
+        <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
         {outline.length > 0 && (
           <button className="tool-btn pdf-mode-btn" aria-label={t(locale, 'pdf.outline')} aria-pressed={showOutline} title={L(locale, 'PDF 目录', 'PDF Outline')} onClick={() => setShowOutline(v => !v)}>
             <ListTree size={14} strokeWidth={1.8} /><span>{t(locale, 'pdf.outline')}</span>

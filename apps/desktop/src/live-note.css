@@ -46,3 +46,57 @@
 .note-tools button.icon-btn { color: var(--ink-secondary); }
 .note-tools button.icon-btn:hover { color: var(--ink); background: var(--hover); }
 .note-tools button:nth-child(2), .note-tools button:nth-child(4) { margin-inline-start: 5px; }
+
+.live-note .cm-editor .live-pre {
+  font: .94em/1.6 var(--ui-font-mono); background: var(--track); padding-inline: .85em;
+}
+.live-note .live-divider { border-bottom: 1px solid var(--divider); margin-block: .4em; }
+.live-note .note-image {
+  position: relative; display: inline-block; max-width: 100%; vertical-align: middle;
+  border-radius: 8px; cursor: pointer; line-height: 1; outline-offset: 2px;
+}
+.live-note .note-image img { display: block; max-width: 100%; max-height: none; width: 100%; height: auto; pointer-events: none; }
+.live-note .note-image:focus-within { outline: 2px solid var(--sky); }
+.live-note .image-grip {
+  opacity: 0; position: absolute; right: 0; top: 50%; transform: translate(50%, -50%);
+  width: 18px; height: 42px; display: grid; place-items: center; cursor: ew-resize;
+  touch-action: none; transition: opacity .12s;
+}
+.live-note .image-grip::after {
+  content: ''; width: 5px; height: 65%; background: var(--sky); border-radius: 6px; border: 2px solid white;
+  box-shadow: 0 1px 5px #0003;
+}
+.live-note .image-sizes {
+  display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 3;
+  padding: 3px; gap: 1px; border-radius: 10px; border: 1px solid var(--divider);
+  background: var(--card-bg); box-shadow: 0 2px 12px #0002;
+}
+.live-note .note-image:focus-within .image-sizes { display: flex; bottom: calc(100% + 3px); }
+.live-note .cm-line:first-child .note-image:focus-within .image-sizes { top: 4px; bottom: auto; left: 4px; }
+.live-note .note-image:is(:hover,:focus-within) .image-grip { opacity: 1; }
+.live-note :is(.image-sizes,.grid-actions) button {
+  min-height: 25px; height: auto; color: var(--ink-secondary); border-radius: 6px; line-height: 1;
+  padding: 0 6px; display: inline-flex; align-items: center; gap: 4px; font-size: .82rem;
+  background: transparent; box-shadow: none; border: 0; white-space: nowrap; cursor: pointer;
+}
+.live-note :is(.image-sizes,.grid-actions) button:hover { background: var(--hover); color: var(--ink); }
+.live-note .image-sizes button[aria-pressed=true] { color: var(--sky); background: var(--track); }
+.live-note .note-math [role=button] { cursor: pointer; }
+.live-note .note-math textarea { display: block; width: 100%; font: .93em var(--ui-font-mono); }
+.live-note .note-grid { max-width: 100%; padding-top: .3em; font-size: .95em; white-space: normal; }
+.note-grid-scroll { border: 1px solid var(--divider); border-radius: 9px; overflow: auto; }
+.note-grid table { width: 100%; border-spacing: 0; border-collapse: separate; text-align: start; font: inherit; }
+.note-grid :is(td,th) {
+  min-width: 6.5em; padding: .44em .72em; cursor: text; line-height: 1.6;
+  vertical-align: top; border: 0; text-align: start; overflow-wrap: anywhere; height: 2.5em;
+}
+.note-grid th { background: var(--track); font-weight: 600; }
+.note-grid :is(td,th) + :is(td,th) { border-left: 1px solid var(--divider); }
+.note-grid td { border-top: 1px solid var(--divider); }
+.note-grid :is(td,th):is(:focus-visible,:focus-within) { outline: 2px solid var(--sky); outline-offset: -2px; }
+.note-grid .grid-actions { display: flex; margin-block: 3px; opacity: 0; transition: opacity .14s; }
+.note-grid:is(:hover,:focus-within) .grid-actions { opacity: 1; }
+.live-note .note-grid .cell-editor .cm-editor { font: inherit; height: auto; }
+.live-note .cell-editor .cm-editor .cm-content { padding: 0; margin: 0; max-width: none; }
+.live-note .cell-editor .cm-editor .cm-scroller { line-height: inherit; overflow: visible; }
+.live-note .cell-editor .cm-line { min-height: 1.6em; }

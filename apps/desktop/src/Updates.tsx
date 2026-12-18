@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react';
-import { ArrowDown, Check, CircleArrowUp, Download, RefreshCw, RotateCw } from 'lucide-react';
+import { ArrowDown, Check, Download, RefreshCw, RotateCw } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
@@ -55,13 +55,15 @@ export function UpdateButton({ locale }: { locale: Locale }) {
     <button type="button" className="icon-btn sm update-trigger" popoverTarget={id} aria-haspopup="dialog"
       title={hint} aria-label={hint}>
       {downloading ? <>
-        <ArrowDown size={14} />
+        <ArrowDown size={14} strokeWidth={2.7} />
         <svg className="update-ring" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" strokeWidth="2" opacity=".2" />
           <circle cx="12" cy="12" r="10" stroke="currentColor" fill="none" strokeWidth="2"
             pathLength="100" strokeDasharray="100" strokeDashoffset={100 - (state.percent ?? 0)} />
         </svg>
-      </> : <CircleArrowUp size={19} strokeWidth={2.1} />}
+      </> : <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M10 15.5V5M5 10l5-5 5 5" stroke="currentColor" strokeWidth="2.35" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>}
     </button>
     <div id={id} popover="auto" role="dialog" aria-label={title} data-liquid-glass="popover" className="update-popover"
       onBeforeToggle={e => setOpen(e.newState === 'open')}>

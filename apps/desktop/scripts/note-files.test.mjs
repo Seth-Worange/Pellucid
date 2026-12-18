@@ -1,0 +1,30 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { noteFilename, saveNoteFile } from '../electron/note-files.mjs';
+
+test('Save As exports exactly the Markdown and its referenced assets without overwriting unrelated files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pellucid-save-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const dest = join(root, '笔记');
+  await mkdir(dest);
+  await mkdir(join(root, 'assets'));
+  const asset = createHash('sha256').update('image').digest('hex') + '.png';
+  await writeFile(join(root, 'assets', asset), 'image');
+  const path = join(dest, noteFilename('光/影', 'md'));
+  const body = '![示意图](assets/' + asset + ' "width=50%")\n\n`![code](assets/' + 'a'.repeat(64) + '.png)`';
+  await saveNoteFile(path, root, 'md', body);
+  assert.equal(await readFile(path,'utf8'), body);
+  const file = join(dest, 'assets', asset);
+  assert.equal(await readFile(file,'utf8'), 'image');
+  await saveNoteFile(path, root, 'md', body);
+  await writeFile(file, 'other');
+  await assert.rejects(saveNoteFile(path, root, 'md', body + 'new'), /mismatch/);
+  assert.equal(await readFile(file,'utf8'), 'other');
+  assert.equal(await readFile(path,'utf8'), body);
+  await assert.rejects(saveNoteFile(path, root, 'pdf', Buffer.from('pdf')), /extension/);
+  assert.equal(noteFilename('NUL','md'), 'Pellucid.md');
+});

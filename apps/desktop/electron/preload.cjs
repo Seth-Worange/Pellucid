@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('pellucidDesktop', {
   captureRect: (rect) => ipcRenderer.invoke('pellucid:capture-rect', rect),
   openExternal: (url) => ipcRenderer.invoke('pellucid:open-external', url),
   pickFile: () => ipcRenderer.invoke('pellucid:pick-file'),
+  saveNoteFile: (format, title, markdown, english) => ipcRenderer.invoke('pellucid:save-note-file', format, title, markdown, english),
   pickDirectory: (title) => ipcRenderer.invoke('pellucid:pick-directory', title),
   storage: () => ipcRenderer.invoke('pellucid:storage'),
   changeStorage: english => ipcRenderer.invoke('pellucid:storage-change', english === true),

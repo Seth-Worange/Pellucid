@@ -1627,6 +1627,30 @@ export function openStore(directory: string) {
     }
   }
 
+  function deleteReadingNote(id: string, revision: number, basisKey: string): NoteVersion {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = noteVersion(id);
+      const item = source(id);
+      if (item.url.startsWith('local://note/')) throw new HttpError(400, '独立笔记请移至回收站');
+      if (!current.body.trim() || current.revision !== revision) throw new HttpError(409, '笔记已有修改，请重新确认删除');
+      const row = db.prepare('SELECT owned_sections, note_citations FROM reading_organizers WHERE source_id = ?').get(id);
+      // Leave a new revision in place so an old window cannot recreate a deleted note.
+      const cleared = writeNote(id, '', revision).note;
+      const undo = JSON.stringify({ revision: cleared.revision, body: current.body, title: item.noteTitleOverride ?? null,
+        owned: row?.owned_sections ?? '[]', citations: row?.note_citations ?? '[]' });
+      db.prepare('UPDATE sources SET note_title_override = NULL WHERE id = ?').run(id);
+      db.prepare(`INSERT INTO reading_organizers (source_id, last_apply, prepared_key) VALUES (?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET last_apply = excluded.last_apply, prepared_key = excluded.prepared_key,
+        owned_sections = '[]', note_citations = '[]', proposal = NULL`).run(id, undo, basisKey);
+      db.exec('COMMIT');
+      return cleared;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   function undoReadingUpdate(id: string, revision: number): NoteVersion {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -1634,6 +1658,7 @@ export function openStore(directory: string) {
       const undo = row?.last_apply && JSON.parse(String(row.last_apply));
       if (!undo || undo.revision !== revision || noteVersion(id).revision !== revision) throw new HttpError(409, '笔记已有新修改，无法撤回这次更新');
       const reverted = writeNote(id, undo.body, revision).note;
+      if ('title' in undo) db.prepare('UPDATE sources SET note_title_override = ? WHERE id = ?').run(undo.title, id);
       db.prepare('UPDATE reading_organizers SET owned_sections = ?, note_citations = ?, last_apply = NULL, proposal = NULL WHERE source_id = ?')
         .run(undo.owned, undo.citations, id);
       db.exec('COMMIT');
@@ -1747,7 +1772,7 @@ export function openStore(directory: string) {
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
-    insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
+    insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
   };
 }
 

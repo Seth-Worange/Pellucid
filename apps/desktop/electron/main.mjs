@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import { createUpdates, updateHistory } from './updates.mjs';
 import { copyLibrary, describeStorage, readLocation } from './storage.mjs';
+import { noteFilename, saveNoteFile } from './note-files.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, extname, join, resolve } from 'node:path';
@@ -657,9 +658,36 @@ if (!singleLock) {
     if (!updates || !['state', 'check', 'enable', 'disable', 'download', 'install'].includes(command)) return null;
     return updates.run(command);
   });
+  let savingFile = false;
+  handle('save-note-file', async (format, title, markdown, english) => {
+    if (!['md', 'pdf'].includes(format) || typeof title !== 'string' ||
+        typeof markdown !== 'string' || !markdown.trim() || markdown.length > 60000) throw Error('Invalid note');
+    if (savingFile || migrating || updating || quitting) return null;
+    savingFile = true;
+    try {
+      const owner = mainWindow;
+      const target = await dialog.showSaveDialog(owner, {
+        defaultPath: noteFilename(title, format),
+        filters: [{ name: format === 'md' ? 'Markdown' : 'PDF', extensions: [format] }],
+        properties: ['createDirectory', 'showOverwriteConfirmation'],
+      });
+      if (target.canceled || !target.filePath || owner.isDestroyed()) return null;
+      if (extname(target.filePath).toLowerCase() !== '.' + format) throw Error(
+        english ? 'Use the .' + format + ' extension.' : '请使用 .' + format + ' 扩展名');
+      try {
+        const data = format === 'md' ? markdown : await owner.webContents.printToPDF({
+          printBackground: true, pageSize: 'A4', preferCSSPageSize: true,
+        });
+        await saveNoteFile(target.filePath, dataDir, format, data);
+        return target.filePath;
+      } catch {
+        throw Error(english ? 'Could not export. Check the folder and note images.' : '导出失败，请检查保存目录和笔记图片是否可用');
+      }
+    } finally { savingFile = false; }
+  });
   handle('storage', async () => ({ ...await describeStorage(dataDir), fixedLocation }));
   handle('storage-change', async english => {
-    if (fixedLocation || migrating || updating || quitting) return false;
+    if (fixedLocation || migrating || updating || quitting || savingFile) return false;
     const pick = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory', 'createDirectory'],
       title: english ? 'Choose a parent folder' : '选择存放资料库的文件夹',

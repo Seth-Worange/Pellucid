@@ -425,6 +425,26 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
+test('removing a reading note keeps the article and rejects stale deletes, saves and restores', async t => {
+  const { call, capture, reading } = await fixture(t);
+  const source = await capture('原文保留。');
+  const path = '/v1/sources/' + source.id;
+  const body = '# 整理笔记\n\n手写观点';
+  await call(path + '/note', { body, baseRevision: 0 }, 'PUT');
+  assert.equal((await call(path + '/note', { revision: 2 }, 'DELETE')).statusCode, 409);
+  assert.equal((await reading()).note, body);
+  const deleted = await call(path + '/note', { revision: 1 }, 'DELETE');
+  assert.equal(deleted.statusCode, 200, deleted.body);
+  assert.deepEqual(deleted.json().note, {body: '', revision: 2});
+  assert.equal((await reading()).source.id, source.id);
+  assert.equal((await call(path + '/note', {body, baseRevision: 1}, 'PUT')).statusCode, 409);
+  const basis = (await call(path + '/organizer/basis')).json();
+  assert.equal(basis.preparedKey, basis.basisKey);
+  assert.equal(basis.undoRevision, 2);
+  assert.equal((await call(path + '/organizer/undo', {revision: 2})).json().note.body, body);
+  assert.equal((await call(path + '/organizer/undo', {revision: 2})).statusCode, 409);
+});
+
 test('paper explanations stay active during long reasoning and output, but time out when idle', async t => {
   const reasoning = '思'.repeat(25_000);
   const paragraph = '文'.repeat(33_000);
@@ -1679,7 +1699,9 @@ test('organizes selected PDF materials into a protected draft and publishes a na
   assert.deepEqual(sentImage, new Uint8Array(Buffer.from(png, 'base64')));
   assert.match(pages.get('page-1')!, /我不确定它能否用于静态场景。/);
   pages.set('page-1', pages.get('page-1') + '\n\n我在 Notion 里写的结论');
-  const updatedRevision = await save(note.body + '\n\n后续讨论', note.revision);
+  const resizedBody = note.body.replace(asset + ')', asset + ' "width=50%")');
+  assert.ok(resizedBody.includes('width=50%'));
+  const updatedRevision = await save(resizedBody + '\n\n后续讨论', note.revision);
   const downloadsBeforeUpdate = imageDownloads;
   const updated = await publish(updatedRevision);
   assert.equal(updated.json().pageId, 'page-1', updated.body);

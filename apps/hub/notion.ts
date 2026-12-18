@@ -173,8 +173,8 @@ export async function previewNotionTarget(store: Store, source: Source, config: 
   return { ...target, destinationTitle: destination.title, noteTitle: notionNoteTitle(source, note?.body) };
 }
 
-const LOCAL_IMAGE = /^!\[([^\]\n]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))\)$/;
-const INLINE_LOCAL_IMAGE = /!\[[^\]\n]*\]\(assets\/[a-f0-9]{64}\.(?:png|jpg|webp)\)/;
+const LOCAL_IMAGE = /^!\[([^\]\n]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "width=\d{1,3}%")?\)$/;
+const INLINE_LOCAL_IMAGE = /!\[[^\]\n]*\]\(assets\/[a-f0-9]{64}\.(?:png|jpg|webp)(?: "width=\d{1,3}%")?\)/;
 
 function snapshotParts(markdown: string) {
   const parts: string[] = [];

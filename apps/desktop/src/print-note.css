@@ -1,0 +1,26 @@
+
+@media screen {
+  .note-print-sheet { position: fixed; left: -200vw; top: 0; width: 170mm; pointer-events: none; visibility: hidden; }
+}
+@media print {
+  @page { size: A4; margin: 17mm 18mm 19mm; }
+  html:has(.printing-note), body.printing-note {
+    display: block !important; overflow: visible !important; height: auto !important; width: auto !important;
+    color-scheme: light; margin: 0 !important; padding: 0 !important; background: white !important;
+  }
+  body.printing-note > :not(.note-print-sheet), .note-print-sheet button { display: none !important; }
+  .note-print-sheet.prose {
+    --ink: #1a202b; --ink-secondary: #354257; --ink-muted: #536071; --bg: white;
+    --card-bg: white; --divider: #d8dce2; --sky: #1563b0; --track: #f3f5f7;
+    width: 100%; max-width: none; display: block; margin: 0; padding: 0; background: white; color: var(--ink);
+    font-size: 11pt; line-height: 1.68; overflow-wrap: anywhere; print-color-adjust: exact;
+  }
+  .note-print-sheet :is(h1,h2,h3,h4) { break-after: avoid; }
+  .note-print-sheet :is(figure,tr,img,blockquote) { break-inside: avoid; }
+  .note-print-sheet.prose :is(img, .asset-thumb) { max-height: 210mm; max-width: 100%; object-fit: contain; box-shadow: none; }
+  .note-print-sheet :is(.md-table-wrap,.code-block,pre,.katex-display) { overflow: visible; max-height: none; }
+  .note-print-sheet :is(pre,code) { white-space: pre-wrap; word-break: break-word; background: #f4f6f9; color: var(--ink); }
+  .note-print-sheet :is(.code-block,.code-block-head) { background: #f4f6f9; color: var(--ink); }
+  .note-print-sheet table.md-table { table-layout: fixed; width: 100%; min-width: 0; }
+  .note-print-sheet table.md-table :is(th,td) { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
+}

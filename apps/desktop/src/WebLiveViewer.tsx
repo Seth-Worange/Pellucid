@@ -4,6 +4,7 @@ import { CopyLinkButton } from './CopyLinkButton.tsx';
 import type { Anchor, Annotation, Reading } from '../../../shared/protocol.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, type Locale } from './i18n.ts';
+import { PaneGrip } from './PaneLayout.tsx';
 import { setInternalDragActive, setWebviewImageDrag, type DraggedImagePayload } from './imageUtils.ts';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 
@@ -388,6 +389,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
     <div className="web-live-shell">
       <div className="reader-subbar web-live-bar" data-liquid-glass="navigation">
         <div className="subbar-group web-nav-group">
+          <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
           <button type="button" className="icon-btn sm" disabled={!canBackHome}
             title={canBack ? L(locale, '后退', 'Back') : canBackHome ? L(locale, '回到收录页', 'Return to root page') : L(locale, '后退', 'Back')}
             onClick={() => {

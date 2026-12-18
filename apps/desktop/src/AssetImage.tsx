@@ -68,7 +68,8 @@ export function useReaderImage(path: string, token?: string, attempt = 0) {
   return { src, failed, setFailed };
 }
 
-export function AssetImage({ asset, token, locale = 'zh', alt, onLoad }: {
+export function AssetImage({ asset, token, locale = 'zh', alt, onLoad, width }: {
+  width?: string;
   asset: string; token: string; locale?: Locale; alt?: string; onLoad?: () => void;
 }) {
   const { src, failed, setFailed } = useReaderImage('/v1/assets/' + asset, token);
@@ -79,5 +80,5 @@ export function AssetImage({ asset, token, locale = 'zh', alt, onLoad }: {
       </div>
     );
   }
-  return <img className="asset-thumb" src={src} alt={alt || L(locale, 'PDF 区域截图', 'PDF region snapshot')} onLoad={onLoad} onError={() => setFailed(true)} />;
+  return <img className="asset-thumb" style={width ? {width} : undefined} src={src} alt={alt || L(locale, 'PDF 区域截图', 'PDF region snapshot')} onLoad={onLoad} onError={() => setFailed(true)} />;
 }

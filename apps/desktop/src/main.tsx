@@ -1,4 +1,5 @@
 import { PaneGrip, startPaneDrag, usePaneLayout } from './PaneLayout.tsx';
+import { useReadingSplit } from './ReadingSplit.tsx';
 import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
@@ -31,6 +32,7 @@ import { CopyLinkButton } from './CopyLinkButton.tsx';
 import { FloatingToolbar, type FloatingToolbarState } from './FloatingToolbar.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
+import { NoteActions } from './NoteActions.tsx';
 import { UpdateButton, useUpdateGuard } from './Updates.tsx';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
@@ -121,6 +123,7 @@ function paneWidths(width: number, leftRatio: number, rightRatio: number, left: 
 }
 
 interface DesktopBridge {
+  saveNoteFile?: (format: 'md' | 'pdf', title: string, body: string, english: boolean) => Promise<string | null>;
   platform?: string;
   copyToken: () => Promise<boolean>;
   copyImage?: (dataUrl: string) => Promise<boolean>;
@@ -321,6 +324,7 @@ function App() {
   }, [layoutMenuOpen]);
 
   const applyLayoutPreset = (preset: LayoutPreset) => {
+    split.reset();
     setReaderOpen(true);
     if (preset === 'classic') { setShowLeft(true); setShowRight(true); panes.reset(false); }
     else if (preset === 'swapped') { setShowLeft(true); setShowRight(true); panes.reset(true); }
@@ -392,7 +396,7 @@ function App() {
   }, [leftPane, rightPane]);
   function edgeButton(left: boolean) {
     const pane = left ? leftPane : rightPane;
-    if (!pane) return null;
+    if (!pane || split.ids || panes.library !== 0 || panes.studio !== 2 || !showLeft || !showRight) return null;
     const Icon = left ? PanelLeft : PanelRight;
     const name = panes.labels[pane];
     const visible = pane === 'library' ? showLeft : pane === 'studio' ? showRight : showReader;
@@ -424,6 +428,15 @@ function App() {
   const [visitedTabs, setVisitedTabs] = useState<string[]>(() => selectedId ? [selectedId] : []);
   const initializedTabs = useRef(false);
   const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
+  const split = useReadingSplit({
+    selected: selectedId, tabs: tabIds, locale, space: winWidth - leftWidth - rightWidth - 8,
+    order: panes.order, activate: setSelectedId,
+    open(id, note) {
+      if (note !== undefined) toggleNote(id, note);
+      setOpenTabs(items => items.includes(id) ? items : [...items, id]);
+      setSelectedId(id);
+    },
+  });
   const tabsRef = useRef<HTMLDivElement>(null);
   const activeIndex = selectedId ? tabIds.indexOf(selectedId) : -1;
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
@@ -896,7 +909,7 @@ function App() {
   function closeTab(id: string) {
     const index = tabIds.indexOf(id);
     if (index < 0) return;
-    const neighbor = tabIds[index + 1] ?? tabIds[index - 1] ?? null;
+    const neighbor = split.ids?.find(item => item !== id) ?? tabIds[index + 1] ?? tabIds[index - 1] ?? null;
     if (tabsRef.current?.contains(document.activeElement)) {
       const target = selectedId && selectedId !== id ? selectedId : neighbor;
       const nextFocus = target ? document.getElementById(`source-tab-${target}`) : document.querySelector<HTMLButtonElement>('.brand-home-btn');
@@ -1117,7 +1130,7 @@ function App() {
   return <div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}${desktopBridge?.platform === 'darwin' ? ' is-mac' : ''}`}
     data-locale={locale}
-    onDragEnd={panes.clear}
+    onDragEnd={() => { panes.clear(); split.clear(); }}
     onDragOver={e => {
       if (!canAcceptExternalImportDrag(e.dataTransfer)) {
         if (dragging) setDragging(false);
@@ -1206,6 +1219,7 @@ function App() {
                 {renamingTab === id ? <NoteNameInput value={label} locale={locale} save={name => renameNote(id, name)}
                   close={() => setRenamingTab(current => current === id ? undefined : current)} /> :
                 <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
+                  draggable onDragStart={e => split.begin(e, id)}
                   className="source-tab-select" title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1}
                   onClick={() => active && isNote && source && showReader ? setRenamingTab(id) : setSelectedId(id)} onKeyDown={event => {
                     if (event.key === 'F2' && active && isNote && source) { event.preventDefault(); setRenamingTab(id); return; }
@@ -1246,9 +1260,9 @@ function App() {
                 ['focus', Columns2, !showLeft && showRight && !swapInspector],
                 ['zen', Maximize2, !showLeft && !showRight],
               ] as const).map(([id, Icon, current]) =>
-                <button key={id} type="button" role="menuitemradio" aria-checked={current}
-                  className={`layout-option${current ? ' active' : ''}`} onClick={() => applyLayoutPreset(id)}>
-                  <Icon size={15} /><span>{t(locale, 'layout.' + id)}</span>{current && <Check size={14}/>}
+                <button key={id} type="button" role="menuitemradio" aria-checked={current && !split.ids}
+                  className={`layout-option${current && !split.ids ? ' active' : ''}`} onClick={() => applyLayoutPreset(id)}>
+                  <Icon size={15} /><span>{t(locale, 'layout.' + id)}</span>{current && !split.ids && <Check size={14}/>}
                 </button>)}
             </div>
           )}</Presence>
@@ -1262,8 +1276,14 @@ function App() {
       </div>
     </header>
 
-    <div className="app-body" {...panes.bodyProps} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
-      style={{ '--library-order': panes.library * 2, '--divider-order': panes.library * 2 + (libraryFirst ? 1 : -1),
+    {panes.closeZone(pane => {
+      if (pane === 'library') setShowLeft(false);
+      else if (pane === 'studio') setShowRight(false);
+      else if (selectedId) split.leave(selectedId);
+    })}
+    <div className="app-body" {...(panes.drag ? panes.bodyProps : split.capture)} data-pane-drag={panes.drag}
+      data-comparing={split.capture['data-comparing']} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
+      style={{ ...split.grid, '--library-order': panes.library * 2, '--divider-order': panes.library * 2 + (libraryFirst ? 1 : -1),
         '--reader-order': panes.reader * 2, '--studio-order': panes.studio * 2 } as CSSProperties}>
       <div
         ref={sidebarRef}
@@ -1688,10 +1708,10 @@ function App() {
                 const actionsId = 'source-actions-' + item.id;
                 return <div
                   key={item.id}
-                  draggable={!isExpanded && !linkedNote}
+                  draggable={!isExpanded}
                   onDragStart={e => {
-                    e.dataTransfer.setData('application/x-pellucid-source', item.id);
-                    e.dataTransfer.effectAllowed = 'move';
+                    if (!linkedNote) e.dataTransfer.setData('application/x-pellucid-source', item.id);
+                    split.begin(e, item.id, kindFilter === 'notes');
                   }}
                   className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
                   onClick={() => selectLibrarySource(item.id)}
@@ -1825,9 +1845,12 @@ function App() {
         />
       )}
 
-      {tabIds.map(id => (id === selectedId || visited.has(id)) && (
-        <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`} hidden={id !== selectedId}>
+      {tabIds.map(id => (id === selectedId || visited.has(id) || split.ids?.includes(id)) && (
+        <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
+          {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
         <DocumentWorkspace
+          splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
+          sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
           sourceId={id}
           libraryTitle={sourcesById.get(id)?.title}
           noteTitle={isStandaloneNote(sourcesById.get(id)) ? sourcesById.get(id)?.title : sourcesById.get(id)?.noteTitle}
@@ -1843,7 +1866,7 @@ function App() {
           chatProject={projectsById.get(id)}
           chatRemoval={chatRemoval?.sourceId === id ? chatRemoval : undefined}
           openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
-          showRight={showRight}
+          showRight={showRight && (!split.ids || id === selectedId)}
           fillStudio={fillStudio}
           showReader={showReader}
           swapInspector={swapInspector}
@@ -2032,12 +2055,14 @@ function App() {
   </div>;
 }
 
-const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
   translateSelection: boolean;
   libraryTitle?: string;
   noteTitle?: string;
   onRenameNote: (id: string, title: string) => Promise<void>;
   fillStudio: boolean;
+  splitHeader?: React.ReactNode;
+  sideBySide?: boolean;
   showReader: boolean;
   autoPdfTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
@@ -2065,7 +2090,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
   const [activeSection, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
-  const section = isStandaloneNote(reading?.source) ? 'questions' : activeSection;
+  const section = isStandaloneNote(reading?.source) || (noteTab && activeSection === 'note') ? 'questions' : activeSection;
   // Delay rendering the conversation history until first use, then preserve its scroll and draft.
   const [chatOpened, setChatOpened] = useState(section === 'questions');
   const setSection = useCallback((next: Section) => {
@@ -2267,9 +2292,9 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
   useEffect(() => {
     if (centerNote) {
       setWideDraft(false);
-      if (standalone) setSection('questions');
+      if (standalone || activeSection === 'note') setSection('questions');
     }
-  }, [centerNote, standalone, setSection]);
+  }, [centerNote, standalone, activeSection, setSection]);
 
   const prepareNotion = useCallback(async () => {
     const revision = await noteEditor.publicationRevision();
@@ -2284,7 +2309,25 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
     return api<NotionExportResult>(`${path}/export/notion`, token, { revision, confirmation: target.confirmation });
   }
 
+  function saveNoteAs(format: 'md' | 'pdf') {
+    if (!canPublishDraft || !reading) return;
+    const title = noteTitle || libraryTitle || reading.source.title;
+    void perform(async () => {
+      const body = noteEditor.getSnapshot().body;
+      const revision = await noteEditor.publicationRevision();
+      const save = async () => {
+        if (desktopBridge?.saveNoteFile) return desktopBridge.saveNoteFile(format, title, body, locale === 'en');
+        if (format === 'pdf') { window.print(); return null; }
+        const res = await api<{ path: string }>(path + '/export', token, { revision, destination: 'local' });
+        return res.path;
+      };
+      const file = format === 'pdf' ? await (await import('./print-note.tsx')).printNote(title, body, locale, token, save) : await save();
+      if (file) setNotice(L(locale, '已导出到 ' + file, 'Exported to ' + file));
+    });
+  }
+
   function publishDraft() {
+    if (noteDestination === 'local') return saveNoteAs('md');
     if (noteDestination === 'notion') {
       setShowNotionPublish(true);
       return;
@@ -3328,6 +3371,66 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
       notifyLibraryChanged();
     }
   }, [autoPdfTitle, path, token]);
+  function removeReadingNote() {
+    if (standalone || !reading || !canPublishDraft) return;
+    void perform(async () => {
+      if (noteEditor.getSnapshot().body !== note) throw Error(L(locale, '笔记已变更，请重新确认', 'The note changed. Please confirm again.'));
+      const revision = await noteEditor.publicationRevision();
+      const { note: cleared } = await api<NoteSaveResult>(path + '/note', token, { revision }, 'DELETE');
+      noteEditor.load(cleared);
+      setReading(value => value && { ...value, note: '', noteRevision: cleared.revision });
+      setOrganizer(undefined);
+      setReviewingProposal(false);
+      setMaterialsExpanded(false);
+      onToggleNote(sourceId, false);
+      onOpenRight();
+      setSection('note');
+      notifyLibraryChanged();
+      onChanged();
+    });
+  }
+  const basisPanel = reading && !standalone && (
+            <section className="organizer-materials" aria-label={L(locale, '查看依据', 'Sources')}>
+              <header className="organizer-header">
+                <h2><button type="button" className="ghost organizer-material-toggle" aria-expanded={materialsExpanded}
+                  aria-controls={`organizer-materials-${sourceId}`}
+                  onClick={() => setMaterialsExpanded(v => !v)}>
+                  {materialsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  {L(locale, '笔记依据', 'Note sources')}
+                </button></h2>
+                {buildingCandidate ? <button className="tool-btn" onClick={() => noteGeneration.current?.abort()}>{L(locale, '取消整理', 'Cancel')}</button>
+                  : <button type="button" className="tool-btn" disabled={busy || !canEditNote || !organizer || !!noteView.conflict}
+                      onClick={() => ai ? void generateNote() : onOpenSettings()}>{!ai ? L(locale, '设置模型', 'Set up model') : note.trim() ? L(locale, '更新笔记', 'Update note') : L(locale, '生成阅读笔记', 'Generate reading note')}</button>}
+              </header>
+              {buildingCandidate && <p className="organizer-progress" role="status">
+                {noteProgress || L(locale, '正在整理笔记…', 'Preparing the note…')}
+              </p>}
+              <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
+                <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '笔记依据', 'Note sources')}>
+                    <div className="note-preparation-row">
+                      <label htmlFor={`auto-note-${sourceId}`}>{L(locale, '阅读时自动整理', 'Prepare notes as I read')}</label>
+                      <button id={`auto-note-${sourceId}`} type="button" role="switch" className="toggle-switch"
+                        aria-checked={!!organizer?.autoPrepare} disabled={busy || !organizer}
+                        onClick={() => saveNotePreferences({ autoPrepare: !organizer?.autoPrepare })}><span className="toggle-knob" /></button>
+                    </div>
+                    <label className="organizer-field">
+                      <span>{L(locale, '阅读目的', 'Reading goal')}</span>
+                      <textarea rows={1} maxLength={1_000} value={purpose} disabled={busy || !organizer} onChange={event => setPurpose(event.target.value)}
+                        placeholder={L(locale, '希望留下什么？', 'What do you want to keep?')}
+                        onBlur={() => { if (!busy) void saveOrganizerPurpose().catch(err => setError(err instanceof Error ? err.message : '保存阅读目的失败')); }} />
+                    </label>
+                    {isPdf && pdfIndex && (pdfIndex.totalPages >= 40 || pdfIndex.textChars > 12_000) && pdfIndex.textPages > 0 &&
+                      <button type="button" className="tool-btn organizer-whole-pdf"
+                        disabled={pdfIndex.indexedPages !== pdfIndex.totalPages || busy || buildingCandidate || !organizer || !canEditNote || !!noteView.conflict}
+                        title={L(locale, '按章节整理全文，耗时取决于页数和模型', 'Summarizes the full PDF by section. Time depends on its length and the model.')}
+                        onClick={() => ai ? void generateNote(false, true) : onOpenSettings()}>
+                        {L(locale, '整理整份 PDF', 'Summarize full PDF')}
+                      </button>}
+                  </div>
+              </div>
+            </section>
+  );
+
   const draftPanel = reading && (centerNote || section === 'note') && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
               <header className="organizer-header">
                 {centerNote && <PaneGrip pane="reader" title={L(locale, '拖动笔记栏', 'Move note pane')} />}
@@ -3351,8 +3454,22 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
                     aria-label={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
                     title={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
                     onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>}
+                  <NoteActions locale={locale} disabled={!canPublishDraft || buildingCandidate} saveFile={saveNoteAs}
+                    publish={publishDraft} destination={noteDestination === 'local' ? undefined : publishLabel}
+                    title={noteTitle || libraryTitle || reading.source.title} remove={!standalone && note.trim() ? removeReadingNote : undefined}>
+                    {centerNote && !standalone && <>
+                      <button disabled={busy || !canEditNote || !organizer || !!noteView.conflict || buildingCandidate}
+                        onClick={() => ai ? void generateNote() : onOpenSettings()}>
+                        <RefreshCw size={15}/>{!ai ? L(locale,'设置模型','Set up model') : note.trim() ? L(locale,'更新笔记','Update note') : L(locale,'生成阅读笔记','Generate reading note')}
+                      </button>
+                      <button onClick={() => setMaterialsExpanded(v => !v)}><ListTree size={15}/>{L(locale,'笔记依据','Note sources')}</button>
+                      <hr/>
+                    </>}
+                  </NoteActions>
+                  {centerNote && splitHeader}
                 </div>
               </header>
+              {centerNote && (materialsExpanded || buildingCandidate) && basisPanel}
               {(wideDraft || centerNote) && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
               {(wideDraft || centerNote && !showRight) && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
               {visibleProposal ? <div key={visibleProposal.id} className="organizer-draft-scroll" tabIndex={0}
@@ -3436,15 +3553,18 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
                       noteEditor.load(saved);
                       setReading(value => value && { ...value, note: saved.body, noteRevision: saved.revision });
                       setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
-                    })}>{L(locale, '撤回更新', 'Undo update')}</button>}
-                  <button type="button" className="primary" disabled={!canPublishDraft}
-                    aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>
+                      notifyLibraryChanged();
+                      onChanged();
+                    })}>{note.trim() ? L(locale, '撤回更新', 'Undo update') : L(locale, '恢复已删除的笔记', 'Restore deleted note')}</button>}
+                  {noteDestination !== 'local' && <button type="button" className="primary" disabled={!canPublishDraft}
+                    aria-haspopup={noteDestination === 'notion' ? 'dialog' : undefined} onClick={publishDraft}>{publishLabel}</button>}
                 </div>
               </footer>}
             </section>;
 
   return <>
     <main className="reader-pane">
+      {!centerNote && splitHeader}
       {!reading || (!centerNote && !archiveVersion) ? (
         <div className="reader-load-message" role="status">
           <span>{loadError || L(locale, '正在打开资料…', 'Opening source…')}</span>
@@ -3453,6 +3573,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
       ) : centerNote ? <div className="center-note">{draftPanel}</div> : isPdf ? (
         <Suspense fallback={<div className="muted" aria-busy="true">{L(locale, '加载 PDF…', 'Loading PDF…')}</div>}>
         <PdfViewer
+          sideBySide={sideBySide}
           active={active}
           locale={locale}
           sourceId={sourceId}
@@ -3497,6 +3618,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
         <div className="md-shell">
           <div className="reader-subbar" data-liquid-glass="control">
             <div className="subbar-group">
+              <PaneGrip pane="reader" title={L(locale,'拖动阅读栏','Move reader pane')}/>
               {isWeb && desktopBridge && (
                 <div className="seg-group">
                   <button className="seg-btn" aria-pressed={false} onClick={() => { setToolbar(null); setWebLiveUrl(reading?.source.url || ''); setWebViewMode('live'); }}>
@@ -3699,7 +3821,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
       <aside className="inspector" data-standalone={standalone || undefined} style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
         {!standalone && <header className="studio-header">
           <PaneGrip pane="studio" title={L(locale, '拖动工作台', 'Move studio pane')} />
-          <nav data-liquid-glass="navigation" className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}>
+          <nav data-liquid-glass="navigation" className={centerNote ? 'tabs note-in-center' : 'tabs'} aria-label={L(locale, '精读工作台', 'Reading Studio')}>
             <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
             <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
               <Highlighter size={14} strokeWidth={1.7} />
@@ -3709,10 +3831,10 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
               <MessageSquare size={14} strokeWidth={1.7} />
               <span>{t(locale, 'tab.questions')}</span>
             </button>
-            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'note'} onClick={() => setSection('note')}>
+            {!centerNote && <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'note'} onClick={() => setSection('note')}>
               <PenLine size={14} strokeWidth={1.7} />
               <span>{L(locale, '笔记', 'Note')}</span>
-            </button>
+            </button>}
           </nav>
         </header>}
 
@@ -3962,46 +4084,8 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ sourceId, noteTab, o
             aria-label={L(locale, '整理工作台', 'Reading organizer')} onKeyDown={event => {
               if (wideDraft && event.key === 'Escape') setWideDraft(false);
             }}>
-            <section className="organizer-materials" aria-label={L(locale, '查看依据', 'Sources')}>
-              <header className="organizer-header">
-                <h2><button type="button" className="ghost organizer-material-toggle" aria-expanded={materialsExpanded}
-                  aria-controls={`organizer-materials-${sourceId}`}
-                  onClick={() => setMaterialsExpanded(v => !v)}>
-                  {materialsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  {L(locale, '笔记依据', 'Note sources')}
-                </button></h2>
-                {buildingCandidate ? <button className="tool-btn" onClick={() => noteGeneration.current?.abort()}>{L(locale, '取消整理', 'Cancel')}</button>
-                  : <button type="button" className="tool-btn" disabled={busy || !canEditNote || !organizer || !!noteView.conflict}
-                      onClick={() => ai ? void generateNote() : onOpenSettings()}>{!ai ? L(locale, '设置模型', 'Set up model') : note.trim() ? L(locale, '更新笔记', 'Update note') : L(locale, '生成阅读笔记', 'Generate reading note')}</button>}
-              </header>
-              {buildingCandidate && <p className="organizer-progress" role="status">
-                {noteProgress || L(locale, '正在整理笔记…', 'Preparing the note…')}
-              </p>}
-              <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
-                <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '笔记依据', 'Note sources')}>
-                    <div className="note-preparation-row">
-                      <label htmlFor={`auto-note-${sourceId}`}>{L(locale, '阅读时自动整理', 'Prepare notes as I read')}</label>
-                      <button id={`auto-note-${sourceId}`} type="button" role="switch" className="toggle-switch"
-                        aria-checked={!!organizer?.autoPrepare} disabled={busy || !organizer}
-                        onClick={() => saveNotePreferences({ autoPrepare: !organizer?.autoPrepare })}><span className="toggle-knob" /></button>
-                    </div>
-                    <label className="organizer-field">
-                      <span>{L(locale, '阅读目的', 'Reading goal')}</span>
-                      <textarea rows={1} maxLength={1_000} value={purpose} disabled={busy || !organizer} onChange={event => setPurpose(event.target.value)}
-                        placeholder={L(locale, '希望留下什么？', 'What do you want to keep?')}
-                        onBlur={() => { if (!busy) void saveOrganizerPurpose().catch(err => setError(err instanceof Error ? err.message : '保存阅读目的失败')); }} />
-                    </label>
-                    {isPdf && pdfIndex && (pdfIndex.totalPages >= 40 || pdfIndex.textChars > 12_000) && pdfIndex.textPages > 0 &&
-                      <button type="button" className="tool-btn organizer-whole-pdf"
-                        disabled={pdfIndex.indexedPages !== pdfIndex.totalPages || busy || buildingCandidate || !organizer || !canEditNote || !!noteView.conflict}
-                        title={L(locale, '按章节整理全文，耗时取决于页数和模型', 'Summarizes the full PDF by section. Time depends on its length and the model.')}
-                        onClick={() => ai ? void generateNote(false, true) : onOpenSettings()}>
-                        {L(locale, '整理整份 PDF', 'Summarize full PDF')}
-                      </button>}
-                  </div>
-              </div>
-            </section>
-            {!centerNote && draftPanel}
+            {basisPanel}
+            {draftPanel}
           </section></div>}
           </div>
         </div>

@@ -118,8 +118,9 @@ function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; 
 }
 
 const ASSET_PATH = /^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/;
+const imageWidth = (md: string) => / "width=((?:[1-9]\d?|100)%)"\)/.exec(md)?.[1];
 
-function renderInline(
+export function renderInline(
   raw: string,
   options: {
     token?: string;
@@ -192,7 +193,7 @@ function renderInline(
         if (assetMatch && options.token) {
           return (
             <InteractiveImage key={idx} payload={{ asset: assetMatch[1]!, alt }} locale={options.locale} onAskImage={options.onAskImage}>
-              <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} />
+              <AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={options.locale} width={imageWidth(part)} />
             </InteractiveImage>
           );
         }
@@ -352,7 +353,7 @@ function renderBlocks(
         blocks.push(
           <figure key={`img-${i}`} className="md-figure">
             <InteractiveImage payload={{ asset: assetMatch[1]!, alt }} locale={locale} onAskImage={options.onAskImage}>
-              {wrapLink(<AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} />)}
+              {wrapLink(<AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} width={imageWidth(trimmed)} />)}
             </InteractiveImage>
           </figure>,
         );
