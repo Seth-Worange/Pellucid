@@ -85,14 +85,13 @@ function localizedNotes(text: string, locale: Locale) {
 
 function ReleaseNotes({ version, notes, locale, previous }: { version: string; notes?: string; locale: Locale; previous?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [lines, setLines] = useState<string[]>();
-  const lang = /^zh\b/i.test(navigator.language) ? 'zh' : /^en\b/i.test(navigator.language) ? 'en' : locale;
-  const title = L(lang, '更新日志', 'Release notes');
+  const [content, setContent] = useState<string>();
+  const lines = content === undefined ? undefined : localizedNotes(content || notes || '', locale);
+  const title = L(locale, '更新日志', 'Release notes');
   async function show() {
     dialog.current?.showModal();
     const local = releaseFiles['../../../docs/releases/v' + version + '.md'];
-    const content = await local?.().catch(() => '') || notes || '';
-    setLines(localizedNotes(content, lang));
+    setContent(await local?.().catch(() => '') || '');
   }
   return <>
     <button type="button" className="tool-btn" aria-haspopup="dialog" onClick={() => void show()}>
@@ -102,10 +101,10 @@ function ReleaseNotes({ version, notes, locale, previous }: { version: string; n
       onClick={e => { e.stopPropagation(); if (e.target === e.currentTarget) dialog.current?.close(); }}>
       <article>
         <div className="section-head"><strong>{title} · v{version}</strong>
-          <button type="button" className="icon-btn" aria-label={L(lang, '关闭', 'Close')} onClick={() => dialog.current?.close()}>×</button>
+          <button type="button" className="icon-btn" aria-label={L(locale, '关闭', 'Close')} onClick={() => dialog.current?.close()}>×</button>
         </div>
         {lines?.length ? <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
-          : <p>{lines ? L(lang, '此版本暂无更新说明。', 'No notes available for this release.') : '…'}</p>}
+          : <p>{lines ? L(locale, '此版本暂无更新说明。', 'No notes available for this release.') : '…'}</p>}
       </article>
     </dialog>
   </>;

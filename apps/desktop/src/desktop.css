@@ -1017,6 +1017,23 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   font: 12.5px/1.6 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace; overflow-x: auto;
 }
 .code-block code { padding: 0; background: transparent; font: inherit; }
+:root { --syntax-lightness:.47; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) { --syntax-lightness:.8; }
+}
+:root[data-theme='dark'] { --syntax-lightness:.8; }
+.code-block, .live-note .live-pre {
+  --code-accent:oklch(var(--syntax-lightness) .135 var(--code-hue, 255));
+}
+.code-block-head .mono, .live-pre .live-code-handle {
+  max-width:80%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--code-accent);
+}
+.code-block-head .mono { font-weight:600; }
+.syntax-keyword { color:var(--code-accent); font-weight:600; }
+.syntax-string { color:oklch(var(--syntax-lightness) .106 157); }
+.syntax-call { color:oklch(var(--syntax-lightness) .13 303); }
+.syntax-number { color:oklch(var(--syntax-lightness) .14 38); }
+.syntax-comment { color:var(--ink-muted); font-style:italic; }
 
 /* Animated Segmented Control */
 .anim-seg {

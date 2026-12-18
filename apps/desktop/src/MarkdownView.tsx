@@ -10,6 +10,7 @@ import { hasTableLayout, tableSize } from '../../../shared/note-table.ts';
 import { L, type Locale } from './i18n.ts';
 import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
 import { AssetImage, useReaderImage } from './AssetImage.tsx';
+import { styleCode } from './code-style.ts';
 
 function RemoteImage({
   src, alt, token, referer, locale = 'zh', onOpenExternal,
@@ -94,12 +95,24 @@ export const MathBlock = memo(function MathBlock({ expr, display }: { expr: stri
   </Suspense>;
 });
 
-function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {
+const CodeBlock = memo(function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; locale?: Locale }) {
   const [copied, setCopied] = useState(false);
+  const styled = useMemo(() => {
+    const {lang: language, spans} = styleCode(code,lang);
+    const parts: ReactNode[] = [];
+    let pos = 0;
+    for (const {from,to,kind} of spans) {
+      if (from > pos) parts.push(code.slice(pos,from));
+      parts.push(<span key={from} className={'syntax-'+kind}>{code.slice(from,to)}</span>);
+      pos = to;
+    }
+    parts.push(code.slice(pos));
+    return {language, parts};
+  },[code,lang]);
   return (
-    <div className="code-block">
+    <div className="code-block" style={styled.language?.hue ? {'--code-hue':styled.language.hue} as React.CSSProperties : undefined}>
       <div className="code-block-head">
-        <span className="mono">{lang || 'code'}</span>
+        <span className="mono">{styled.language?.name || L(locale,'代码','Code')}</span>
         <button
           type="button"
           className="code-copy-btn"
@@ -113,10 +126,10 @@ function CodeBlock({ lang, code, locale = 'zh' }: { lang: string; code: string; 
           {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
         </button>
       </div>
-      <pre><code>{code}</code></pre>
+      <pre><code>{styled.parts}</code></pre>
     </div>
   );
-}
+});
 
 const ASSET_PATH = /^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/;
 const imageWidth = (md: string) => / "width=((?:[1-9]\d?|100)%)"\)/.exec(md)?.[1];

@@ -1,5 +1,5 @@
 import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {Bold, Braces, ChevronDown, Code2, Heading, ImagePlus, Italic, List, ListChecks, ListTree, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {Bold, Braces, ChevronDown, Code2, Heading, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
 import {EditorView} from '@codemirror/view';
 import type {Text} from '@codemirror/state';
 import {syntaxTree} from '@codemirror/language';
@@ -7,7 +7,7 @@ import {emptyTable} from '../../../shared/note-table.ts';
 import {MathBlock} from './MarkdownView.tsx';
 import {L, type Locale} from './i18n.ts';
 
-type Kind='headings'|'insert'|'table'|'formula'|'outline';
+type Kind='headings'|'insert'|'table'|'formula';
 type Menu={kind:Kind; box:DOMRect; doc:Text; at?:number};
 type Props={
   editor:RefObject<EditorView|null>; disabled:boolean; uploading:boolean; locale:Locale;
@@ -75,29 +75,32 @@ function FormulaPicker({locale,inline,initial,onPick}:{locale:Locale;inline:bool
   </form>;
 }
 
-function Outline({view,locale,close}:{view:EditorView;locale:Locale;close:()=>void}) {
-  const items:{at:number;level:number;title:string}[]=[];
-  const {doc}=view.state;
-  syntaxTree(view.state).iterate({enter({name,from,to}){
-    if (!/^ATXHeading[1-6]$/.test(name))return;
-    const title=doc.sliceString(from,to).replace(/^#{1,6}\s*|\s+#+\s*$/g,'').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/\*\*|__|\x60/g,'').trim();
-    if(title)items.push({at:from,level:Number(name.at(-1)),title});
-  }});
-  const current=items.findLast(i=>i.at<=view.state.selection.main.head);
-  return <div className="live-outline">{items.length===0?<span>{L(locale,'添加标题后将在这里显示','Add a heading to see it here')}</span>:
-    items.map(item=><button key={item.at} type="button" style={{paddingInlineStart:10+(item.level-1)*12}}
-      title={item.title} aria-current={current===item?'location':undefined}
-      onClick={()=>{
-        close();
-        view.dispatch({selection:{anchor:doc.lineAt(item.at).to},effects:EditorView.scrollIntoView(item.at,{y:'start',yMargin:16})});
-        view.focus();
-      }}>{item.title}</button>)}</div>;
+const fence = '\x60\x60\x60';
+function insertCodeBlock(view: EditorView, at?: number) {
+  if (view.state.readOnly) return;
+  const {from, to} = view.state.selection.main;
+  if (at !== undefined || from === to) {
+    insertBlockAtCaret(view, fence + '\n\n' + fence, true, at);
+    return;
+  }
+  // Preserve selected code, including consecutive backticks in pasted examples.
+  const code = view.state.sliceDoc(from, to);
+  const ticks = code.match(/\x60{3,}/g)?.reduce((n,m) => Math.max(n,m.length+1), 3) ?? 3;
+  const delimiter = '\x60'.repeat(ticks);
+  const before = (from > view.state.doc.lineAt(from).from ? '\n\n' : '') + delimiter + '\n';
+  const after = (code.endsWith('\n') ? '' : '\n') + delimiter + (to < view.state.doc.lineAt(to).to ? '\n\n' : '');
+  view.dispatch({changes:{from, to, insert:before+code+after},
+    selection:{anchor:from+before.length+code.length},userEvent:'input.block',scrollIntoView:true});
+  view.focus();
 }
 
 function insertBlockAtCaret(view: EditorView,value:string,separate=true,at?:number){
   if(view.state.readOnly)return;
   const {doc}=view.state;
-  const line=doc.lineAt(at ?? view.state.selection.main.from);
+  const pos = at ?? view.state.selection.main.from;
+  let node = syntaxTree(view.state).resolveInner(pos, -1);
+  while (node.parent && !['Table','FencedCode'].includes(node.name)) node = node.parent;
+  const line = doc.lineAt(node.name === 'FencedCode' ? node.to : node.name === 'Table' ? view.lineBlockAt(node.from).to : pos);
   const from=line.length?line.to:line.from;
   const before=doc.sliceString(Math.max(0,from-2),from);
   const after=doc.sliceString(from,from+2);
@@ -130,7 +133,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
     position();
     const observer=new ResizeObserver(position);
     observer.observe(node);
-    node.querySelector<HTMLElement>('textarea,.note-size-grid,.live-outline [aria-current]')?.focus({preventScroll:true});
+    node.querySelector<HTMLElement>('textarea,.note-size-grid')?.focus({preventScroll:true});
     const changed=()=>{if(!node.matches(':popover-open'))show(null)};
     node.addEventListener('toggle',changed);
     view.scrollDOM.addEventListener('scroll',close);
@@ -144,7 +147,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
   },[menu,view,view?.state.doc,disabled]);
   function open(kind:Kind,button:HTMLElement,at?:number){
     const v=editor.current;
-    if(!v || (disabled && kind!=='outline') || (at!==undefined && (!Number.isInteger(at) || at<0 || at>v.state.doc.length)))return;
+    if(!v || disabled || (at!==undefined && (!Number.isInteger(at) || at<0 || at>v.state.doc.length)))return;
     show({kind,box:button.getBoundingClientRect(),doc:v.state.doc,at});
   }
   function insert(value:string,separate=true){
@@ -171,7 +174,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
     </button>;
   }
   const heading=tr('标题级别','Heading level'), table=tr('插入表格','Insert table'), equation=tr('插入公式','Insert formula');
-  const divider=tr('分割线','Divider'), images=tr('插入图片','Insert images'), outline=tr('笔记目录','Note outline');
+  const divider=tr('分割线','Divider'), images=tr('插入图片','Insert images');
   const paragraph=tr('正文','Paragraph');
   return <>
     <div role="group" className="note-tools" aria-label={tr('格式','Formatting')}>
@@ -179,12 +182,12 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
       {icon(Bold,tr('加粗','Bold'),()=>apply('**','**'))}
       {icon(Italic,tr('斜体','Italic'),()=>apply('*','*'))}
       {blocks.map(([Icon,prefix,zh,en])=>icon(Icon,tr(zh,en),()=>apply(prefix)))}
-      {icon(Code2,tr('代码','Code'),()=>apply('\x60','\x60'))}
+      {icon(Code2,tr('行内代码','Inline code'),()=>apply('\x60','\x60'))}
+      {icon(Braces,tr('代码块','Code block'),()=>{const v=editor.current;if(v)insertCodeBlock(v)})}
       {icon(ImagePlus,images,()=>chooseImages())}
       {icon(Table2,table,b=>open('table',b),'table')}
       {icon(Sigma,equation,b=>open('formula',b),'formula')}
       {icon(Minus,divider,()=>{const v=editor.current;if(v)insertBlockAtCaret(v,'---')})}
-      {icon(ListTree,outline,b=>open('outline',b),'outline')}
     </div>
     {!disabled && <button type="button" title={tr('插入内容','Insert block')} aria-label={tr('插入内容','Insert block')} className="live-add"
       onMouseDown={e=>e.preventDefault()} onClick={e=>open('insert',e.currentTarget,Number(e.currentTarget.dataset.at))}><Plus size={16}/></button>}
@@ -197,7 +200,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
       {menu.kind==='insert'&&<>
         <hr/>
         {blocks.map(([Icon,prefix,zh,en])=><button type="button" key={prefix} onClick={()=>choosePrefix(prefix)}><Icon size={15}/>{tr(zh,en)}</button>)}
-        <button type="button" onClick={()=>insert('\x60\x60\x60\n\n\x60\x60\x60')}><Braces size={15}/>{tr('代码块','Code block')}</button>
+        <button type="button" onClick={()=>{close();if(menu.doc===view.state.doc)insertCodeBlock(view,menu.at)}}><Braces size={15}/>{tr('代码块','Code block')}</button>
         <hr/>
         <button type="button" disabled={uploading} onClick={()=>{close();chooseImages(menu.at)}}><ImagePlus size={15}/>{images}</button>
         <button type="button" onClick={()=>show({...menu,kind:'table'})}><Table2 size={15}/>{table}</button>
@@ -215,13 +218,12 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
           view.dispatch({changes:{from,to,insert:'$'+expr+'$'},selection:{anchor:from+expr.length+2},scrollIntoView:true,userEvent:'input.math'});
           view.focus();
         }}/>}
-      {menu.kind==='outline' && <Outline view={view} locale={locale} close={close}/>}
     </div>}
   </>;
 }
 // One reusable handle for the visible line, independent of document length.
 export function lineHandle(view:EditorView) {
-  const surface=view.dom.parentElement!, frame=surface.parentElement!;
+  const surface=view.dom.parentElement!, frame=surface.closest<HTMLElement>('.organizer-draft-scroll')!;
   let target:HTMLElement|null=null, raf=0;
   const hide=()=>{
     target=null;
@@ -230,7 +232,8 @@ export function lineHandle(view:EditorView) {
   const move=(e:PointerEvent)=>{
     const node=e.target instanceof Element?e.target:null;
     if(node?.closest('.live-add,.live-popup'))return;
-    const el=node?.closest<HTMLElement>('.live-block') ?? node?.closest<HTMLElement>('.cm-line');
+    const el=node?.closest<HTMLElement>('.note-grid')?.closest<HTMLElement>('.live-block')
+      ?? node?.closest<HTMLElement>('.live-block,.cm-line');
     if (!el && target && node?.matches('.cm-content')) {
       const rect=target.getBoundingClientRect();
       if(e.clientX<=rect.left && e.clientY>=rect.top && e.clientY<=rect.bottom)return;
@@ -257,11 +260,13 @@ export function lineHandle(view:EditorView) {
   frame.addEventListener('pointerleave',hide);
   view.scrollDOM.addEventListener('scroll',hide);
   view.contentDOM.addEventListener('beforeinput',hide);
+  view.contentDOM.addEventListener('keydown',hide,true);
   return ()=>{
     cancelAnimationFrame(raf);
     frame.removeEventListener('pointermove',move);
     frame.removeEventListener('pointerleave',hide);
     view.scrollDOM.removeEventListener('scroll',hide);
     view.contentDOM.removeEventListener('beforeinput',hide);
+    view.contentDOM.removeEventListener('keydown',hide,true);
   };
 }

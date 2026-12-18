@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Columns2, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
 import { changeGrid, limitSize, parseTable, serializeTable, type TableAxis } from '../../../shared/note-table.ts';
 import { AssetImage } from './AssetImage.tsx';
 import { MathBlock, renderInline } from './MarkdownView.tsx';
@@ -26,7 +26,7 @@ export function NoteImage({ text, token, locale, disabled, replace }: Block) {
   }
   const column = () => box.current!.closest<HTMLElement>('.cm-line')?.clientWidth || box.current!.offsetParent?.clientWidth || 1;
   const measured = () => box.current!.clientWidth * 100 / column();
-  return <span className="note-image" ref={box} style={{ width: value ? value + '%' : undefined }}
+  return <span className="note-image" data-note-object="" ref={box} style={{ width: value ? value + '%' : undefined }}
     tabIndex={disabled ? -1 : 0} onClick={() => !disabled && box.current?.focus({preventScroll:true})}
     onKeyDown={e => {
       if (disabled) return;
@@ -77,9 +77,15 @@ export function NoteMath({ text, locale, disabled, replace }: Block) {
   const expr = text.trimEnd().slice(mark.length, -mark.length);
   const Wrapper = display ? 'div' : 'span';
   return <Wrapper className="note-math">
-    <span role="button" aria-label={L(locale,'编辑公式','Edit formula')} tabIndex={disabled ? -1 : 0}
-      onClick={() => !disabled && setEditing(true)}
-      onKeyDown={e => { if (e.key === 'Enter' && !disabled) setEditing(true); }}>
+    <span role="button" data-note-object="" aria-label={L(locale,'编辑公式','Edit formula')} tabIndex={disabled ? -1 : 0}
+      title={L(locale,'选中后再次点击以编辑','Click again to edit')}
+      onMouseDown={e => e.preventDefault()}
+      onClick={e => {
+        if (disabled) return;
+        if (document.activeElement === e.currentTarget) setEditing(true);
+        else e.currentTarget.focus({preventScroll:true});
+      }}
+      onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && !disabled) { e.preventDefault(); setEditing(true); } }}>
       <MathBlock expr={expr} display={display} />
     </span>
     {editing && !disabled && <textarea autoFocus rows={display ? 3 : 1} defaultValue={expr}
@@ -110,18 +116,41 @@ type Drag = {
   axis: TableAxis; index: number; origin: number; value: number; initial: number[];
   table: HTMLTableElement; target: HTMLElement; oldSize: string; oldTotal: string;
 };
-export function NoteTable({ text, locale, token, disabled, replace, mount }: Block & { mount: CellEditor }) {
+type GridPart = TableAxis | 'table';
+export function NoteTable({ text, locale, token, disabled, replace, mount, focusEditor }: Block & { mount: CellEditor; focusEditor: () => void }) {
   const [active, activate] = useState<number | null>(null);
-  const [confirm, ask] = useState<TableAxis | 'table' | null>(null);
+  const [part, pick] = useState<{axis: GridPart; index: number} | null>(null);
+  const [confirm, ask] = useState<GridPart | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   const grid = useMemo(()=>parseTable(text),[text]);
   const { rows, align, size } = grid;
   const cols = rows[0].length;
   const count = rows.length * cols;
-  const r = Math.floor((active ?? count-1)/cols), c = (active ?? count-1)%cols;
+  const r = part?.axis === 'heights' ? part.index : Math.floor((active ?? count-1)/cols);
+  const c = part?.axis === 'widths' ? part.index : (active ?? count-1)%cols;
+  const marked = confirm ?? part?.axis;
   const tr = (zh: string, en: string) => L(locale,zh,en);
   const total = size.widths.some(Boolean) ? size.widths.reduce((sum,w)=>sum+(w || 120),0) : 0;
-  function select(value: number | null) { ask(null); activate(value); }
+  function select(value: number | null) { ask(null); pick(null); activate(value); }
+  function choose(axis: GridPart, index = 0) {
+    root.current?.focus({preventScroll:true});
+    select(null);
+    pick({axis,index});
+  }
+  function requestDelete(axis: GridPart) {
+    if (disabled || (axis !== 'table' && size[axis].length <= 1)) return;
+    choose(axis, axis === 'heights' ? r : c);
+    ask(axis);
+  }
+  function handle(axis: TableAxis, index: number) {
+    const label = axis === 'heights' ? tr('选中第 '+(index+1)+' 行','Select row '+(index+1))
+      : tr('选中第 '+(index+1)+' 列','Select column '+(index+1));
+    return <button type="button" className="grid-handle" data-handle={axis} title={label} aria-label={label}
+      aria-pressed={part?.axis === axis && part.index === index}
+      onKeyDown={e => e.stopPropagation()} onMouseDown={e => e.preventDefault()}
+      onClick={e => {e.stopPropagation(); choose(axis,index);}}/>;
+  }
   function write(row: number, col: number, next: string) {
     const copy = rows.slice();
     const cells = copy[row].slice();
@@ -134,7 +163,7 @@ export function NoteTable({ text, locale, token, disabled, replace, mount }: Blo
     const next = changeGrid(grid,axis,index,remove);
     if (next !== grid && replace(serializeTable(next))) {
       // The same coordinates now belong to a different cell. Discard the old input.
-      if (remove) return select(null);
+      if (remove) { select(null); focusEditor(); return; }
       const last = next.size[axis].length - 1;
       select(axis === 'heights' ? Math.min(index,last)*cols + (active === null ? 0 : c)
         : (active === null ? 0 : r)*(last+1)+Math.min(index,last));
@@ -187,6 +216,7 @@ export function NoteTable({ text, locale, token, disabled, replace, mount }: Blo
       const label = tr('第 ' + (rowIndex+1) + ' 行，第 ' + (col+1) + ' 列', 'Row ' + (rowIndex+1) + ', column ' + (col+1));
       const alignment = align[col] ?? '';
       return <Cell key={col} tabIndex={disabled || index===active ? -1 : 0} aria-label={label}
+        data-picked={marked==='table' || (marked==='heights' && rowIndex===r) || (marked==='widths' && col===c) || undefined}
         style={{textAlign: alignment.endsWith(':') ? (alignment.startsWith(':')?'center':'right'):'start'}}
         onClick={e=>{if(!disabled && !(e.target as HTMLElement).dataset.axis)select(index)}}
         onKeyDown={e=>{
@@ -205,7 +235,10 @@ export function NoteTable({ text, locale, token, disabled, replace, mount }: Blo
         }}>
         {index===active && !disabled ? <CellInput key={index} mount={mount} label={label} text={value}
           change={next=>write(rowIndex,col,next)}/> : renderInline(value,{token,locale,allowRemoteImages:false})}
-        {!disabled && <><span data-axis="widths" title={tr('拖动调整列宽','Drag to resize column')}/>
+        {!disabled && <>
+        {col===0 && handle('heights',rowIndex)}
+        {rowIndex===0 && handle('widths',col)}
+        <span data-axis="widths" title={tr('拖动调整列宽','Drag to resize column')}/>
         <span data-axis="heights" title={tr('拖动调整行高','Drag to resize row')}/></>}
       </Cell>;
     })}</tr>;
@@ -213,17 +246,37 @@ export function NoteTable({ text, locale, token, disabled, replace, mount }: Blo
   const removeText = confirm==='table' ? tr('删除整张表格及内容？','Delete the table and its contents?')
     : confirm==='heights' ? tr('删除第 '+(r+1)+' 行及内容？','Delete row '+(r+1)+' and its contents?')
     : tr('删除第 '+(c+1)+' 列及内容？','Delete column '+(c+1)+' and its contents?');
-  return <div className="note-grid" tabIndex={-1} onFocus={e=>{if(e.target.matches('td,th'))ask(null)}}
+  function actions(axis: TableAxis) {
+    const row = axis === 'heights';
+    const pos = row ? r : c;
+    const selected = part?.axis === axis;
+    if (part && !selected && part.axis !== 'table') return null;
+    const before = row ? tr('上方插行','Row above') : tr('左侧插列','Column left');
+    const after = row ? tr('下方插行','Row below') : tr('右侧插列','Column right');
+    const add = row ? tr('添加行','Add row') : tr('添加列','Add column');
+    const del = row ? tr('删除行','Delete row') : tr('删除列','Delete column');
+    const label = selected || active !== null ? after : add;
+    return <span className="grid-action-pair">
+      {selected && <button type="button" aria-label={before} onClick={() => change(axis,pos)}><Plus size={13}/>{before}</button>}
+      <button type="button" title={label} aria-label={label} onClick={() => change(axis,pos+1)}>
+        <Plus size={13}/>{selected ? after : row ? tr('行','Row') : tr('列','Column')}
+      </button>
+      <button type="button" disabled={size[axis].length===1} title={del} aria-label={del}
+        onClick={() => requestDelete(axis)}><Minus size={13}/>{selected && del}</button>
+    </span>;
+  }
+  const tableLabel = tr('选中表格','Select table');
+  const trashLabel = tr('删除表格','Delete table');
+  return <div className="note-grid" ref={root} tabIndex={-1} data-removing={!!confirm || undefined}
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))select(null)}}
-    onKeyDown={e=>{if(e.key==='Escape' && confirm){e.stopPropagation();ask(null)}}}>
-    <div className="note-grid-scroll">
-      <table onPointerDown={start} onPointerMove={move} onPointerUp={()=>finish(true)} onLostPointerCapture={()=>finish(false)}
-        style={{ width:total?total:undefined,minWidth:total?undefined:cols*96 }}>
-        <colgroup>{size.widths.map((width,i)=><col key={i} style={{width:width || undefined}}/>)}</colgroup>
-        <thead>{renderRow(rows[0],0)}</thead>
-        <tbody>{rows.slice(1).map((row,i)=>renderRow(row,i+1))}</tbody>
-      </table>
-    </div>
+    onKeyDown={e=>{
+      if (disabled || e.nativeEvent.isComposing) return;
+      if (e.key==='Escape' && (confirm || part)) {
+        e.stopPropagation(); select(null); focusEditor();
+      } else if (part && e.target===root.current && (e.key==='Delete' || e.key==='Backspace')) {
+        e.preventDefault(); e.stopPropagation(); requestDelete(part.axis);
+      }
+    }}>
     {!disabled && <div className="grid-actions" onMouseDown={e=>e.preventDefault()}>
       {confirm ? <>
         <span role="alert">{removeText}</span>
@@ -233,17 +286,24 @@ export function NoteTable({ text, locale, token, disabled, replace, mount }: Blo
           else change(confirm,confirm==='heights'?r:c,true);
         }}>{tr('删除','Delete')}</button>
       </> : <>
-        <button type="button" onClick={()=>change('heights',r+1)}><Plus size={13}/>{active===null?tr('添加行','Add row'):tr('下方插行','Row below')}</button>
-        <button type="button" onClick={()=>change('widths',c+1)}><Columns2 size={13}/>{active===null?tr('添加列','Add column'):tr('右侧插列','Column right')}</button>
-        {active!==null && <>
-          <button type="button" disabled={rows.length===1} onClick={()=>ask('heights')}>{tr('删除行','Delete row')}</button>
-          <button type="button" disabled={cols===1} onClick={()=>ask('widths')}>{tr('删除列','Delete column')}</button>
+        <button type="button" aria-label={tableLabel} title={tableLabel} aria-pressed={part?.axis==='table'}
+          onClick={()=>part?.axis === 'table' ? select(null) : choose('table')}><Table2 size={14}/></button>
+        {actions('heights')}
+        {actions('widths')}
+        {(!part || part.axis==='table') && <>
+          {text.includes('<!--pellucid-table:') && <button type="button" title={tr('重置尺寸','Reset size')} aria-label={tr('重置尺寸','Reset size')}
+            onClick={()=>replace(serializeTable({...grid,size:{widths:[],heights:[]}}))}><RotateCcw size={13}/></button>}
+          <button type="button" aria-label={trashLabel} title={trashLabel} onClick={()=>requestDelete('table')}><Trash2 size={13}/></button>
         </>}
-        {text.includes('<!--pellucid-table:') && <button type="button" title={tr('重置尺寸','Reset size')} aria-label={tr('重置尺寸','Reset size')}
-          onClick={()=>replace(serializeTable({...grid,size:{widths:[],heights:[]}}))}><RotateCcw size={13}/></button>}
-        <button type="button" aria-label={tr('删除表格','Delete table')} title={tr('删除表格','Delete table')}
-          onClick={e=>{ e.currentTarget.closest<HTMLElement>('.note-grid')?.focus({preventScroll:true}); ask('table'); }}><Trash2 size={13}/></button>
       </>}
     </div>}
+    <div className="note-grid-scroll">
+      <table onPointerDown={start} onPointerMove={move} onPointerUp={()=>finish(true)} onLostPointerCapture={()=>finish(false)}
+        style={{ width:total?total:undefined,minWidth:total?undefined:cols*96 }}>
+        <colgroup>{size.widths.map((width,i)=><col key={i} style={{width:width || undefined}}/>)}</colgroup>
+        <thead>{renderRow(rows[0],0)}</thead>
+        <tbody>{rows.slice(1).map((row,i)=>renderRow(row,i+1))}</tbody>
+      </table>
+    </div>
   </div>;
 }
