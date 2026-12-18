@@ -1,5 +1,6 @@
 import { createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BookmarkCheck, Crop, Download, ExternalLink, FileText, Globe, Loader2, RefreshCw } from 'lucide-react';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { CopyLinkButton } from './CopyLinkButton.tsx';
 import type { Anchor, Annotation, Reading } from '../../../shared/protocol.ts';
 import type { FloatingToolbarState } from './FloatingToolbar.tsx';
@@ -408,7 +409,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
           </button>
           <button type="button" className="icon-btn sm" title={loading ? L(locale, '停止加载', 'Stop') : L(locale, '刷新网页', 'Reload')}
             onClick={() => { try { loading ? webviewRef.current?.stop() : webviewRef.current?.reload(); } catch { /* ignore */ } }}>
-            {loading ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} strokeWidth={1.8} />}
+            <RefreshIcon busy={loading}/>
           </button>
           <form className={`web-url-bar${editingUrl ? ' editing' : ''}`} onSubmit={handleUrlSubmit}>
             <Globe size={12} strokeWidth={1.8} className="web-url-icon" />

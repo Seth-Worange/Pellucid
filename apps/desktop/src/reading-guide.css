@@ -1,0 +1,36 @@
+.guide-position, .guide-anchor {
+  position: fixed; top: 0; left: 0; z-index: 1250;
+  pointer-events: none; transition: transform .3s cubic-bezier(.2,.8,.2,1);
+}
+.guide-anchor {
+  border-radius: 10px; border: 1.5px solid color-mix(in srgb, var(--sky) 80%, transparent);
+  background: color-mix(in srgb, var(--sky) 5%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--sky) 10%, transparent);
+  transition-property: transform, width, height;
+}
+.guide-position { width: min(306px, 100vw - 24px); }
+.guide-position .guide-card {
+  pointer-events: auto; padding: 12px 16px 14px;
+  border: 1px solid var(--divider); border-radius: 19px; color: var(--ink);
+  background: color-mix(in srgb, var(--card-bg) 95%, transparent);
+  backdrop-filter: blur(22px) saturate(1.2);
+  box-shadow: var(--chrome-rim), 0 12px 40px rgba(15,23,42,.14), 0 2px 7px rgba(15,23,42,.08);
+}
+.guide-card :is(header,footer) { display: flex; align-items: center; gap: 8px; }
+.guide-card header strong { flex: 1; font-size: 1rem; }
+.guide-card .guide-icon { color: var(--sky); }
+.guide-card p { margin: 5px 0 14px; font-size: .92rem; line-height: 1.65; color: var(--ink-secondary); }
+.guide-card footer { justify-content: space-between; }
+.guide-card footer button { min-height: 29px; font-size: .86rem; border-radius: 99px; gap: 6px; }
+.guide-progress { display: flex; gap: 4px; }
+.guide-progress i { width: 5px; height: 5px; border-radius: 5px; background: var(--divider); }
+.guide-progress i[data-complete=true] { background: color-mix(in srgb, var(--sky) 44%, transparent); }
+.guide-progress i[data-current=true] { width: 18px; background: var(--sky); }
+@media (prefers-reduced-motion: no-preference) {
+  .guide-card, .guide-card p { animation: guide-arrive .24s cubic-bezier(.15,.75,.25,1); }
+  .guide-progress i { transition: width .24s ease, background .24s ease; }
+}
+@keyframes guide-arrive { from { transform: translateY(5px) scale(.985); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .guide-position, .guide-anchor { transition: none; }
+}

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -17,7 +17,15 @@ export function bump(version, part) {
   return numbers.map((value, i) => i > index ? 0 : value).join('.');
 }
 
-export function releaseNotes(messages) {
+export function releaseNotes(messages, draft) {
+  if (draft !== undefined) {
+    const sections = draft.trim().split(/^## 简体中文\s*$/m);
+    const count = part => part.match(/^- \S/gm)?.length ?? 0;
+    if (!sections[0].startsWith('## English\n') || sections.length !== 2 || !count(sections[0]) || count(sections[0]) !== count(sections[1])) {
+      throw Error('Release notes must have matching English and 简体中文 bullet lists');
+    }
+    return draft.trim();
+  }
   const notes = new Set();
   for (const message of messages) {
     const entries = [...message.matchAll(/^Release-note:[ \t]*(.+)$/gim)].map(match => match[1].trim());
@@ -28,7 +36,7 @@ export function releaseNotes(messages) {
     for (const line of entries) if (line && line !== '-') notes.add('- ' + line);
   }
   if (!notes.size) throw Error('未找到可发布的变更，请在提交正文中添加 Release-note: 更新说明');
-  return '## 更新内容\n\n' + [...notes].join('\n');
+  return "## What's new\n\n" + [...notes].join('\n');
 }
 
 function main() {
@@ -42,9 +50,13 @@ function main() {
   if (git('branch', '--show-current') !== 'main' || git('status', '--porcelain')) throw Error('请先将改动提交到 main 并保持工作区干净');
   const last = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*');
   if (last !== 'v' + current || git('tag', '--list', tag)) throw Error('当前版本与标签不一致，请先检查上次发布');
-  const notes = releaseNotes(git('log', '--reverse', '--no-merges', '--format=%B%x00', last + '..HEAD').split('\0'));
+  const draft = resolve(root, 'docs/releases', tag + '.md');
+  const notes = releaseNotes(git('log', '--reverse', '--no-merges', '--format=%B%x00', last + '..HEAD').split('\0'),
+    existsSync(draft) ? readFileSync(draft, 'utf8').replaceAll('\r\n', '\n') : undefined);
   console.log(tag + '\n' + notes);
   if (!values.publish) return;
+  if (!existsSync(draft)) throw Error('Add bilingual release notes to docs/releases/' + tag + '.md before publishing');
+  git('ls-files', '--error-unmatch', 'docs/releases/' + tag + '.md');
 
   const remote = git('ls-remote', 'origin', 'refs/heads/main', 'refs/tags/' + tag, 'refs/tags/' + last + '^{}');
   if (!remote.includes(git('rev-parse', last + '^{commit}') + '\trefs/tags/' + last + '^{}') ||
@@ -59,7 +71,7 @@ function main() {
   });
   files.forEach((file, i) => writeFileSync(resolve(root, file), updated[i]));
   git('commit', '-m', 'chore: release ' + tag, '--', ...files);
-  git('tag', '-a', tag, '-m', notes);
+  git('tag', '-a', tag, '-m', 'Pellucid ' + tag, '-m', notes);
   git('push', '--atomic', 'origin', 'refs/heads/main', 'refs/tags/' + tag);
   console.log('已推送 ' + tag + '，请查看 GitHub Actions 构建结果。');
 }

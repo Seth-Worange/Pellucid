@@ -677,6 +677,10 @@ export function createHub(options: HubOptions) {
           citations: context.citations.filter(item => full.includes('[' + item.id + ']')) },
       }));
     });
+    api.post('/local/welcome', request => {
+      const input = z.object({ english: z.boolean(), firstRun: z.boolean() }).parse(request.body);
+      return { source: store.openWelcome(input.english, input.firstRun) };
+    });
     api.post('/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
     api.post('/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
     api.post('/assets', request => {

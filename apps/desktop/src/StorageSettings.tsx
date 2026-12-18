@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen, RefreshCw } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 import { canRestart } from './Updates.tsx';
 
@@ -25,11 +26,13 @@ export function StorageSettings({ locale }: { locale: Locale }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     let current = true;
     setError('');
     bridge?.storage?.().then(result => { if (current) setData(result); })
-      .catch(e => { if (current) setError(e.message); });
+      .catch(e => { if (current) setError(e.message); })
+      .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [refresh]);
   async function change() {
@@ -45,8 +48,8 @@ export function StorageSettings({ locale }: { locale: Locale }) {
     <section className="settings-card settings-stack">
       <div className="section-head">
         <strong>{L(locale, '本地资料库', 'Local library')}</strong>
-        <button type="button" className="icon-btn sm" disabled={busy} aria-label={retry} title={retry}
-          onClick={() => { setData(undefined); setRefresh(n => n + 1); }}><RefreshCw size={14}/></button>
+        <button type="button" className="icon-btn sm" disabled={busy || loading} aria-busy={loading} aria-label={retry} title={retry}
+          onClick={() => { setLoading(true); setRefresh(n => n + 1); }}><RefreshIcon busy={loading}/></button>
       </div>
       {data ? <>
         <div className="storage-summary"><strong>{size(data.total)}</strong>
@@ -63,7 +66,7 @@ export function StorageSettings({ locale }: { locale: Locale }) {
     {data && <section className="settings-card settings-stack">
       <div className="section-head">
         <strong>{L(locale,'存储位置','Location')}</strong>
-        {!data.fixedLocation && <button className="tool-btn" disabled={busy} onClick={() => void change()}>
+        {!data.fixedLocation && <button className="tool-btn" disabled={busy || loading} onClick={() => void change()}>
           <FolderOpen size={15}/>{L(locale,'更改位置','Change location')}</button>}
       </div>
       <div className="storage-path">{data.path}</div>

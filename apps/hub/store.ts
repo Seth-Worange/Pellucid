@@ -766,6 +766,66 @@ export function openStore(directory: string) {
     }
   }
 
+  // A guide is a normal, editable document. Never reseed the user's version on replay.
+  function openWelcome(english: boolean, firstRun: boolean): Source | null {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (firstRun && db.prepare('SELECT 1 FROM sources LIMIT 1').get()) {
+        db.exec('COMMIT');
+        return null;
+      }
+      const prefix = english ? 'local://welcome/en/' : 'local://welcome/zh/';
+      const found = db.prepare('SELECT id FROM sources WHERE url LIKE ? AND deleted_at IS NULL LIMIT 1')
+        .get(prefix + '%');
+      const id = found ? String(found.id) : randomUUID();
+      if (!found) {
+        const title = english ? 'Welcome to Pellucid' : '欢迎使用 Pellucid';
+        db.prepare("INSERT INTO sources (id, kind, url, title) VALUES (?, 'markdown', ?, ?)").run(id, prefix + id, title);
+        const text = english ? `# Welcome to Pellucid
+
+The best reading notes begin with a question you want to answer.
+
+## Why do we forget what we read?
+
+Rereading a paragraph makes it feel familiar. Close the page and try explaining it to someone else. Where your explanation stalls, you have found a question worth asking.
+
+## Try it here
+
+1. Highlight one sentence that matters to you.
+2. In Chat, ask for an example from your own field.
+3. In Note, write the idea in your own words. Come back tomorrow and see what you can explain.
+
+## Keep reading
+
+Use **+** to open a PDF, Markdown file or web page. Drag another document into the reader to compare the two. To revisit this walkthrough, open **Settings → Help**.` :
+          `# 欢迎使用 Pellucid
+
+一份值得重读的笔记，往往从一个你想弄明白的问题开始。
+
+## 为什么读过的内容容易忘？
+
+重读一段话时，我们很容易把熟悉感当成理解。合上书，试着讲给朋友听。讲到一半卡住的地方，恰好是值得追问的地方。
+
+## 用这一页试一试
+
+1. 划出一句你想记住的话，选个颜色。
+2. 在「问答」里追问，试着让模型用你熟悉的例子解释它。
+3. 在「笔记」里用自己的话写下理解。明天再读，看看自己能讲清多少。
+
+## 继续阅读
+
+用左上角的 **＋** 打开 PDF、Markdown 或网页。把第二份资料拖进阅读区，就能对照阅读。想再走一遍引导，打开 **设置 → 帮助**。`;
+        db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, text), id);
+      }
+      const result = source(id);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   function importMarkdown(input: LocalMarkdownImport): Source {
     let url: string;
     let title: string;
@@ -1772,7 +1832,7 @@ export function openStore(directory: string) {
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
-    insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate,
+    insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate, openWelcome,
   };
 }
 

@@ -1,5 +1,6 @@
 import { PaneGrip, startPaneDrag, usePaneLayout } from './PaneLayout.tsx';
 import { useReadingSplit } from './ReadingSplit.tsx';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { buildTextIndex, createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
@@ -93,6 +94,7 @@ function useGlassPrefs(surface: 'glass' | 'toolbar-glass', key: string) {
 const loadSettings = () => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal }));
 const LiveNoteEditor = lazy(() => import('./LiveNoteEditor.tsx'));
 const SettingsModal = lazy(loadSettings);
+const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const warmSettings = () => { void loadSettings().catch(() => {}); };
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
@@ -281,6 +283,9 @@ function App() {
   const [autoPdfTitle, setAutoPdfTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
   const [translateSelection, setTranslateSelection] = useState(() => localStorage.getItem('pellucid-translate-selection') === '1');
   const [showSettings, setShowSettings] = useState(false);
+  const [guide, setGuide] = useState<{ id: string; seq: number }>();
+  const guideStarting = useRef(false);
+  const endGuide = useCallback(() => setGuide(undefined), []);
   const [showZotero, setShowZotero] = useState(false);
   const loadZotero = useCallback(() => api<ZoteroCatalog>('/v1/zotero', token), [token]);
   const [showImport, setShowImport] = useState(false);
@@ -392,11 +397,15 @@ function App() {
     const pane = left ? leftPane : rightPane;
     if (pane === 'library') setShowLeft(v => !v);
     if (pane === 'studio') setShowRight(v => !v);
-    if (pane === 'reader') setReaderOpen(v => !v);
-  }, [leftPane, rightPane]);
+    if (pane === 'reader') {
+      if (readerOpen && panes.library === 1) setShowLeft(true);
+      if (readerOpen && panes.studio === 1) setShowRight(true);
+      setReaderOpen(v => !v);
+    }
+  }, [leftPane, rightPane, readerOpen, panes.library, panes.studio]);
   function edgeButton(left: boolean) {
     const pane = left ? leftPane : rightPane;
-    if (!pane || split.ids || panes.library !== 0 || panes.studio !== 2 || !showLeft || !showRight) return null;
+    if (!pane) return null;
     const Icon = left ? PanelLeft : PanelRight;
     const name = panes.labels[pane];
     const visible = pane === 'library' ? showLeft : pane === 'studio' ? showRight : showReader;
@@ -661,6 +670,39 @@ function App() {
     const timer = window.setTimeout(() => { void loadSources(); }, 100);
     return () => clearTimeout(timer);
   }, [loadSources, query]);
+
+  async function startGuide(firstRun = false) {
+    if (guideStarting.current) return;
+    guideStarting.current = true;
+    try {
+      const { source } = await api<{ source: Source | null }>('/v1/local/welcome', token, { english: locale === 'en', firstRun });
+      if (!source) return;
+      localStorage.setItem('pellucid-reading-guide-v1', 'seen');
+      setShowSettings(false);
+      setLibraryError('');
+      split.reset();
+      setShowRight(true);
+      toggleNote(source.id, false);
+      setOpenTabs(prev => prev.includes(source.id) ? prev : [...prev, source.id]);
+      setSelectedId(source.id);
+      const seq = Date.now();
+      setOpenSectionHint({ sourceId: source.id, section: 'annotations', seq });
+      setGuide({ id: source.id, seq });
+      await loadSources();
+    } catch (err) {
+      setShowSettings(false);
+      setShowLeft(true);
+      setLibraryError(err instanceof Error ? err.message : L(locale, '无法打开入门文档', 'Could not open guide'));
+    } finally { guideStarting.current = false; }
+  }
+  const firstGuide = useEffectEvent(() => { void startGuide(true); });
+  const emptyLibrary = initializedTabs.current && !allSources.length && !trashedSources.length;
+  useEffect(() => {
+    if (emptyLibrary && connected && !selectedId && !localStorage.getItem('pellucid-reading-guide-v1')) firstGuide();
+  }, [emptyLibrary, connected, selectedId]);
+  useEffect(() => {
+    if (guide && (selectedId !== guide.id || !showReader || !showRight || noteTabs.has(guide.id) || split.ids)) endGuide();
+  }, [guide, selectedId, noteTabs, showReader, showRight, split.ids, endGuide]);
 
   const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive'): Promise<boolean> => {
     const target = rawUrl.trim();
@@ -1254,6 +1296,15 @@ function App() {
             <div data-liquid-glass="popover" className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
               <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
               {panes.controls}
+              {selectedId && ((panes.library === 1 && !showLeft) || (panes.studio === 1 && !showRight)) &&
+                <button type="button" role="menuitem" className="layout-option"
+                  onClick={() => {
+                    if (panes.library === 1) setShowLeft(true);
+                    else setShowRight(true);
+                    setLayoutMenuOpen(false);
+                  }}>
+                  <Columns3 size={15}/><span>{panes.library === 1 ? L(locale, '展开资料栏', 'Show library pane') : L(locale, '展开工作台栏', 'Show studio pane')}</span>
+                </button>}
               {([
                 ['classic', Columns3, showLeft && showRight && panes.library === 0 && !swapInspector],
                 ['swapped', ArrowLeftRight, showLeft && showRight && panes.library === 0 && swapInspector],
@@ -1277,12 +1328,12 @@ function App() {
     </header>
 
     {panes.closeZone(pane => {
-      if (pane === 'library') setShowLeft(false);
-      else if (pane === 'studio') setShowRight(false);
+      if (pane === 'library') { setShowLeft(false); setReaderOpen(true); }
+      else if (pane === 'studio') { setShowRight(false); setReaderOpen(true); }
       else if (selectedId) split.leave(selectedId);
     })}
     <div className="app-body" {...(panes.drag ? panes.bodyProps : split.capture)} data-pane-drag={panes.drag}
-      data-comparing={split.capture['data-comparing']} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
+      data-comparing={showReader ? split.capture['data-comparing'] : undefined} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
       style={{ ...split.grid, '--library-order': panes.library * 2, '--divider-order': panes.library * 2 + (libraryFirst ? 1 : -1),
         '--reader-order': panes.reader * 2, '--studio-order': panes.studio * 2 } as CSSProperties}>
       <div
@@ -1849,6 +1900,8 @@ function App() {
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
         <DocumentWorkspace
+          guideId={guide?.id === id && !showSettings && !showImport ? guide.seq : undefined}
+          endGuide={endGuide}
           splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
           sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
           sourceId={id}
@@ -1889,7 +1942,8 @@ function App() {
         <HomeView
           locale={locale}
           sources={allSources}
-          newLibrary={initializedTabs.current && !allSources.length && !trashedSources.length}
+          newLibrary={emptyLibrary}
+          onGuide={() => void startGuide()}
           collections={collections}
           hubStatus={hubStatus}
           hasDesktopBridge={Boolean(desktopBridge)}
@@ -2001,6 +2055,7 @@ function App() {
     }}/>}
     <Presence show={showSettings}>{showSettings && (
       <Suspense fallback={null}><SettingsModal
+        onGuide={() => void startGuide()}
         translateSelection={translateSelection}
         setTranslateSelection={value => {
           setTranslateSelection(value);
@@ -2055,7 +2110,9 @@ function App() {
   </div>;
 }
 
-const DocumentWorkspace = memo(function DocumentWorkspace({ splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoPdfTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+  guideId?: number;
+  endGuide: () => void;
   translateSelection: boolean;
   libraryTitle?: string;
   noteTitle?: string;
@@ -3655,7 +3712,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ splitHeader, sideByS
               {isLocalFile && (
                 <button className="icon-btn sm" title={L(locale, '从磁盘重新读取最新文件', 'Reload from disk')} disabled={busy}
                   onClick={() => void perform(async () => { await api(`${path}/reload`, token, {}); await load(); onChanged(); setNotice(L(locale, '已同步磁盘最新版本', 'Reloaded latest file from disk')); })}>
-                  <RefreshCw size={14} strokeWidth={1.8} />
+                  <RefreshIcon busy={busy}/>
                 </button>
               )}
             </div>
@@ -3785,6 +3842,11 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ splitHeader, sideByS
       )}
     </main>
 
+    {guideId && readingArticle && <Suspense fallback={null}>
+      <ReadingGuide key={guideId} locale={locale} sourceId={sourceId} section={section}
+        selecting={toolbar?.mode === 'create'} count={reading.annotations.length} ai={!!ai}
+        open={setSection} finish={endGuide} />
+    </Suspense>}
     <FloatingToolbar
       onOpenExternal={openExternalHref}
       translationToken={translateSelection && active ? token : undefined}

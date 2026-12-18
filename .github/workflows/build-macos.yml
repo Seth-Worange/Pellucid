@@ -144,8 +144,10 @@ jobs:
           )
           for file in "${files[@]}"; do test -s "$file"; done
           node scripts/check-update.mjs
+          notes="docs/releases/$tag.md"
+          test -s "$notes"
           if ! gh release view "$tag" >/dev/null; then
-            gh release create "$tag" --verify-tag --title "Pellucid $tag" --notes-from-tag "${files[@]}"
+            gh release create "$tag" --verify-tag --title "Pellucid $tag" --notes-file "$notes" "${files[@]}"
             exit 0
           fi
 
@@ -170,7 +172,4 @@ jobs:
             fi
             if [[ -n "$old" ]]; then gh api --silent --method DELETE "$assets/$old"; fi
           done
-          if [[ "$(git cat-file -t "refs/tags/$tag")" == tag ]]; then
-            git for-each-ref --format='%(contents)' "refs/tags/$tag" > notes.md
-            gh release edit "$tag" --notes-file notes.md
-          fi
+          gh release edit "$tag" --notes-file "$notes"

@@ -327,7 +327,7 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 .app-body {
   --pane-radius: clamp(18px, 1.5rem, 24px);
   --pane-space: 8px;
-  --pane-bar-height: 52px;
+  --pane-bar-height: 46px;
   --pane-gutter: calc(var(--pane-space) / 2);
   padding-inline: var(--pane-gutter);
   flex: 1; min-height: 0; display: flex; overflow: hidden;
@@ -1092,6 +1092,13 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 }
 
 .storage-settings { font-variant-numeric: tabular-nums; }
+.help-settings strong { display: inline-flex; align-items: center; gap: 9px; }
+.help-settings strong svg { color: var(--sky); }
+.help-settings summary { cursor: pointer; padding-block: 5px; }
+.help-settings details div { margin: 12px 0 0 16px; }
+.help-settings p { margin: 3px 0 0; color: var(--ink-secondary); line-height: 1.65; }
+.help-settings kbd { font: inherit; font-size: .87rem; padding: 3px 8px; background: var(--track); border-radius: 6px; }
+.settings-shell > .settings-sidebar { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .storage-summary { display: flex; gap: 8px 16px; align-items: baseline; flex-wrap: wrap; }
 .storage-summary strong { font-size: 1.8rem; letter-spacing: -.04em; }
 .storage-summary .muted { font-size: .87rem; }
@@ -4266,6 +4273,39 @@ dialog.chat-delete-dialog[data-liquid-glass] { --lg-tint-a: max(.62, var(--lg-al
 .source-tab-panel[data-split-target=right] > .reader-pane::after { left: 50%; }
 .source-tab-panel[data-split-target=top] > .reader-pane::after { bottom: 50%; }
 .source-tab-panel[data-split-target=bottom] > .reader-pane::after { top: 50%; }
+.source-tab-panel[data-drop-message] > .reader-pane::after {
+  background: color-mix(in srgb, var(--sky) 7%, transparent);
+}
+.source-tab-panel[data-drop-message] > .reader-pane::before {
+  content: var(--drop-message); position: absolute; top: 50%; left: 50%; translate: -50% -50%;
+  z-index: 71; pointer-events: none; padding: 7px 14px; border-radius: 99px;
+  background: var(--card-bg); color: var(--ink); box-shadow: var(--chrome-shadow); font-weight: 600;
+}
+.app-body[data-comparing] { --pane-bar-height: 40px; }
+.app-body[data-comparing] .split-reader-head { gap: 3px; padding: 1px 7px; font-size: .85rem; }
+.app-body[data-comparing] .studio-header > .tabs { padding: 2px; }
+.app-body[data-comparing] .studio-header > .tabs button { min-height: 27px; }
+.app-body[data-comparing] .reader-subbar:not(.web-live-bar) {
+  min-height: 32px; padding: 2px 5px; margin-top: 4px; gap: 2px 5px;
+}
+.app-body[data-comparing] .pdf-shell > .reader-subbar { margin-bottom: 4px; }
+.app-body[data-comparing] .reader-subbar :is(.icon-btn.sm,.tool-btn,.seg-btn):not(.pdf-markup-menu *) {
+  min-height: 26px; height: 26px;
+}
+.app-body[data-comparing] .pdf-shell :is(.pdf-view-controls,.subbar-group) { gap: 1px; }
+.app-body[data-comparing] .pdf-view-controls { margin-inline-start: 0; }
+@container pdf-reader (max-width: 630px) {
+  .source-tab-panel[data-slot] .pdf-shell .reader-subbar { max-width: calc(100% - 8px); gap: 2px; padding-inline: 3px; }
+  .source-tab-panel[data-slot] .pdf-shell .reader-subbar :is(.icon-btn.sm,.pdf-mode-btn) {
+    width: 25px; min-width: 25px; padding-inline: 0; justify-content: center;
+  }
+  .source-tab-panel[data-slot] .pdf-shell .reader-subbar .pdf-view-controls,
+  .source-tab-panel[data-slot] .pdf-view-tools { padding-inline-start: 3px; }
+  .source-tab-panel[data-slot] .pdf-markup-trigger { padding-inline: 4px; gap: 1px; }
+  .source-tab-panel[data-slot] .pdf-shell .page-jump { gap: 3px; }
+  .source-tab-panel[data-slot] .pdf-shell .page-input { width: 4ch; }
+  .source-tab-panel[data-slot] .pdf-shell .zoom-readout { width: 6ch; }
+}
 .pane-close-zone {
   position: fixed; pointer-events: none; inset: auto 0 0; height: 108px; z-index: 3000;
   display: grid; place-items: center;

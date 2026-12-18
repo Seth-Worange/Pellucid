@@ -25,6 +25,7 @@ import {
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { EXTENSION_ID } from '../../../../shared/extension-identity.ts';
+import { RefreshIcon } from '../../../../shared/RefreshIcon.tsx';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
@@ -1889,7 +1890,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
           disabled={busy}
           onClick={() => void perform(async () => { await load(); syncTabHighlights(); })}
         >
-          <RefreshCw size={14} strokeWidth={1.8} />
+          <RefreshIcon busy={busy} />
         </button>
       </div>
     </footer>

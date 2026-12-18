@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, ChevronDown, ChevronRight, FileText, Folder, RefreshCw, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight, FileText, Folder, X } from 'lucide-react';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 import { SourceActivity } from './SourceActivity.tsx';
@@ -56,7 +57,7 @@ export function ZoteroLibrary({ locale, load, open, close }: {
     onClick={event => { if (event.target === event.currentTarget) close(); }}
     onCancel={close}>
     <div className="section-head"><h2 id="zotero-title">{L(locale,'Zotero 资料库','Zotero library')}</h2>
-      <div className="subbar-group"><button type="button" className="icon-btn" aria-label={L(locale,'刷新','Refresh')} disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshCw size={15} className={loading ? 'spin' : undefined}/></button>
+      <div className="subbar-group"><button type="button" className="icon-btn" aria-label={L(locale,'刷新','Refresh')} aria-busy={loading} disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshIcon size={15} busy={loading}/></button>
       <button type="button" className="icon-btn" aria-label={L(locale,'关闭','Close')} onClick={close}><X size={16}/></button></div></div>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="zotero-columns"><nav aria-label={L(locale,'Zotero 分类','Zotero collections')}>
@@ -64,7 +65,7 @@ export function ZoteroLibrary({ locale, load, open, close }: {
       <ul>{folders(null)}</ul></nav>
       <section><input type="search" aria-label={L(locale,'搜索条目','Search items')} placeholder={L(locale,'搜索条目','Search items')} value={search} onChange={e=>setSearch(e.target.value)} />
       <div className="zotero-items" aria-busy={loading}>
-        {loading && <p className="muted">{L(locale,'正在读取…','Loading…')}</p>}
+        {loading && !data && <p className="muted">{L(locale,'正在读取…','Loading…')}</p>}
         {!loading && !error && !rows?.length && <p className="muted">{L(locale,'没有匹配的条目','No matching items')}</p>}
         {rows?.map(item => {
           const title = item.title || item.files[0]?.name || L(locale,'未命名条目','Untitled item');

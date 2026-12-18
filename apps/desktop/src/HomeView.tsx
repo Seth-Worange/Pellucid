@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
   PenLine, Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
@@ -7,7 +7,6 @@ import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 import { AnimatedNumber } from './motion.tsx';
-import { DemoTour } from './DemoTour.tsx';
 import './home-guide.css';
 
 type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
@@ -21,6 +20,7 @@ interface HomeViewProps {
   locale: Locale;
   sources: SourceSummary[];
   newLibrary: boolean;
+  onGuide: () => void;
   collections: string[];
   hubStatus: HubStatus;
   hasDesktopBridge: boolean;
@@ -92,7 +92,7 @@ function useSlidingPill(activeKey: string, depsKey?: string) {
 }
 
 export function HomeView({
-  locale, sources, newLibrary, collections, hubStatus, hasDesktopBridge,
+  locale, sources, newLibrary, onGuide, collections, hubStatus, hasDesktopBridge,
   importUrl, setImportUrl, webImportMode, setWebImportMode, importingUrl, importError,
   onImportUrl, onPickFile, onNewNote, onOpenImportModal, onOpenSettings, onSelectSource,
   onUpdateSource, onCreateCollection, onAddToCollection,
@@ -109,39 +109,8 @@ export function HomeView({
   });
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
-  const guideTrigger = useRef<HTMLButtonElement>(null);
-  const autoOpenedGuide = useRef(false);
-  const [guideOpen, setGuideOpen] = useState(false);
   const [showSetup, setShowSetup] = useState(() => !localStorage.getItem('pellucid-setup-dismissed') && !localStorage.getItem(HOME_GUIDE_KEY));
   const quickSetup = newLibrary && hasDesktopBridge && showSetup;
-  const [deskAwake, setDeskAwake] = useState(false);
-  const [guideSeen, setGuideSeen] = useState(() => {
-    try {
-      const saved = localStorage.getItem(HOME_GUIDE_KEY);
-      return saved === 'seen' || saved === 'closed';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (autoOpenedGuide.current || guideSeen || !newLibrary) return;
-    autoOpenedGuide.current = true;
-    const timer = window.setTimeout(() => setGuideOpen(true), 240);
-    return () => window.clearTimeout(timer);
-  }, [guideSeen, newLibrary]);
-
-  function openGuide() { setGuideOpen(true); }
-  function closeGuide(withLaunch = false) {
-    setGuideOpen(false);
-    setGuideSeen(true);
-    try { localStorage.setItem(HOME_GUIDE_KEY, 'seen'); } catch {}
-    if (withLaunch) {
-      setDeskAwake(true);
-      window.setTimeout(() => setDeskAwake(false), 520);
-    }
-    guideTrigger.current?.focus({ preventScroll: true });
-  }
 
   const updateLayout = (next: CatalogLayout) => {
     setLayout(next);
@@ -195,14 +164,13 @@ export function HomeView({
 
   return (
     <main className="home-workspace">
-      <div className={`home-shell${deskAwake ? ' is-awakening' : ''}`}>
+      <div className="home-shell">
         <header className="home-header">
           <div className="home-header-copy">
             <h1>{L(locale, '阅读工作台', 'Reading Desk')}</h1>
           </div>
           <div className="home-header-status">
-            <button type="button" ref={guideTrigger} className="home-guide-trigger" aria-haspopup="dialog"
-              onClick={openGuide}>
+            <button type="button" className="home-guide-trigger" onClick={onGuide}>
               <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
             </button>
             {!quickSetup && (hubStatus.aiEnabled ? (
@@ -273,9 +241,6 @@ export function HomeView({
                   <Upload size={14} /> {L(locale, '导入文件或链接', 'Import File or URL')}
                 </button>
               )}
-              <button type="button" className="tool-btn" onClick={() => onOpenSettings('appearance')}>
-                <Settings2 size={14} /> {L(locale, '外观与字体', 'Appearance & Fonts')}
-              </button>
             </div>
             {importError && <p className="error">{importError}</p>}
           </div>
@@ -296,7 +261,6 @@ export function HomeView({
             onClick={() => { setShowSetup(false); localStorage.setItem('pellucid-setup-dismissed', '1'); }}><X size={14} /></button>
         </section>}
 
-        <DemoTour open={guideOpen} locale={locale} onClose={closeGuide} onImport={() => onOpenImportModal()} />
 
         <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
           <div className="home-catalog-toolbar">

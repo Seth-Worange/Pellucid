@@ -5,7 +5,7 @@ import { PaneGrip, type Pane } from './PaneLayout.tsx';
 
 type Pair = { ids: [string, string]; stacked: boolean };
 type Drag = { id: string; note?: boolean };
-type Side = 'left' | 'right' | 'top' | 'bottom';
+type Side = 'left' | 'right' | 'top' | 'bottom' | 'replace' | 'swap';
 const mime = 'application/x-pellucid-reader';
 const slot = (e: DragEvent) => (e.target as Element).closest<HTMLElement>('.reader-pane');
 
@@ -35,11 +35,19 @@ export function useReadingSplit(opts: {
     const el = slot(e);
     const id = el?.closest<HTMLElement>('[data-source-panel]')?.dataset.sourcePanel;
     if (!drag || !el || !id || drag.id === id || !e.dataTransfer.types.includes(mime)) return;
+    if (ids) return { id, side: ids.includes(drag.id) ? 'swap' as const : 'replace' as const };
     const rect = el.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width, y = (e.clientY - rect.top) / rect.height;
     const side: Side = space < 960 ? (y < .42 ? 'top' : 'bottom')
       : y < .21 ? 'top' : y > .79 ? 'bottom' : x < .38 ? 'left' : 'right';
     return {id, side};
+  }
+  function preview(e: DragEvent) {
+    const dest = destination(e);
+    if (!dest) { if (target) setTarget(undefined); return; }
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = dest.side === 'swap' ? 'move' : 'copy';
+    if (target?.id !== dest.id || target.side !== dest.side) setTarget(dest);
   }
   function leave(id: string) {
     setPair(undefined);
@@ -60,21 +68,26 @@ export function useReadingSplit(opts: {
     capture: {
       'data-comparing': ids ? stacked ? 'stack' : 'side' : undefined,
       'data-source-drag': drag ? 'true' : undefined,
-      onDragOverCapture(e: DragEvent) {
-        const dest = destination(e);
-        if (!dest) { if (target) setTarget(undefined); return; }
-        e.preventDefault(); e.stopPropagation();
-        e.dataTransfer.dropEffect = 'copy';
-        if (target?.id !== dest.id || target.side !== dest.side) setTarget(dest);
+      onDragLeaveCapture(e: DragEvent) {
+        if (target && !e.currentTarget.contains(e.relatedTarget as Node | null)) setTarget(undefined);
       },
+      onDragEnterCapture: preview,
+      onDragOverCapture: preview,
       onDropCapture(e: DragEvent) {
         const dest = destination(e);
         if (!dest || !drag || e.dataTransfer.getData(mime) !== drag.id) return;
         e.preventDefault(); e.stopPropagation();
         const {id,side} = dest;
         open(drag.id, drag.note);
-        setPair({ ids: side === 'left' || side === 'top' ? [drag.id,id] : [id,drag.id],
-          stacked: space >= 960 && (side === 'top' || side === 'bottom') });
+        if (pair && ids) {
+          const next: [string, string] = [ids[0], ids[1]];
+          if (side === 'swap') next.reverse();
+          else next[ids.indexOf(id)] = drag.id;
+          setPair({ ...pair, ids: next });
+        } else {
+          setPair({ ids: side === 'left' || side === 'top' ? [drag.id,id] : [id,drag.id],
+            stacked: space >= 960 && (side === 'top' || side === 'bottom') });
+        }
         clear();
       },
     },
@@ -82,6 +95,9 @@ export function useReadingSplit(opts: {
       'data-source-panel': id,
       'data-slot': ids?.[0] === id ? 'first' : ids?.[1] === id ? 'second' : undefined,
       'data-split-target': target?.id === id ? target.side : undefined,
+      'data-drop-message': target?.id === id && ids ? true : undefined,
+      style: target?.id === id && ids ? { '--drop-message': JSON.stringify(target.side === 'swap'
+        ? L(locale, '交换位置', 'Swap views') : L(locale, '替换此栏', 'Replace this view')) } as CSSProperties : undefined,
       'data-current': selected === id,
       onPointerDownCapture: () => { if (ids?.includes(id) && id !== selected) activate(id); },
       onFocusCapture: () => { if (ids?.includes(id) && id !== selected) activate(id); },

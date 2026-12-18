@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useId, useState } from 'react';
-import { ArrowDown, Check, Download, RefreshCw, RotateCw } from 'lucide-react';
+import { ArrowDown, Check, Download, RotateCw } from 'lucide-react';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 
 type Action = 'state' | 'check' | 'download' | 'install' | 'enable' | 'disable';
@@ -74,7 +75,8 @@ export function UpdateButton({ locale }: { locale: Locale }) {
 
 export function UpdateSettings({ locale }: { locale: Locale }) {
   const state = useUpdateStatus();
-  return state && <UpdatePanel locale={locale} state={state} />;
+  return state ? <UpdatePanel locale={locale} state={state} />
+    : <section className="settings-card section-head"><strong>Pellucid</strong><span>v{import.meta.env.PELLUCID_VERSION}</span></section>;
 }
 
 function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state: Status; compact?: boolean }) {
@@ -121,7 +123,7 @@ function UpdatePanel({ locale, state, compact = false }: { locale: Locale; state
       </div> : <button className={ready || (compact && phase === 'available') ? 'primary' : 'tool-btn'} disabled={waiting} type="button"
         onClick={() => void action(ready ? 'install' : phase === 'available' ? 'download' : 'check')}>
         {ready ? <RotateCw size={14} /> : phase === 'available' ? <Download size={14} />
-          : <RefreshCw size={14} className={waiting ? 'spin' : ''} />}
+          : <RefreshIcon busy={waiting} />}
         {label}
       </button>}
     </div>

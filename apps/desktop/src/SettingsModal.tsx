@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   Activity, AlertCircle, Brain, Cable, Check, Cpu, Eye, FileOutput, FileText, FolderOpen,
-  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RefreshCw, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
+  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
@@ -14,13 +14,14 @@ import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, 
 import { CustomSelect } from './CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
-import { HardDrive } from 'lucide-react';
+import { BookOpenCheck, CircleHelp, HardDrive, Keyboard } from 'lucide-react';
 import { hasStorage, StorageSettings } from './StorageSettings.tsx';
+import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood' | 'blossom';
-type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'storage';
+type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'storage' | 'help';
 
 export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
   { id: 'codex', label: '墨石', labelEn: 'Graphite', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
@@ -66,6 +67,7 @@ interface Props {
   onResetFontSize: () => void;
   hasDesktopBridge: boolean;
   initialTab?: SettingsTab;
+  onGuide: () => void;
   onCopyToken?: () => Promise<boolean>;
   onPickDirectory?: (title?: string) => Promise<string | null>;
   onReconnect: (value: string) => Promise<void>;
@@ -82,6 +84,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: 
   { id: 'export', label: '导出', labelEn: 'Export', icon: FileOutput },
   ...(hasStorage ? [{ id: 'storage' as const, label: '存储', labelEn: 'Storage', icon: HardDrive }] : []),
   { id: 'connection', label: '连接', labelEn: 'Connection', icon: Cable },
+  { id: 'help', label: '帮助', labelEn: 'Help', icon: CircleHelp },
 ];
 
 const EN_FONT_OPTIONS = [
@@ -220,7 +223,7 @@ export function SettingsModal({
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
   toolbarGlassAlpha, setToolbarGlassAlpha, toolbarGlassBlur, setToolbarGlassBlur, onResetToolbarGlass,
   fontEn, setFontEn, fontZh, setFontZh, uiFontSize, setUiFontSize, onResetFontSize,
-  hasDesktopBridge, initialTab = 'general', onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
+  hasDesktopBridge, initialTab = 'general', onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const settingsFormId = useId();
@@ -560,6 +563,33 @@ export function SettingsModal({
             <div className="settings-pane" aria-busy={!settingsReady && !errMsg}
               inert={!settingsReady && hasDesktopBridge && (tab === 'model' || tab === 'local' || tab === 'export')}>
               {tab === 'storage' && <StorageSettings locale={locale} />}
+              {tab === 'help' && <div className="settings-stack help-settings">
+                <section className="settings-card settings-stack">
+                  <div className="section-head">
+                    <strong><BookOpenCheck size={17}/>{L(locale, '阅读入门', 'Reading guide')}</strong>
+                    <button type="button" className="primary" onClick={onGuide}>{L(locale, '开始引导', 'Start walkthrough')}</button>
+                  </div>
+                  <details>
+                    <summary>{L(locale, '用户指南', 'User guide')}</summary>
+                    {[
+                      L(locale,'新建与导入','Create and import'), L(locale,'标注与问答','Highlight and ask'),
+                      L(locale,'对照阅读','Compare documents'), L(locale,'整理与导出','Notes and export'),
+                    ].map((heading, i) => <div key={heading}><b>{heading}</b><p>{[
+                      L(locale, '点左上角「＋」新建笔记、打开本地文件或粘贴网址。', 'Use + to create a note, open a local file or paste a URL.'),
+                      L(locale, '选中文字后点色点高亮，或点星形图标提问。可在「模型接入」中配置模型。', 'Select text and pick a highlight color or the sparkle to ask a question. Set up a model in Models.'),
+                      L(locale, '将资料或标签页拖到阅读区边缘。已有两栏时，拖入的资料会替换目标栏，原标签保留。', 'Drag a source or tab to a reader edge. When both views are open, drop to replace one and keep its tab.'),
+                      L(locale, '从「全部笔记」打开笔记，点右上角「⋯」导出 Markdown 或 PDF。', 'Open a note from Notes and choose Markdown or PDF from its ⋯ menu.'),
+                    ][i]}</p></div>)}
+                  </details>
+                </section>
+                <section className="settings-card settings-stack">
+                  <strong><Keyboard size={17}/>{L(locale,'常用快捷键','Keyboard shortcuts')}</strong>
+                  {[[L(locale, '切换左侧栏', 'Toggle left pane'), 'B'], [L(locale, '切换右侧栏', 'Toggle right pane'), '\\'],
+                    [L(locale, '文档内查找', 'Find in document'), 'F']].map(([label, key]) =>
+                    <div className="section-head" key={key}>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + {key}</kbd></div>)}
+                </section>
+                <UpdateSettings locale={locale} />
+              </div>}
               {tab === 'general' && <div className="settings-stack general-settings">
                   <div className="settings-card settings-rows">
                     <div className="setting-row">
@@ -623,7 +653,6 @@ export function SettingsModal({
                     </div>
                   </div>
 
-                  {hasDesktopBridge && <UpdateSettings locale={locale} />}
                   {hasDesktopBridge && settingsReady && <>
                     <form className="settings-card settings-stack" onSubmit={e => {
                       e.preventDefault();
@@ -929,7 +958,7 @@ export function SettingsModal({
                         disabled={loadingModels || !hasDesktopBridge || (!isCliMode && clearAiKey)}
                         onClick={() => void fetchModels()}
                       >
-                        <RefreshCw size={13} className={loadingModels ? 'spin' : ''} />
+                        <RefreshIcon size={13} busy={loadingModels} />
                         {loadingModels ? L(locale, '查询中…', 'Fetching…') : L(locale, '查询可用模型', 'Fetch Models')}
                       </button>}
                     </div>
@@ -1291,7 +1320,7 @@ export function SettingsModal({
                   <div className="settings-card section-head">
                     <span className="field-title">{L(locale, '本机 AI 服务', 'Local AI Servers & CLIs')}</span>
                     <button type="button" disabled={scanningLocal || !hasDesktopBridge} onClick={() => void scanLocal()}>
-                      <RefreshCw size={13} className={scanningLocal ? 'spin' : ''} />
+                      <RefreshIcon size={13} busy={scanningLocal} />
                       {scanningLocal ? L(locale, '扫描中…', 'Scanning…') : L(locale, '重新扫描', 'Rescan')}
                     </button>
                   </div>

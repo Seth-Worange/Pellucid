@@ -425,6 +425,24 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
+test('the welcome guide is a real library document, seeded once and never overwritten on replay', async t => {
+  const { call } = await fixture(t);
+  const guide = async (firstRun: boolean) => (await call('/v1/local/welcome', { english: false, firstRun })).json<{ source: Source | null }>().source;
+  const doc = (await guide(true))!;
+  assert.equal(doc.title, '欢迎使用 Pellucid');
+  assert.equal(doc.kind, 'markdown');
+  assert.equal(await guide(true), null);
+  const url = '/v1/sources/' + doc.id;
+  const renamed = await call(url, { title: '我的第一篇资料' }, 'PUT');
+  assert.equal(renamed.statusCode, 200, renamed.body);
+  const replay = (await guide(false))!;
+  assert.equal(replay.id, doc.id);
+  assert.equal(replay.title, '我的第一篇资料');
+  assert.equal(replay.versionId, doc.versionId);
+  assert.equal((await call(url, undefined, 'DELETE')).statusCode, 200);
+  assert.equal(await guide(true), null);
+});
+
 test('removing a reading note keeps the article and rejects stale deletes, saves and restores', async t => {
   const { call, capture, reading } = await fixture(t);
   const source = await capture('原文保留。');

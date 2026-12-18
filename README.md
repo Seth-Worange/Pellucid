@@ -1,151 +1,155 @@
 <div align="center">
-  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-mark.svg" width="72" height="72" alt="Pellucid 官网" /></a>
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="shared/brand/pellucid-mark.svg" width="72" height="72" alt="Pellucid website" /></a>
   <h1>Pellucid</h1>
-  <p><strong>本地优先的精读、批注与 AI 笔记工作台</strong></p>
+  <p><strong>A local-first workspace for reading, annotation, and AI-assisted notes</strong></p>
   <p>
-    <a href="#下载安装"><img src="docs/images/badge-desktop.svg" height="32" alt="Windows / macOS" /></a>
-    <a href="#浏览器扩展"><img src="docs/images/badge-extension.svg" height="32" alt="Chrome / Edge" /></a>
-    <a href="#数据与隐私"><img src="docs/images/badge-storage.svg" height="32" alt="SQLite / FTS5" /></a>
-    <a href="#把自己的判断留在笔记里"><img src="docs/images/badge-export.svg" height="32" alt="Notion / Obsidian / Typora" /></a>
+    <a href="#installation"><img src="docs/images/badge-desktop.svg" height="32" alt="Windows / macOS" /></a>
+    <a href="#browser-extension"><img src="docs/images/badge-extension.svg" height="32" alt="Chrome / Edge" /></a>
+    <a href="#data-and-privacy"><img src="docs/images/badge-storage.svg" height="32" alt="SQLite / FTS5" /></a>
+    <a href="#keep-your-own-interpretation"><img src="docs/images/badge-export.svg" height="32" alt="Notion / Obsidian / Typora" /></a>
   </p>
   <p>
-    <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>访问官网</strong></a>
+    <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><strong>Website</strong></a>
     &nbsp; · &nbsp;
-    <a href="#下载安装">下载安装</a>
+    <a href="#installation">Download</a>
     &nbsp; · &nbsp;
-    <a href="#浏览器扩展">浏览器扩展</a>
+    <a href="#browser-extension">Browser extension</a>
     &nbsp; · &nbsp;
-    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest">更新日志</a>
+    <a href="https://github.com/Seth-Worange/Pellucid/releases/latest">Release notes</a>
     &nbsp; · &nbsp;
-    <a href="README.en.md">English</a>
+    <strong>English</strong> / <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
 
-在 PDF、Markdown 或网页里划出重点，框选图表向 AI 提问，点击回答中的引用回到原文。
+Highlight passages in PDFs, Markdown files, and web pages. Ask AI about a figure, then follow a citation back to the source.
 
-读完后，让 Pellucid 结合原文、批注和精选问答起草笔记。逐节确认改动，再同步到 **Notion**，或导出 Markdown 供 **Obsidian** 和 **Typora** 使用。
+Pellucid can turn the text, your annotations, and saved answers into a draft. Review it section by section, then publish to **Notion** or export Markdown for **Obsidian** or **Typora**.
 
 <p align="center">
-  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="docs/images/hero-workbench-zh.png" width="100%" alt="Pellucid 官网 · 桌面端资料库与阅读工作台" /></a>
+  <a href="https://pellucid-reading.tranquilgoose9.chatgpt.site"><img src="docs/images/hero-workbench-en.png" width="100%" alt="Pellucid website · Desktop library and reading desk" /></a>
 </p>
 
-## 下载安装
+## Installation
 
-下方链接指向[最新稳定版](https://github.com/Seth-Worange/Pellucid/releases/latest)。使用桌面端无需安装 Node.js。
+These links follow the [latest release](https://github.com/Seth-Worange/Pellucid/releases/latest). The desktop app includes everything it needs to run.
 
-| 平台 | 下载 | 安装 |
+| Platform | Download | Install |
 | --- | --- | --- |
-| Windows x64 安装版 | [发布页](https://github.com/Seth-Worange/Pellucid/releases/latest) | 从 v0.1.7 起，运行 `Pellucid-Setup-版本号.exe`，选择安装位置 |
-| Windows x64 便携版 | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | 解压整个文件夹，运行 `Pellucid.exe` |
-| macOS · Apple Silicon | [ARM64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-arm64.dmg) | 打开镜像，将 Pellucid 拖入「应用程序」 |
-| macOS · Intel | [x64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-x64.dmg) | 打开镜像，将 Pellucid 拖入「应用程序」 |
-| Chrome / Edge | [扩展 ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-extension-chrome.zip) | 先启动桌面端，再[安装并配对扩展](#浏览器扩展) |
+| Windows x64 installer | [Releases](https://github.com/Seth-Worange/Pellucid/releases/latest) | Starting with v0.1.7, run `Pellucid-Setup-<version>.exe` and choose an installation folder |
+| Windows x64 portable | [Windows ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-win32-x64.zip) | Extract the entire folder and run `Pellucid.exe` |
+| macOS · Apple Silicon | [ARM64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-arm64.dmg) | Open the disk image and drag Pellucid to Applications |
+| macOS · Intel | [x64 DMG](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-macos-x64.dmg) | Open the disk image and drag Pellucid to Applications |
+| Chrome / Edge | [Extension ZIP](https://github.com/Seth-Worange/Pellucid/releases/latest/download/Pellucid-extension-chrome.zip) | Start the desktop app, then [pair the extension](#browser-extension) |
 
-从 Windows 便携版迁移时，先在托盘退出 Pellucid，再将安装版装到空文件夹。同一 Windows 用户默认沿用原资料库。安装版可在「设置 → 常规」检查更新，下载完成后点击「重启并更新」。便携版仍需手动更新。
+To switch from the Windows portable build, quit Pellucid from the tray and install into an empty folder. The same Windows account keeps its default library. Check for updates under **Settings → Help**, then choose **Restart and update** when the download finishes. Portable builds still require manual updates.
 
-Mac 用户可在「关于本机」查看芯片型号。当前安装包采用临时签名，未经 Apple 公证。
+On a Mac, check **About This Mac** to identify your chip. Current builds are ad hoc signed and have not been notarized by Apple.
 
-**第一次使用时**，可以从首页打开「阅读入门」，跟着《注意力如何读懂长文》练习高亮、提问和记笔记。示例可离线体验，无需配置模型。
+**New to Pellucid?** An empty library opens with *Welcome to Pellucid*. Select a sentence, pick a highlight color, and write your first note alongside the document. Both work offline. Replay the walkthrough from **Reading guide** on the home screen or **Settings → Help**.
 
 <details>
-<summary>预览入门教程</summary>
+<summary>Preview the reading guide</summary>
 
 <p align="center">
-  <img src="docs/images/guide-tour-zh.png" width="100%" alt="阅读入门中的自注意力交互图解" />
+  <img src="docs/images/guide-tour-en.png" width="100%" alt="Highlight a sentence in the welcome document" />
 </p>
 
 </details>
 
-## 从阅读到笔记
+## From reading to notes
+
+Drag a second document from the library or tab bar into the reader to compare two sources side by side or vertically. Drop another document onto either view to replace it while keeping the original tab. Use the controls at either end of the title bar to hide and reopen the side panes.
 
 <p align="center">
-  <img src="docs/images/workflow-zh.png" width="100%" alt="打开资料、标注、提问、整理笔记" />
+  <img src="docs/images/workflow-en.png" width="100%" alt="Open a source, annotate, ask questions, and write a note" />
 </p>
 
-### 读一篇论文
+### Read a paper
 
-打开 PDF、Markdown 文件或网页。网页可保存为离线快照。如果用 Zotero 管理论文，在 **设置 → 常规** 连接包含 `zotero.sqlite` 的数据目录，就能按合集打开本地 PDF。
+Open a PDF, Markdown file, or web page. Save a snapshot to revisit an article offline. If you use Zotero, connect the folder containing `zotero.sqlite` in **Settings → General** to browse collections and open local PDFs.
 
-在 PDF 中用 **文字** 工具添加批注。选中批注可改字号、点色块或 **A** 自选文字颜色、切换方框图标隐藏外框和底色。拖动可移动，双击可编辑。
+In a PDF, select **Text note** to add a note. Select a note to change its font size, pick a preset or custom text color using **A**, or toggle the square icon to hide the frame and background. Drag to move it or double-click to edit.
 
-选中文字即可高亮、写批注或提问。在 PDF 中，按住 `Alt` 拖选可将截图复制到剪贴板。要在页面上留下标记，使用矩形或椭圆工具。需要中英互译时，在 **设置 → 常规** 开启划词翻译。
+Select a passage to highlight it, add a comment, or ask a question. In a PDF, hold `Alt` (Option on Mac) and drag to copy a snapshot to the clipboard. Use a rectangle or ellipse to leave a mark on the page. For English–Chinese translation, turn on **Selection translation** in **Settings → General**.
 
-### 围绕证据提问
+### Check the evidence
 
-在 **设置 → 模型接入** 配置模型，或从 **设置 → 本机服务** 扫描本机的 AI 服务和命令行工具。选用支持图片的模型后，可以把实验图直接粘贴到问答框。
+Connect a provider in **Settings → Models**, or scan for installed servers and command-line tools in **Settings → Local AI**. With a vision model, you can paste a figure directly into the chat.
 
-> 这张消融实验表里，哪个模块对结果影响最大？请指出对应的对照组，再回到正文核对作者的解释。
+> In this ablation table, which component made the biggest difference? Identify the control group and compare the result with the authors’ explanation.
 
-点回答中的引用即可回看证据。同一篇论文可以分开讨论方法和实验，也可以标注回答中的一段，或把它加入整理。遇到难懂的机制，可以请模型用交互图解说明。
+Follow a citation back to the source. You can keep separate chats for methods and results, highlight part of an answer, or save it for your notes. For a complex mechanism, try asking for an interactive diagram.
 
 <p align="center">
-  <img src="docs/images/studio-dark-zh.png" width="100%" alt="深色阅读界面中的公式、选区批注和带引用的回答" />
+  <img src="docs/images/studio-dark-en.png" width="100%" alt="Equations, a highlighted passage, and a cited answer in dark mode" />
 </p>
 
-### 把自己的判断留在笔记里
+### Keep your own interpretation
 
-在「笔记」中写下阅读目的，例如「判断这个方法是否适合我的数据」，再点 **生成阅读笔记**。也可以留空，直接生成。
+In **Note**, enter an optional reading goal such as “Can I use this method with my dataset?” and choose **Generate reading note**.
 
-再次阅读时，点 **更新笔记** 对照增删内容。**修改你写的段落或删除整节内容，都需要单独勾选。** 点「全选」会跳过这些改动。
+Later, choose **Update note** to compare additions and deletions. **Changes to your own writing and whole-section deletions require individual approval.** The **Select all** button skips them.
 
-在 **设置 → 导出** 选择常用去处。Notion 需要填写连接令牌，并将目标页面或数据库授权给该连接。Obsidian 选择笔记库目录，Typora 选择 Markdown 文件夹。后续同步时，写在 Pellucid 管理区域之外的文字会保留。
+Choose a destination in **Settings → Export**. For Notion, supply the integration token and give the integration access to the target page or database. For Obsidian, choose a vault. For Typora, choose a Markdown folder. Subsequent updates preserve text outside the section Pellucid manages.
 
-## 浏览器扩展
+## Browser extension
 
-在网页上划词，直接把高亮、批注和问答存进桌面端的资料库。默认浮窗不会挤窄网页，拖动左边缘可调宽度，也可以切换到浏览器侧栏。
+Save highlights, comments, and chats from a web page to your desktop library. The floating panel keeps the article at its original width. Drag the left edge to resize it, or switch to the browser’s docked side panel.
 
-1. **Windows 安装版**默认附带扩展。进入 **设置 → 连接 → 浏览器扩展**，打开扩展目录和 Chrome 或 Edge 管理页。使用便携版或 macOS 时，先解压扩展 ZIP，再打开 `chrome://extensions`（Chrome 116+）或 `edge://extensions`。
-2. 开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择 `ChromeExtension` 或解压后含 `manifest.json` 的文件夹。
-3. 保持桌面端运行。随安装包提供的扩展可点击 **连接桌面端**，核对两端数字后允许连接。单独下载的扩展请从桌面端 **设置 → 连接** 复制令牌，在扩展的 **手动配对** 中粘贴。
-4. 在要阅读的网页上打开扩展，点 **启用划词** 并授予该网站权限。
+1. The **Windows installer** includes extension files by default. Go to **Settings → Connection → Browser extension** and open the folder and the Chrome or Edge extensions page. For portable or macOS builds, extract the extension ZIP and open `chrome://extensions` (Chrome 116+) or `edge://extensions`.
+2. Turn on **Developer mode**, choose **Load unpacked**, and select `ChromeExtension` or the extracted folder containing `manifest.json`.
+3. Keep the desktop app running. In the bundled extension, select **连接桌面端** (Connect to desktop) and approve the matching code on your desktop. For the standalone ZIP, copy the token from **Settings → Connection** and paste it under **手动配对** (Manual pairing).
+4. Open the extension on a web page, select **启用划词** (Enable selection) and grant access to that site.
 
-已加载过独立扩展的用户可继续沿用原来的文件夹和配对。请勿同时启用两份扩展。桌面端升级后，如浏览器仍使用旧版，请在扩展管理页点 **重新加载**。
+Existing standalone installations can keep their original folder and pairing. Enable only one copy. If your browser still shows an older version after a desktop update, select **Reload** on the extensions page.
 
 <p align="center">
-  <img src="docs/images/extension-floating-zh.png" width="100%" alt="网页划词与浏览器扩展浮窗" />
+  <img src="docs/images/extension-floating-en.png" width="100%" alt="A selection on a web page alongside the floating extension panel" />
 </p>
 
-## 数据与隐私
+## Data and privacy
 
-桌面端和扩展共用本机 Hub。资料、批注、问答和笔记保存在本机的 SQLite 数据库和文件目录中。
+The desktop app and extension share a local Hub. It stores sources, annotations, chats, and notes in SQLite and files on your computer.
 
-使用在线模型、联网检索、划词翻译或 Notion 同步时，相关内容会发送给对应服务。本机安装的 AI 命令行工具也可能调用云端模型。需要离线阅读时，可使用本地文件或已保存的网页快照。
+Open **Settings → Storage** to check disk usage or move your library. Choose a private folder outside the application directory. The previous folder keeps a copy of the library as it was when you moved it.
 
-## 从源码运行
+Online models, web search, translation, and Notion sync send relevant content to the services involved. A locally installed AI command-line tool may still use a cloud model. For offline reading, open a local file or a saved web snapshot.
 
-准备好 **Node.js 24** 和 **Corepack**，在仓库根目录执行以下命令。桌面端会自动启动本机 Hub。
+## Run from source
+
+With **Node.js 24** and **Corepack** installed, run these commands from the repository root. The desktop app starts the local Hub automatically.
 
 ```bash
 corepack pnpm install --frozen-lockfile
 corepack pnpm desktop
 ```
 
-**日常试用改动**　装好依赖后，在 Windows 上双击 [preview.cmd](preview.cmd)，或在仓库根目录运行 `corepack pnpm preview`。左上角有「预览」标记。预览使用独立的 `.pellucid-preview/` 资料库和端口 `37742`，可以与正式版同时运行。改完代码后关闭预览窗口，再打开即可。安装、自动更新和正式版扩展配对需要单独验证。
+**Preview local changes**　After installing dependencies, double-click [preview.cmd](preview.cmd) on Windows or run `corepack pnpm preview` from the repository root. Look for **Preview** in the top left. It runs alongside the installed app with a separate library in `.pellucid-preview/` on port `37742`. Close the preview window and reopen it to pick up changes. Test installation, automatic updates, and extension pairing separately.
 
-在 Mac 上也可以双击 [mac-start.command](scripts/mac-start.command) 启动，或用 [mac-build-app.command](scripts/mac-build-app.command) 打包。
+On macOS, you can also double-click [mac-start.command](scripts/mac-start.command) to launch the app or [mac-build-app.command](scripts/mac-build-app.command) to package it.
 
 <details>
-<summary>开发、测试与打包命令</summary>
+<summary>Development, testing, and packaging commands</summary>
 
-| 命令 | 用途 |
+| Command | Purpose |
 | --- | --- |
-| `corepack pnpm dev:hub` | 单独运行 Hub，配置见 [`.env.example`](.env.example) |
-| `corepack pnpm typecheck` | 检查桌面端、扩展和 Hub 的类型 |
-| `corepack pnpm test` | 运行测试 |
-| `corepack pnpm build` | 构建桌面端与扩展 |
-| `corepack pnpm --filter @pellucid/extension zip` | 打包浏览器扩展 |
-| `corepack pnpm package:win` | 在 Windows 上生成安装包、更新清单、差分映射和便携 ZIP |
-| `corepack pnpm package:setup` | 仅生成 Windows 安装包和更新文件，保留已有便携版 |
-| `corepack pnpm package:mac` | 在 macOS 上生成应用、DMG 和 ZIP |
+| `corepack pnpm dev:hub` | Run the Hub separately. See [`.env.example`](.env.example) |
+| `corepack pnpm typecheck` | Typecheck the desktop app, extension, and Hub |
+| `corepack pnpm test` | Run tests |
+| `corepack pnpm build` | Build the desktop app and extension |
+| `corepack pnpm --filter @pellucid/extension zip` | Package the browser extension |
+| `corepack pnpm package:win` | Build the Windows installer, update manifest, block map, and portable ZIP |
+| `corepack pnpm package:setup` | Build the Windows installer and update files without replacing the portable copy |
+| `corepack pnpm package:mac` | Build the app, DMG, and ZIP on macOS |
 
-维护者在干净的 `main` 上运行 `node scripts/release.mjs patch` 预览版本和更新说明，追加 `--publish` 会同步桌面与扩展版本，提交并一起推送分支和标签，触发 GitHub Actions。也支持 `minor` 和 `major`。提交正文中的 `Release-note: 更新内容` 优先于标题，可写多行，每行都带此前缀。用 `Release-note: -` 跳过该提交。
+Write the release notes in English and Simplified Chinese in `docs/releases/v<version>.md`. Run `node scripts/release.mjs patch` on a clean `main` to preview them. Add `--publish` to bump both packages and push the branch and tag together to trigger GitHub Actions. Use `minor` or `major` for larger releases.
 
-可在 GitHub Actions Secrets 中配置 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 为 Windows 安装包签名。配置证书后，签名无效将阻止发布。
+Set `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` in GitHub Actions secrets to sign the Windows installer. When configured, an invalid signature blocks publication.
 
 </details>
 
 <p align="center">
-  <a href="apps/desktop">桌面端</a> ·
-  <a href="apps/extension">浏览器扩展</a> ·
+  <a href="apps/desktop">Desktop</a> ·
+  <a href="apps/extension">Browser extension</a> ·
   <a href="apps/hub">Local Hub</a>
 </p>

@@ -12,6 +12,13 @@ test('release version increments one segment and stays compatible with Chrome', 
 
 test('release notes prefer user-facing lines, deduplicate and omit maintenance changes', () => {
   assert.equal(releaseNotes(['feat(pdf): 调整字号', 'ci: test', 'fix: internal\n\nRelease-note: 改善更新体验\nRelease-note: 调整字号', 'fix: hidden\nRelease-note: -']),
-    '## 更新内容\n\n- 调整字号\n- 改善更新体验');
+    "## What's new\n\n- 调整字号\n- 改善更新体验");
   assert.throws(() => releaseNotes(['docs: example']));
+});
+
+test('bilingual release notes preserve their order and reject missing translations', () => {
+  const notes = '## English\n\n- Compare two papers.\n\n## 简体中文\n\n- 对照阅读两篇论文。';
+  assert.equal(releaseNotes([], notes), notes);
+  assert.throws(() => releaseNotes([], notes.split('## 简体中文')[0]));
+  assert.throws(() => releaseNotes([], notes + '\n- 多余的条目'));
 });

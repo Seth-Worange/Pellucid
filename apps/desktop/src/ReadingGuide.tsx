@@ -1,0 +1,120 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowRight, BookOpen, Check, Highlighter, MessageSquare, PenLine, Plus, X } from 'lucide-react';
+import { L, type Locale } from './i18n.ts';
+import './reading-guide.css';
+
+type Section = 'annotations' | 'questions' | 'note';
+const icons = [BookOpen, Highlighter, MessageSquare, PenLine, Plus];
+
+export default function ReadingGuide({ locale, sourceId, section, selecting, count, ai, open, finish }: {
+  locale: Locale; sourceId: string; section: Section; selecting: boolean; count: number; ai: boolean;
+  open: (section: Section) => void; finish: () => void;
+}) {
+  const [step, setStep] = useState(0);
+  const initialCount = useRef(count);
+  const card = useRef<HTMLDivElement>(null);
+  const ring = useRef<HTMLDivElement>(null);
+  const Icon = icons[step]!;
+  const tr = (zh: string, en: string) => L(locale, zh, en);
+  const coloring = selecting && step <= 1;
+  const [title, text, action] = [
+    [tr('从这页开始', 'Start on this page'), tr('这是你的第一份资料。试着划出重点，再把想法写进笔记。', 'Highlight a sentence here and turn it into a note of your own.'), tr('开始体验', 'Start')],
+    coloring ? [tr('选一个颜色', 'Pick a color'), tr('点一下色点，选中的话会出现在「摘记」里。', 'Choose a swatch to save the selection to Clippings.'), tr('跳过划词', 'Skip highlighting')]
+      : [tr('划出一句话', 'Select a sentence'), tr('按住鼠标拖过框内的文字，松开后选择颜色。', 'Drag across the outlined passage, then pick a highlight color.'), tr('跳过划词', 'Skip highlighting')],
+    [tr('围绕原文提问', 'Ask about this page'), ai ? tr('打开「问答」，试着问“怎样判断自己真的读懂了？”', 'Open Chat and ask how you can test your understanding.')
+      : tr('打开「问答」可以配置模型。暂时不配置也能继续记笔记。', 'Open Chat to set up a model, or continue taking notes without one.'), tr('打开问答', 'Open Chat')],
+    [tr('写下自己的理解', 'Capture your thoughts'), tr('打开「笔记」就能直接写。AI 整理的修改由你决定是否采纳。', 'Open Note to write. You choose which AI suggestions to accept.'), tr('打开笔记', 'Open Note')],
+    [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开文件、网页或新建笔记。拖入第二份资料可以对照阅读。', 'Use + to open a file, a link or a new note. Drag in a second document to compare.'), tr('完成', 'Done')],
+  ][step]!;
+  useEffect(() => {
+    if (section === 'note' && step < 4) setStep(4);
+    else if (section === 'questions' && step < 3) setStep(3);
+    else if (count > initialCount.current && step < 2) setStep(2);
+    else if (selecting && step === 0) setStep(1);
+  }, [section, step, count, selecting]);
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing) finish(); };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [finish]);
+
+  useLayoutEffect(() => {
+    const root = document.getElementById('source-tab-panel-' + sourceId);
+    const tip = card.current, mark = ring.current;
+    if (!root || !tip || !mark) return;
+    const article = root.querySelector<HTMLElement>('article.prose');
+    const target = coloring ? document.querySelector<HTMLElement>('.glass-toolbar .glass-swatches')
+      : step === 4 ? document.querySelector<HTMLElement>('.add-trigger')
+      : root.querySelector<HTMLElement>(['article.prose h1', 'article.prose p', '.studio-header .tabs button:nth-of-type(2)', '.studio-header .tabs button:nth-of-type(3)'][step]!);
+    const anchor = target ?? article ?? root.querySelector<HTMLElement>('.reader-pane');
+    if (!anchor) return;
+    if (step <= 1 && !coloring) anchor.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    let frame = 0;
+    const place = () => {
+      frame = 0;
+      const r = anchor.getBoundingClientRect();
+      const clip = anchor.closest('.prose-scroller')?.getBoundingClientRect();
+      const top = Math.max(r.top, clip?.top ?? 0), bottom = Math.min(r.bottom, clip?.bottom ?? innerHeight);
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      const fitX = (x: number) => Math.max(12, Math.min(x, innerWidth - w - 12));
+      const fitY = (y: number) => Math.max(12, Math.min(y, innerHeight - h - 12));
+      mark.hidden = !r.width || bottom <= top;
+      const toolbar = coloring ? anchor.closest('.glass-toolbar')?.getBoundingClientRect() : null;
+      const pin = toolbar ?? r;
+      let x = fitX(pin.left + (pin.width - w) / 2), y = pin.bottom + 18;
+      const passage = coloring ? article?.getBoundingClientRect() : undefined;
+      const right = passage?.right ?? pin.right;
+      if (step <= 1 && right + w + 32 < innerWidth) {
+        x = right + 18;
+        y = pin.top;
+      } else if (coloring && pin.right + w + 32 < innerWidth) {
+        x = pin.right + 18;
+        y = pin.top;
+      } else if (coloring && y + 26 + h < innerHeight) {
+        y += 26;
+      } else if (y + h + 12 > innerHeight && pin.top - h > 24) y = pin.top - h - 18;
+      if (mark.hidden) { x = fitX(innerWidth / 2 - w / 2); y = innerHeight - h - 22; }
+      Object.assign(mark.style, { transform: 'translate3d(' + (r.left - 5) + 'px,' + (top - 4) + 'px,0)',
+        width: r.width + 10 + 'px', height: Math.max(0, bottom - top + 8) + 'px' });
+      tip.style.transform = 'translate3d(' + x + 'px,' + fitY(y) + 'px,0)';
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(place); };
+    place();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(anchor); observer.observe(tip);
+    if (article) observer.observe(article);
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    return () => {
+      cancelAnimationFrame(frame); observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+    };
+  }, [step, coloring, sourceId, locale]);
+  function next() {
+    if (step === 4) { finish(); return; }
+    if (step === 2) open('questions');
+    if (step === 3) open('note');
+    setStep(step + 1);
+  }
+  return createPortal(<>
+    <div className="guide-anchor" ref={ring} aria-hidden="true" />
+    <div className="guide-position" ref={card} role="region" aria-label={tr('阅读入门', 'Reading guide')}>
+      <div className="guide-card" data-liquid-glass="popover">
+        <header>
+          <Icon size={16} className="guide-icon" />
+          <strong aria-live="polite">{title}</strong>
+          <button className="icon-btn sm" aria-label={tr('结束引导', 'End guide')} title={tr('结束引导', 'End guide')} onClick={finish}><X size={15}/></button>
+        </header>
+        <p key={title}>{text}</p>
+        <footer>
+          <div className="guide-progress" role="progressbar" aria-label={tr('引导进度', 'Guide progress')} aria-valuenow={step+1} aria-valuemax={icons.length}>
+            {icons.map((_, i) => <i key={i} data-current={i === step} data-complete={i < step}/>)}
+          </div>
+          <button type="button" className={step === 1 ? 'ghost' : 'primary'} onClick={next}>{action}{step === 4 ? <Check size={14}/> : <ArrowRight size={14}/>}</button>
+        </footer>
+      </div>
+    </div>
+  </>, document.body);
+}
