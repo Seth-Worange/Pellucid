@@ -1,0 +1,167 @@
+import {maxChunk} from './r2-budget.mjs';
+import {profileBodyLimit,validProfile} from '../shared/account.ts';
+export {FileBudget} from './r2-budget.mjs';
+
+const deny = status => new Response(null,{status,headers:{'Cache-Control':'no-store'}});
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+async function budget(env,input) {
+  const counter = env.BUDGET.getByName('pellucid-files-v1');
+  return counter.fetch('https://budget.invalid/',{method:'POST',body:JSON.stringify(input)});
+}
+
+async function reserve(env,owner,method,size=0,limit) {
+  try {
+    const reservation = await budget(env,{op:'reserve',owner,method,size,limit});
+    if (!reservation.ok) return deny([429,507].includes(reservation.status) ? reservation.status : 503);
+    if ((await reservation.json()).reserved !== true) return deny(503);
+  } catch { return deny(503); }
+}
+
+// The database verifies the session and returns the exact page of owners. The
+// browser cannot request arbitrary ledger keys, profiles or bucket listings.
+async function admin(env,auth,device,request) {
+  const size=Number(request.headers.get('content-length'));
+  if (request.method!=='POST' || request.headers.get('content-type')!=='application/json' ||
+      request.headers.has('content-encoding') || !Number.isSafeInteger(size) || size<1 || size>2048) return deny(400);
+  const args=await request.json().catch(()=>null);
+  if (!['open','overview','list','member','policy','audit','devices','revoke','invites','invite','revokeInvite'].includes(args?.action)) return deny(400);
+  const open=args.action==='open';
+  const res=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/'+(open?'pellucid_admin_console':'pellucid_admin'),{
+    method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),
+    headers:{apikey:env.SUPABASE_PUBLISHABLE_KEY,Authorization:auth,'Content-Type':'application/json'},
+    body:JSON.stringify(open?{device_id:device}:{device_id:device,args}),
+  });
+  if (res.status===422 && args.action==='invite') return deny(422);
+  if (res.status!==200) return deny([400,401,403,409,429].includes(res.status)?res.status:503);
+  const result=await res.json();
+  if (args.action==='overview') {
+    const metrics=await budget(env,{op:'metrics'});
+    if(!metrics.ok) return deny(503);
+    result.metrics=await metrics.json();
+  }
+  if (args.action==='list') {
+    const owners=result.users.map(row=>row.id);
+    const counters=await budget(env,{op:'summary',owners});
+    if (!counters.ok) return deny(503);
+    const {usage,accounts}=await counters.json();
+    result.usage=usage;
+    result.users=result.users.map((row,i)=>({...row,...accounts[i]}));
+  }
+  return Response.json(result,{headers:{'Cache-Control':'no-store'}});
+}
+
+async function consolePage(env,request,key) {
+  if (!['GET','HEAD'].includes(request.method)) return deny(405);
+  const project=env.SUPABASE_URL;
+  if (typeof project!=='string' || !/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(project)) return deny(503);
+  if (key==='console/config') {
+    // Never fall back to a legacy JWT or a secret configured in the wrong slot.
+    if(!/^sb_publishable_[a-zA-Z0-9_-]+$/.test(env.SUPABASE_PUBLISHABLE_KEY)) return deny(503);
+    return Response.json({project,key:env.SUPABASE_PUBLISHABLE_KEY},{headers:{
+      'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin'
+    }});
+  }
+  if (key==='console') return Response.redirect(new URL('/console/',request.url),302);
+  if (!env.ASSETS || (key!=='console/' && !/^console\/assets\/[a-zA-Z0-9_.-]+$/.test(key))) return deny(404);
+  const asset=await env.ASSETS.fetch(request);
+  if (!asset.ok) return deny(404);
+  const headers=new Headers(asset.headers);
+  headers.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' "+project+"; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  headers.set('Referrer-Policy','no-referrer');
+  headers.set('X-Content-Type-Options','nosniff');
+  headers.set('X-Frame-Options','DENY');
+  headers.set('Cross-Origin-Opener-Policy','same-origin');
+  headers.set('Cross-Origin-Resource-Policy','same-origin');
+  headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+  headers.set('Cache-Control',key==='console/'?'no-store':'public, max-age=31536000, immutable');
+  return new Response(asset.body,{status:asset.status,headers});
+}
+
+// Only a digest of the operator token is deployed. The probe has no caller-
+// supplied path or payload and goes through the same metering as real files.
+async function manage(env,request,key,auth) {
+  if (!/^Bearer [0-9a-f]{64}$/.test(auth ?? '')) return deny(403);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(auth.slice(7)));
+  const hex = Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  if (hex !== env.OPERATOR_HASH) return deny(403);
+  const op = key.slice(1);
+  if (op === 'probe' && request.method === 'POST') {
+    const owner = '00000000-0000-0000-0000-000000000000';
+    const body = new TextEncoder().encode('Pellucid R2 test');
+    const path = '_health/v1';
+    const writeDenied = await reserve(env,owner,'PUT',body.length);
+    if (writeDenied) return writeDenied;
+    await env.FILES.put(path,body,{sha256:await crypto.subtle.digest('SHA-256',body),storageClass:'Standard'});
+    const readDenied = await reserve(env,owner,'GET');
+    if (readDenied) return readDenied;
+    const result = await env.FILES.get(path);
+    return Response.json({ok:!!result && await result.text() === 'Pellucid R2 test'});
+  }
+  if (op === 'usage' ? request.method !== 'GET' :
+      !['initialize','pause','resume'].includes(op) || request.method !== 'POST') return deny(405);
+  return budget(env,{op});
+}
+
+// The Supabase RPC verifies the user's JWT and the individual device session.
+export default {
+  async fetch(request, env) {
+    const key = new URL(request.url).pathname.slice(1);
+    if(key==='console'||key.startsWith('console/')) return consolePage(env,request,key);
+    const auth = request.headers.get('Authorization');
+    if (key.startsWith('_')) return manage(env,request,key,auth);
+    const device = request.headers.get('X-Pellucid-Device');
+    const account = key === 'account';
+    if (!auth?.startsWith('Bearer ') || !uuid.test(device ?? '')) return deny(400);
+    if (key==='admin') {
+      try { return await admin(env,auth,device,request); } catch { return deny(503); }
+    }
+    if (!account && !/^[a-f0-9]{64}$/.test(key)) return deny(400);
+    const method = request.method;
+    if (!['HEAD','GET','PUT'].includes(method) || (account && method === 'HEAD')) return deny(405);
+    const size = method === 'PUT' ? Number(request.headers.get('content-length')) : 0;
+    if (method === 'PUT' && (!request.body || !Number.isSafeInteger(size) || size < 1 ||
+        size > (account ? profileBodyLimit : maxChunk) || request.headers.has('content-encoding'))) return deny(413);
+    if (account && method === 'PUT' && request.headers.get('content-type') !== 'application/json') return deny(415);
+    if (!env.FILES || !env.BUDGET) return deny(503);
+    let access;
+    try {
+      // Our workerd compatibility date supports manual redirects. Never
+      // forward a Supabase token to a redirect target or trust a 3xx body.
+      const response = await fetch(env.SUPABASE_URL + '/rest/v1/rpc/pellucid_sync', {
+        method:'POST', redirect:'manual', signal:AbortSignal.timeout(15000),
+        headers:{ apikey:env.SUPABASE_PUBLISHABLE_KEY, Authorization:auth, 'Content-Type':'application/json' },
+        body:JSON.stringify({ op:'access', device_id:device, args:{} }),
+      });
+      if (response.status !== 200) return deny([400,401,403].includes(response.status) ? 403 : 503);
+      access = await response.json();
+    } catch { return deny(503); }
+    const {id:owner,limit,files}=access ?? {};
+    if (typeof owner !== 'string' || !uuid.test(owner) || !Number.isSafeInteger(limit) || limit<=0) return deny(403);
+    if (account) {
+      try {
+        if (method === 'GET') return await budget(env,{op:'account',owner,limit});
+        const profile = await request.json().catch(()=>null);
+        if (!validProfile(profile)) return deny(400);
+        return await budget(env,{op:'saveProfile',owner,profile,limit});
+      } catch { return deny(503); }
+    }
+    if (files!==true) return deny(507);
+    const denied = await reserve(env,owner,method,size,limit);
+    if (denied) return denied;
+    const path = owner + '/' + key;
+    const headers = { 'Cache-Control':'private, no-store', 'Content-Type':'application/octet-stream' };
+    if (request.method === 'PUT') {
+      const body = await request.arrayBuffer();
+      if (body.byteLength !== size) return deny(413);
+      try {
+        await env.FILES.put(path,body,{ sha256:key, storageClass:'Standard' });
+        const ack = await budget(env,{op:'confirm',owner,key,size});
+        if (!ack.ok || (await ack.json()).confirmed !== true) return deny(503);
+      } catch { return deny(503); }
+      return new Response(null,{status:204});
+    }
+    if (request.method === 'HEAD') return new Response(null,{status:await env.FILES.head(path) ? 200 : 404, headers});
+    const object = await env.FILES.get(path);
+    return new Response(object?.body ?? null,{status:object ? 200 : 404, headers});
+  },
+};

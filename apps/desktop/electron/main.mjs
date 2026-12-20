@@ -2,7 +2,9 @@ import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { createUpdates, updateHistory } from './updates.mjs';
+import { oauthURL } from './oauth.mjs';
 import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from './storage.mjs';
 import { noteFilename, saveNoteFile } from './note-files.mjs';
 import { Agent, request } from 'node:http';
@@ -12,7 +14,7 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv, promisify } from 'node:util';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const isMac = process.platform === 'darwin';
@@ -283,6 +285,27 @@ function ensureHub() {
   return startingHub;
 }
 
+// The renderer, extension and movable data folder never receive cloud tokens.
+// Without a protected OS keyring, login is intentionally session-only.
+let credentialQueue = Promise.resolve();
+async function cloudCredential({ key, value }) {
+  if (!/^[a-f0-9]{64}$/.test(key)) return null;
+  const path = join(app.getPath('userData'), 'cloud-' + key + '.bin');
+  if (value === null) {
+    try { await unlink(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return 'cleared';
+  }
+  if (!safeStorage.isEncryptionAvailable() ||
+      (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) return null;
+  if (value === undefined) return safeStorage.decryptString(await readFile(path));
+  const temp = path + '.' + randomBytes(8).toString('hex') + '.tmp';
+  try {
+    await writeFile(temp,safeStorage.encryptString(value),{flag:'wx',mode:0o600});
+    await rename(temp,path);
+  } finally { await unlink(temp).catch(() => {}); }
+  return null;
+}
+
 async function startHub() {
   // The local library shouldn't have to wait for a slow corporate PAC server.
   // The Hub also discovers the live system proxy on outbound model requests.
@@ -312,6 +335,22 @@ async function startHub() {
   hubProcess = child;
   child.on('message', message => {
     if (hubProcess !== child || !message || typeof message !== 'object') return;
+    if (message.type === 'oauth-open') {
+      const url = oauthURL(process.env.PELLUCID_SUPABASE_URL ?? fileEnv.PELLUCID_SUPABASE_URL, message);
+      const reply = opened => {
+        if (child.connected) child.send({type:'oauth-opened',id:message.id,opened}, () => {});
+      };
+      if (!url || quitting) reply(false);
+      else void shell.openExternal(url).then(() => reply(true), () => reply(false));
+    }
+    if (message.type === 'credential') {
+      // An in-flight refresh must finish before a subsequent logout clears its file.
+      const op = credentialQueue.then(() => cloudCredential(message)).catch(() => null);
+      credentialQueue = op.then(() => {});
+      void op.then(value => {
+        if (child.connected) child.send({type:'credential-response',id:message.id,value}, () => {});
+      });
+    }
     if (message.type === 'pair') publishPair({ id: message.id, code: message.code });
     if (message.type === 'pair-end' && message.id === pendingPair?.id) publishPair(null);
   });
@@ -377,7 +416,8 @@ async function serveWorkbench(incoming) {
     try {
       // Static assets can load alongside the Hub. Keep API requests behind its verified startup.
       if (startingHub) await startingHub;
-      const needsSettingsToken = (incoming.method === 'PUT' && url.pathname === '/v1/settings')
+      const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
+        || (incoming.method === 'PUT' && url.pathname === '/v1/settings')
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
         || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
       const settingsTokenPath = join(dataDir, 'settings-token');
@@ -417,7 +457,7 @@ async function serveWorkbench(incoming) {
         'Content-Type': response.headers['content-type'] ?? 'application/octet-stream',
         'Cache-Control': 'no-store',
       };
-      for (const name of ['x-pellucid-pdf-hash', 'x-pellucid-proof', 'content-disposition', 'etag']) {
+      for (const name of ['x-pellucid-pdf-hash', 'x-pellucid-pdf-page', 'x-pellucid-proof', 'content-disposition', 'etag']) {
         const val = response.headers[name];
         if (typeof val === 'string' && val) responseHeaders[name] = val;
       }

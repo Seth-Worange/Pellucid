@@ -1,0 +1,7 @@
+{
+  "name": "pellucid-cloud-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node check.mjs && node insights.mjs && node beta-access.mjs && node batch-read.mjs && node text-budget.mjs && node --experimental-transform-types --test budget-stats.mjs admin-auth.mjs" },
+  "devDependencies": { "@electric-sql/pglite": "0.6.3" }
+}

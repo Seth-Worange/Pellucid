@@ -1,6 +1,6 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderPlus, Globe,
+  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe,
   PenLine, Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
@@ -62,33 +62,37 @@ function sourceSubtitle(item: SourceSummary, locale: Locale): string {
     }
   }
   if (item.url.startsWith('file://')) {
-    return decodeURIComponent(item.url.split('/').pop() || item.kind);
+    const raw = item.url.split('/').pop() || '';
+    let filename = raw;
+    try { filename = decodeURIComponent(raw); } catch { /* A literal % is valid in a local file name. */ }
+    return filename === item.title || filename.replace(/\.(pdf|md|markdown|txt)$/i, '') === item.title ? '' : filename;
   }
   return item.kind === 'pdf' ? '' : L(locale, '本地 Markdown', 'Local Markdown');
 }
 
 function useSlidingPill(activeKey: string, depsKey?: string) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({ left: 0, width: 0, ready: false });
-
-  const measure = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const activeEl = el.querySelector<HTMLElement>('[aria-selected="true"], [aria-pressed="true"]');
-    if (!activeEl) return;
-    setPill({ left: activeEl.offsetLeft, width: activeEl.offsetWidth, ready: true });
-  }, []);
-
   useLayoutEffect(() => {
-    measure();
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    const pill = el?.querySelector<HTMLElement>('.sliding-pill');
+    const active = el?.querySelector<HTMLElement>('[aria-selected="true"], [aria-pressed="true"]');
+    if (!el || !pill || !active) return;
+    // Keep the highlight on its row when compact windows wrap the filters.
+    const measure = () => {
+      const {offsetLeft, offsetTop, offsetWidth, offsetHeight} = active;
+      pill.style.transform = `translate(${offsetLeft}px, ${offsetTop}px)`;
+      pill.style.width = offsetWidth + 'px';
+      pill.style.height = offsetHeight + 'px';
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    ro.observe(active);
     return () => ro.disconnect();
-  }, [activeKey, depsKey, measure]);
+  }, [activeKey, depsKey]);
 
-  return { containerRef, pill };
+  return containerRef;
 }
 
 export function HomeView({
@@ -119,7 +123,12 @@ export function HomeView({
 
   const modePill = useSlidingPill(webImportMode, locale);
   const viewPill = useSlidingPill(view, `${locale}:${sources.length}`);
-  const layoutPill = useSlidingPill(layout, locale);
+  const layoutPill = useSlidingPill(layout, `${locale}:${sources.length > 0}`);
+  useEffect(() => {
+    if (sources.length) return;
+    setView('all');
+    setCollectionFilter('all');
+  }, [sources.length]);
 
   const counts = useMemo(() => ({
     all: sources.length,
@@ -157,10 +166,36 @@ export function HomeView({
     const clean = newGroupName.trim();
     if (!clean) return;
     onCreateCollection(clean);
-    setCollectionFilter(clean);
+    if (sources.length) setCollectionFilter(clean);
     setNewGroupName('');
     setNewGroupOpen(false);
   };
+
+  const collectionAction = newGroupOpen ? (
+    <form
+      className="home-new-col-form"
+      onSubmit={e => {
+        e.preventDefault();
+        submitNewCollection();
+      }}
+    >
+      <input
+        type="text"
+        autoFocus
+        aria-label={L(locale, '新合集名称', 'New collection name')}
+        value={newGroupName}
+        placeholder={L(locale, '新合集名称', 'Collection name')}
+        maxLength={60}
+        onChange={e => setNewGroupName(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Escape') { setNewGroupOpen(false); setNewGroupName(''); } }}
+      />
+      <button type="submit" className="tool-btn" disabled={!newGroupName.trim()}>{L(locale, '创建', 'Add')}</button>
+    </form>
+  ) : (
+    <button type="button" className="tool-btn" onClick={() => setNewGroupOpen(true)}>
+      <FolderPlus size={14} /> {L(locale, '新建合集', 'New collection')}
+    </button>
+  );
 
   return (
     <main className="home-workspace">
@@ -174,7 +209,7 @@ export function HomeView({
               <BookOpenCheck size={15} />{L(locale, '阅读入门', 'Reading guide')}
             </button>
             {!quickSetup && (hubStatus.aiEnabled ? (
-              <button type="button" className="home-status-link" onClick={() => onOpenSettings('model')}>
+              <button type="button" className="home-status-link" title={hubStatus.aiModel} onClick={() => onOpenSettings('model')}>
                 <CheckCircle2 size={14} className="step-done" />
                 <span>{hubStatus.aiModel || L(locale, 'AI 模型已就绪', 'AI model ready')}</span>
               </button>
@@ -199,22 +234,14 @@ export function HomeView({
             <input
               type="url"
               aria-label={L(locale, '粘贴网页或文档链接', 'Paste article or document URL')}
-              placeholder={L(locale, '粘贴文章、论文或文档站链接 (https://...)', 'Paste an article, paper, or docs URL (https://...)')}
+              placeholder={L(locale, '粘贴文章或文档链接', 'Paste an article or document URL')}
               value={importUrl}
               disabled={importingUrl}
               onChange={e => setImportUrl(e.target.value)}
             />
             {hasDesktopBridge && (
-              <div ref={modePill.containerRef} className="home-mode-switch" role="group" aria-label={L(locale, '网页收录方式', 'Web capture mode')}>
-                <div
-                  className="sliding-pill"
-                  aria-hidden="true"
-                  style={{
-                    transform: `translateX(${modePill.pill.left}px)`,
-                    width: modePill.pill.width,
-                    opacity: modePill.pill.ready ? 1 : 0,
-                  }}
-                />
+              <div ref={modePill} className="home-mode-switch" role="group" aria-label={L(locale, '网页收录方式', 'Web capture mode')}>
+                <div className="sliding-pill" aria-hidden="true" />
                 <button type="button" aria-pressed={webImportMode === 'link'} onClick={() => setWebImportMode('link')}>
                   {L(locale, '在线直读', 'Live')}
                 </button>
@@ -232,7 +259,7 @@ export function HomeView({
           <div className="home-capture-footer">
             <div className="home-capture-actions">
               <button type="button" className="tool-btn" onClick={onNewNote}><PenLine size={14} /> {L(locale, '新建笔记', 'New note')}</button>
-              {hasDesktopBridge ? (
+              {!sources.length ? collectionAction : hasDesktopBridge ? (
                 <button type="button" className="tool-btn" onClick={onPickFile}>
                   <FileText size={14} /> {L(locale, '打开文件', 'Open file')}
                 </button>
@@ -263,17 +290,9 @@ export function HomeView({
 
 
         <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
-          <div className="home-catalog-toolbar">
-            <div ref={viewPill.containerRef} className="home-view-tabs" role="tablist">
-              <div
-                className="sliding-pill"
-                aria-hidden="true"
-                style={{
-                  transform: `translateX(${viewPill.pill.left}px)`,
-                  width: viewPill.pill.width,
-                  opacity: viewPill.pill.ready ? 1 : 0,
-                }}
-              />
+          {sources.length > 0 && <div className="home-catalog-toolbar">
+            <div ref={viewPill} className="home-view-tabs" role="tablist">
+              <div className="sliding-pill" aria-hidden="true" />
               {([
                 ['all', t(locale, 'filter.all'), counts.all],
                 ['pinned', t(locale, 'filter.pinned'), counts.pinned],
@@ -319,42 +338,10 @@ export function HomeView({
               {collections.includes(collectionFilter) && <button type="button" className="tool-btn" onClick={() => onAddToCollection(collectionFilter)}>
                 <FolderPlus size={14} /> {L(locale, '添加资料', 'Add sources')}
               </button>}
-              {newGroupOpen ? (
-                <form
-                  className="home-new-col-form"
-                  onSubmit={e => {
-                    e.preventDefault();
-                    submitNewCollection();
-                  }}
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    aria-label={L(locale, '新合集名称', 'New collection name')}
-                    value={newGroupName}
-                    placeholder={L(locale, '新合集名称', 'Collection name')}
-                    maxLength={60}
-                    onChange={e => setNewGroupName(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Escape') { setNewGroupOpen(false); setNewGroupName(''); } }}
-                  />
-                  <button type="submit" className="tool-btn" disabled={!newGroupName.trim()}>{L(locale, '创建', 'Add')}</button>
-                </form>
-              ) : (
-                <button type="button" className="tool-btn" onClick={() => setNewGroupOpen(true)}>
-                  <FolderPlus size={14} /> {L(locale, '新建合集', 'New Collection')}
-                </button>
-              )}
+              {collectionAction}
 
-              <div ref={layoutPill.containerRef} className="home-layout-switch" role="group" aria-label={L(locale, '切换视图', 'Switch layout')}>
-                <div
-                  className="sliding-pill"
-                  aria-hidden="true"
-                  style={{
-                    transform: `translateX(${layoutPill.pill.left}px)`,
-                    width: layoutPill.pill.width,
-                    opacity: layoutPill.pill.ready ? 1 : 0,
-                  }}
-                />
+              <div ref={layoutPill} className="home-layout-switch" role="group" aria-label={L(locale, '切换视图', 'Switch layout')}>
+                <div className="sliding-pill" aria-hidden="true" />
                 <button
                   type="button"
                   aria-pressed={layout === 'grid'}
@@ -375,23 +362,14 @@ export function HomeView({
                 </button>
               </div>
             </div>
-          </div>
+          </div>}
 
           {sources.length === 0 ? (
-            <div className="home-catalog-empty">
-              <p className="home-empty-title">{L(locale, '资料库还没有内容', 'Your library is empty')}</p>
-              <div className="actions">
-                {hasDesktopBridge ? (
-                  <button type="button" className="primary" onClick={onPickFile}>
-                    <FileText size={14} /> {L(locale, '打开文件', 'Open file')}
-                  </button>
-                ) : (
-                  <button type="button" className="primary" onClick={onOpenImportModal}>
-                    <Upload size={14} /> {L(locale, '导入文件或链接', 'Import File or URL')}
-                  </button>
-                )}
-              </div>
-            </div>
+            <button type="button" className="home-drop" onClick={hasDesktopBridge ? onPickFile : onOpenImportModal}>
+              <FolderOpen size={28} strokeWidth={1.5} aria-hidden="true"/>
+              {L(locale, '拖入文件，或点击打开', 'Drop a file or click to open')}
+              <small>PDF · Markdown · TXT</small>
+            </button>
           ) : rows.length === 0 ? (
             <div className="home-catalog-empty">
               <p className="home-empty-title">{L(locale, '当前视图下没有匹配资料', 'No items match this view')}</p>

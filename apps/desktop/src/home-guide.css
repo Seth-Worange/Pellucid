@@ -2,7 +2,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
-.home-header-status { flex-wrap: wrap; }
-.home-guide-trigger { background: var(--card-bg); color: var(--ink-secondary); }
-.home-guide-trigger[aria-expanded='true'] { color: var(--desk-ink); border-color: var(--desk-rule); }
+.home-header-status .home-guide-trigger { border-radius: 999px; background: var(--card-bg); color: var(--ink-secondary); }

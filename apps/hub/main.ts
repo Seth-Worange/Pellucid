@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { HUB_URL, PREVIEW_HUB_URL } from '../../shared/protocol.ts';
 import { createHub } from './server.ts';
+import { credentialIPC } from './sync/session.ts';
 
 const dataDir = resolve(process.env.PELLUCID_DATA_DIR || '.pellucid');
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -52,6 +53,7 @@ function confirmExtension(code: string, signal: AbortSignal): Promise<boolean> {
 
 const app = createHub({
   preview,
+  credentials: process.send ? credentialIPC : undefined,
   token,
   confirmExtension: process.send ? confirmExtension : undefined,
   settingsToken,

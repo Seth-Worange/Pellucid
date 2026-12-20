@@ -1,0 +1,323 @@
+import { z } from 'zod';
+import { HttpError, type Store } from '../store.ts';
+import { transaction } from '../library.ts';
+import { applyRemote, conversationField, delta, fingerprints, merge, projectedParts, snapshot, validateParts, type Parts } from './document.ts';
+
+export type Rpc = (op: string, args: Record<string,unknown>) => Promise<unknown>;
+const revision = z.number().int().positive();
+const itemKey = z.union([z.literal('collections'), z.uuid(), z.string().startsWith('page:').refine(k => z.uuid().safeParse(k.slice(5)).success)]);
+const remoteDoc = z.object({ rev: revision, body: z.record(z.string(),z.string()) });
+const changes = z.array(z.object({ key: itemKey, rev: revision })).max(64);
+const documents = z.array(remoteDoc.extend({ key:itemKey })).max(64);
+type Remote = z.infer<typeof remoteDoc> & {keep?:Set<string>};
+
+function sendable(key:string, parts:Parts) {
+  try { validateParts(key,parts); }
+  catch { return false; }
+  // The server limits body::text, including JSON escapes and the spaces
+  // PostgreSQL inserts after each colon and comma in this flat object.
+  const spaces = Math.max(0,2*Object.keys(parts).length-1);
+  return Buffer.byteLength(JSON.stringify(parts))+spaces <= 32*1024*1024;
+}
+
+export interface Files {
+  prepare(key: string, parts: Parts): Promise<void>;
+  receive(parts: Parts): Promise<void>;
+}
+
+export function replica(store: Store) {
+  const { db } = store;
+  // Keep the outbox entry. A later edit increments generation automatically,
+  // making the new snapshot eligible even if an older push failed in flight.
+  db.exec(`CREATE TABLE IF NOT EXISTS sync_blocked (
+    key TEXT PRIMARY KEY REFERENCES sync_outbox(key) ON DELETE CASCADE, generation INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS sync_omitted(key TEXT PRIMARY KEY,names TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS sync_chat_previous(key TEXT PRIMARY KEY,hashes TEXT NOT NULL);`);
+  const outbox = `FROM sync_outbox o LEFT JOIN sync_blocked b ON b.key=o.key AND b.generation=o.generation
+    WHERE o.key NOT IN (SELECT key FROM sync_conflicts)`;
+  const pending = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NULL`).get()!.n);
+  const blocked = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NOT NULL`).get()!.n);
+  const block = db.prepare(`INSERT OR REPLACE INTO sync_blocked
+    SELECT key,generation FROM sync_outbox WHERE key=? AND generation=?`);
+  const known = db.prepare('SELECT rev FROM sync_base WHERE key=?');
+  let legacyReads = false;
+  const state = () => db.prepare('SELECT * FROM sync_state').get()!;
+  const base = (key: string) => {
+    const row = db.prepare('SELECT rev,hashes FROM sync_base WHERE key=?').get(key);
+    return { rev: Number(row?.rev ?? 0), hashes: JSON.parse(String(row?.hashes ?? '{}')) as Parts };
+  };
+  const setBase = (key: string, rev: number, hashes: Parts, keep?:Set<string>) => {
+    db.prepare('INSERT OR REPLACE INTO sync_base VALUES(?,?,?)').run(key,rev,JSON.stringify(hashes));
+    db.prepare('DELETE FROM sync_blocked WHERE key=?').run(key);
+    if (keep?.size) db.prepare('INSERT OR REPLACE INTO sync_omitted VALUES(?,?)').run(key,JSON.stringify([...keep]));
+    else if (keep || !hashes.meta) db.prepare('DELETE FROM sync_omitted WHERE key=?').run(key);
+    if (!hashes.meta) db.prepare('DELETE FROM sync_chat_previous WHERE key=?').run(key);
+  };
+  function project(key:string,remote:Remote):Remote {
+    const options=state();
+    // A full replay releases any fields protected by the previous projection.
+    // An omitted keep argument is reserved for acknowledgements of local edits.
+    if (options.include_chats && options.include_web) return {...remote,keep:new Set<string>()};
+    validateParts(key,remote.body);
+    const keep=new Set<string>();
+    return {rev:remote.rev,body:projectedParts(remote.body,!!options.include_chats,!!options.include_web,keep),keep};
+  }
+  const dirty = (key: string) => db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(key)?.generation;
+  const queue = (key: string) => db.prepare('INSERT OR IGNORE INTO sync_outbox VALUES(?,1)').run(key);
+  const clear = (key: string) => db.prepare('DELETE FROM sync_outbox WHERE key=?').run(key);
+
+  function enable(account: string, files: boolean, includeChats?:boolean, includeWeb?:boolean) {
+    const old = state();
+    if (old.account && old.account !== account) throw new HttpError(409,'此资料库已绑定其他账号');
+    const chats=includeChats ?? !!old.include_chats;
+    const web=includeWeb ?? !!old.include_web;
+    const chatChanged=!!old.account && chats!==!!old.include_chats;
+    transaction(db, () => {
+      db.prepare('UPDATE sync_state SET account=?,enabled=1,files=?,include_chats=?,include_web=?').run(account,Number(files),Number(chats),Number(web));
+      if (chatChanged) {
+        if (chats) {
+          // Restore only previously shared chat fingerprints, never contents.
+          // This distinguishes an offline edit from a deletion on another device.
+          const update=db.prepare('UPDATE sync_base SET hashes=? WHERE key=?');
+          for (const row of db.prepare('SELECT * FROM sync_chat_previous').iterate()) {
+            const current=base(String(row.key)).hashes;
+            if (!current.meta) continue;
+            const previous=JSON.parse(String(row.hashes)) as Parts;
+            for (const name of Object.keys(previous)) {
+              if (conversationField(name) || !Object.hasOwn(current,name)) current[name]=previous[name];
+            }
+            update.run(JSON.stringify(current),row.key);
+          }
+          db.exec('DELETE FROM sync_chat_previous; DELETE FROM sync_omitted');
+        } else {
+          // Save only the fingerprints actually shared while this device
+          // participated in chat sync. Remote-only keys are not a merge base.
+          const save=db.prepare('INSERT OR REPLACE INTO sync_chat_previous VALUES(?,?)');
+          const anchors=db.prepare(`SELECT id,versionId FROM annotations
+            WHERE source_id=? AND json_extract(anchor,'$.chat') IS NOT NULL`);
+          for (const row of db.prepare("SELECT key,hashes FROM sync_base WHERE json_type(hashes,'$.meta')='text'").iterate()) {
+            const hashes=JSON.parse(String(row.hashes)) as Parts;
+            const hidden:Parts=Object.create(null);
+            for (const name of Object.keys(hashes)) if (conversationField(name)) hidden[name]=hashes[name];
+            for (const anchor of anchors.iterate(row.key)) {
+              for (const name of ['annotations:'+anchor.id,'version:'+anchor.versionId]) {
+                if (hashes[name]) hidden[name]=hashes[name];
+              }
+            }
+            save.run(row.key,JSON.stringify(hidden));
+          }
+        }
+      }
+      if (chatChanged || old.account && web!==!!old.include_web) {
+        // Replay each current snapshot through the new projection before any
+        // push. Retain fingerprints for the three-way merge and unsent edits.
+        db.exec(`UPDATE sync_state SET cursor=0;
+          UPDATE sync_base SET rev=0 WHERE key<>'collections' AND key NOT LIKE 'page:%' AND hashes<>'{}';
+          DELETE FROM sync_conflicts WHERE key<>'collections' AND key NOT LIKE 'page:%';
+          DELETE FROM sync_blocked;
+          INSERT INTO sync_outbox SELECT id,1 FROM sources WHERE deleted_at IS NULL AND is_zotero=0
+            ON CONFLICT(key) DO UPDATE SET generation=generation+1;`);
+      }
+      if (files) db.exec('UPDATE sync_file_budget SET blocked=0 WHERE blocked IN (2,3)');
+      if (!old.account || (!old.files && files)) {
+        db.exec(`INSERT OR IGNORE INTO sync_outbox SELECT id,1 FROM sources WHERE deleted_at IS NULL AND is_zotero=0;
+          INSERT OR IGNORE INTO sync_outbox SELECT 'page:' || p.source_id,1 FROM reading_progress p
+          JOIN sources s ON s.id=p.source_id WHERE s.deleted_at IS NULL AND s.is_zotero=0;`);
+        queue('collections');
+      }
+    });
+  }
+
+  function install(key: string, remote: Remote, next: Parts) {
+    applyRemote(store, key, next, () => {
+      const hashes = fingerprints(remote.body);
+      setBase(key,remote.rev,hashes,remote.keep);
+      db.prepare('DELETE FROM sync_conflicts WHERE key=?').run(key);
+      const { patch,remove } = delta(next,hashes);
+      if (remove.length || Object.keys(patch).length) queue(key);
+      else clear(key);
+    });
+  }
+
+  function reconcile(key: string, raw: Remote) {
+    const prior = base(key);
+    if (prior.rev >= raw.rev) return;
+    let remote:Remote|undefined;
+    try {
+      remote=project(key,raw);
+      const local = snapshot(store,key);
+      if (local.trash && !remote.body.meta && !prior.hashes.meta && !dirty(key)) {
+        install(key,remote,remote.body);
+        return;
+      }
+      const next = merge(key,local,remote.body,prior.hashes);
+      if (next) {
+        // applyRemote validates next. If we merged locally, also check the raw
+        // remote copy before it can provide attachment metadata or a baseline.
+        if (next!==remote.body) validateParts(key,remote.body);
+        install(key,remote,next);
+        return;
+      }
+    } catch { /* Keep invalid changes isolated so other sources can still sync. */ }
+    // Keep only the selected fields and the names needed to protect hidden
+    // dependencies. A failed projection must not persist the unfiltered body.
+    db.prepare('INSERT OR REPLACE INTO sync_conflicts(key,rev,remote,omitted) VALUES(?,?,?,?)')
+      .run(key,raw.rev,JSON.stringify(remote?.body ?? {invalid:''}),remote?.keep ? JSON.stringify([...remote.keep]) : null);
+  }
+
+  function resolve(key: string, rev: number, generation: number, use: 'local' | 'cloud') {
+    const row = db.prepare('SELECT * FROM sync_conflicts WHERE key=? AND rev=?').get(key,rev);
+    if (!row || Number(dirty(key) ?? 0) !== generation) throw new HttpError(409,'内容已更改，请重新检查冲突');
+    let remote:Remote = { rev,body: JSON.parse(String(row.remote)) as Parts };
+    const local = snapshot(store,key);
+    if (use === 'local' && !Object.keys(local).length && !base(key).rev) {
+      // An import collision (e.g. same URL with different IDs) does not
+      // authorize deleting a document this replica has never owned.
+      throw new HttpError(409,'本机没有该资料，不能删除云端副本。请检查是否有相同网址。');
+    }
+    let combined:Parts|null=null;
+    try {
+      validateParts(key,remote.body);
+      // Scope changes invalidate pending conflicts. Only legacy records still
+      // contain an unprojected copy and need filtering here.
+      if (row.omitted===null) remote=project(key,remote);
+      else remote.keep=new Set<string>(JSON.parse(String(row.omitted)));
+      combined = merge(key,local,remote.body,base(key).hashes,use);
+    } catch {
+      if (use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
+    }
+    if (use === 'cloud' || combined && local.meta && remote.body.meta) {
+      try { install(key,remote,combined ?? remote.body); }
+      catch { throw new HttpError(409,'无法应用此版本，请检查本机是否有相同网址或已关联的文件'); }
+    } else {
+      transaction(db, () => {
+        setBase(key,rev,fingerprints(remote.body),remote.keep);
+        db.prepare('DELETE FROM sync_conflicts WHERE key=?').run(key);
+        queue(key);
+      });
+    }
+  }
+
+  async function sync(rpc: Rpc, files?: Files) {
+    let cursor = Number(state().cursor);
+    let received = false, fileFailure = false, quotaFailure = false;
+    let rejectedBytes=Infinity, storageDenials=0;
+    const receive = async (key:string,remote:Remote) => {
+      if (store.library.isZotero(key)) return;
+      reconcile(key,remote);
+      received = true;
+      if (files && base(key).rev === remote.rev) {
+        try { await files.receive(projectedParts(remote.body,!!state().include_chats,!!state().include_web)); }
+        catch { queue(key); fileFailure=true; }
+      }
+    };
+    for (;;) {
+      const page = changes.parse(await rpc('changes',{ cursor }));
+      if (page.some(({rev},i)=>rev <= (i ? page[i-1].rev : cursor)) || new Set(page.map(r=>r.key)).size!==page.length) {
+        throw Error('invalid cursor');
+      }
+      const needed = page.filter(({key,rev})=> Number(known.get(key)?.rev ?? 0)<rev && !store.library.isZotero(key));
+      let index = 0;
+      let bodies:z.infer<typeof documents> = [];
+      for (const { key,rev } of page) {
+        if (needed[index]?.key===key) {
+          if (!legacyReads && !bodies.length && needed.length-index>1) {
+            const keys = needed.slice(index).map(item=>item.key);
+            const reply = await rpc('read_many',{keys});
+            // Only an explicitly missing RPC permits downgrading. Authentication
+            // and transport failures stop here, before advancing this cursor.
+            if (reply===null) legacyReads=true;
+            else {
+              bodies=documents.parse(reply);
+              if (bodies.some((doc,i)=>doc.key!==keys[i]) || Buffer.byteLength(JSON.stringify(reply))>2*1024*1024) {
+                throw Error('invalid document batch');
+              }
+            }
+          }
+          const remote = bodies.shift() ?? remoteDoc.parse(await rpc('read',{ key }));
+          if (remote.rev < rev) throw Error('invalid revision');
+          await receive(key,remote);
+          index++;
+        }
+        // Advance only past this list item. Its current body may be newer.
+        db.prepare('UPDATE sync_state SET cursor=?').run(rev);
+        cursor = rev;
+      }
+      if (page.length < 64) break;
+    }
+    const batch = db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL
+      ORDER BY o.key LIKE 'page:%', o.rowid`).all();
+    for (const row of batch) {
+      const key = String(row.key);
+      if (store.library.isZotero(key)) { clear(key); continue; }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const generation = Number(dirty(key));
+        if (!generation) break;
+        const { rev,hashes } = base(key);
+        // After hitting a quota, still allow changes that can free space.
+        if (!rev && storageDenials>=3) break;
+        let local:Parts;
+        try { local = snapshot(store,key); }
+        catch (error) {
+          if (!(error instanceof z.ZodError || error instanceof SyntaxError)) throw error;
+          block.run(key,generation);
+          break;
+        }
+        // Never backfill an already trashed source on first sign-in.
+        if (!rev && local.trash) { clear(key); break; }
+        if (!sendable(key,local)) { block.run(key,generation); break; }
+        if (!rev && quotaFailure && Buffer.byteLength(JSON.stringify(local))>=rejectedBytes) break;
+        let retryFile = false;
+        if (files) {
+          try { await files.prepare(key,local); }
+          catch { fileFailure = retryFile = true; }
+          if (store.library.isZotero(key)) break;
+        }
+        const diff = delta(local,hashes);
+        if (diff.remove.length) {
+          // An omitted field or shared attachment is never a deletion. Only
+          // an explicit purge of the entire source may clear those keys.
+          const omitted=db.prepare('SELECT names FROM sync_omitted WHERE key=?').get(key);
+          if (omitted) {
+            const keep=new Set<string>(JSON.parse(String(omitted.names)));
+            diff.remove=local.meta ? diff.remove.filter(name=>!keep.has(name)) : [...new Set([...diff.remove,...keep])];
+          }
+        }
+        if (!diff.remove.length && !Object.keys(diff.patch).length) {
+          if (!retryFile && generation === dirty(key)) clear(key);
+          break;
+        }
+        let response:unknown;
+        try { response = await rpc('push',{ key,base:rev,patch:diff.patch,remove:diff.remove }); }
+        catch (error) {
+          if (!(error instanceof HttpError)) throw error;
+          if (error.status===507) {
+            quotaFailure=true;
+            storageDenials++;
+            if (!rev) rejectedBytes=Math.min(rejectedBytes,Buffer.byteLength(JSON.stringify(local)));
+          }
+          else if (error.status===413 || error.status===422) block.run(key,generation);
+          else throw error;
+          break;
+        }
+        const ack = z.object({ rev: revision, conflict:z.boolean().optional() }).parse(response);
+        if (ack.conflict) {
+          const remote = remoteDoc.parse(response);
+          await receive(key,remote);
+          if (db.prepare('SELECT 1 FROM sync_conflicts WHERE key=?').get(key)) break;
+          continue;
+        }
+        transaction(db, () => {
+          setBase(key,ack.rev,diff.hashes);
+          // Never acknowledge a newer keystroke made while the request was in flight.
+          if (!retryFile) db.prepare('DELETE FROM sync_outbox WHERE key=? AND generation=?').run(key,generation);
+        });
+        break;
+      }
+    }
+    db.prepare('UPDATE sync_state SET last_sync=?').run(Date.now());
+    return {received,fileFailure,quotaFailure};
+  }
+  return { state, enable, sync, resolve, pending, blocked };
+}

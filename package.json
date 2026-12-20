@@ -5,6 +5,8 @@
   "packageManager": "pnpm@11.25.0",
   "engines": { "node": ">=24 <25" },
   "scripts": {
+    "build:admin": "pnpm --filter @pellucid/admin build",
+    "dev:admin": "pnpm --filter @pellucid/admin dev",
     "release": "node scripts/release.mjs",
     "dev:hub": "node --env-file-if-exists=.env --watch apps/hub/main.ts",
     "start": "node --env-file-if-exists=.env apps/hub/main.ts",
@@ -18,7 +20,7 @@
     "package:mac:arm64": "pnpm --filter @pellucid/desktop package:mac:arm64",
     "package:mac:x64": "pnpm --filter @pellucid/desktop package:mac:x64",
     "build": "pnpm --filter @pellucid/extension build && pnpm --filter @pellucid/desktop build",
-    "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck && pnpm --filter @pellucid/desktop typecheck",
+    "typecheck": "tsc -p apps/hub && pnpm --filter @pellucid/extension typecheck && pnpm --filter @pellucid/desktop typecheck && pnpm --filter @pellucid/admin typecheck",
     "test": "node --test apps/hub/*.test.ts apps/desktop/scripts/*.test.mjs"
   },
   "devDependencies": {

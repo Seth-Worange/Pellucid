@@ -1,0 +1,1314 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { createHub } from './server.ts';
+import { hash,HttpError,openStore } from './store.ts';
+import { replica,type Rpc } from './sync/replica.ts';
+import { syncSchedule } from './sync/schedule.ts';
+import { fileBudget, fileLimits, syncFiles } from './sync/files.ts';
+import { cloudSession } from './sync/session.ts';
+import { adminConsoleUrl, fileWorkerOrigin, validNewPassword } from '../../shared/cloud-sync.ts';
+import { HUB_URL,MAX_NOTE_CHARS,WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
+import type { Parts } from './sync/document.ts';
+
+function directory() {
+  return mkdtempSync(join(tmpdir(),'pellucid-sync-test-'));
+}
+function library(t: TestContext) {
+  const dir = directory();
+  const store = openStore(dir);
+  t.after(() => {store.db.close();rmSync(dir,{recursive:true,force:true});});
+  const sync = replica(store);
+  return { dir,store,sync };
+}
+
+function service() {
+  const rows = new Map<string,{rev:number;body:Parts}>();
+  let clock=0;
+  const rpc:Rpc = async (op,args) => {
+    const key = String(args.key);
+    const current = rows.get(key);
+    if (op === 'changes') return [...rows].map(([key,{rev}])=>({key,rev})).filter(r=>r.rev>Number(args.cursor)).sort((a,b)=>a.rev-b.rev).slice(0,64);
+    if (op === 'read_many') return (args.keys as string[]).map(key=>({key,...rows.get(key)}));
+    if (op === 'read') return current;
+    assert.equal(op,'push');
+    if ((current?.rev ?? 0)!==args.base) return {...current,conflict:true};
+    const body = {...current?.body,...args.patch as Parts};
+    for (const field of args.remove as string[]) delete body[field];
+    const rev = ++clock;
+    rows.set(key,{body,rev});
+    return {rev};
+  };
+  return {rpc,rows};
+}
+
+test('idle sync backs off, edits bypass idle time, wake is debounced and failures respect server time',()=>{
+  const plan=syncSchedule(()=>0);
+  const time=1_000_000;
+  plan.success(time,false);
+  assert.equal(plan.due(time+59_999,()=>false),false);
+  assert.equal(plan.due(time+60_000,()=>false),true);
+  for (let i=0;i<10;i++) plan.success(time,false);
+  assert.equal(plan.due(time+599_999,()=>false),false);
+  assert.equal(plan.due(time+600_000,()=>false),true);
+  assert.equal(plan.due(time+5_000,()=>true),true);
+  assert.equal(plan.wake(time+29_999),false);
+  assert.equal(plan.wake(time+30_000),true);
+  plan.fail(time,time+750_000);
+  assert.equal(plan.wake(time+300_000),false);
+  assert.equal(plan.due(time+749_999,()=>true),false);
+  assert.equal(plan.due(time+750_000,()=>false),true);
+  plan.reset();
+  assert.equal(plan.due(time,()=>false),true);
+});
+
+test('upgrading a bound library preserves existing scopes, pause, cursor and device identity',t=>{
+  const dir=directory();
+  const old=new DatabaseSync(join(dir,'pellucid.sqlite'));
+  old.exec(`CREATE TABLE sync_state(singleton INTEGER PRIMARY KEY,device TEXT,account TEXT,enabled INTEGER,
+    cursor INTEGER,files INTEGER,last_sync INTEGER);
+    INSERT INTO sync_state VALUES(1,'existing','first',0,123,0,NULL);
+    CREATE TABLE sync_conflicts(key TEXT PRIMARY KEY,rev INTEGER NOT NULL,remote TEXT NOT NULL);
+    INSERT INTO sync_conflicts VALUES('collections',1,'{}');`);
+  old.close();
+  const store=openStore(dir);
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  const state=replica(store).state();
+  assert.deepEqual([state.device,state.account,state.enabled,state.cursor,state.files,state.include_web,state.include_chats],
+    ['existing','first',0,123,0,1,1]);
+  assert.equal(store.db.prepare('SELECT omitted FROM sync_conflicts').get()?.omitted,null);
+});
+
+test('note conflicts keep disabled content out of local storage and protect it during resolution',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const {id,versionId}=a.store.capture({url:'https://example.org/conflict',title:'Example',markdown:'Hidden archive'});
+  a.store.saveTurn(id,{id:randomUUID(),question:'Hidden question',answer:'Hidden answer',citations:[]});
+  a.store.saveNote(id,'original',0);
+  a.sync.enable('one',false,true,true);
+  b.sync.enable('one',false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  a.store.saveNote(id,'cloud edit',1);
+  b.store.saveNote(id,'local edit',1);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  const conflict=b.store.db.prepare('SELECT c.*,o.generation FROM sync_conflicts c JOIN sync_outbox o USING(key) WHERE key=?').get(id)!;
+  assert.doesNotMatch(JSON.stringify(conflict),/Hidden/);
+  assert.match(String(conflict.remote),/cloud edit/);
+  b.sync.resolve(id,Number(conflict.rev),Number(conflict.generation),'local');
+  await b.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body.note,'local edit');
+  assert.equal(rows.get(id)?.body['version:'+versionId],'Hidden archive');
+  assert.match(JSON.stringify(rows.get(id)),/Hidden question/);
+  b.sync.enable('one',false,true,false);
+  await b.sync.sync(rpc);
+  assert.ok(b.store.db.prepare('SELECT key FROM sync_omitted WHERE key=?').get(id));
+  b.sync.enable('one',false,true,true);
+  await b.sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT key FROM sync_omitted WHERE key=?').get(id),undefined);
+  assert.equal(b.store.archive(id,versionId),'Hidden archive');
+});
+
+test('new libraries exclude conversations in both directions without deleting existing copies on a mode change',async t=>{
+  const a=library(t), b=library(t), {rpc,rows}=service();
+  const {id}=a.store.createNote('Shared');
+  const add=(device:typeof a,secret:string)=>{
+    const sessionId=device.store.createChatSession(id);
+    const turnId=randomUUID();
+    device.store.saveTurn(id,{id:turnId,sessionId,question:secret,answer:secret,citations:[]});
+    device.store.insight(id,turnId,secret);
+    device.store.saveKnowledgeCard(id,secret,{turnIds:[turnId],citations:[]});
+  };
+  add(a,'private-A');
+  a.sync.enable('one',false);
+  b.sync.enable('one',false,true);
+  await a.sync.sync(rpc);
+  assert.equal(JSON.stringify(rows.get(id)).includes('private-A'),false);
+  await b.sync.sync(rpc);
+  add(b,'private-B');
+  await b.sync.sync(rpc);
+  await a.sync.sync(rpc);
+  const questions=(device:typeof a)=>device.store.db.prepare('SELECT question FROM turns ORDER BY question').all().map(row=>row.question);
+  assert.deepEqual(questions(a),['private-A']);
+  a.store.saveNote(id,'updated',0);
+  await a.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body.note,'updated');
+  assert.equal(JSON.stringify(rows.get(id)).includes('private-B'),true);
+  a.sync.enable('one',false,true);
+  await a.sync.sync(rpc);
+  assert.deepEqual(questions(a),['private-A','private-B']);
+  await b.sync.sync(rpc);
+  assert.deepEqual(questions(b),questions(a));
+  a.sync.enable('one',false,false);
+  add(a,'private-C');
+  await a.sync.sync(rpc);
+  assert.equal(JSON.stringify(rows.get(id)).includes('private-C'),false);
+  assert.equal(JSON.stringify(rows.get(id)).includes('private-A'),true);
+  assert.equal(questions(a).length,3);
+  assert.equal(a.sync.pending(),0);
+  assert.equal(a.store.db.prepare('SELECT 1 FROM sync_conflicts').get(),undefined);
+});
+
+test('a reading-only device preserves shared images and hidden annotation versions, and purges the whole document',async t=>{
+  const a=library(t), b=library(t), c=library(t), {rpc,rows}=service();
+  const image='d'.repeat(64)+'.png';
+  const url='https://example.org/paper';
+  const {id,versionId}=a.store.capture({url,title:'Title',markdown:'Before'});
+  const turnId=randomUUID();
+  a.store.saveTurn(id,{id:turnId,question:'Why?',answer:image,citations:[]});
+  a.store.db.prepare("INSERT INTO sync_files VALUES(?,'uploaded')").run(image.slice(0,64));
+  const annotationId=randomUUID();
+  a.store.addAnnotation(id,{id:annotationId,anchor:{exact:'Why?',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16),
+    chat:{part:'question',turnId,version:'abcd-4'}}});
+  a.store.capture({url,title:'Title',markdown:'After'});
+  a.store.saveNote(id,image,0);
+  a.sync.enable('one',false,true,true);
+  b.sync.enable('one',false,false);
+  await a.sync.sync(rpc);
+  await b.sync.sync(rpc);
+  assert.equal(b.store.annotations(id).length,0);
+  b.store.saveNote(id,'no image',1);
+  await b.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body['image:'+image],'1');
+  assert.equal(rows.get(id)?.body['version:'+versionId],'Before');
+  c.sync.enable('one',false,true);
+  await c.sync.sync(rpc);
+  assert.equal(c.store.annotations(id).length,1);
+  c.sync.enable('one',false,false);
+  await c.sync.sync(rpc);
+  a.store.deleteAnnotation(id,annotationId);
+  await a.sync.sync(rpc);
+  await c.sync.sync(rpc);
+  assert.equal(c.store.annotations(id).length,1);
+  c.sync.enable('one',false,true);
+  await c.sync.sync(rpc);
+  assert.equal(c.store.annotations(id).length,0);
+  await b.sync.sync(rpc);
+  b.store.trashSource(id);
+  b.store.purgeSource(id);
+  await b.sync.sync(rpc);
+  assert.deepEqual(rows.get(id)?.body,{});
+  await a.sync.sync(rpc);
+  a.sync.enable('one',false,false);
+  await a.sync.sync(rpc);
+  a.sync.enable('one',false,true);
+  await a.sync.sync(rpc);
+  assert.deepEqual(rows.get(id)?.body,{});
+  assert.equal(a.store.listTrash().length,1);
+});
+
+test('web links retain anchors, hydrate on opt-in and never downgrade a real archive',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const url='https://example.org/read';
+  const {id,versionId:first}=a.store.capture({url,title:'Example',markdown:'Private before'});
+  a.store.addAnnotation(id,{id:randomUUID(),anchor:{exact:'before',prefix:'',suffix:'',start:8,pageHash:'0'.repeat(16)}});
+  const {versionId:second}=a.store.capture({url,title:'Example',markdown:'Private after'});
+  a.sync.enable('one',false); b.sync.enable('one',false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(JSON.stringify(rows.get(id)).includes('Private'),false);
+  assert.equal(b.store.archive(id,first),WEB_LIVE_ARCHIVE);
+  assert.equal(b.store.archive(id,second),WEB_LIVE_ARCHIVE);
+  assert.equal(b.store.annotations(id).length,1);
+  a.sync.enable('one',false,false,true);
+  await a.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body['version:'+first],'Private before');
+  assert.equal(rows.get(id)?.body['version:'+second],'Private after');
+  await b.sync.sync(rpc);
+  assert.equal(b.store.archive(id,first),WEB_LIVE_ARCHIVE);
+  b.sync.enable('one',false,false,true);
+  await b.sync.sync(rpc);
+  assert.equal(b.store.archive(id,first),'Private before');
+  assert.equal(b.store.archive(id,second),'Private after');
+  a.sync.enable('one',false,false,false);
+  await a.sync.sync(rpc);
+  a.store.updateSource(id,{pinned:true});
+  await a.sync.sync(rpc);
+  assert.equal(a.store.archive(id,second),'Private after');
+  assert.equal(rows.get(id)?.body['version:'+second],'Private after');
+  assert.equal(rows.get(id)?.body.pinned,'1');
+  for (const device of [a,b]) assert.equal(device.store.db.prepare('SELECT 1 FROM sync_conflicts').get(),undefined);
+});
+
+test('opt-in journal coalesces edits, survives restart, rolls back and never exports paths', async t => {
+  const dir = directory();
+  const file=join(dir,'private.md');
+  writeFileSync(file,'# Source');
+  let store = openStore(dir);
+  const {id}=store.importMarkdown({path:file});
+  const count=()=>store.db.prepare('SELECT count(*) AS n FROM sync_outbox').get()!.n;
+  assert.equal(count(),0);
+  store.library.addCollections(['Empty']);
+  const remote=service();
+  const local=replica(store);
+  local.enable('one',false);
+  assert.throws(()=>local.enable('two',false));
+  await local.sync(remote.rpc);
+  assert.equal(count(),0);
+  assert.ok(!JSON.stringify(remote.rows.get(id)).includes('private.md'));
+  assert.ok(!JSON.stringify(remote.rows.get(id)).includes('file:'));
+  assert.throws(()=>store.moveToCollection([id,randomUUID()],'Failed'));
+  assert.equal(count(),0);
+  store.saveNote(id,'first',0);
+  store.saveNote(id,'second',1);
+  assert.equal(count(),1);
+  store.db.close();
+  store = openStore(dir);
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  assert.deepEqual(store.library.collections(),['Empty']);
+  const restarted=replica(store);
+  await restarted.sync(async (op,args)=>{
+    if (op==='push') {
+      assert.deepEqual(args.patch,{note:'second'});
+      store.saveNote(id,'third',2);
+    }
+    return remote.rpc(op,args);
+  });
+  assert.equal(count(),1);
+  await restarted.sync(remote.rpc);
+  assert.equal(remote.rows.get(id)?.body.note,'third');
+  assert.equal(count(),0);
+});
+
+test('two devices merge independent highlights, sessions and cards, isolate concurrent notes, and sync trash',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const {id}=a.store.capture({url:'https://example.org/paper',title:'Paper',markdown:'Text'});
+  a.store.saveNote(id,'one',0);
+  const sessionId=a.store.createChatSession(id);
+  const turnId=randomUUID();
+  a.store.saveTurn(id,{id:turnId,sessionId,question:'Why?',answer:'Because',citations:[]});
+  a.store.insight(id,turnId,'Because');
+  a.store.saveKnowledgeCard(id,'Saved',{turnIds:[turnId],citations:[]});
+  a.sync.enable('one',false,true,true);b.sync.enable('one',false,true,true);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.deepEqual(b.store.reading(id),a.store.reading(id));
+  const add=(comment:string)=>({id:randomUUID(),comment,anchor:{exact:'Text',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16)}});
+  a.store.addAnnotation(id,add('left'));
+  b.store.addAnnotation(id,add('right'));
+  await a.sync.sync(rpc);await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.annotations(id).length,2);
+  assert.equal(b.store.annotations(id).length,2);
+  a.store.saveNote(id,'alpha',1);
+  b.store.saveNote(id,'beta',1);
+  b.store.addAnnotation(id,add('independent'));
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.equal(b.store.noteVersion(id).body,'beta');
+  const conflict = b.store.db.prepare('SELECT * FROM sync_conflicts').get()!;
+  assert.equal(JSON.parse(String(conflict.remote)).note,'alpha');
+  b.store.saveNote(id,'new beta',2);
+  assert.throws(()=>b.sync.resolve(id,Number(conflict.rev),1,'cloud'));
+  b.sync.resolve(id,Number(conflict.rev),3,'cloud');
+  assert.equal(b.store.noteVersion(id).body,'alpha');
+  assert.equal(b.store.annotations(id).length,3);
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.annotations(id).length,3);
+  assert.equal(b.store.saveNote(id,'stale',3).saved,false);
+  a.store.trashSource(id);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.equal(b.store.listTrash()[0]?.id,id);
+  b.store.restoreSource(id);
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.source(id).title,'Paper');
+  a.store.purgeSource(id);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.equal(b.store.listTrash()[0]?.id,id);
+  assert.equal(b.store.noteVersion(id).body,'alpha');
+});
+
+test('lost ACK, optimistic push race and paginated catch-up do not drop edits',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const {id}=a.store.createNote('A');
+  a.store.saveNote(id,'baseline',0);
+  for(let i=0;i<65;i++) a.store.createNote('N'+i);
+  a.sync.enable('one',false);b.sync.enable('one',false);
+  await assert.rejects(a.sync.sync(async(op,args)=>{
+    const result=await rpc(op,args);
+    if(op==='push') throw Error('dropped ACK');
+    return result;
+  }));
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.listSources().length,66);
+  b.store.saveNote(id,'beta',1);
+  await b.sync.sync(async(op,args)=>{
+    if(op==='push' && rows.get(id)?.body.pinned==='0') {
+      a.store.updateSource(id,{pinned:true});
+      await a.sync.sync(rpc);
+    }
+    return rpc(op,args);
+  });
+  assert.equal(b.store.source(id).pinned,true);
+  assert.equal(rows.get(id)?.body.note,'beta');
+});
+
+test('catch-up fetches only missing bodies in bounded pages',async t=>{
+  const {store,sync}=library(t),{rpc,rows}=service();
+  sync.enable('one',false);
+  const keys=Array.from({length:130},()=>randomUUID());
+  keys.forEach((key,i)=>rows.set(key,{rev:i+1,body:{}}));
+  store.db.prepare("INSERT INTO sync_base VALUES(?,1,'{}')").run(keys[0]);
+  const requests:string[][]=[];
+  await sync.sync(async(op,args)=>{
+    if (op==='read_many') requests.push(args.keys as string[]);
+    else assert.equal(op,'changes');
+    return rpc(op,args);
+  });
+  assert.deepEqual(requests,[keys.slice(1,64),keys.slice(64,128),keys.slice(128)]);
+  assert.equal(sync.state().cursor,130);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM sync_base').get()?.n,130);
+});
+
+test('partial batches, a large document and an interrupted pull never skip intervening changes',async t=>{
+  const {sync,store}=library(t),{rpc,rows}=service();
+  sync.enable('one',false);
+  const keys=Array.from({length:4},()=>randomUUID());
+  keys.forEach((key,i)=>rows.set(key,{rev:i+1,body:{}}));
+  let batches=0;
+  await assert.rejects(sync.sync(async(op,args)=>{
+    if (op==='read_many') {
+      assert.deepEqual(args.keys,keys.slice(batches++));
+      if (batches===1) {
+        // The first body changed after the feed page was read.
+        rows.set(keys[0],{rev:6,body:{}});
+        return [{key:keys[0],...rows.get(keys[0])}];
+      }
+      if (batches===2) return []; // The next body requires a single read.
+      throw Error('interrupted');
+    }
+    if (op==='read') assert.equal(args.key,keys[1]);
+    return rpc(op,args);
+  }),/interrupted/);
+  assert.equal(sync.state().cursor,2);
+  const intervening=randomUUID();
+  rows.set(intervening,{rev:5,body:{}});
+  await sync.sync(async(op,args)=>{
+    if (op==='read_many') assert.deepEqual(args.keys,[keys[2],keys[3],intervening]);
+    return rpc(op,args);
+  });
+  assert.equal(sync.state().cursor,6);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM sync_base').get()?.n,5);
+});
+
+test('unexpected batch order, stale revisions and excessive response bytes do not advance the cursor',async t=>{
+  const {sync}=library(t),{rpc,rows}=service();
+  const first=randomUUID(),second=randomUUID();
+  sync.enable('one',false);
+  rows.set(first,{rev:2,body:{}});
+  rows.set(second,{rev:3,body:{}});
+  for (const doc of [
+    {key:second,rev:3,body:{}},
+    {key:first,rev:1,body:{}},
+    {key:first,rev:2,body:{note:'文'.repeat(700_000)}},
+  ]) {
+    await assert.rejects(sync.sync((op,args)=> op==='read_many'?Promise.resolve([doc]):rpc(op,args)),/invalid/);
+    assert.equal(sync.state().cursor,0);
+  }
+});
+
+test('only a missing batch RPC enables cached fallback to individual reads',async t=>{
+  const {sync}=library(t),{rpc,rows}=service();
+  const user={id:randomUUID(),email:'batch@example.invalid'},device=randomUUID();
+  sync.enable(user.id,false);
+  let probes=0,reads=0;
+  const session=cloudSession(authEnv,device,async(url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    if (String(url).endsWith('/verify')) return Response.json({user,access_token:'test',refresh_token:'test',expires_in:3600});
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer test');
+    assert.equal(body.device_id,device);
+    if (String(url).endsWith('/pellucid_read_many')) {
+      assert.deepEqual(body.keys,[...rows.keys()]);
+      if (++probes===1) return Response.json({message:'sync paused'},{status:423});
+      return Response.json({code:'PGRST202'},{status:404});
+    }
+    if (body.op==='read') reads++;
+    return Response.json(await rpc(body.op,body.args));
+  });
+  t.after(()=>session.close());
+  await session.verify(user.email,'123456');
+  for (let rev=1;rev<=3;rev++) rows.set(randomUUID(),{rev,body:{}});
+  await assert.rejects(sync.sync(session.rpc),{status:423});
+  assert.equal(reads,0);
+  await sync.sync(session.rpc);
+  for (let rev=4;rev<=5;rev++) rows.set(randomUUID(),{rev,body:{}});
+  await sync.sync(session.rpc);
+  assert.equal(probes,2);
+  assert.equal(reads,5);
+  assert.equal(sync.state().cursor,5);
+});
+
+test('rejected documents stay local across restarts and only the failing generation is isolated',async t=>{
+  const dir=directory(),{rpc,rows}=service();
+  let store=openStore(dir),sync=replica(store);
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  sync.enable('one',false);
+  const tooLarge=store.createNote('Large').id,invalid=store.createNote('Invalid').id;
+  const racing=store.createNote('Changed').id,good=store.createNote('Good').id;
+  const malformed=store.createNote('Malformed').id;
+  store.db.prepare('UPDATE sources SET title=? WHERE id=?').run('x'.repeat(401),malformed);
+  await sync.sync(async(op,args)=>{
+    if (op==='push') {
+      assert.notEqual(args.key,malformed);
+      if (args.key===racing) store.saveNote(racing,'during push',0);
+      if (args.key===tooLarge || args.key===racing) throw new HttpError(413,'too large');
+      if (args.key===invalid) throw new HttpError(422,'invalid');
+    }
+    return rpc(op,args);
+  });
+  assert.deepEqual([...rows.keys()],[good]);
+  assert.equal(sync.blocked(),3);
+  assert.equal(sync.pending(),1);
+  store.db.close();
+  store=openStore(dir);
+  sync=replica(store);
+  await sync.sync(rpc);
+  await sync.sync(rpc);
+  assert.equal(rows.get(racing)?.body.note,'during push');
+  assert.equal(rows.size,2);
+  assert.equal(sync.blocked(),3);
+  assert.equal(sync.pending(),0);
+  for (const id of [tooLarge,invalid,malformed]) store.updateSource(id,{title:'Repaired'});
+  assert.equal(sync.blocked(),0);
+  assert.equal(sync.pending(),3);
+  await sync.sync(rpc);
+  assert.equal(rows.size,5);
+  assert.equal(sync.pending(),0);
+});
+
+test('a locally oversized note is blocked before file transfers and becomes eligible after editing',async t=>{
+  const {store,sync}=library(t),{rpc,rows}=service();
+  sync.enable('one',true);
+  const bad=store.createNote('Oversized').id,good=store.createNote('Good').id;
+  store.saveNote(bad,'initial',0);
+  // Simulate an older catalog containing a note beyond the current wire limit.
+  store.db.prepare('UPDATE notes SET body=? WHERE source_id=?').run('文'.repeat(MAX_NOTE_CHARS+1),bad);
+  const prepared:string[]=[];
+  const files={async prepare(key:string) { prepared.push(key); },async receive() {}};
+  await sync.sync(rpc,files);
+  assert.equal(sync.blocked(),1);
+  assert.equal(sync.pending(),0);
+  assert.equal(prepared.includes(bad),false);
+  assert.deepEqual([...rows.keys()],[good]);
+  assert.equal(store.noteVersion(bad).body.length,MAX_NOTE_CHARS+1);
+  store.saveNote(bad,'smaller',1);
+  await sync.sync(rpc,files);
+  assert.equal(sync.blocked(),0);
+  assert.equal(rows.get(bad)?.body.note,'smaller');
+});
+
+test('a full text quota defers bulk imports but permits shrinking an existing document',async t=>{
+  const {store,sync}=library(t),{rpc,rows}=service();
+  sync.enable('one',false);
+  const existing=store.createNote('Existing').id;
+  store.saveNote(existing,'longer text',0);
+  await sync.sync(rpc);
+  const first=store.createNote('New').id,second=store.createNote('More').id;
+  const smaller=store.createNote('S').id;
+  store.saveNote(first,'example',0);
+  store.saveNote(second,'larger example',0);
+  store.saveNote(existing,'short',1);
+  const result=await sync.sync(async(op,args)=>{
+    if (op==='push' && args.key===first) throw new HttpError(507,'quota');
+    return rpc(op,args);
+  });
+  assert.equal(result.quotaFailure,true);
+  assert.equal(rows.get(existing)?.body.note,'short');
+  assert.equal(rows.has(second),false);
+  assert.equal(rows.has(smaller),true);
+  assert.equal(sync.blocked(),0);
+  assert.equal(sync.pending(),2);
+  assert.equal((await sync.sync(rpc)).quotaFailure,false);
+  assert.equal(sync.pending(),0);
+});
+
+test('Zotero opens, edits and progress stay local even with file sync, ordinary PDFs still upload',async t=>{
+  const {store,sync,dir}=library(t),{rpc,rows}=service();
+  const create=(...parts:string[])=>{
+    const folder=join(dir,...parts);
+    mkdirSync(folder,{recursive:true});
+    const path=join(folder,'paper #1.pdf');
+    writeFileSync(path,'%PDF-1.4 '+folder);
+    return path;
+  };
+  const standard=store.importPdf({path:create('Zotero','storage','ABCD1234')});
+  store.library.saveProgress(standard.id,3,hash('paper'));
+  const custom=store.importPdf({path:create('Research','storage','KEY23456')});
+  const ordinary=store.importPdf({path:create('Research','storage-copy')});
+  sync.enable('one',false);
+  store.configureZotero(join(dir,'Research'));
+  const linkedPath=create('external');
+  const linked=store.importPdf({path:linkedPath,origin:'zotero'});
+  store.configureZotero();
+  assert.equal(store.importPdf({path:linkedPath}).id,linked.id);
+  for (const {id} of [standard,custom,linked]) {
+    store.saveNote(id,'private',0);
+    store.addAnnotation(id,{id:randomUUID(),anchor:{exact:'private',prefix:'',suffix:'',start:0,page:1,pageHash:''}});
+    store.saveTurn(id,{id:randomUUID(),question:'private',answer:'private',citations:[]});
+    store.library.saveProgress(id,7,hash('paper'));
+    assert.equal(store.db.prepare("SELECT key FROM sync_outbox WHERE key IN (?,'page:' || ?)").get(id,id),undefined);
+  }
+  await sync.sync(rpc);
+  sync.enable('one',true);
+  const sent:string[]=[];
+  const files=syncFiles(store,dir,async(key,method)=>{
+    if(method==='PUT') sent.push(key);
+    return new Response(null,{status:method==='HEAD'?404:200});
+  });
+  await sync.sync(rpc,files);
+  assert.deepEqual(sent,[hash(store.readPdfBinary(ordinary.id))]);
+  assert.deepEqual([...rows.keys()],[ordinary.id]);
+  assert.equal(store.noteVersion(standard.id).body,'private');
+  assert.equal(store.library.progress(standard.id,hash('paper')),7);
+  store.purgeSource(standard.id);
+  assert.equal(store.db.prepare('SELECT key FROM sync_outbox').get(),undefined);
+});
+
+test('legacy Zotero paths are recognised before the first sync and old remote edits cannot replace them',async t=>{
+  const dir=directory();
+  const folder=join(dir,'Research','storage','ABCD1234');
+  mkdirSync(folder,{recursive:true});
+  const path=join(folder,'论文.pdf');
+  writeFileSync(path,'%PDF-1.4 test');
+  let store=openStore(dir);
+  const {id}=store.importPdf({path});
+  replica(store).enable('one',true);
+  store.db.close();
+  store=openStore(dir,undefined,join(dir,'Research','storage'));
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  const {rpc,rows}=service();
+  rows.set(id,{rev:1,body:{}});
+  const sync=replica(store);
+  await sync.sync((op,args)=>{
+    assert.equal(op,'changes');
+    return rpc(op,args);
+  });
+  assert.equal(sync.state().cursor,1);
+  assert.equal(store.source(id).title,'论文');
+  assert.equal(store.db.prepare('SELECT key FROM sync_outbox').get(),undefined);
+});
+
+test('opening the catalog recognizes older external Zotero links and removes their queued edits',async t=>{
+  const {store,sync,dir}=library(t),{rpc,rows}=service();
+  const path=join(dir,'external.pdf');
+  writeFileSync(path,'%PDF-1.4 test');
+  const {id}=store.importPdf({path});
+  store.configureZotero(join(dir,'Research'));
+  store.library.saveProgress(id,4,hash('paper'));
+  const note=store.createNote('Other');
+  sync.enable('one',false);
+  store.matchZoteroCatalog({collections:[],items:[{id:1,title:'External',collections:[],files:[{name:'external.pdf',path}]}]});
+  await sync.sync(rpc);
+  assert.equal(store.library.isZotero(id),true);
+  assert.equal(store.db.prepare('SELECT key FROM sync_outbox').get(),undefined);
+  assert.deepEqual([...rows.keys()],[note.id]);
+});
+
+test('file safety limits reserve before I/O and survive errors, concurrent uploads and restart',async t=>{
+  const dir=directory();
+  let store=openStore(dir);
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  const sync=replica(store);
+  sync.enable('test',true);
+  let calls=0;
+  const request=async()=>{calls++; throw Error('lost response');};
+  const budget=fileBudget(store,request);
+  store.db.prepare('UPDATE sync_file_budget SET uploaded=?').run(fileLimits.uploaded-4);
+  const bytes=Buffer.from('test');
+  const results=await Promise.allSettled([budget.request(hash(bytes),'PUT',bytes),budget.request(hash(bytes),'PUT',bytes)]);
+  assert.ok(results.every(r=>r.status==='rejected'));
+  assert.equal(calls,1);
+  assert.equal(sync.state().files,0);
+  assert.equal(sync.state().enabled,1);
+  store.db.close();
+  store=openStore(dir);
+  const restored=fileBudget(store,request);
+  assert.equal(restored.blocked(),1);
+  await assert.rejects(restored.request(hash(bytes),'HEAD'),/暂停/);
+  assert.equal(calls,1);
+  assert.equal(store.db.prepare('SELECT uploaded FROM sync_file_budget').get()?.uploaded,fileLimits.uploaded);
+});
+
+test('a read or write beyond the request ceiling is rejected locally',async t=>{
+  for (const method of ['GET','HEAD','PUT']) {
+    const {store}=library(t);
+    store.db.prepare('UPDATE sync_file_budget SET reads=?, writes=?').run(fileLimits.reads,fileLimits.writes);
+    const guard=fileBudget(store,async()=>assert.fail('file service should not be called'));
+    await assert.rejects(guard.request('test',method,method==='PUT'?Buffer.from('test'):undefined),/暂停/);
+    assert.equal(guard.blocked(),1);
+  }
+});
+
+for (const code of [402,429,503,507]) test(`file service ${code} stops the batch without blocking notes or automatically resuming`,async t=>{
+  const {dir,store}=library(t);
+  const {createCloud}=await import('./sync/cloud.ts');
+  const {rpc,rows}=service();
+  const email='reader@example.org';
+  let fileCalls=0;
+  const cloud=createCloud(store,{dataDir:dir,env:{PELLUCID_SUPABASE_URL:'https://project.supabase.co',
+    PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',PELLUCID_R2_WORKER_URL:'https://files.example.org'},
+    cloudFetch:async(url,init)=>{
+      if (String(url).startsWith('https://files.example.org/')) {
+        fileCalls++;
+        return new Response(null,{status:code});
+      }
+      if (String(url).endsWith('/verify')) return Response.json({user:{id:randomUUID(),email},access_token:'token',refresh_token:'refresh',expires_in:3600});
+      const body=JSON.parse(String(init?.body));
+      return Response.json(body.op==='register'?[]:await rpc(body.op,body.args));
+    }});
+  t.after(()=>cloud.close());
+  const note=store.createNote('First');
+  const other=store.createNote('Second');
+  const image=store.saveAsset('data:image/png;base64,YWJj');
+  for (const {id} of [note,other]) store.saveNote(id,'![](assets/'+image+')',0);
+  await cloud.act({op:'verify',email,code:'123456'});
+  const limited=await cloud.act({op:'enable',merge:true,files:true});
+  assert.equal(limited.fileLimit,code!==503);
+  assert.equal(limited.fileUnavailable,code===503);
+  assert.equal(limited.files,false);
+  assert.equal(limited.enabled,true);
+  store.saveNote(note.id,'still syncing',1);
+  const next=await cloud.act({op:'sync'});
+  assert.equal(rows.get(note.id)?.body.note,'still syncing');
+  assert.equal(next.pending,0);
+  assert.equal(fileCalls,1);
+  await cloud.act({op:'pause'});
+  await cloud.act({op:'enable',merge:true,files:true});
+  assert.equal(fileCalls,2);
+});
+
+test('attachments are hashed and deduplicated, PDF is downloaded on demand, position is digest-bound',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const data=Buffer.concat([Buffer.from('%PDF-1.6'),Buffer.alloc(4*1024*1024,4)]);
+  const pdf=a.store.importPdf({base64:data.toString('base64')});
+  const image=a.store.saveAsset('data:image/png;base64,YWJj');
+  a.store.saveNote(pdf.id,'![](assets/'+image+')',0);
+  a.store.library.saveProgress(pdf.id,14,hash(data));
+  const shared=new Map<string,Buffer>();
+  let tamper=false;
+  const req=async (key:string,method:string,bytes?:Buffer)=>{
+    if(method==='PUT') { assert.equal(hash(bytes!),key);shared.set(key,bytes!); }
+    const body=shared.get(key);
+    return new Response(method==='GET' && body ? new Uint8Array(tamper ? Buffer.from('bad') : body) : null,{status:body ? 200:404});
+  };
+  const fa=syncFiles(a.store,a.dir,req),fb=syncFiles(b.store,b.dir,req);
+  a.sync.enable('one',true);b.sync.enable('one',true);
+  await a.sync.sync(rpc,fa);await b.sync.sync(rpc,fb);
+  assert.equal(b.store.library.progress(pdf.id,hash(data)),14);
+  assert.equal(b.store.library.progress(pdf.id,'f'.repeat(64)),0);
+  assert.equal(b.store.readAsset(image).buffer.toString(),'abc');
+  assert.equal(shared.size,3);
+  assert.ok(!JSON.stringify(rows.get(pdf.id)).includes('base64'));
+  assert.throws(()=>b.store.readPdfBinary(pdf.id));
+  tamper=true;
+  await assert.rejects(fb.ensurePdf(pdf.id));
+  assert.throws(()=>b.store.readPdfBinary(pdf.id));
+  tamper=false;
+  await fb.ensurePdf(pdf.id);
+  assert.deepEqual(b.store.readPdfBinary(pdf.id),data);
+});
+
+test('late attachment opt-in, out-of-order position and missing linked file do not block text sync',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const file=join(a.dir,'linked.pdf');
+  writeFileSync(file,'%PDF-1.4 fake');
+  const {id}=a.store.importPdf({path:file});
+  const image=a.store.saveAsset('data:image/png;base64,YWJj');
+  a.store.saveNote(id,'![Figure](assets/'+image+')',0);
+  a.store.library.saveProgress(id,26,'e'.repeat(64));
+  const shared=new Map<string,Buffer>();
+  const req=async(key:string,method:string,bytes?:Buffer)=>{
+    if(bytes)shared.set(key,bytes);
+    const data=shared.get(key);
+    return new Response(method==='GET' && data?new Uint8Array(data):null,{status:data?200:404});
+  };
+  const fa=syncFiles(a.store,a.dir,req),fb=syncFiles(b.store,b.dir,req);
+  a.sync.enable('one',false);
+  await a.sync.sync(rpc);
+  a.store.updateSource(id,{title:'Renamed'});
+  await a.sync.sync(rpc);
+  b.sync.enable('one',true);
+  assert.equal((await b.sync.sync(rpc,fb)).fileFailure,false);
+  assert.equal(b.store.library.progress(id,'e'.repeat(64)),26);
+  assert.equal(b.store.hasAsset(image),false);
+  a.sync.enable('one',true);
+  await a.sync.sync(rpc,fa);
+  await b.sync.sync(rpc,fb);
+  assert.equal(b.store.hasAsset(image),true);
+  rmSync(file);
+  a.store.saveNote(id,'my edit',1);
+  const other=a.store.createNote('Other');
+  a.store.saveNote(other.id,'independent',0);
+  assert.equal((await a.sync.sync(rpc,fa)).fileFailure,true);
+  await b.sync.sync(rpc,fb);
+  assert.equal(b.store.noteVersion(id).body,'my edit');
+  assert.equal(b.store.noteVersion(other.id).body,'independent');
+  assert.equal(a.store.db.prepare('SELECT count(*) AS n FROM sync_outbox').get()?.n,1);
+});
+
+test('a duplicate web address on a second device cannot silently remove the cloud item', async t => {
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/duplicate',title:'Paper',markdown:'Text'};
+  const source=a.store.capture(item);
+  b.store.capture(item);
+  a.sync.enable('one',false);
+  b.sync.enable('one',false);
+  await a.sync.sync(rpc);
+  await b.sync.sync(rpc);
+  const row=b.store.db.prepare('SELECT * FROM sync_conflicts WHERE key=?').get(source.id)!;
+  assert.throws(()=>b.sync.resolve(source.id,Number(row.rev),0,'local'));
+  assert.ok(rows.get(source.id)?.body.meta);
+});
+
+test('Supabase default email links are scoped to the configured project, purpose and email',async t=>{
+  const project='https://project.supabase.co', email='reader@example.org';
+  const token='a'.repeat(56);
+  const link=project+'/auth/v1/verify?token='+token+'&type=magiclink&redirect_to=https%3A%2F%2Fexample.org';
+  let calls=0, saved=0;
+  let expired=false;
+  const session=cloudSession({PELLUCID_SUPABASE_URL:project,PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'},
+    randomUUID(),async(url,init)=>{
+      calls++;
+      if (url===project+'/auth/v1/logout?scope=local') return new Response(null,{status:204});
+      assert.equal(url,project+'/auth/v1/verify');
+      assert.equal(init?.redirect,'error');
+      assert.deepEqual(JSON.parse(String(init?.body)),{token_hash:token,type:'email'});
+      if (expired) return Response.json({error_code:'otp_expired'},{status:403});
+      return Response.json({user:{id:randomUUID(),email},access_token:'access',refresh_token:'refresh',expires_in:3600});
+    },async()=>{ saved++; return null; });
+  t.after(()=>session.close());
+  for (const invalid of ['1234',token,link.replace('https:','http:'),link.replace('project.','another.'),
+    link.replace('magiclink','recovery'),link.replace('/verify','/callback'),link+'&token='+token,link+'&type=signup']) {
+    await assert.rejects(session.verify(email,invalid),/完整链接/);
+  }
+  assert.equal(calls,0);
+  expired=true;
+  await assert.rejects(session.verify(email,link),/过期/);
+  expired=false;
+  await assert.rejects(session.verify('different@example.org',link),/邮箱不匹配/);
+  assert.equal(calls,3);
+  assert.equal(saved,0);
+  assert.equal(session.email,undefined);
+  await session.verify(email.toUpperCase(),link);
+  assert.equal(saved,1);
+  assert.equal(session.email,email);
+});
+
+test('mail quota does not lock verification and independent verification throttles respect Retry-After',async t=>{
+  const dir=directory();
+  const email='test@example.org';
+  const code='https://project.supabase.co/auth/v1/verify?token='+'b'.repeat(56)+'&type=signup';
+  const ops:string[]=[];
+  const cloudFetch:typeof fetch=async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    ops.push(body.op ?? new URL(String(url)).pathname);
+    if(String(url).endsWith('/otp')) return Response.json({error_code:'over_email_send_rate_limit'},{status:429,headers:{'Retry-After':'180'}});
+    if(String(url).endsWith('/verify')) return Response.json({error_code:'over_request_rate_limit'},{status:429,headers:{'Retry-After':'22'}});
+    if(String(url).endsWith('grant_type=password')) {
+      assert.deepEqual(body,{email,password:' test-only '});
+      return Response.json({user:{id:randomUUID(),email},access_token:'access',refresh_token:'refresh',expires_in:3600});
+    }
+    assert.equal(body.op,'register');
+    return Response.json([]);
+  };
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',cloudFetch,
+    env:{PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'}});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const call=(payload:object)=>hub.inject({method:'POST',url:'/v1/cloud/action',headers,payload});
+  const before=Date.now();
+  for (const [op,reason] of [['send','quota'],['verify','verify']]) {
+    for (let i=0; i<2; i++) {
+      const result=await call(op==='send'?{op,email}:{op,email,code});
+      assert.equal(result.statusCode,429);
+      assert.equal(result.json().signInError,reason);
+    }
+  }
+  const status=(await hub.inject({method:'GET',url:'/v1/cloud/status',headers})).json();
+  assert.ok(status.retryAt.send>=before+180000 && status.retryAt.send<=Date.now()+180000);
+  assert.ok(status.retryAt.verify>=before+22000 && status.retryAt.verify<=Date.now()+22000);
+  assert.equal(status.retryAt.password,undefined);
+  const login=await call({op:'password',email,password:' test-only '});
+  assert.equal(login.statusCode,200);
+  assert.equal(login.json().enabled,false);
+  assert.equal(login.json().email,email);
+  assert.ok(!login.body.includes('test-only'));
+  assert.deepEqual(ops,['/auth/v1/otp','/auth/v1/verify','/auth/v1/token','register']);
+});
+
+const authEnv={PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'};
+function authHub(t:TestContext,cloudFetch:typeof fetch) {
+  const dir=directory();
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',env:authEnv,cloudFetch});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  return {
+    call:(payload:object,desktop=true)=>hub.inject({method:'POST',url:'/v1/cloud/action',payload,
+      headers:{...headers,'x-pellucid-settings-token':desktop?'private':''}}),
+    status:async()=>(await hub.inject({method:'GET',url:'/v1/cloud/status',headers})).json(),
+  };
+}
+
+test('password sign-up waits for verification, conceals existing users and shares the email cooldown',async t=>{
+  const email='reader@example.org', password=' test-only ';
+  const user={email,id:randomUUID()};
+  for (const signup of [Response.json(user),Response.json({...user,identities:[]}),
+    Response.json({error_code:'user_already_exists',msg:password},{status:422})]) {
+    const calls:string[]=[];
+    const {call}=authHub(t,async (url,init)=>{
+      const body=JSON.parse(String(init?.body));
+      calls.push(body.op ?? new URL(String(url)).pathname);
+      if (String(url).endsWith('/signup')) {
+        assert.equal(init?.method,'POST');
+        assert.equal(init?.redirect,'error');
+        assert.equal(new Headers(init?.headers).get('Authorization'),null);
+        assert.deepEqual(body,{email,password});
+        return signup;
+      }
+      if (String(url).endsWith('/verify')) return Response.json({user,access_token:'access',refresh_token:'refresh',expires_in:3600});
+      assert.equal(body.op,'register');
+      return Response.json([]);
+    });
+    const action={op:'signup',email,password};
+    assert.equal((await call(action,false)).statusCode,403);
+    assert.equal((await call({...action,app_metadata:{pellucid_admin:true}})).statusCode,400);
+    for (const invalid of ['short','         ','🙂'.repeat(7),'码'.repeat(25)]) {
+      assert.equal((await call({...action,password:invalid})).json().signInError,'newPassword');
+    }
+    assert.deepEqual(calls,[]);
+    const before=Date.now();
+    const result=await call(action);
+    assert.equal(result.statusCode,200);
+    assert.equal(result.json().email,undefined);
+    assert.equal(result.json().authSession,undefined);
+    assert.ok(result.json().retryAt.send>=before+60000);
+    for (const secret of [password,email,user.id,'identities','user_already_exists']) assert.ok(!result.body.includes(secret));
+    assert.equal((await call({op:'send',email})).statusCode,429);
+    assert.equal((await call(action)).statusCode,429);
+    const login=await call({op:'verify',email,code:'123456'});
+    assert.equal(login.json().email,email);
+    assert.equal(login.json().enabled,false);
+    assert.equal((await call(action)).statusCode,409);
+    assert.deepEqual(calls,['/auth/v1/signup','/auth/v1/verify','register']);
+  }
+  assert.ok(validNewPassword('码'.repeat(24)));
+});
+
+test('an immediate sign-up session must belong to the confirmed email and register the device',async t=>{
+  const email='reader@example.org', user={email,id:randomUUID(),email_confirmed_at:new Date().toISOString()};
+  let returned:unknown={email};
+  const ops:string[]=[];
+  const {call,status}=authHub(t,async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    ops.push(body.op ?? new URL(String(url)).pathname);
+    if (String(url).endsWith('/signup')) return Response.json(returned);
+    if (String(url).includes('/logout')) return new Response(null,{status:204});
+    assert.equal(body.op,'register');
+    return Response.json([]);
+  });
+  const signup=()=>call({op:'signup',email,password:' secret-test '});
+  assert.equal((await signup()).statusCode,502);
+  const complete={user,access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600};
+  returned={...complete,user:{...user,email:'other@example.org'}};
+  assert.equal((await signup()).json().signInError,'mismatch');
+  returned={...complete,user:{...user,email_confirmed_at:null}};
+  assert.equal((await signup()).json().signInError,'unconfirmed');
+  assert.equal((await status()).email,undefined);
+  returned=complete;
+  const result=await signup();
+  assert.equal(result.json().email,email);
+  assert.equal(result.json().enabled,false);
+  assert.ok(!result.body.includes('secret'));
+  assert.deepEqual(ops,['/auth/v1/signup','/auth/v1/signup','/auth/v1/logout','/auth/v1/signup','/auth/v1/logout','/auth/v1/signup','register']);
+});
+
+test('sign-up handles provider errors without disclosing response details or throttling password sign-in',async t=>{
+  const email='reader@example.org', password='secret-123';
+  let code='weak_password';
+  const {call,status}=authHub(t,async url=>{
+    if (String(url).endsWith('grant_type=password')) return Response.json({error_code:'email_not_confirmed'},{status:400});
+    assert.ok(String(url).endsWith('/signup'));
+    return Response.json({error_code:code,msg:password},{status:code==='over_email_send_rate_limit'?429:422,
+      headers:{'Retry-After':'120'}});
+  });
+  const before=Date.now();
+  for (const [error,reason] of [['weak_password','weakPassword'],['signup_disabled','signupDisabled'],
+      ['email_address_not_authorized','team'],['over_email_send_rate_limit','quota']]) {
+    code=error;
+    const result=await call({op:'signup',email,password});
+    assert.equal(result.json().signInError,reason);
+    assert.ok(!result.body.includes(password));
+  }
+  assert.ok((await status()).retryAt.send>=before+120000);
+  assert.equal((await call({op:'send',email})).json().signInError,'quota');
+  assert.equal((await call({op:'password',email,password})).json().signInError,'unconfirmed');
+});
+
+test('an email user can set a password without a file service and sign back in without sending mail',async t=>{
+  const user={id:randomUUID(),email:'reader@example.org'};
+  const password=' secret-test ';
+  const calls:string[]=[];
+  let revoked=false;
+  const {call,status}=authHub(t,async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const target=new URL(String(url));
+    calls.push(body.op ?? target.pathname);
+    assert.equal(target.origin,authEnv.PELLUCID_SUPABASE_URL);
+    assert.equal(init?.redirect,'error');
+    if (target.pathname==='/auth/v1/verify' || target.search==='?grant_type=password') {
+      if (target.search) assert.deepEqual(body,{email:user.email,password});
+      return Response.json({user,access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600});
+    }
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer access-secret');
+    if (target.pathname==='/auth/v1/user') {
+      assert.equal(init?.method,'PUT');
+      assert.deepEqual(body,{password});
+      return Response.json({...user,app_metadata:{pellucid_admin:true},user_metadata:{password}});
+    }
+    assert.ok(!String(init?.body).includes(password));
+    if (target.pathname==='/auth/v1/logout') return new Response(null,{status:204});
+    if (body.op==='register') return Response.json([]);
+    assert.equal(body.op,'access');
+    return revoked?Response.json({message:'device revoked'},{status:400}):Response.json({id:user.id});
+  });
+  const login=(await call({op:'verify',email:user.email,code:'123456'})).json();
+  assert.ok(login.authSession);
+  assert.equal(login.profileSession,undefined);
+  const action={op:'setPassword',session:login.authSession,password};
+  assert.equal((await call(action,false)).statusCode,403);
+  assert.equal((await call({...action,email:'other@example.org'})).statusCode,400);
+  assert.equal((await call({...action,password:'short'})).json().signInError,'newPassword');
+  const update=await call(action);
+  assert.equal(update.statusCode,200);
+  assert.ok(!update.body.includes('secret'));
+  assert.equal(update.json().enabled,false);
+  assert.equal(update.json().admin,false);
+  assert.equal(update.json().authSession,login.authSession);
+  await call({op:'logout'});
+  assert.equal((await call(action)).statusCode,401);
+  const next=(await call({op:'password',email:user.email,password})).json();
+  assert.ok(next.authSession && next.authSession!==login.authSession);
+  assert.equal((await call(action)).statusCode,409);
+  assert.equal((await call({op:'reauthenticate',session:login.authSession})).statusCode,409);
+  assert.equal((await status()).authSession,next.authSession);
+  revoked=true;
+  assert.equal((await call({...action,session:next.authSession})).statusCode,401);
+  assert.equal((await status()).authSession,undefined);
+  assert.deepEqual(calls,['/auth/v1/verify','register','access','/auth/v1/user','/auth/v1/logout',
+    '/auth/v1/token','register','access','/auth/v1/logout']);
+});
+
+test('password updates respect reauthentication, current password and independent rate limits',async t=>{
+  const user={id:randomUUID(),email:'reader@example.org'};
+  const password=' secret-test ', currentPassword='old-secret',nonce='00123456';
+  let sends=0,updates=0;
+  let restricted=true;
+  const {call,status}=authHub(t,async (url,init)=>{
+    const path=new URL(String(url)).pathname;
+    if (path==='/auth/v1/verify') return Response.json({user,access_token:'access',refresh_token:'refresh',expires_in:3600});
+    assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer access');
+    if (path==='/auth/v1/reauthenticate') {
+      sends++;
+      assert.equal(init?.method,'GET');
+      assert.equal(init?.body,undefined);
+      return Response.json({});
+    }
+    const body=JSON.parse(String(init?.body));
+    if (body.op==='register') return Response.json([]);
+    if (body.op==='access') return Response.json({id:user.id});
+    assert.equal(path,'/auth/v1/user');
+    if (restricted) return Response.json({error_code:'insufficient_aal'},{status:401});
+    updates++;
+    const fail=(error_code:string)=>Response.json({error_code,msg:password},{status:400});
+    if (!body.nonce) return fail('reauthentication_needed');
+    if (body.nonce!==nonce) return fail('reauthentication_not_valid');
+    if (!body.current_password) return fail('current_password_required');
+    if (body.current_password!==currentPassword) return fail('current_password_invalid');
+    assert.deepEqual(body,{password,current_password:currentPassword,nonce});
+    if (updates===5) return Response.json(user);
+    return Response.json({msg:password},{status:429,headers:{'Retry-After':'90'}});
+  });
+  const session=(await call({op:'verify',email:user.email,code:'123456'})).json().authSession;
+  const update={op:'setPassword',session,password},request={op:'reauthenticate',session};
+  assert.equal((await call(update)).json().signInError,'mfa');
+  assert.equal((await status()).authSession,session);
+  restricted=false;
+  assert.equal((await call(update)).json().signInError,'reauthentication');
+  const before=Date.now();
+  assert.ok((await call(request)).json().retryAt.reauthenticate>=before+60000);
+  assert.equal((await call(request)).statusCode,429);
+  assert.equal(sends,1);
+  assert.equal((await call({...update,nonce:'invalid'})).statusCode,400);
+  assert.equal((await call({...update,nonce:'123456'})).json().signInError,'invalidNonce');
+  assert.equal((await call({...update,nonce})).json().signInError,'currentPassword');
+  assert.equal((await call({...update,nonce,currentPassword:'wrong'})).json().signInError,'currentPassword');
+  const complete={...update,nonce,currentPassword};
+  const result=await call(complete);
+  assert.equal(result.statusCode,200);
+  assert.ok(!result.body.includes('secret')&&!result.body.includes(nonce));
+  assert.equal((await call(complete)).json().signInError,'setPassword');
+  assert.equal((await call(complete)).statusCode,429);
+  assert.ok((await status()).retryAt.setPassword>=before+90000);
+  assert.equal(updates,6);
+});
+
+test('a late device check cannot apply the previous password form to a different login',async t=>{
+  const first={id:randomUUID(),email:'reader@example.org'},second={id:randomUUID(),email:'other@example.org'};
+  const started=Promise.withResolvers<void>(),pending=Promise.withResolvers<Response>();
+  let writes=0;
+  const saved:(string|null)[]=[];
+  const session=cloudSession(authEnv,randomUUID(),async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    if (String(url).endsWith('/verify')) return Response.json({user:body.email===first.email?first:second,
+      access_token:'access',refresh_token:'refresh',expires_in:3600});
+    if (String(url).includes('/logout')) return new Response(null,{status:204});
+    if (body.op==='access') {started.resolve();return pending.promise;}
+    writes++;
+    return Response.json(second);
+  },async (_key,value)=>{if (value!==undefined) saved.push(value);return null;});
+  t.after(()=>session.close());
+  await session.verify(first.email,'123456');
+  const stale=session.setPassword(session.authSession!,' secret-test ');
+  await started.promise;
+  await session.logout();
+  await session.verify(second.email,'123456');
+  pending.resolve(Response.json({id:first.id}));
+  await assert.rejects(stale,/登录状态已更改/);
+  assert.equal(writes,0);
+  assert.equal(session.email,second.email);
+  assert.deepEqual(saved,['refresh',null,'refresh']);
+});
+
+test('only trusted membership metadata controls badges and logout invalidates profile access',async ()=>{
+  for(const [claim,plan] of [['pro','pro'],['plus','plus'],['free','free'],[undefined,'free'],['admin','free']]) {
+    const email='badge@example.org';
+    let profileCalls=0;
+    const session=cloudSession({
+      PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+      PELLUCID_R2_WORKER_URL:'https://files.example.org',
+    },randomUUID(),async (url,init)=>{
+      if(String(url).endsWith('/verify'))return Response.json({
+        user:{id:randomUUID(),email,app_metadata:{pellucid_plan:claim},user_metadata:{pellucid_plan:'pro'}},
+        access_token:'access',refresh_token:'refresh',expires_in:3600,
+      });
+      if(String(url).includes('/logout'))return new Response(null,{status:204});
+      profileCalls++;
+      assert.equal(init?.redirect,'error');
+      return Response.json({profile:{revision:0,avatar:null,displayName:'',bio:''},quota:{stored:8,reserved:7,limit:100}});
+    });
+    await session.verify(email,'123456');
+    const first=session.profileSession!;
+    assert.equal(session.plan,plan);
+    await assert.rejects(session.profile(first),/无法读取个人资料/);
+    await session.logout();
+    assert.equal(session.plan,undefined);
+    assert.equal(session.profileSession,undefined);
+    await session.verify(email,'123456');
+    assert.notEqual(first,session.profileSession);
+    await assert.rejects(session.profile(first),/重新打开/);
+    assert.equal(profileCalls,1);
+    session.close();
+  }
+});
+
+test('admin status exposes only a trusted console URL and has no local admin proxy',async t=>{
+  const dir=directory();
+  const email='operator@example.org';
+  const ops:string[]=[];
+  let role:boolean|string='true';
+  const cloudFetch:typeof fetch=async (url,init)=>{
+    const target=new URL(String(url));
+    assert.equal(target.origin,'https://project.supabase.co');
+    ops.push(target.pathname);
+    if (target.pathname.endsWith('/verify')) return Response.json({
+      user:{id:randomUUID(),email,app_metadata:{pellucid_plan:'pro',pellucid_until:'2001-01-01',pellucid_admin:role},
+        user_metadata:{pellucid_admin:true}},
+      access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600,
+    });
+    if (target.pathname.endsWith('/logout')) return new Response(null,{status:204});
+    assert.equal(JSON.parse(String(init?.body)).op,'register');
+    return Response.json([]);
+  };
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',cloudFetch,
+    env:{PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+      PELLUCID_R2_WORKER_URL:'https://files.example.org'}});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const call=(payload:object)=>hub.inject({method:'POST',url:'/v1/cloud/action',headers,payload});
+  const status=()=>hub.inject({method:'GET',url:'/v1/cloud/status',headers});
+  const login=()=>call({op:'verify',email,code:'123456'});
+  assert.equal((await status()).json().admin,false);
+  assert.equal((await login()).statusCode,200);
+  const regular=(await status()).json();
+  assert.equal(regular.plan,'free');
+  assert.equal(regular.admin,false);
+  assert.equal(regular.adminUrl,undefined);
+  assert.equal((await call({op:'logout'})).statusCode,200);
+  role=true;
+  assert.equal((await login()).statusCode,200);
+  const admin=await status();
+  assert.equal(admin.json().admin,true);
+  assert.equal(admin.json().adminUrl,'https://files.example.org/console/');
+  assert.ok(!admin.body.includes('secret'));
+  const before=ops.length;
+  const removed=await hub.inject({method:'POST',url:'/v1/cloud/admin',headers,payload:{session:admin.json().profileSession,command:{action:'audit'}}});
+  assert.equal(removed.statusCode,404);
+  assert.equal(ops.length,before);
+  assert.equal((await call({op:'logout'})).statusCode,200);
+  const signedOut=(await status()).json();
+  assert.equal(signedOut.admin,false);
+  assert.equal(signedOut.adminUrl,undefined);
+});
+
+test('console URL accepts only HTTPS or loopback and the exact console path without credentials',()=>{
+  for (const origin of ['https://files.example.org','http://localhost:8787','http://127.0.0.1:8787','http://[::1]:8787']) {
+    assert.equal(fileWorkerOrigin(origin),origin);
+    assert.equal(adminConsoleUrl(origin+'/console/'),origin+'/console/');
+  }
+  for (const origin of ['http://files.example.org','https://user:password@files.example.org','https://files.example.org/path','https://files.example.org/?token=value','https://files.example.org/#token']) {
+    assert.equal(fileWorkerOrigin(origin),undefined);
+  }
+  for (const url of ['http://files.example.org/console/','http://localhost.example.org/console/','https://user:password@files.example.org/console/',
+    'https://files.example.org/console','https://files.example.org/other/','https://files.example.org/console/?token=value','https://files.example.org/console/#token']) {
+    assert.equal(adminConsoleUrl(url),undefined);
+  }
+});
+
+test('sign-out clears identity even when saving credentials or restoring is still in progress',async t=>{
+  const email='signout@example.org';
+  const read=Promise.withResolvers<string|null>();
+  const calls:string[]=[];
+  const session=cloudSession({
+    PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+    PELLUCID_R2_WORKER_URL:'https://files.example.org',
+  },randomUUID(),async url=>{
+    calls.push(new URL(String(url)).pathname);
+    if (String(url).includes('/logout')) return new Response(null,{status:204});
+    return Response.json({user:{id:randomUUID(),email,app_metadata:{pellucid_admin:true}},
+      access_token:'test',refresh_token:'refresh',expires_in:3600});
+  },async (_key,value)=>{
+    if (value===undefined) return read.promise;
+    if (value===null) throw Error('cannot clear');
+    return null;
+  });
+  t.after(()=>session.close());
+  const restoring=session.restore();
+  await session.verify(email,'123456');
+  assert.equal(session.admin,true);
+  await assert.rejects(session.logout(),/cannot clear/);
+  read.resolve('old');
+  await restoring;
+  assert.deepEqual(calls,['/auth/v1/verify','/auth/v1/logout']);
+  assert.equal(session.email,undefined);
+  assert.equal(session.admin,false);
+  assert.equal(session.adminUrl,undefined);
+});
+
+test('malformed remote progress is isolated without replacing local data or stalling valid changes',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const id=a.store.createNote('Note after invalid record').id;
+  const key='page:'+randomUUID();
+  await rpc('push',{key,base:0,patch:{position:'invalid'},remove:[]});
+  a.sync.enable('one',false);
+  b.sync.enable('one',false);
+  await a.sync.sync(rpc);
+  assert.ok(rows.has(id));
+  await b.sync.sync(rpc);
+  assert.ok(b.store.db.prepare('SELECT 1 FROM sources WHERE id=?').get(id));
+  const conflict=b.store.db.prepare('SELECT rev FROM sync_conflicts WHERE key=?').get(key);
+  assert.ok(conflict);
+  assert.throws(()=>b.sync.resolve(key,Number(conflict.rev),0,'cloud'),/云端数据格式异常/);
+});
+
+test('manual plan refresh trusts only the current Auth user and cannot cross sessions',async t=>{
+  const user={id:randomUUID(),email:'plan@example.org'};
+  const profile={revision:0,avatar:null,displayName:'',bio:''};
+  const quota={stored:2,reserved:3,limit:4};
+  let authCalls=0;
+  let lookup=async()=>Response.json({...user,app_metadata:{pellucid_plan:'pro'}});
+  const session=cloudSession({
+    PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+    PELLUCID_R2_WORKER_URL:'https://files.example.org',
+  },randomUUID(),async (url,init)=>{
+    if (String(url).endsWith('/verify')) return Response.json({
+      user,access_token:'access',refresh_token:'refresh',expires_in:3600,
+    });
+    if (String(url).includes('/logout')) return new Response(null,{status:204});
+    if (String(url)==='https://project.supabase.co/auth/v1/user') {
+      assert.equal(init?.redirect,'error');
+      assert.equal(init?.method,'GET');
+      assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer access');
+      authCalls++;
+      return lookup();
+    }
+    assert.equal(String(url),'https://files.example.org/account');
+    return Response.json({profile,quota});
+  });
+  t.after(()=>session.close());
+  await session.verify(user.email,'123456');
+  const first=session.profileSession!;
+  const refresh=()=>session.profile(first,undefined,true);
+  await session.profile(first);
+  await session.profile(first,profile,true);
+  assert.equal(authCalls,0);
+  assert.equal(session.plan,'free');
+  assert.deepEqual(await refresh(),{profile,quota,plan:'pro'});
+  lookup=async()=>Response.json({...user,id:randomUUID(),app_metadata:{pellucid_plan:'plus'}});
+  assert.equal((await refresh()).plan,undefined);
+  assert.equal(session.plan,'pro');
+  lookup=async()=>new Response(null,{status:503});
+  assert.equal((await refresh()).plan,undefined);
+  assert.equal(session.plan,'pro');
+  lookup=async()=>Response.json({...user,user_metadata:{pellucid_plan:'pro'}});
+  assert.equal((await refresh()).plan,'free');
+  const started=Promise.withResolvers<void>();
+  const pending=Promise.withResolvers<Response>();
+  lookup=()=>{started.resolve();return pending.promise;};
+  const stale=refresh();
+  await started.promise;
+  await session.logout();
+  await session.verify(user.email,'123456');
+  pending.resolve(Response.json({...user,app_metadata:{pellucid_plan:'pro'}}));
+  await assert.rejects(stale,/登录已更改/);
+  assert.equal(session.plan,'free');
+  assert.equal(authCalls,5);
+});
+
+test('cloud endpoints need desktop credentials and cannot send data before consent',async t=>{
+  const dir=directory();
+  const ops:string[]=[];
+  const account=randomUUID();
+  const cloudFetch:typeof fetch=async (url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    ops.push(body.op ?? new URL(String(url)).pathname);
+    if(body.op==='register') return Response.json([]);
+    if(body.op==='changes') return Response.json([]);
+    if(body.op==='push') return Response.json({rev:1});
+    if(String(url).endsWith('/verify')) return Response.json({user:{id:account,email:'test@example.org'},access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600});
+    return Response.json({});
+  };
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',cloudFetch,
+    env:{PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test'}});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const call=(payload:object,desktop=true)=>hub.inject({method:'POST',url:'/v1/cloud/action',headers:{host:new URL(HUB_URL).host,
+    authorization:'Bearer pair',...(desktop?{'x-pellucid-settings-token':'private'}:{})},payload});
+  assert.equal((await call({op:'send',email:'test@example.org'},false)).statusCode,403);
+  assert.equal((await hub.inject({method:'POST',url:'/v1/cloud/profile',headers:{
+    host:new URL(HUB_URL).host,authorization:'Bearer pair',
+  },payload:{session:randomUUID()}})).statusCode,403);
+  assert.deepEqual(ops,[]);
+  await call({op:'send',email:'test@example.org'});
+  assert.equal((await call({op:'send',email:'test@example.org'})).statusCode,429);
+  const login=await call({op:'verify',email:'test@example.org',code:'123456'});
+  assert.equal(login.statusCode,200);
+  assert.ok(!login.body.includes('secret'));
+  assert.deepEqual(ops,['/auth/v1/otp','/auth/v1/verify','register']);
+  assert.equal((await call({op:'enable',files:false})).statusCode,400);
+  assert.equal((await call({op:'enable',merge:true,files:false})).json().enabled,true);
+  assert.equal((await call({op:'logout'})).json().enabled,false);
+  const code='https://project.supabase.co/auth/v1/verify?token='+'b'.repeat(56)+'&type=signup';
+  const signup=await call({op:'verify',email:'test@example.org',code});
+  assert.equal(signup.statusCode,200);
+  assert.equal(signup.json().enabled,false);
+  assert.equal(signup.json().email,'test@example.org');
+  assert.ok(!signup.body.includes('b'.repeat(56)));
+  assert.deepEqual(ops.slice(-2),['/auth/v1/verify','register']);
+});

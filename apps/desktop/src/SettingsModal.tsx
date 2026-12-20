@@ -16,14 +16,15 @@ import { ExtensionSetup } from './ExtensionSetup.tsx';
 import { UserGuide } from './UserGuide.tsx';
 import { setOutlineSide, useOutlineSide } from './note-outline-side.ts';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
-import { BookOpenCheck, CircleHelp, HardDrive, Keyboard } from 'lucide-react';
+import { BookOpenCheck, CircleHelp, CircleUserRound, Cloud, HardDrive, Keyboard } from 'lucide-react';
+import { CloudSettings } from './CloudSettings.tsx';
 import { hasStorage, StorageSettings } from './StorageSettings.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ColorPalette = 'codex' | 'midnight' | 'paper' | 'forest' | 'rosewood' | 'blossom';
-type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'storage' | 'help';
+type SettingsTab = 'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'storage' | 'cloud' | 'help';
 
 export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: string; light: string; dark: string; accent: string }> = [
   { id: 'codex', label: '墨石', labelEn: 'Graphite', light: '#f8f8f8', dark: '#0d0d0d', accent: '#3b82f6' },
@@ -69,6 +70,8 @@ interface Props {
   onResetFontSize: () => void;
   hasDesktopBridge: boolean;
   initialTab?: SettingsTab;
+  signingIn:boolean;
+  onSignIn:()=>void;
   onGuide: () => void;
   onCopyToken?: () => Promise<boolean>;
   onPickDirectory?: (title?: string) => Promise<string | null>;
@@ -80,11 +83,12 @@ interface Props {
 
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: typeof Palette }> = [
   { id: 'general', label: '常规', labelEn: 'General', icon: Globe },
+  { id: 'cloud', label: '账户', labelEn: 'Account', icon: CircleUserRound },
   { id: 'appearance', label: '外观', labelEn: 'Appearance', icon: Paintbrush },
   { id: 'model', label: '模型接入', labelEn: 'Models', icon: Layers },
   { id: 'local', label: '本机服务', labelEn: 'Local AI', icon: Monitor },
   { id: 'export', label: '导出', labelEn: 'Export', icon: FileOutput },
-  ...(hasStorage ? [{ id: 'storage' as const, label: '存储', labelEn: 'Storage', icon: HardDrive }] : []),
+  { id: 'storage', label: '存储', labelEn: 'Storage', icon: HardDrive },
   { id: 'connection', label: '连接', labelEn: 'Connection', icon: Cable },
   { id: 'help', label: '帮助', labelEn: 'Help', icon: CircleHelp },
 ];
@@ -227,7 +231,7 @@ export function SettingsModal({
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
   toolbarGlassAlpha, setToolbarGlassAlpha, toolbarGlassBlur, setToolbarGlassBlur, onResetToolbarGlass,
   fontEn, setFontEn, fontZh, setFontZh, uiFontSize, setUiFontSize, onResetFontSize,
-  hasDesktopBridge, initialTab = 'general', onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
+  hasDesktopBridge, initialTab = 'general', signingIn, onSignIn, onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const outlineSide = useOutlineSide();
@@ -473,14 +477,24 @@ export function SettingsModal({
   const isCliMode = isCliProtocol(aiProtocol);
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && !sameOpenCodeService(aiBaseUrl, savedBaseUrl) && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
-  const navIndex = Math.max(0, NAV_ITEMS.findIndex(n => n.id === tab));
+  const cloudAvailable=hasDesktopBridge && !!status.cloudConfigured;
+  const [cloudStorage,setCloudStorage]=useState(false);
+  const tabs = NAV_ITEMS.filter(item => item.id==='storage' ? hasStorage || cloudAvailable : item.id!=='cloud' || cloudAvailable)
+    .map(item=>item.id==='storage' && cloudAvailable ? {...item,label:'存储与同步',labelEn:'Storage & sync'} : item);
+  const navIndex = Math.max(0, tabs.findIndex(n => n.id === tab));
   const navRef = useRef<HTMLElement>(null);
+  const restoreAfterLogin = useRef(false);
   const [navIndicator, setNavIndicator] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
+    if (signingIn) { restoreAfterLogin.current = true; return; }
     const nav = navRef.current;
     const activeBtn = nav?.querySelector<HTMLElement>('.settings-nav-item.active');
     if (activeBtn) setNavIndicator({ top: activeBtn.offsetTop, height: activeBtn.offsetHeight });
-  }, [tab, locale, uiFontSize]);
+    if (restoreAfterLogin.current) {
+      activeBtn?.focus({preventScroll:true});
+      restoreAfterLogin.current = false;
+    }
+  }, [tab, locale, uiFontSize, cloudAvailable, signingIn]);
 
   const filteredModels = useMemo(() => {
     const q = modelFilter.trim().toLowerCase();
@@ -494,6 +508,7 @@ export function SettingsModal({
   return (
     <div
       className="modal-backdrop settings-backdrop"
+      style={signingIn ? {display:'none'} : undefined}
       onPointerDown={e => { backdropDownRef.current = e.target === e.currentTarget; }}
       onClick={e => {
         if (backdropDownRef.current && e.target === e.currentTarget) onClose();
@@ -521,7 +536,7 @@ export function SettingsModal({
                 ...(navIndicator ? { height: `${navIndicator.height}px` } : {}),
               }}
             />
-            {NAV_ITEMS.map(item => {
+            {tabs.map(item => {
               const Icon = item.icon;
               const active = tab === item.id;
               return (
@@ -552,7 +567,7 @@ export function SettingsModal({
 
         <div className="settings-content-col">
           <header className="settings-content-head">
-            <h3>{locale === 'en' ? NAV_ITEMS[navIndex]?.labelEn : NAV_ITEMS[navIndex]?.label}</h3>
+            <h3>{locale === 'en' ? tabs[navIndex]?.labelEn : tabs[navIndex]?.label}</h3>
             <button type="button" className="icon-btn sm" onClick={onClose} aria-label={L(locale, '关闭设置', 'Close settings')}>
               <X size={16} />
             </button>
@@ -568,7 +583,19 @@ export function SettingsModal({
           <div className="settings-scroll" key={tab}>
             <div className="settings-pane" aria-busy={!settingsReady && !errMsg}
               inert={!settingsReady && hasDesktopBridge && (tab === 'model' || tab === 'local' || tab === 'export')}>
-              {tab === 'storage' && <StorageSettings locale={locale} />}
+              {tab === 'storage' && <div className="settings-stack">
+                {hasStorage && cloudAvailable && <div className="seg-group storage-pages" role="group" aria-label={L(locale,'存储位置','Storage location')}>
+                  <button className="seg-btn" type="button" aria-pressed={!cloudStorage} onClick={()=>setCloudStorage(false)}>
+                    <HardDrive size={15}/>{L(locale,'本机存储','On this device')}</button>
+                  <button className="seg-btn" type="button" aria-pressed={cloudStorage} onClick={()=>setCloudStorage(true)}>
+                    <Cloud size={15}/>{L(locale,'云端同步','Cloud sync')}</button>
+                </div>}
+                {cloudAvailable && (cloudStorage || !hasStorage)
+                  ? !signingIn && <CloudSettings view="sync" locale={locale} token={token} api={apiFetch} onSignIn={onSignIn} navigate={()=>setTab('cloud')}/>
+                  : hasStorage && <StorageSettings locale={locale} />}
+              </div>}
+              {tab === 'cloud' && !signingIn && <CloudSettings view="account" locale={locale} token={token} api={apiFetch} onSignIn={onSignIn}
+                navigate={()=>{setCloudStorage(true);setTab('storage');}}/>}
               {tab === 'help' && <div className="settings-stack help-settings">
                 <section className="settings-card settings-stack">
                   <div className="section-head">

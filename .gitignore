@@ -20,6 +20,9 @@ coverage/
 .env.*
 !.env.example
 !.env.*.example
+.wrangler/
+.dev.vars*
+/cloud/wrangler.local.json
 
 # 本地数据库、原文快照、附件和导出文件
 /.pellucid/

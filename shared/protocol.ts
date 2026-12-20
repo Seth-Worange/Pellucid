@@ -186,6 +186,7 @@ export interface LocalPdfImport {
   path?: string;
   title?: string;
   base64?: string;
+  origin?: 'zotero';
 }
 
 export interface SearchHit {
@@ -523,6 +524,7 @@ export const NOTE_DESTINATIONS = ['local', 'obsidian', 'typora', 'notion'] as co
 export type NoteDestination = typeof NOTE_DESTINATIONS[number];
 
 export interface HubStatus {
+  cloudConfigured?: boolean;
   autoSourceTitle?: boolean;
   zoteroEnabled?: boolean;
   aiEnabled: boolean;

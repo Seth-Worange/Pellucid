@@ -1,4 +1,5 @@
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
+import { profileBodyLimit } from '../../shared/account.ts';
 import { stripTableLayouts } from '../../shared/note-table.ts';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { anchor, drawing } from './annotation-schema.ts';
 import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
@@ -21,6 +23,10 @@ import { cardRevisionKey, cleanChatTitle, hash, HttpError, openStore } from './s
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
 import { searchWeb } from './web-search.ts';
 import { readZotero } from './zotero.ts';
+import { createCloud } from './sync/cloud.ts';
+import type { OpenOAuth } from './sync/oauth.ts';
+import { SignInError } from './sync/session.ts';
+import type { Credentials } from './sync/session.ts';
 import { createSelectionTranslator } from './translation.ts';
 
 const extensionOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
@@ -30,20 +36,6 @@ const MAX_PARSER_RESPONSE_BYTES = 4 * 1024 * 1024;
 const color = z.enum(HIGHLIGHT_COLORS);
 const url = z.string().max(8_192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
-});
-const pdfRect = z.object({
-  x: z.number().min(0).max(1), y: z.number().min(0).max(1),
-  w: z.number().min(0).max(1), h: z.number().min(0).max(1),
-});
-const anchor = z.object({
-  chat: z.object({ turnId: uuid, part: z.enum(['question', 'answer']), version: z.string().regex(/^[a-f0-9]{1,8}-\d+$/) }).optional(),
-  exact: z.string().min(1).max(MAX_QUOTE_CHARS), prefix: z.string().max(64), suffix: z.string().max(64),
-  start: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{16}$/),
-  page: z.number().int().positive().max(20_000).optional(),
-  pageUrl: z.string().max(2_048).optional(),
-  shape: z.object({ kind: z.enum(['rect', 'ellipse']), stroke: z.string().regex(/^#[0-9a-f]{6}$/i), width: z.number().positive().max(30).optional() }).optional(),
-  rects: z.array(pdfRect).max(200).optional(),
-  imageAsset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/).optional(),
 });
 const capture = z.object({
   url, title: z.string().trim().min(1).max(400), markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS),
@@ -56,6 +48,7 @@ const localMarkdown = z.object({
   markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS).optional(),
 });
 const localPdf = z.object({
+  origin: z.literal('zotero').optional(),
   path: z.string().trim().min(1).max(2_048).optional(),
   title: z.string().trim().min(1).max(400).optional(),
   base64: z.string().min(1).max(28 * 1024 * 1024).optional(),
@@ -162,27 +155,6 @@ function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T
 }
 const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) }).transform(resolveQuestion);
 const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
-const drawingCoord = z.number().min(-100).max(100);
-const drawingPoint = z.object({ x: drawingCoord, y: drawingCoord });
-const textRun = z.object({
-  start: z.number().int().min(0).max(32000), end: z.number().int().min(1).max(32000),
-  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), bold: z.boolean().optional(),
-  fontSize: z.number().int().min(8).max(48).optional(),
-});
-const drawing = z.object({
-  id: uuid, page: z.number().int().positive().max(100_000),
-  kind: z.enum(['underline', 'strike', 'rect', 'ellipse', 'arrow', 'draw', 'note']),
-  color: z.string().regex(/^#[0-9a-f]{6}$/i), strokeWidth: z.number().positive().max(30).optional(),
-  fontSize: z.number().int().min(8).max(48).optional(),
-  textColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(), framed: z.boolean().optional(), bold: z.boolean().optional(),
-  runs: z.array(textRun).max(32000).optional(),
-  rect: drawingPoint.extend({ w: z.number().min(0).max(100), h: z.number().min(0).max(100) }).optional(),
-  line: z.object({ x0: drawingCoord, y0: drawingCoord, x1: drawingCoord, y1: drawingCoord }).optional(),
-  imageAsset: anchor.shape.imageAsset, comment: z.string().max(8000).optional(),
-  points: z.array(drawingPoint).max(50_000).optional(), pos: drawingPoint.optional(), text: z.string().max(32_000).optional(),
-}).refine(d => !d.runs || (d.kind === 'note' && d.runs.every((r, i, runs) =>
-  r.start < r.end && r.end <= (d.text?.length ?? 0) && r.start >= (runs[i - 1]?.end ?? 0)
-)), '文字样式范围无效');
 const drawingEdit = z.object({
   id: uuid, upsert: z.array(drawing).max(10_000), remove: z.array(uuid).max(10_000), legacy: z.array(drawing).max(10_000).optional(),
 });
@@ -276,6 +248,9 @@ const MIME: Record<string, string> = {
 };
 
 export interface HubOptions {
+  credentials?: Credentials;
+  openOAuth?: OpenOAuth;
+  cloudFetch?: typeof fetch;
   preview?: boolean;
   token: string;
   settingsToken?: string;
@@ -302,7 +277,8 @@ export function createHub(options: HubOptions) {
   const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const runtime = createRuntimeConfig(options);
-  const store = openStore(options.dataDir, runtime.autoTitle);
+  const store = openStore(options.dataDir, runtime.autoTitle, runtime.zoteroDirectory);
+  const cloud = createCloud(store,options);
   const translate = createSelectionTranslator(options.aiFetch);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
@@ -332,7 +308,7 @@ export function createHub(options: HubOptions) {
     };
   }
 
-  app.addHook('onClose', () => store.db.close());
+  app.addHook('onClose', async () => { await cloud.close(); store.db.close(); });
   app.addHook('onRequest', async (request, reply) => {
     const { origin, host } = request.headers;
     if (host !== hub.host || !allowedOrigin(origin)) {
@@ -499,12 +475,44 @@ export function createHub(options: HubOptions) {
         throw new HttpError(403, '请在已连接的 Pellucid 桌面应用中执行此设置操作');
       }
     };
-    api.get('/zotero', request => {
+    api.get('/zotero', async request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       if (!runtime.zoteroDirectory) throw new HttpError(400, '请先连接 Zotero 数据目录');
-      return readZotero(runtime.zoteroDirectory, store.localPdfActivity());
+      const root = runtime.zoteroDirectory;
+      const catalog = await readZotero(root, store.localPdfActivity());
+      if (root === runtime.zoteroDirectory) store.matchZoteroCatalog(catalog);
+      return catalog;
     });
-    api.get('/status', () => runtime.status());
+    api.get('/status', () => ({...runtime.status(),...(cloud.configured && {cloudConfigured:true})}));
+    api.get('/cloud/compare', request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      return cloud.compare(z.object({key:z.string().max(60)}).parse(request.query).key);
+    });
+    api.get('/cloud/status', (request,reply) => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      reply.header('Cache-Control','no-store');
+      return cloud.status();
+    });
+    api.post('/cloud/profile',{bodyLimit:profileBodyLimit},async (request,reply)=>{
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      reply.header('Cache-Control','no-store');
+      try { return await cloud.profile(request.body); }
+      catch (error) {
+        if (error instanceof HttpError) return reply.code(error.status).send({message:error.message,profileError:error.status});
+        if (error instanceof z.ZodError) throw error;
+        throw new HttpError(502,'暂时无法访问个人资料');
+      }
+    });
+    api.post('/cloud/action', {bodyLimit:4096}, async (request,reply) => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      reply.header('Cache-Control','no-store');
+      try { return await cloud.act(request.body); }
+      catch (error) {
+        if (error instanceof SignInError) return reply.code(error.status).send({message:error.message,signInError:error.reason});
+        if (error instanceof HttpError || error instanceof z.ZodError) throw error;
+        throw new HttpError(502,'无法连接云端，请检查网络和服务配置');
+      }
+    });
     api.post('/translate', async (request, reply) => {
       const { text } = z.object({ text: z.string().trim().min(1).max(MAX_QUOTE_CHARS) }).parse(request.body);
       const controller = new AbortController();
@@ -519,7 +527,10 @@ export function createHub(options: HubOptions) {
     api.get('/settings', () => ({ settings: runtime.view() }));
     api.put('/settings', request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
-      return runtime.update(settingsPatch.parse(request.body));
+      const previous = runtime.zoteroDirectory;
+      const result = runtime.update(settingsPatch.parse(request.body));
+      if (previous !== runtime.zoteroDirectory) store.configureZotero(runtime.zoteroDirectory);
+      return result;
     });
     api.post('/models/list', async (request, reply) => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
@@ -559,7 +570,17 @@ export function createHub(options: HubOptions) {
     });
     api.get('/sources', request => {
       const { q, kind, full } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional(), full: z.literal('1').optional() }).parse(request.query);
-      return { sources: store.listSources(q, kind, full === '1') };
+      return { sources: store.listSources(q, kind, full === '1'), ...(full && !q ? { collections: store.library.collections() } : {}) };
+    });
+    const collectionName = z.string().trim().min(1).max(60);
+    api.post('/collections', request => {
+      store.library.addCollections(z.array(collectionName).max(10000).parse(request.body));
+      return { ok: true };
+    });
+    api.put('/collections', request => {
+      const { name, next } = z.object({ name: collectionName, next: collectionName.nullable() }).parse(request.body);
+      store.library.changeCollection(name, next ?? '');
+      return { ok: true };
     });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
     api.put('/collections/sources', request => {
@@ -752,9 +773,20 @@ export function createHub(options: HubOptions) {
         }).parse(request.body);
         return { source: store.updateSource(id(request), patch) };
       });
-      api.get('/pdf', (request, reply) => {
-        const bytes = store.readPdfBinary(id(request));
-        return reply.header('X-Pellucid-Pdf-Hash', hash(bytes)).type('application/pdf').send(bytes);
+      api.get('/pdf', async (request, reply) => {
+        const sourceId = id(request);
+        await cloud.ensurePdf(sourceId);
+        const bytes = store.readPdfBinary(sourceId);
+        const digest = hash(bytes);
+        return reply.header('X-Pellucid-Pdf-Hash', digest)
+          .header('X-Pellucid-Pdf-Page', String(store.library.progress(sourceId, digest))).type('application/pdf').send(bytes);
+      });
+      api.put('/progress', request => {
+        const current = store.source(id(request));
+        if (current.kind !== 'pdf') throw new HttpError(400, '此资料不是 PDF');
+        const { page, digest } = z.object({ page: z.number().int().positive().max(1000000), digest: z.string().regex(/^[0-9a-f]{64}$/) }).parse(request.body);
+        store.library.saveProgress(current.id, page, digest);
+        return { ok: true };
       });
       api.get('/pdf-index', request => {
         const source = store.source(id(request));

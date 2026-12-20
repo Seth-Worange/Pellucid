@@ -513,6 +513,50 @@ export const PdfViewer = memo(function PdfViewer({
   const [linkTarget, setLinkTarget] = useState<{ page: number; x: number; y: number; seq: number }>();
   const linkSeq = useRef(0);
   const restoredPageRef = useRef(false);
+  const progress = useMemo(() => {
+    const key = `pellucid-pdf-page:${sourceId}`;
+    let timer = 0;
+    let tail = Promise.resolve();
+    const state = {
+      page: 0, digest: '',
+      save(page: number) {
+        if (!state.digest) return;
+        localStorage.setItem(key, JSON.stringify({ page, digest: state.digest }));
+        window.clearTimeout(timer);
+        timer = window.setTimeout(state.flush, 500);
+      },
+      flush() {
+        if (!timer) return;
+        window.clearTimeout(timer);
+        timer = 0;
+        const body = localStorage.getItem(key);
+        if (!body) return;
+        tail = tail.then(async () => {
+          const response = await fetch(`/v1/sources/${sourceId}/progress`, {
+            method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body, keepalive: true,
+          });
+          if (response.ok && localStorage.getItem(key) === body) localStorage.removeItem(key);
+        }).catch(() => { /* retry from the pending position on the next open */ });
+      },
+      restore() {
+        try {
+          const old = JSON.parse(localStorage.getItem(key) || 'null');
+          const pending = typeof old === 'number' ? (!state.page && old) : old?.digest === state.digest && old.page;
+          if (Number.isInteger(pending) && pending > 0) {
+            state.save(pending);
+            return pending;
+          }
+        } catch { /* ignore an invalid legacy position */ }
+        return state.page;
+      },
+    };
+    return state;
+  }, [sourceId, token]);
+  useEffect(() => {
+    window.addEventListener('pagehide', progress.flush);
+    return () => { window.removeEventListener('pagehide', progress.flush); progress.flush(); };
+  }, [progress]);
   const zoomAnchorRef = useRef<{ scale: number; page: number; nx: number; ny: number; viewX: number; viewY: number } | null>(null);
   const suppressScrollRef = useRef(false);
   const suppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -560,6 +604,10 @@ export const PdfViewer = memo(function PdfViewer({
           throw new Error(err?.message || L(locale, `无法读取 PDF（HTTP ${res.status}）`, `Unable to load PDF (HTTP ${res.status})`));
         }
         digest = res.headers.get('X-Pellucid-Pdf-Hash') ?? '';
+        if (!cancelled) {
+          progress.digest = digest;
+          progress.page = Number(res.headers.get('X-Pellucid-Pdf-Page'));
+        }
         return res.arrayBuffer();
       })
       .then(buf => {
@@ -795,12 +843,12 @@ export const PdfViewer = memo(function PdfViewer({
 
   const jumpToPage = useCallback((target: number, smooth = true) => {
     const clamped = Math.max(1, Math.min(numPages || 1, target));
-    if (numPages && clamped !== currentPageRef.current) localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(clamped));
+    if (numPages && clamped !== currentPageRef.current && restoredPageRef.current) progress.save(clamped);
     currentPageRef.current = clamped;
     setCurrentPage(clamped);
     setPageInput(String(clamped));
     pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start' });
-  }, [numPages, sourceId]);
+  }, [numPages, progress]);
 
   async function followLink(link: PdfLink) {
     const seq = ++linkSeq.current;
@@ -819,11 +867,11 @@ export const PdfViewer = memo(function PdfViewer({
 
   useEffect(() => {
     if (!active || !doc || !numPages || restoredPageRef.current) return;
-    const saved = Number(localStorage.getItem(`pellucid-pdf-page:${sourceId}`));
+    const saved = progress.restore();
     // Page refs are registered by the children's effects before this one.
-    restoredPageRef.current = true;
     if (saved > 1 && saved <= numPages) jumpToPage(saved, false);
-  }, [active, doc, jumpToPage, numPages, sourceId]);
+    restoredPageRef.current = true;
+  }, [active, doc, jumpToPage, numPages, progress]);
 
   useEffect(() => {
     if (!locateTarget) return;
@@ -1002,10 +1050,10 @@ export const PdfViewer = memo(function PdfViewer({
         currentPageRef.current = best;
         setCurrentPage(best);
         setPageInput(String(best));
-        localStorage.setItem(`pellucid-pdf-page:${sourceId}`, String(best));
+        if (restoredPageRef.current) progress.save(best);
       }
     });
-  }, [active, measurePage, numPages, onToolbar, sourceId]);
+  }, [active, measurePage, numPages, onToolbar, progress]);
 
   const matches = useMemo(() => {
     const q = findQuery.trim().toLowerCase();

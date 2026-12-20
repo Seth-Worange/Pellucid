@@ -36,6 +36,9 @@ import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
 import { NoteActions } from './NoteActions.tsx';
 import { UpdateButton, useUpdateGuard } from './Updates.tsx';
+import { TitleAccount } from './TitleAccount.tsx';
+import { updateTitleAccount } from './account-profile.ts';
+import type { CloudStatus } from '../../../shared/cloud-sync.ts';
 import { SourceActivity } from './SourceActivity.tsx';
 import { ZoteroLibrary } from './ZoteroLibrary.tsx';
 import type { ZoteroCatalog } from '../../../shared/protocol.ts';
@@ -95,6 +98,9 @@ function useGlassPrefs(surface: 'glass' | 'toolbar-glass', key: string) {
 const loadSettings = () => import('./SettingsModal.tsx').then(m => ({ default: m.SettingsModal }));
 const LiveNoteEditor = lazy(() => import('./LiveNoteEditor.tsx'));
 const SettingsModal = lazy(loadSettings);
+const loadSignIn = () => import('./CloudSettings.tsx').then(m=>({default:m.SignInDialog}));
+const SignInDialog = lazy(loadSignIn);
+const warmAccount = (signedIn:boolean) => { if (signedIn) warmSettings(); else void loadSignIn().catch(()=>{}); };
 const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const warmSettings = () => { void loadSettings().catch(() => {}); };
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
@@ -152,7 +158,7 @@ async function hubRequest(path: string, token: string, init: RequestInit = {}, a
   const res = await fetch(path, { ...init, headers });
   if (!res.ok && !(acceptConflict && res.status === 409)) {
     const err = await res.json().catch(() => null);
-    throw new Error(err?.message || `服务返回 HTTP ${res.status}`);
+    throw new Error(err?.message || `服务返回 HTTP ${res.status}`, {cause:err?.signInError ?? err?.profileError});
   }
   return res;
 }
@@ -284,6 +290,7 @@ function App() {
   const [autoSourceTitle, setAutoSourceTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
   const [translateSelection, setTranslateSelection] = useState(() => localStorage.getItem('pellucid-translate-selection') === '1');
   const [showSettings, setShowSettings] = useState(false);
+  const [showSignIn,setShowSignIn]=useState(false);
   const [guide, setGuide] = useState<{ id: string; seq: number }>();
   const guideStarting = useRef(false);
   const endGuide = useCallback(() => setGuide(undefined), []);
@@ -317,17 +324,7 @@ function App() {
   });
   const swapInspector = panes.studio < panes.reader;
   const libraryFirst = panes.library < panes.reader;
-  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const layoutMenuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!layoutMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) setLayoutMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [layoutMenuOpen]);
 
   const applyLayoutPreset = (preset: LayoutPreset) => {
     split.reset();
@@ -336,7 +333,7 @@ function App() {
     else if (preset === 'swapped') { setShowLeft(true); setShowRight(true); panes.reset(true); }
     else if (preset === 'focus') { setShowLeft(false); setShowRight(true); panes.reset(false); }
     else if (preset === 'zen') { setShowLeft(false); setShowRight(false); panes.reset(false); }
-    setLayoutMenuOpen(false);
+    layoutMenuRef.current?.hidePopover();
   };
   const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
   const [fontZh, setFontZh] = useState(() => localStorage.getItem('pellucid-font-zh') || 'yahei');
@@ -350,12 +347,8 @@ function App() {
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
   const [showSourceInfo, setShowSourceInfo] = useState(false);
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
-  const [customCollections, setCustomCollections] = useState<string[]>(() => {
-    try {
-      const parsed: unknown = JSON.parse(localStorage.getItem('pellucid-custom-collections') || '[]');
-      return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && Boolean(c.trim())) : [];
-    } catch { return []; }
-  });
+  const [customCollections, setCustomCollections] = useState<string[]>([]);
+  const [cloudAvailable,setCloudAvailable] = useState(false);
   const [collectionsOpen, setCollectionsOpen] = useState(true);
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [addingToCollection, setAddingToCollection] = useState<string>();
@@ -470,8 +463,14 @@ function App() {
   const [showQuickUrl, setShowQuickUrl] = useState(false);
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'cloud'>('general');
   const openModels = useCallback(() => { setSettingsTab('model'); setShowSettings(true); }, []);
+  const openAccount=useCallback((signedIn:boolean)=>{
+    if (!signedIn) { setShowSignIn(true); return; }
+    setShowSignIn(false);
+    setSettingsTab('cloud');
+    setShowSettings(true);
+  },[]);
   const importBackdropDownRef = useRef(false);
 
   // Track any drag initiated inside this window so in-page image/text drags never trigger global file import.
@@ -595,6 +594,7 @@ function App() {
 
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
+    if (showSignIn) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
@@ -610,17 +610,27 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toggleEdge]);
+  }, [toggleEdge,showSignIn]);
 
   const connect = useCallback(async (value: string, save = false) => {
     setAuthError('');
     try {
       const status = await api<Partial<HubStatus>>('/v1/status', value);
+      setCloudAvailable(!!status.cloudConfigured);
       if (status.autoSourceTitle !== undefined) setAutoSourceTitle(status.autoSourceTitle);
       else if (desktopBridge && localStorage.getItem('pellucid-auto-pdf-title') === '0') {
         // Migrate the old desktop-only manual preference once, including extension imports.
         await api('/v1/settings', value, { autoSourceTitle: false }, 'PUT').catch(() => {});
       }
+      // Remove the legacy list only after the Hub committed the import.
+      try {
+        const previous = JSON.parse(localStorage.getItem('pellucid-custom-collections') || 'null');
+        if (Array.isArray(previous)) {
+          const names = previous.filter((name): name is string => typeof name === 'string' && !!name.trim());
+          await api('/v1/collections', value, names);
+          localStorage.removeItem('pellucid-custom-collections');
+        }
+      } catch { /* retry on the next connection */ }
       if (save && !desktopBridge) localStorage.setItem('pellucid-token', value);
       setToken(value);
       setConnected(true);
@@ -657,14 +667,15 @@ function App() {
     const seq = ++loadSourcesSeqRef.current;
     const qs = query.trim() ? '&' + new URLSearchParams({ q: query.trim() }).toString() : '';
     const [data, allData, trashData, hitData] = await Promise.all([
-      api<{ sources: SourceSummary[] }>(`/v1/sources?full=1${qs}`, token),
-      (qs ? api<{ sources: SourceSummary[] }>('/v1/sources?full=1', token) : Promise.resolve(null)),
+      api<{ sources: SourceSummary[]; collections?: string[] }>(`/v1/sources?full=1${qs}`, token),
+      (qs ? api<{ sources: SourceSummary[]; collections?: string[] }>('/v1/sources?full=1', token) : Promise.resolve(null)),
       api<{ sources: SourceSummary[] }>('/v1/trash', token).catch(() => ({ sources: [] })),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
     if (seq !== loadSourcesSeqRef.current) return;
     setSources(data.sources);
     setAllSources(allData ? allData.sources : data.sources);
+    setCustomCollections((allData ?? data).collections ?? []);
     setTrashedSources(trashData.sources);
     setSearchHits(hitData.hits);
     if (!initializedTabs.current) {
@@ -743,7 +754,7 @@ function App() {
 
   // Global paste listener: pasting an http(s) URL outside any text input opens URL import ready to go!
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || showSignIn) return;
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
@@ -757,7 +768,7 @@ function App() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [connected]);
+  }, [connected,showSignIn]);
 
   const updateSourceMeta = useCallback(async (id: string, patch: { title?: string; noteTitle?: string; url?: string; pinned?: boolean; collection?: string }) => {
     const cleanPatch = {
@@ -765,66 +776,46 @@ function App() {
       ...(patch.collection !== undefined ? { collection: patch.collection.trim() } : {}),
     };
     await api<{ source: Source }>(`/v1/sources/${id}`, token, cleanPatch, 'PUT');
-    if (cleanPatch.collection) {
-      setCustomCollections(prev => {
-        if (prev.includes(cleanPatch.collection!)) return prev;
-        const next = [...prev, cleanPatch.collection!].sort((a, b) => a.localeCompare(b));
-        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-        return next;
-      });
-    }
     await loadSources();
   }, [loadSources, token]);
 
   const renameNote = useCallback((id: string, noteTitle: string) => updateSourceMeta(id, { noteTitle }), [updateSourceMeta]);
 
-  const createCollection = useCallback((name: string) => {
+  const createCollection = useCallback(async (name: string) => {
     const clean = name.trim();
     if (!clean) return;
-    setCustomCollections(prev => {
-      if (prev.includes(clean)) return prev;
-      const next = [...prev, clean].sort((a, b) => a.localeCompare(b));
-      localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-      return next;
-    });
-  }, []);
+    try {
+      await api('/v1/collections', token, [clean]);
+      await loadSources();
+    } catch (err) {
+      setLibraryError(err instanceof Error ? err.message : L(locale, '新建合集失败', 'Failed to create collection'));
+    }
+  }, [loadSources, locale, token]);
 
   const renameCollection = useCallback(async (oldName: string, nextName: string) => {
     const clean = nextName.trim();
     if (!clean || clean === oldName) { setRenamingCollection(null); return; }
     setLibraryError('');
     try {
-      const affected = allSources.filter(s => (s.collection || '').trim() === oldName);
-      await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: clean }, 'PUT')));
-      setCustomCollections(prev => {
-        const next = [...new Set(prev.filter(c => c !== oldName).concat(clean))].sort((a, b) => a.localeCompare(b));
-        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-        return next;
-      });
+      await api('/v1/collections', token, { name: oldName, next: clean }, 'PUT');
       if (collectionFilter === oldName) setCollectionFilter(clean);
       setRenamingCollection(null);
       await loadSources();
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : L(locale, '重命名合集失败', 'Failed to rename collection'));
     }
-  }, [allSources, collectionFilter, loadSources, locale, token]);
+  }, [collectionFilter, loadSources, locale, token]);
 
   const deleteCollection = useCallback(async (name: string) => {
     setLibraryError('');
     try {
-      const affected = allSources.filter(s => (s.collection || '').trim() === name);
-      await Promise.all(affected.map(s => api(`/v1/sources/${s.id}`, token, { collection: '' }, 'PUT')));
-      setCustomCollections(prev => {
-        const next = prev.filter(c => c !== name);
-        localStorage.setItem('pellucid-custom-collections', JSON.stringify(next));
-        return next;
-      });
+      await api('/v1/collections', token, { name, next: null }, 'PUT');
       if (collectionFilter === name) setCollectionFilter('all');
       await loadSources();
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : L(locale, '解散合集失败', 'Failed to remove collection'));
     }
-  }, [allSources, collectionFilter, loadSources, locale, token]);
+  }, [collectionFilter, loadSources, locale, token]);
 
   async function saveSourceMeta(id: string) {
     setSavingSourceMeta(true);
@@ -994,6 +985,43 @@ function App() {
   useEffect(() => {
     if (connected) void refreshChatProjects();
   }, [connected, refreshChatProjects]);
+
+  const cloudReceived = useRef(0);
+  const refreshLibrary = useEffectEvent(() => {
+    void loadSources();
+    void refreshChatProjects();
+    window.dispatchEvent(new Event('pellucid-cloud-received'));
+  });
+  useEffect(() => {
+    if (!cloudAvailable || !connected || !desktopBridge) return;
+    let closed = false;
+    let sequence=0;
+    const check = async (event?:Event) => {
+      if (document.hidden) return;
+      const request=++sequence;
+      const wake=event?.type==='focus' || event?.type==='online';
+      const state = await (wake ? api<CloudStatus>('/v1/cloud/action',token,{op:'wake'})
+        : api<CloudStatus>('/v1/cloud/status',token)).catch(() => null);
+      if (!state || closed || request!==sequence) return;
+      updateTitleAccount(state);
+      if (state.received === cloudReceived.current) return;
+      cloudReceived.current = state.received;
+      refreshLibrary();
+    };
+    void check();
+    const timer = window.setInterval(check,15000);
+    window.addEventListener('focus',check);
+    window.addEventListener('online',check);
+    window.addEventListener('pellucid-cloud-check',check);
+    return () => {
+      closed = true;
+      updateTitleAccount();
+      window.clearInterval(timer);
+      window.removeEventListener('focus',check);
+      window.removeEventListener('online',check);
+      window.removeEventListener('pellucid-cloud-check',check);
+    };
+  },[cloudAvailable,connected,token]);
 
   const openChatCatalog = useCallback((sourceId?: string, sessionId?: string) => {
     setCatalog({ sourceId, sessionId });
@@ -1192,6 +1220,7 @@ function App() {
     data-locale={locale}
     onDragEnd={() => { panes.clear(); split.clear(); }}
     onDragOver={e => {
+      if (showSignIn) return;
       if (!canAcceptExternalImportDrag(e.dataTransfer)) {
         if (dragging) setDragging(false);
         return;
@@ -1202,6 +1231,7 @@ function App() {
     onDragLeave={e => { if (e.currentTarget === e.target) setDragging(false); }}
     onDrop={e => {
       setDragging(false);
+      if (showSignIn) return;
       if (!canAcceptExternalImportDrag(e.dataTransfer)) return;
       e.preventDefault();
       const file = e.dataTransfer.files?.[0];
@@ -1300,49 +1330,44 @@ function App() {
         </div>}
       </div>
 
-      <div data-liquid-glass="navigation" className="titlebar-right no-drag">
-        <div className="layout-menu-wrap" ref={layoutMenuRef}>
-          <button
-            className="icon-btn sm"
-            aria-pressed={layoutMenuOpen}
-            title={L(locale, '切换界面布局组合', 'Switch layout preset')}
-            onClick={() => setLayoutMenuOpen(v => !v)}
-          >
-            <LayoutPanelLeft size={15} strokeWidth={1.8} />
+      <div className="titlebar-end">
+        <div data-liquid-glass="navigation" className="titlebar-right no-drag">
+          <button type="button" className="icon-btn sm layout-trigger" popoverTarget="layout-options"
+            aria-label={t(locale, 'layout.title')} aria-haspopup="dialog" title={t(locale, 'layout.title')}>
+            <LayoutPanelLeft size={16} strokeWidth={1.8} />
           </button>
-          <Presence show={layoutMenuOpen}>{layoutMenuOpen && (
-            <div data-liquid-glass="popover" className="layout-popover" role="menu" aria-label={t(locale, 'layout.title')}>
-              <div className="layout-popover-title">{t(locale, 'layout.title')}</div>
-              {panes.controls}
-              {selectedId && ((panes.library === 1 && !showLeft) || (panes.studio === 1 && !showRight)) &&
-                <button type="button" role="menuitem" className="layout-option"
-                  onClick={() => {
-                    if (panes.library === 1) setShowLeft(true);
-                    else setShowRight(true);
-                    setLayoutMenuOpen(false);
-                  }}>
-                  <Columns3 size={15}/><span>{panes.library === 1 ? L(locale, '展开资料栏', 'Show library pane') : L(locale, '展开工作台栏', 'Show studio pane')}</span>
-                </button>}
-              {([
-                ['classic', Columns3, showLeft && showRight && panes.library === 0 && !swapInspector],
-                ['swapped', ArrowLeftRight, showLeft && showRight && panes.library === 0 && swapInspector],
-                ['focus', Columns2, !showLeft && showRight && !swapInspector],
-                ['zen', Maximize2, !showLeft && !showRight],
-              ] as const).map(([id, Icon, current]) =>
-                <button key={id} type="button" role="menuitemradio" aria-checked={current && !split.ids}
-                  className={`layout-option${current && !split.ids ? ' active' : ''}`} onClick={() => applyLayoutPreset(id)}>
-                  <Icon size={15} /><span>{t(locale, 'layout.' + id)}</span>{current && !split.ids && <Check size={14}/>}
-                </button>)}
-            </div>
-          )}</Presence>
+          <div id="layout-options" ref={layoutMenuRef} popover="auto" className="layout-popover"
+            data-liquid-glass="popover" role="dialog" aria-label={t(locale, 'layout.title')}>
+            {panes.controls}
+            {selectedId && ((panes.library === 1 && !showLeft) || (panes.studio === 1 && !showRight)) &&
+              <button type="button" className="layout-option"
+                onClick={() => {
+                  if (panes.library === 1) setShowLeft(true);
+                  else setShowRight(true);
+                  layoutMenuRef.current?.hidePopover();
+                }}>
+                <Columns3 size={15}/><span>{panes.library === 1 ? L(locale, '展开资料栏', 'Show library pane') : L(locale, '展开工作台栏', 'Show studio pane')}</span>
+              </button>}
+            {([
+              ['classic', Columns3, showLeft && showRight && panes.library === 0 && !swapInspector],
+              ['swapped', ArrowLeftRight, showLeft && showRight && panes.library === 0 && swapInspector],
+              ['focus', Columns2, !showLeft && showRight && !swapInspector],
+              ['zen', Maximize2, !showLeft && !showRight],
+            ] as const).map(([id, Icon, current]) =>
+              <button key={id} type="button" aria-pressed={current && !split.ids}
+                className={`layout-option${current && !split.ids ? ' active' : ''}`} onClick={() => applyLayoutPreset(id)}>
+                <Icon size={15} /><span>{t(locale, 'layout.' + id)}</span>{current && !split.ids && <Check size={14}/>}
+              </button>)}
+          </div>
+          {edgeButton(false)}
+          <button type="button" className="icon-btn sm" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
+            aria-haspopup="dialog" onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
+            <Settings2 size={16} strokeWidth={1.8} />
+          </button>
+          <TitleMenu locale={locale} />
+          <UpdateButton locale={locale} />
         </div>
-        {edgeButton(false)}
-        <button type="button" className="icon-btn sm" title={L(locale, '设置', 'Settings')} aria-label={L(locale, '设置', 'Settings')}
-          onPointerEnter={warmSettings} onFocus={warmSettings} onClick={() => { setSettingsTab('general'); setShowSettings(true); }}>
-          <Settings2 size={16} strokeWidth={1.8} />
-        </button>
-        <TitleMenu locale={locale} />
-        <UpdateButton locale={locale} />
+        {cloudAvailable && desktopBridge && <TitleAccount locale={locale} api={api} token={token} warm={warmAccount} open={openAccount}/>}
       </div>
     </header>
 
@@ -1369,7 +1394,7 @@ function App() {
                 <PaneGrip pane="library" title={L(locale,'拖动资料栏','Move library')}/>
                 <div className="search-field">
                   <Search size={14} strokeWidth={1.7} />
-                  <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={t(locale, 'sidebar.search')} value={query}
+                  <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={L(locale,'搜索资料','Search')} value={query}
                     onChange={e => { setShowSourceInfo(false); setQuery(e.target.value); }} />
                 </div>
                 <button
@@ -1717,8 +1742,8 @@ function App() {
                       ? L(locale, '合集里还没有资料', 'This collection is empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
                   </p>
                   {allSources.length === 0 ? (
-                    <button className="tool-btn" onClick={() => setShowImport(true)}>
-                      <Upload size={14} /> {L(locale, '导入文件 / 网页链接', 'Import File or URL')}
+                    <button className="tool-btn" onClick={() => { setImportError(''); setShowImport(true); }}>
+                      <Upload size={14} /> {L(locale, '导入资料', 'Import')}
                     </button>
                   ) : collectionFilter !== 'all' && !query.trim() ? (
                     <button className="tool-btn" onClick={() => setAddingToCollection(collectionFilter)}>
@@ -1884,7 +1909,7 @@ function App() {
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
         <DocumentWorkspace
-          guideId={guide?.id === id && !showSettings && !showImport ? guide.seq : undefined}
+          guideId={guide?.id === id && !showSettings && !showSignIn && !showImport ? guide.seq : undefined}
           endGuide={endGuide}
           splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
           sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
@@ -2033,12 +2058,14 @@ function App() {
       onClose={() => setCatalog(undefined)} onOpen={openSourceInChat}
       onRename={renameChatTitle} onSuggest={suggestChatTitle} onDelete={removeCatalogSession} />}
     {showZotero && <ZoteroLibrary locale={locale} load={loadZotero} close={()=>setShowZotero(false)} open={async (path, title)=>{
-      const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { path, title: title.slice(0,400) });
+      const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { path, title: title.slice(0,400), origin: 'zotero' });
       await loadSources();
       setSelectedId(source.id);
     }}/>}
     <Presence show={showSettings}>{showSettings && (
       <Suspense fallback={null}><SettingsModal
+        signingIn={showSignIn}
+        onSignIn={()=>setShowSignIn(true)}
         onGuide={() => void startGuide()}
         translateSelection={translateSelection}
         setTranslateSelection={value => {
@@ -2054,7 +2081,7 @@ function App() {
         tokenInput={tokenInput}
         setTokenInput={setTokenInput}
         authError={authError}
-        status={hubStatus}
+        status={{...hubStatus,cloudConfigured:cloudAvailable}}
         locale={locale}
         setLocale={setLocale}
         theme={theme}
@@ -2088,6 +2115,9 @@ function App() {
         apiFetch={api}
       /></Suspense>
     )}</Presence>
+    {showSignIn && <Suspense fallback={null}>
+      <SignInDialog token={token} api={api} locale={locale} close={()=>setShowSignIn(false)} openAccount={()=>openAccount(true)}/>
+    </Suspense>}
     <ExtensionApproval locale={locale} />
     <LiquidGlassFilters />
     <TooltipLayer />
@@ -2431,6 +2461,16 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
     openReading();
     return () => { pendingStream.current?.abort(); };
   }, [openReading]);
+
+  const syncReading = useEffectEvent(() => {
+    if (!chatBusy && !buildingCandidate && !annotationEdits.hasPending() &&
+        readerMode === 'read' && noteEditor.getSnapshot().status === 'saved') openReading();
+  });
+  useEffect(() => {
+    const refresh = () => syncReading();
+    window.addEventListener('pellucid-cloud-received',refresh);
+    return () => window.removeEventListener('pellucid-cloud-received',refresh);
+  },[]);
 
   useEffect(() => {
     if (!noteTab && deferArchive.current) {

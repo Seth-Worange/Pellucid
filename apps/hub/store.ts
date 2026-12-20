@@ -1,13 +1,14 @@
 import { noteFlowPattern } from '../../shared/note-flow.ts';
+import { openLibrary, transaction } from './library.ts';
 import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
-  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision,
+  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
 import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
@@ -299,7 +300,7 @@ function readLocalMarkdownFile(rawPath: string) {
   };
 }
 
-export function openStore(directory: string, autoTitle = () => true) {
+export function openStore(directory: string, autoTitle = () => true, zoteroDirectory?: string) {
   const archiveDir = join(directory, 'archive');
   const assetsDir = join(directory, 'assets');
   const pdfsDir = join(directory, 'pdfs');
@@ -318,6 +319,7 @@ export function openStore(directory: string, autoTitle = () => true) {
   ensureColumn(db, 'sources', 'deleted_at', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_metadata_title', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_title_manual', 'INTEGER');
+  ensureColumn(db, 'sources', 'is_zotero', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sources', 'note_title_override', 'TEXT');
   db.exec("UPDATE sources SET parse_status = 'failed' WHERE parse_status = 'parsing'");
   ensureColumn(db, 'annotations', 'color', "TEXT NOT NULL DEFAULT 'amber'");
@@ -403,14 +405,23 @@ export function openStore(directory: string, autoTitle = () => true) {
 
   const touch = (id: string) => db.prepare('UPDATE sources SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(id);
 
-  function upsertVersion(id: string, markdown: string) {
+  function upsertVersion(id: string, markdown: string, importedId?: string, web=false) {
+    // Link-only web versions retain their identities for annotation anchors.
+    // A marker never replaces a real local archive or claims to be a file.
+    const marker=web && importedId ? 'link:'+importedId : undefined;
+    if (marker && markdown===WEB_LIVE_ARCHIVE) {
+      db.prepare(`INSERT INTO versions(id,source_id,hash) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING`).run(importedId!,id,marker);
+      if (!db.prepare('SELECT 1 FROM versions WHERE id=? AND source_id=?').get(importedId!,id)) throw Error('version mismatch');
+      return importedId!;
+    }
     const digest = hash(markdown);
     const path = join(archiveDir, `${digest}.md`);
     if (!existsSync(path)) replaceFile(path, markdown);
     const version = db.prepare('SELECT id FROM versions WHERE source_id = ? AND hash = ?').get(id, digest);
-    const versionId = version ? String(version.id) : randomUUID();
+    const versionId = version ? String(version.id) : importedId ?? randomUUID();
     if (!version) {
-      db.prepare('INSERT INTO versions (id, source_id, hash) VALUES (?, ?, ?)').run(versionId, id, digest);
+      const hydrated=marker && db.prepare('UPDATE versions SET hash=? WHERE id=? AND source_id=? AND hash=?').run(digest,versionId,id,marker).changes;
+      if (!hydrated) db.prepare('INSERT INTO versions (id, source_id, hash) VALUES (?, ?, ?)').run(versionId, id, digest);
       const insert = db.prepare('INSERT INTO passages (version_id, text) VALUES (?, ?)');
       for (const passage of passages(markdown)) insert.run(versionId, passage.trim());
     }
@@ -902,11 +913,50 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     }
   }
 
+  let zoteroStorage: string | undefined;
+  function inZoteroStorage(path: string) {
+    if (/[\\/]Zotero[\\/]storage[\\/]/i.test(path)) return true;
+    if (!zoteroStorage) return false;
+    const part = relative(zoteroStorage,path);
+    return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
+  }
+
+  // Older imports only retain a file URL. Match paths locally, without reading
+  // any PDFs. Keep the origin when the library is disconnected or moved.
+  function markZoteroLinks(matches: (path:string) => boolean) {
+    const linked = db.prepare("SELECT id,url FROM sources WHERE kind='pdf' AND is_zotero=0 AND url LIKE 'file:%'").all();
+    const ids = linked.filter(row => {
+      try { return matches(fileURLToPath(String(row.url))); }
+      catch { return true; } // Never sync an unresolvable file URL.
+    });
+    if (ids.length) transaction(db, () => {
+      const mark = db.prepare('UPDATE sources SET is_zotero=1 WHERE id=?');
+      for (const row of ids) mark.run(row.id);
+    });
+  }
+
+  function configureZotero(root?: string) {
+    zoteroStorage = root && resolve(root);
+    if (zoteroStorage && basename(zoteroStorage).toLowerCase() !== 'storage') zoteroStorage = join(zoteroStorage,'storage');
+    markZoteroLinks(inZoteroStorage);
+  }
+
+  // Legacy external links can also be recognized when the user opens the
+  // catalog. Never copy Zotero's database just to run a sync.
+  function matchZoteroCatalog(catalog: ZoteroCatalog) {
+    const normalize = (path:string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+    const paths = new Set<string>();
+    for (const item of catalog.items) for (const file of item.files) paths.add(normalize(file.path));
+    markZoteroLinks(path => paths.has(normalize(path)));
+  }
+
   function importPdf(input: LocalPdfImport): Source {
     let url: string;
     let title: string;
+    let zotero = false;
     if (input.path?.trim()) {
       const resolved = resolve(input.path.trim());
+      zotero = input.origin === 'zotero' || inZoteroStorage(resolved);
       const ext = extname(resolved).toLowerCase();
       if (ext !== '.pdf') throw new HttpError(400, '仅支持导入 .pdf 文件');
       if (!existsSync(resolved) || !lstatSync(resolved).isFile()) throw new HttpError(404, '找不到该本地 PDF 文件');
@@ -937,7 +987,8 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     try {
       const existing = db.prepare('SELECT id, versionId FROM sources WHERE url = ?').get(url) as { id: string; versionId: string } | undefined;
       const id = existing?.id ?? randomUUID();
-      db.prepare('INSERT OR IGNORE INTO sources (id, kind, url, title, pdf_title_manual) VALUES (?, ?, ?, ?, 0)').run(id, 'pdf', url, title);
+      db.prepare("INSERT OR IGNORE INTO sources (id, kind, url, title, pdf_title_manual, is_zotero) VALUES (?, 'pdf', ?, ?, 0, ?)").run(id, url, title, Number(zotero));
+      if (existing && zotero) db.prepare('UPDATE sources SET is_zotero=1 WHERE id=? AND is_zotero=0').run(id);
       const versionId = existing?.versionId || upsertVersion(id, PDF_PENDING_ARCHIVE);
       db.prepare('UPDATE sources SET versionId = ?, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(versionId, id);
       db.exec('COMMIT');
@@ -970,6 +1021,11 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     let filePath: string;
     if (current.url.startsWith('file://')) {
       filePath = fileURLToPath(current.url);
+    } else if (current.url.startsWith('local://cloud/')) {
+      const name = db.prepare("SELECT json_extract(descriptor,'$.hash') AS hash FROM sync_pdfs WHERE source_id=?").get(id)?.hash;
+      if (typeof name !== 'string' || !/^[a-f0-9]{64}$/.test(name)) throw new HttpError(409, '原设备未同步 PDF 文件');
+      filePath = join(pdfsDir, name + '.pdf');
+      if (!existsSync(filePath)) throw new HttpError(409, '请登录账号并开启文件同步后下载 PDF');
     } else if (current.url.startsWith('local://pdf/')) {
       const name = current.url.slice('local://pdf/'.length);
       if (!/^[a-f0-9]{64}\.pdf$/.test(name)) throw new HttpError(400, '无效的 PDF 存储路径');
@@ -1129,6 +1185,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   }
 
   function scanArchive(digest: string, visit: (name: string) => void) {
+    if (digest.startsWith('link:')) return true;
     if (!/^[a-f0-9]{64}$/.test(digest)) return false;
     try {
       scanAssets(readFileSync(join(archiveDir, `${digest}.md`), 'utf8'), visit);
@@ -1145,6 +1202,8 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     const collect = (name: string) => assets.add(name);
     scanStoredAssets(collect, id);
     for (const digest of hashes) scanArchive(digest, collect);
+    const cloud = db.prepare("SELECT json_extract(descriptor,'$.hash') AS hash FROM sync_pdfs WHERE source_id=?").get(id)?.hash;
+    if (cloud) pdfUrls.push('local://pdf/' + cloud + '.pdf');
     return { hashes, pdfUrls, assets };
   }
 
@@ -1159,7 +1218,8 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     for (const url of pdfUrls) {
       const name = url.slice('local://pdf/'.length);
       if (!/^[a-f0-9]{64}\.pdf$/.test(name)) continue;
-      const stillUsed = db.prepare('SELECT 1 FROM sources WHERE url = ? LIMIT 1').get(url);
+      const stillUsed = db.prepare('SELECT 1 FROM sources WHERE url = ? LIMIT 1').get(url)
+        ?? db.prepare("SELECT 1 FROM sync_pdfs WHERE json_extract(descriptor,'$.hash')=? LIMIT 1").get(name.slice(0,64));
       if (!stillUsed) {
         try { rmSync(join(pdfsDir, name), { force: true }); } catch { /* ignore */ }
       }
@@ -1247,6 +1307,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
       WHERE v.source_id = ? AND v.id = ?`).get(id, versionId);
     if (String(row?.url).startsWith('local://note/')) return noteVersion(id).body;
     if (!row) throw new HttpError(404, '找不到此归档版本');
+    if (row.hash==='link:'+versionId) return WEB_LIVE_ARCHIVE;
     return readFileSync(join(archiveDir, `${row.hash}.md`), 'utf8');
   }
 
@@ -1865,8 +1926,10 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     throw error;
   }
 
+  const library = openLibrary(db);
+  configureZotero(zoteroDirectory);
   return {
-    db, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
+    db, library, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, findPdfPages, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,

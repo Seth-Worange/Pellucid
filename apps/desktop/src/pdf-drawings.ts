@@ -99,10 +99,17 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
     publish();
     void sync();
     const reconnect = () => { void sync(); };
+    const reload = () => {
+      if (session.saving || session.pending.length) return;
+      session.loaded = false;
+      void sync();
+    };
     window.addEventListener('online', reconnect);
+    window.addEventListener('pellucid-cloud-received', reload);
     return () => {
       session.active = false;
       window.removeEventListener('online', reconnect);
+      window.removeEventListener('pellucid-cloud-received', reload);
     };
   }, [publish, session, sync]);
 
