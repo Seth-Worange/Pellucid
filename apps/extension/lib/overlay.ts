@@ -29,6 +29,8 @@ export type OverlayTabMessage =
   | ({ type: 'overlay:theme' } & OverlayAppearance)
   | { type: 'overlay:close' };
 
+export type OverlayWidthMessage = { type: 'overlay:save-width'; width: number };
+
 export type PanelModeMessage =
   | { type: 'panel:open-floating'; tabId?: number }
   | { type: 'panel:close-floating'; tabId?: number };

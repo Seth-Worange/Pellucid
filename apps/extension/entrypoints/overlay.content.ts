@@ -8,6 +8,7 @@ import {
   MIN_OVERLAY_WIDTH,
   normalizeThemeMode,
   type OverlayTabMessage,
+  type OverlayWidthMessage,
 } from '../lib/overlay';
 
 export default defineContentScript({
@@ -262,7 +263,6 @@ export default defineContentScript({
     let open = false;
     let loadedTabId: number | null = null;
     let tipTimer: number | undefined;
-    const extOrigin = new URL(browser.runtime.getURL('/')).origin;
 
     const applyTheme = (mode?: ThemeMode) => {
       const normalized = normalizeThemeMode(mode);
@@ -273,12 +273,14 @@ export default defineContentScript({
     const applyWidth = (next: unknown) => {
       width = clampOverlayWidth(next);
       drawer.style.setProperty('--panel-w', `${width}px`);
+      handle.setAttribute('aria-valuenow', String(width));
     };
 
-    const persistWidth = (next: number) => {
-      if (iframe.contentWindow) {
-        iframe.contentWindow.postMessage({ type: 'pellucid:overlay:width', width: next }, extOrigin);
-      }
+    // A newly navigated frame still belongs to the host page. Persist in
+    // the extension worker even if the panel has not finished loading yet.
+    const persistWidth = () => {
+      const message: OverlayWidthMessage = { type: 'overlay:save-width', width };
+      void browser.runtime.sendMessage(message).catch(() => {});
     };
 
     const hideTip = () => {
@@ -309,20 +311,16 @@ export default defineContentScript({
 
     const setOpen = (next: boolean, tabId?: number, theme?: ThemeMode, savedWidth?: number) => {
       if (theme !== undefined) applyTheme(theme);
-      if (savedWidth !== undefined) applyWidth(savedWidth);
+      if (next && !open && savedWidth !== undefined) applyWidth(savedWidth);
       if (next && tabId !== undefined) ensureFrame(tabId);
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
-      if (iframe.contentWindow) {
-        iframe.contentWindow.postMessage({ type: 'pellucid:overlay:state', open: next }, extOrigin);
-      }
     };
 
     handle.addEventListener('dblclick', () => {
       applyWidth(DEFAULT_OVERLAY_WIDTH);
-      handle.setAttribute('aria-valuenow', String(DEFAULT_OVERLAY_WIDTH));
-      persistWidth(DEFAULT_OVERLAY_WIDTH);
+      persistWidth();
     });
 
     handle.addEventListener('keydown', event => {
@@ -333,10 +331,8 @@ export default defineContentScript({
       else if (event.key === 'End') next = MIN_OVERLAY_WIDTH;
       if (next === null) return;
       event.preventDefault();
-      const clamped = clampOverlayWidth(next);
-      applyWidth(clamped);
-      handle.setAttribute('aria-valuenow', String(clamped));
-      persistWidth(clamped);
+      applyWidth(next);
+      persistWidth();
     });
 
     handle.addEventListener('pointerdown', event => {
@@ -346,32 +342,20 @@ export default defineContentScript({
       handle.setPointerCapture(event.pointerId);
       drawer.classList.add('is-resizing');
       const onMove = (ev: PointerEvent) => {
-        const next = Math.max(MIN_OVERLAY_WIDTH, Math.min(MAX_OVERLAY_WIDTH, Math.round(startW + (startX - ev.clientX))));
-        applyWidth(next);
+        applyWidth(startW + startX - ev.clientX);
       };
       const onUp = () => {
         drawer.classList.remove('is-resizing');
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onUp);
         handle.removeEventListener('pointercancel', onUp);
-        persistWidth(width);
+        if (width !== startW) persistWidth();
       };
       handle.addEventListener('pointermove', onMove);
       handle.addEventListener('pointerup', onUp);
       handle.addEventListener('pointercancel', onUp);
     });
 
-    const onWindowMessage = (event: MessageEvent) => {
-      if (event.origin !== extOrigin || event.source !== iframe.contentWindow) return;
-      if (!event.data || typeof event.data !== 'object') return;
-      if (event.data.type === 'pellucid:overlay:close') {
-        setOpen(false);
-      } else if (event.data.type === 'pellucid:overlay:sync') {
-        if (event.data.theme !== undefined) applyTheme(event.data.theme as ThemeMode);
-        if (event.data.width !== undefined) applyWidth(event.data.width);
-      }
-    };
-    window.addEventListener('message', onWindowMessage);
 
     const onRuntimeMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (msg: OverlayTabMessage, _sender, sendResponse) => {
       if (!msg || typeof msg !== 'object') return;
@@ -407,7 +391,6 @@ export default defineContentScript({
 
     ctx.onInvalidated(() => {
       hideTip();
-      window.removeEventListener('message', onWindowMessage);
       browser.runtime.onMessage.removeListener(onRuntimeMessage);
       host.remove();
     });

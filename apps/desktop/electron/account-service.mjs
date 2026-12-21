@@ -5,6 +5,20 @@ export const accountWorker = 'https://pellucid-sync-test.pellucid.workers.dev';
 const project = 'https://lnyrwplnvahncnapiqcx.supabase.co';
 const endpoints = ['PELLUCID_SUPABASE_URL', 'PELLUCID_SUPABASE_PUBLISHABLE_KEY', 'PELLUCID_R2_WORKER_URL'];
 
+// Resolve only configured service origins. No request paths, tokens, or user
+// content are passed to the desktop process or to a system PAC script.
+export async function accountProxy(origin, services, resolveProxy) {
+  if (typeof origin !== 'string' || !services.some(value => {
+    const url = value && URL.parse(value);
+    return url?.protocol === 'https:' && url.origin === origin;
+  })) return null;
+  try {
+    return await resolveProxy(origin + '/');
+  } catch {
+    return null;
+  }
+}
+
 // Only public client configuration may cross the packaging boundary.
 export function publicAccountConfig(value) {
   if (value?.project !== project || typeof value.key !== 'string' ||

@@ -37,7 +37,7 @@ import type {
   HubStatus, HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, ThemeMode, Turn,
 } from '../../../../shared/protocol.ts';
 import { api, ApiError, errorMessage, request, storedToken, unwrap } from '../../lib/api';
-import { clampOverlayWidth, normalizePanelMode, normalizeThemeMode, OVERLAY_WIDTH_KEY, PANEL_MODE_KEY, type PanelMode } from '../../lib/overlay';
+import { normalizePanelMode, normalizeThemeMode, PANEL_MODE_KEY, type PanelMode } from '../../lib/overlay';
 import { TooltipLayer } from '../../../../shared/TooltipLayer.tsx';
 import { LiquidGlassFilters } from '../../../../shared/LiquidGlassFilters.tsx';
 import '@fontsource-variable/inter';
@@ -70,9 +70,6 @@ const BOUND_TAB_ID = (() => {
 document.body.dataset.mode = IS_FLOATING ? 'floating' : 'docked';
 
 function closeFloatingHost() {
-  try {
-    window.parent.postMessage({ type: 'pellucid:overlay:close' }, '*');
-  } catch {}
   void browser.runtime.sendMessage({ type: 'panel:close-floating', tabId: BOUND_TAB_ID }).catch(() => {});
 }
 
@@ -198,25 +195,7 @@ function Panel() {
     root.style.setProperty('--toolbar-glass-blur', `${appearance.blur}px`);
     if (themeMode === 'system') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', themeMode);
-    if (IS_FLOATING) {
-      try {
-        window.parent.postMessage({ type: 'pellucid:overlay:sync', theme: themeMode }, '*');
-      } catch {}
-    }
   }, [appearance.opacity, appearance.blur, themeMode]);
-
-  useEffect(() => {
-    if (!IS_FLOATING) return;
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== window.parent || !event.data || typeof event.data !== 'object') return;
-      if (event.data.type === 'pellucid:overlay:width' && event.data.width !== undefined) {
-        const clamped = clampOverlayWidth(event.data.width);
-        void browser.storage.local.set({ [OVERLAY_WIDTH_KEY]: clamped }).catch(() => {});
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, []);
 
   useEffect(() => {
     if (!modeNotice) return;
@@ -319,8 +298,7 @@ function Panel() {
   }
 
   useEffect(() => {
-    void browser.storage.local.get(['appearance', PANEL_MODE_KEY, OVERLAY_WIDTH_KEY]).then(saved => {
-      let resolvedTheme = normalizeThemeMode(DEFAULT_APPEARANCE.theme);
+    void browser.storage.local.get(['appearance', PANEL_MODE_KEY]).then(saved => {
       if (saved.appearance && typeof saved.appearance === 'object') {
         const rawSaved = saved.appearance as Partial<AppearanceSettings>;
         const isLegacyDefault =
@@ -332,18 +310,8 @@ function Panel() {
           ...(isLegacyDefault ? { opacity: DEFAULT_APPEARANCE.opacity, blur: DEFAULT_APPEARANCE.blur } : {}),
         };
         setAppearance(merged);
-        resolvedTheme = normalizeThemeMode(merged.theme);
       }
       setPanelMode(normalizePanelMode(saved[PANEL_MODE_KEY]));
-      if (IS_FLOATING) {
-        try {
-          window.parent.postMessage({
-            type: 'pellucid:overlay:sync',
-            theme: resolvedTheme,
-            ...(saved[OVERLAY_WIDTH_KEY] !== undefined ? { width: clampOverlayWidth(saved[OVERLAY_WIDTH_KEY]) } : {}),
-          }, '*');
-        } catch {}
-      }
     }).catch(() => {});
 
     void storedToken().then(async value => {

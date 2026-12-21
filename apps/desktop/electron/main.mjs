@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createRequire } from 'node:module';
 import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { createUpdates, updateHistory } from './updates.mjs';
-import { accountDefaults } from './account-service.mjs';
+import { accountDefaults, accountProxy } from './account-service.mjs';
 import { oauthURL } from './oauth.mjs';
 import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from './storage.mjs';
 import { noteFilename, saveNoteFile } from './note-files.mjs';
@@ -33,6 +33,7 @@ const envPath = join(isPackaged || preview ? app.getPath('userData') : repoRoot,
 const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {};
 const accountEnv = isPackaged ? accountDefaults(here, process.env, fileEnv) : {};
 const accountProject = process.env.PELLUCID_SUPABASE_URL ?? fileEnv.PELLUCID_SUPABASE_URL ?? accountEnv.PELLUCID_SUPABASE_URL;
+const accountWorker = process.env.PELLUCID_R2_WORKER_URL ?? fileEnv.PELLUCID_R2_WORKER_URL ?? accountEnv.PELLUCID_R2_WORKER_URL;
 const fixedLocation = !preview && !!(process.env.PELLUCID_DATA_DIR || fileEnv.PELLUCID_DATA_DIR);
 const storageConfig = join(app.getPath('userData'), isPackaged ? 'storage.json' : 'storage-dev.json');
 const applicationRoot = isPackaged ? resolve(process.resourcesPath, isMac ? '../..' : '..') : undefined;
@@ -182,11 +183,15 @@ function normalizeProxyUrl(raw) {
   return hostPort ? `http://${hostPort}` : '';
 }
 
-const localProxyEnv = { NODE_USE_ENV_PROXY: '1', NO_PROXY: '127.0.0.1,localhost,::1' };
+const explicitProxy = ['HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy'].some(key => process.env[key] || fileEnv[key]);
+const localProxyEnv = {
+  NODE_USE_ENV_PROXY: '1', NO_PROXY: '127.0.0.1,localhost,::1',
+  PELLUCID_SYSTEM_CLOUD_PROXY: explicitProxy ? '0' : '1',
+};
 
 async function resolveSystemProxyEnv() {
   const proxyEnv = { ...localProxyEnv };
-  if (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy) {
+  if (explicitProxy) {
     return proxyEnv;
   }
   let proxyUrl = '';
@@ -338,6 +343,12 @@ async function startHub() {
   hubProcess = child;
   child.on('message', message => {
     if (hubProcess !== child || !message || typeof message !== 'object') return;
+    if (message.type === 'cloud-proxy' && !explicitProxy) {
+      void accountProxy(message.origin, [accountProject, accountWorker], url => session.defaultSession.resolveProxy(url))
+        .then(proxy => {
+          if (child.connected) child.send({type:'cloud-proxy-result',id:message.id,proxy}, () => {});
+        });
+    }
     if (message.type === 'oauth-open') {
       const url = oauthURL(accountProject, message);
       const reply = opened => {

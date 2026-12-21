@@ -41,6 +41,10 @@ export function AccountSecurity({locale,status,email,session,busy,waiting,rechec
     setError('');setNotice('');
     const result=await run({op,session,...params});
     if (!result) return;
+    if (op==='devices' && result==='deviceConnection' && rows.length) {
+      setNotice(l('暂时无法连接，显示上次的设备列表。','Could not connect. Showing the last known device list.'));
+      return;
+    }
     if (typeof result==='string') { setError(errorText(locale,result));return; }
     open();
     if (op==='renameDevice') setEditing(undefined);

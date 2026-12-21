@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createHub } from '../../hub/server.ts';
 import { HUB_URL } from '../../../shared/protocol.ts';
-import { accountDefaults, accountWorker } from '../electron/account-service.mjs';
+import { accountDefaults, accountProxy, accountWorker } from '../electron/account-service.mjs';
 import { stageAccounts } from './package-accounts.mjs';
 
 const config = {
@@ -18,6 +18,20 @@ function sandbox(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('desktop proxy resolution is limited to configured account origins', async () => {
+  const calls = [];
+  const resolve = origin => accountProxy(origin, [config.project,accountWorker,undefined], url => {
+    calls.push(url);
+    return 'DIRECT';
+  });
+  for (const invalid of ['https://other.test', config.project+'.other.test', accountWorker+'/account', config.project+'?code=secret'])
+    assert.equal(await resolve(invalid), null);
+  assert.equal(await resolve(config.project), 'DIRECT');
+  assert.equal(await resolve(accountWorker), 'DIRECT');
+  assert.deepEqual(calls, [config.project+'/',accountWorker+'/']);
+  assert.equal(await accountProxy(accountWorker,[accountWorker],()=>{ throw Error('proxy offline'); }),null);
+});
 
 test('a clean installation exposes sign-in without enabling sync or contacting the cloud', async t => {
   const dir = sandbox(t);

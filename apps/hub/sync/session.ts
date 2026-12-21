@@ -9,6 +9,11 @@ import type { LoginLocale, LoginOutcome } from './oauth-page.ts';
 export type Credentials = (key: string, value?: string | null) => Promise<string | null>;
 // Only failures reported by the HTTP transport qualify for offline editing.
 export class CloudOffline extends Error {}
+const interrupted = new Set(['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN']);
+
+function gatewayPage(response:Response) {
+  return [400,401,403,407].includes(response.status) && /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
+}
 export const credentialIPC: Credentials = async (key,value) => {
   if (!process.send || !process.connected) {
     if (value===null) throw new HttpError(503,'无法清除本机登录凭据');
@@ -136,21 +141,44 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     retryAt[method]=Date.now()+60000;
     mailQuota.delete(method);
   }
+  // A switch can break an already-open tunnel after proxy resolution.
+  // Only repeat explicit reads, once, inside the original timeout. Never
+  // replay token rotation, account changes, or metered file transfers.
+  async function accountRequest(target:string, init:RequestInit, read=false) {
+    for (let attempt=0; ; attempt++) {
+      init.signal?.throwIfAborted();
+      try {
+        const response=await request(target,init);
+        // A proxy block page is not a session revocation from Auth.
+        if (gatewayPage(response)) {
+          void response.body?.cancel().catch(()=>{});
+          throw new HttpError(503,'请检查网络或代理设置');
+        }
+        return response;
+      } catch (cause) {
+        if (cause instanceof TypeError) {
+          const code=(cause.cause as NodeJS.ErrnoException|undefined)?.code;
+          if (read && attempt===0 && code && interrupted.has(code)) continue;
+          if (!init.signal?.aborted) throw new CloudOffline('云服务连接中断',{cause});
+        }
+        if (cause instanceof DOMException && cause.name==='TimeoutError')
+          throw new CloudOffline('云服务连接超时',{cause});
+        throw cause;
+      }
+    }
+  }
   async function api(path:string, payload:unknown, bearer?:string, method?:SignInMethod, cancel=controller.signal, verb?:'DELETE') {
     if (!configured) throw new HttpError(409,'尚未配置云同步');
     if (method) checkRetry(method);
     const signal=AbortSignal.any([cancel,AbortSignal.timeout(25000)]);
-    const response = await request(url + path, {
+    const deviceRead=path==='/rest/v1/rpc/pellucid_sync' && !!payload && typeof payload==='object' &&
+      'op' in payload && payload.op==='devices';
+    const response = await accountRequest(url + path, {
       method:verb ?? (payload===undefined?'GET':method==='setPassword'?'PUT':'POST'),
       redirect:'error',cache:'no-store',signal,
       headers:{apikey,'Content-Type':'application/json',...(bearer && { Authorization:'Bearer ' + bearer })},
       body:JSON.stringify(payload),
-    }).catch((cause:unknown)=>{
-      if (!cancel.aborted && (cause instanceof TypeError || cause instanceof DOMException && cause.name==='TimeoutError')) {
-        throw new CloudOffline('云服务连接中断',{cause});
-      }
-      throw cause;
-    });
+    },deviceRead);
     if (!response.ok) {
       const error = await response.json().catch(() => ({})) as {message?:string;msg?:string;error_code?:string;code?:string};
       signal.throwIfAborted();
@@ -600,12 +628,12 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       if (expected!==authSession) throw new HttpError(401,'登录已更改');
       // Only the settings UI needs the supplemental counters. Older hosts
       // without this RPC can still serve a profile and accept edits.
-      const [response,plan,info] = await Promise.all([request(worker+'/account',{
+      const [response,plan,info] = await Promise.all([accountRequest(worker+'/account',{
         method:profile?'PUT':'GET',redirect:'error',cache:'no-store',
         signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]),
         headers:{'X-Pellucid-Device':device,Authorization:'Bearer '+jwt,...(profile && {'Content-Type':'application/json'})},
         body:profile ? JSON.stringify(profile) : undefined,
-      }),refreshPlan && !profile ? refreshMembership(session) : undefined,
+      },!profile),refreshPlan && !profile ? refreshMembership(session) : undefined,
       includeInfo && !profile ? api('/rest/v1/rpc/pellucid_account_info',{device_id:device},jwt,undefined,
         AbortSignal.any([controller.signal,AbortSignal.timeout(5000)]))
         .then(value=>z.strictObject({passwordSet:z.boolean(),textUsage:z.strictObject({

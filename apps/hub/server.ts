@@ -25,7 +25,7 @@ import { searchWeb } from './web-search.ts';
 import { readZotero } from './zotero.ts';
 import { createCloud } from './sync/cloud.ts';
 import type { OpenOAuth } from './sync/oauth.ts';
-import { SignInError } from './sync/session.ts';
+import { CloudOffline, SignInError } from './sync/session.ts';
 import type { Credentials } from './sync/session.ts';
 import { createSelectionTranslator } from './translation.ts';
 
@@ -499,6 +499,7 @@ export function createHub(options: HubOptions) {
       reply.header('Cache-Control','no-store');
       try { return await cloud.profile(request.body); }
       catch (error) {
+        if (error instanceof CloudOffline) return reply.code(503).send({message:'请检查网络或代理设置',profileError:503});
         if (error instanceof HttpError) return reply.code(error.status).send({message:error.message,profileError:error.status});
         if (error instanceof z.ZodError) throw error;
         throw new HttpError(502,'暂时无法访问个人资料');

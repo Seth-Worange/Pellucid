@@ -11,6 +11,7 @@ import {
   OVERLAY_WIDTH_KEY,
   PANEL_MODE_KEY,
   type OverlayTabMessage,
+  type OverlayWidthMessage,
   type PanelMode,
   type PanelModeMessage,
 } from '../lib/overlay';
@@ -257,8 +258,13 @@ export default defineBackground(() => {
     return { queued: false, sourceId };
   }
 
-  browser.runtime.onMessage.addListener((message: BackgroundRequest | PanelModeMessage, sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((message: BackgroundRequest | PanelModeMessage | OverlayWidthMessage, sender, sendResponse) => {
     if (sender.id !== browser.runtime.id) return;
+    if (message.type === 'overlay:save-width') {
+      if (sender.frameId !== 0 || sender.tab?.id === undefined || !isInjectableUrl(sender.url) || !Number.isFinite(message.width)) return;
+      const width = clampOverlayWidth(message.width);
+      return respond(privateStorage.then(() => browser.storage.local.set({ [OVERLAY_WIDTH_KEY]: width })), sendResponse);
+    }
     const panelPrefix = browser.runtime.getURL('/sidepanel.html');
     const fromPanel = Boolean(sender.url && sender.url.startsWith(panelPrefix));
 

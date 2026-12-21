@@ -897,6 +897,92 @@ function authHub(t:TestContext,cloudFetch:typeof fetch) {
   };
 }
 
+test('proxy interruptions retry only account reads, keep the session, and distinguish a real revocation',async t=>{
+  const dir=directory();
+  const email='reader@example.org';
+  const profile={revision:0,avatar:null,displayName:'Reader',bio:''};
+  const quota={stored:1,reserved:1,limit:100};
+  let mode:'recover'|'offline'|'gateway'|'revoked'|'healthy'='recover';
+  const calls:Record<string,number>={};
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',
+    env:{...authEnv,PELLUCID_R2_WORKER_URL:'https://files.example.org'},
+    cloudFetch:async(url,init)=>{
+      const path=new URL(String(url)).pathname;
+      if (path==='/auth/v1/verify') return Response.json({
+        user:{email,id:randomUUID()},access_token:'test',refresh_token:'refresh',expires_in:3600,
+      });
+      const body=init?.body ? JSON.parse(String(init.body)) : {};
+      const op=path==='/account' ? init!.method! : body.op;
+      calls[op]=(calls[op]??0)+1;
+      if (op==='register') return Response.json([]);
+      if (mode==='gateway') return new Response('<html>blocked</html>',{status:403,headers:{'Content-Type':'text/html'}});
+      if (mode==='revoked') return Response.json({message:'device revoked'},{status:400});
+      if (mode==='offline' || (mode==='recover' && calls[op]===1))
+        throw new TypeError('fetch failed',{cause:{code:'ECONNRESET'}});
+      return Response.json(op==='devices' ? [] : {profile,quota});
+    }});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const call=(payload:object)=>hub.inject({method:'POST',url:'/v1/cloud/action',headers,payload});
+  const {authSession:session}= (await call({op:'verify',email,code:'123456'})).json();
+  assert.ok(session);
+  const devices=()=>call({op:'devices',session});
+  const account=(edit=false)=>hub.inject({method:'POST',url:'/v1/cloud/profile',headers,payload:{session,...(edit&&{profile})}});
+  assert.equal((await devices()).statusCode,200);
+  assert.deepEqual((await account()).json(),{profile,quota});
+  assert.equal(calls.devices,2);
+  assert.equal(calls.GET,2);
+  mode='offline';
+  assert.equal((await devices()).json().signInError,'deviceConnection');
+  assert.equal((await account()).json().profileError,503);
+  assert.equal((await account(true)).json().profileError,503);
+  assert.equal(calls.PUT,1);
+  assert.equal(calls.devices,4);
+  assert.equal(calls.GET,4);
+  mode='gateway';
+  assert.equal((await devices()).json().signInError,'deviceConnection');
+  assert.equal((await account()).json().profileError,503);
+  assert.equal(calls.devices,5);
+  assert.equal(calls.GET,5);
+  mode='healthy';
+  assert.equal((await devices()).json().authSession,session);
+  mode='revoked';
+  assert.equal((await devices()).statusCode,401);
+  assert.equal((await hub.inject({url:'/v1/cloud/status',headers})).json().authSession,undefined);
+});
+
+test('a device refresh clears a startup outage without enabling sync or discarding saved credentials',async t=>{
+  const dir=directory();
+  const user={id:randomUUID(),email:'reader@example.org'};
+  const vaultWrites:unknown[]=[];
+  let online=false;
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',env:authEnv,
+    credentials:async (_key,value)=>{
+      if (value===undefined) return 'saved';
+      vaultWrites.push(value);
+      return null;
+    },
+    cloudFetch:async(url,init)=>{
+      if (String(url).endsWith('grant_type=refresh_token'))
+        return Response.json({user,access_token:'test',refresh_token:'renewed',expires_in:3600});
+      assert.equal(JSON.parse(String(init?.body)).op,'devices');
+      if (!online) throw new TypeError('connection unavailable');
+      return Response.json([]);
+    }});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const status=(await hub.inject({url:'/v1/cloud/status',headers})).json();
+  assert.equal(status.email,user.email);
+  assert.equal(status.error,'network');
+  online=true;
+  const result=await hub.inject({method:'POST',url:'/v1/cloud/action',headers,payload:{op:'devices',session:status.authSession}});
+  assert.equal(result.statusCode,200);
+  assert.equal(result.json().error,undefined);
+  assert.equal(result.json().enabled,false);
+  assert.equal(result.json().authSession,status.authSession);
+  assert.deepEqual(vaultWrites,['renewed']);
+});
+
 test('invitation codes reserve an address without starting a session or sharing credentials',async t=>{
   const email='reader@example.org',code=randomUUID().replaceAll('-','');
   const action={op:'claimInvite',email,code};

@@ -176,15 +176,23 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   // A signed-in device can be logged out remotely even with sync paused.
   // Check on foreground and occasionally while idle, never on every UI poll.
   let checkedAt=0;
+  async function refreshDevices() {
+    devices=await session.devices('devices');
+    // With sync disabled there will be no subsequent sync to clear a
+    // connection warning left by startup restoration.
+    if (!enabled() && error==='network') error=undefined;
+  }
   async function checkDevices() {
     checkedAt=Date.now();
     try {
-      devices=await session.devices('devices');
+      await refreshDevices();
     } catch (e) {
       if (e instanceof HttpError && e.status===401) {
         error='login';
         await clearLogin(true);
       }
+      if (e instanceof CloudOffline || (e instanceof HttpError && e.status===503))
+        throw new SignInError('deviceConnection',503);
       throw e;
     }
   }
@@ -199,7 +207,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     offlineRestore=false;
     retryRestore=false;
     if (!session.email) return;
-    devices = await session.devices('devices');
+    await refreshDevices();
     checkedAt=Date.now();
     if (enabled()) await synchronize();
   }

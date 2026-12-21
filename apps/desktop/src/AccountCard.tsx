@@ -95,6 +95,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   const logout=l('退出登录','Sign out');
   const blocked=!!busy || waiting;
   const conflict=error===409;
+  const stale=error===503 && !!data && !draft;
   async function pick(image:File) {
     if (!data || blocked || conflict) return;
     const id=++sequence.current;
@@ -112,9 +113,14 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
     error==='plan' ? l('会员等级和登录方式暂未刷新，请重试。','Could not refresh your plan and sign-in methods. Try again.') :
     error==='invalid' ? l('请检查昵称中的特殊字符。','Check your name for unsupported characters.') :
     error===401 ? l('登录已失效，请重新登录。','Session expired. Sign in again.') :
+    error===503 && draft ? l('未能确认保存结果，请检查网络或代理设置。','Could not confirm changes. Check your network or proxy settings.') :
+    error===503 ? l('无法刷新资料，请检查网络或代理设置。','Could not refresh your profile. Check your network or proxy settings.') :
     error===429 ? l('今天的修改次数已达上限。','Daily profile edit limit reached.') :
     conflict ? l('其他设备已修改资料。重新加载会放弃本次编辑。','Profile changed on another device. Reloading discards your edits.') :
     error ? l('暂时无法访问个人资料，请重试。','Profile unavailable. Try again.') : '';
+  const feedback=stale ? <small role="status" className="muted">
+    {l('正在显示上次的资料，请检查网络或代理后刷新。','Showing your last saved profile. Check your network or proxy, then refresh.')}
+  </small> : message && <p role="alert" className="error">{message}</p>;
 
   if (storageOnly) return session ? <section className="settings-card settings-stack account-space" aria-busy={!!busy}>
     <div className="account-quota">
@@ -146,7 +152,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
       </>}
     </div>
     {textSpace}
-    {message && <p role="alert" className="error">{message}</p>}
+    {feedback}
   </section> : null;
 
   return <section className="settings-card settings-stack account-card" aria-busy={!!busy}>
@@ -201,7 +207,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
         </div>
       </div>
     </form>}
-    {message && <p role="alert" className="error">{message}</p>}
+    {feedback}
     {!draft && children?.(data)}
     {openAdmin && !draft && <button type="button" className="ghost account-entry" disabled={blocked} onClick={openAdmin}>
       <ShieldCheck size={16}/>{l('管理后台','Admin console')}<ExternalLink size={15}/>

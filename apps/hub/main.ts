@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { HUB_URL, PREVIEW_HUB_URL } from '../../shared/protocol.ts';
 import { createHub } from './server.ts';
 import { credentialIPC } from './sync/session.ts';
+import { desktopCloudTransport } from './sync/transport.ts';
 
 const dataDir = resolve(process.env.PELLUCID_DATA_DIR || '.pellucid');
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -51,8 +52,11 @@ function confirmExtension(code: string, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+const cloudTransport = process.send && process.env.PELLUCID_SYSTEM_CLOUD_PROXY==='1'
+  ? desktopCloudTransport() : undefined;
 const app = createHub({
   preview,
+  cloudFetch: cloudTransport?.request,
   credentials: process.send ? credentialIPC : undefined,
   token,
   confirmExtension: process.send ? confirmExtension : undefined,
@@ -63,6 +67,7 @@ const app = createHub({
   workbenchDir,
   env: process.env,
 });
+if (cloudTransport) app.addHook('onClose', () => cloudTransport.close());
 if (process.send) {
   // Include requests from the extension, which the desktop renderer cannot see.
   let active = 0;
