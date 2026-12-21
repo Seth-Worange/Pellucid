@@ -11,7 +11,7 @@ import { projectedParts, snapshot, validateParts, type Parts } from './document.
 import { nameLimit, profileText, validProfile, type Profile } from '../../../shared/account.ts';
 
 const profileCommand = z.strictObject({
-  session:z.uuid(),profile:z.custom<Profile>(validProfile).optional(),refreshPlan:z.boolean().optional(),
+  session:z.uuid(),profile:z.custom<Profile>(validProfile).optional(),refreshPlan:z.boolean().optional(),includeInfo:z.boolean().optional(),
 });
 
 const email = z.email().max(320);
@@ -26,6 +26,7 @@ const command = z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('send'),email,existingOnly:z.literal(true).optional(),callbackLocale:z.enum(['zh','en']).optional()}),
   z.strictObject({op:z.literal('verify'),email,code:z.string().trim().min(1).max(1400)}),
   z.strictObject({op:z.literal('password'),email,password}),
+  z.strictObject({op:z.literal('claimInvite'),email,code:z.string().regex(/^[a-f0-9]{32}$/)}),
   z.strictObject({op:z.literal('signup'),email,password,callbackLocale:z.enum(['zh','en']).optional()}),
   z.strictObject({op:z.literal('finishEmail'),attempt:z.uuid()}),
   z.strictObject({op:z.literal('cancelEmail'),attempt:z.uuid()}),
@@ -70,7 +71,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     return {
       configured:session.configured,filesAvailable:session.filesAvailable && blocked!==1,device,devices,email:session.email,
       oauthProviders:session.oauthProviders,oauthPending:session.oauthPending,linkedProviders:session.linkedProviders,
-      identities:session.identities,mail:session.mail,recentLogin:session.recentLogin,
+      identities:session.identities,mail:session.mail,recentLogin:session.recentLogin,resetAllowed:session.resetAllowed,
       plan:session.plan,admin:session.admin,adminUrl:session.adminUrl,profileSession:session.profileSession,authSession:session.authSession,
       fileLimit:same && (blocked===1 || blocked===2),
       fileUnavailable:same && blocked===3,
@@ -227,6 +228,11 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     await exclusive(async () => {
       if ('session' in input && input.session && input.session!==session.authSession)
         throw new SignInError('session',session.email ? 409 : 401);
+      if (input.op==='claimInvite') {
+        if (session.email) throw new HttpError(409,'请先退出当前账号');
+        await session.claimInvite(input.code,input.email);
+        return;
+      }
       if (input.op === 'logout') {
         error=undefined;
         await clearLogin();
@@ -328,7 +334,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     configured:session.configured,status,act,notes,
     profile(raw:unknown) {
       const input=profileCommand.parse(raw);
-      return session.profile(input.session,input.profile,input.refreshPlan);
+      return session.profile(input.session,input.profile,input.refreshPlan,input.includeInfo);
     },
     compare(key:string) {
       if (!bound()) throw new HttpError(403,'请先登录');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { avatarSize } from '../../../shared/account.ts';
-import { initial, readAccount, subscribeAccount, titleAccount, updateTitleAccount, updateTitlePortrait } from '../src/account-profile.ts';
+import { cachedAccount, initial, passwordSaved, readAccount, rememberAccount, subscribeAccount, titleAccount, updateTitleAccount, updateTitlePortrait } from '../src/account-profile.ts';
 
 const session = id => ({authSession:id, profileSession:id, email:'reader@example.org'});
 const avatar = Buffer.alloc(avatarSize * avatarSize * 4, 128).toString('base64');
@@ -32,6 +32,34 @@ test('the title keeps the latest saved portrait across status polls and clears i
   updateTitlePortrait('two',profile);
   assert.equal(titleAccount(),undefined);
   assert.equal(initial('👩🏽‍💻 Lin'),'👩🏽‍💻');
+});
+
+test('settings reuse the latest portrait, keep plan changes and drop data after sign-out',async t=>{
+  t.after(()=>updateTitleAccount());
+  updateTitleAccount({...session('one'),plan:'plus'});
+  let calls=0;
+  const api=async (_path,_token,body)=>{
+    calls++;
+    assert.deepEqual(body,{session:'one',includeInfo:true});
+    return {profile,passwordSet:false,quota:{stored:1,limit:500}};
+  };
+  const first=await readAccount(api,'local','one');
+  assert.equal(cachedAccount('one'),first);
+  updateTitleAccount({...session('one'),plan:'pro'});
+  assert.equal(titleAccount().plan,'pro');
+  assert.equal(titleAccount().pixels,avatar);
+  assert.equal(await readAccount(api,'local','one'),first);
+  assert.equal(calls,1);
+  const stale=readAccount(api,'local','one',true);
+  rememberAccount('one',{profile:{...profile,avatar:null,revision:2}});
+  passwordSaved('one');
+  assert.equal((await stale).profile.avatar,null);
+  assert.equal(cachedAccount('one').passwordSet,true);
+  const late=readAccount(api,'local','one',true);
+  updateTitleAccount();
+  await late;
+  assert.equal(cachedAccount('one'),undefined);
+  assert.equal(titleAccount(),undefined);
 });
 
 test('a profile read is shared only while pending for the same session and can recover from failure', async () => {

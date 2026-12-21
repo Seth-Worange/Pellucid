@@ -1,7 +1,6 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { DEFAULT_APPEARANCE, type ThemeMode } from '../../../shared/protocol.ts';
-import { LiquidGlassController } from '../../../shared/liquid-glass-engine.ts';
 import {
   clampOverlayWidth,
   DEFAULT_OVERLAY_WIDTH,
@@ -61,7 +60,14 @@ export default defineContentScript({
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(`
       :host {
-        all: initial;
+        /* Stay outside the page's layout and any transformed scrolling body. */
+        all: initial !important;
+        display: block !important;
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 2147483646 !important;
+        pointer-events: none !important;
+        overflow: clip !important;
       }
       @keyframes tipIn {
         from { opacity: 0; transform: translate(4px, -50%); }
@@ -69,11 +75,11 @@ export default defineContentScript({
       }
       .drawer {
         --panel-w: ${DEFAULT_OVERLAY_WIDTH}px;
-        position: fixed;
+        position: absolute;
         top: 12px;
         right: 12px;
         bottom: 12px;
-        width: min(var(--panel-w), calc(100vw - 24px));
+        width: min(var(--panel-w), calc(100% - 24px));
         z-index: 2147483646;
         display: flex;
         border-radius: 21px;
@@ -86,7 +92,7 @@ export default defineContentScript({
           0 0 0 0.5px rgba(15, 23, 42, 0.10),
           0 12px 32px -4px rgba(15, 23, 42, 0.18),
           0 28px 68px -12px rgba(15, 23, 42, 0.24);
-        transform: translateX(calc(100% + 28px));
+        transform: translate3d(calc(100% + 28px), 0, 0);
         opacity: 0;
         pointer-events: none;
         visibility: hidden;
@@ -96,8 +102,8 @@ export default defineContentScript({
           visibility 0s linear 260ms;
       }
       .drawer[data-open='true'] {
-        /* transform: none avoids keeping the iframe on a transformed GPU layer, preserving crisp text */
-        transform: none;
+        /* Keep the same compositing boundary when the slide ends. */
+        transform: translate3d(0, 0, 0);
         opacity: 1;
         pointer-events: auto;
         visibility: visible;
@@ -118,11 +124,10 @@ export default defineContentScript({
         height: min(140px, 100%);
         border-radius: inherit;
         pointer-events: none;
-        --glass-lens: initial;
-        --lg-scatter: 7px;
         background: linear-gradient(transparent 34%, var(--panel-paper) 93%),
           color-mix(in srgb, var(--panel-paper) var(--panel-tint), transparent);
-        backdrop-filter: blur(var(--panel-blur)) saturate(135%) var(--glass-lens, blur(var(--lg-scatter)));
+        /* Do not resample a displacement map over a moving page. */
+        backdrop-filter: blur(var(--panel-blur)) saturate(135%);
       }
       .frame-wrap {
         position: relative;
@@ -247,12 +252,10 @@ export default defineContentScript({
       }
     `);
     shadow.adoptedStyleSheets = [sheet];
-    (document.body ?? document.documentElement).append(host);
+    document.documentElement.append(host);
 
-    const materials = new LiquidGlassController(shadow, 'panel-lg', false);
     const applyGlass = ({ blur = DEFAULT_APPEARANCE.blur, opacity = DEFAULT_APPEARANCE.opacity }: typeof DEFAULT_APPEARANCE) => {
       drawer.style.setProperty('--panel-blur', `${blur}px`);
-      glass.style.setProperty('--lg-scatter', `${Math.min(7, blur * 3.5)}px`);
       drawer.style.setProperty('--panel-tint', `${Math.min(100, 50 + opacity * 100)}%`);
     };
     let width = DEFAULT_OVERLAY_WIDTH;
@@ -311,11 +314,6 @@ export default defineContentScript({
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
-      if (next) {
-        materials.attach(glass, 'control');
-      } else {
-        materials.detach(glass);
-      }
       if (iframe.contentWindow) {
         iframe.contentWindow.postMessage({ type: 'pellucid:overlay:state', open: next }, extOrigin);
       }
@@ -386,7 +384,6 @@ export default defineContentScript({
       }
       if (msg.type === 'overlay:theme') {
         applyTheme(msg.theme);
-        if (open) materials.refreshAll();
         sendResponse({ ok: true, open });
         return true;
       }
@@ -410,7 +407,6 @@ export default defineContentScript({
 
     ctx.onInvalidated(() => {
       hideTip();
-      materials.dispose();
       window.removeEventListener('message', onWindowMessage);
       browser.runtime.onMessage.removeListener(onRuntimeMessage);
       host.remove();

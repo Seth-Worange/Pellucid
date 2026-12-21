@@ -32,7 +32,8 @@ export function Members({data,q,load,open,edit}:{data:AdminList;q:Query;load:(ne
             onClick={e=>{e.stopPropagation();edit(u)}}>{plans[u.plan]}<Pencil/></button>}
           {u.until&&<small className="expiry">{u.plan==='free'&&t('已到期 · ','Expired · ')}{u.until}</small>}
         </td><td>{u.devices}</td>
-        <td>{size(u.reserved)}<Meter value={u.reserved} max={data.rules[u.plan]*1e6}/></td>
+        <td>{size(u.reserved)} <small>/ {size(Math.min(data.rules[u.plan]*1e6,data.usage.limits.ownerBytes))}</small>
+          <Meter value={u.reserved} max={Math.min(data.rules[u.plan]*1e6,data.usage.limits.ownerBytes)}/></td>
         <td>{date(u.seen)}</td><td><ChevronRight/></td></tr>)}</tbody>
     </table></div>
     {!data.users.length&&<p className="empty">{t('未找到用户','No users found')}</p>}

@@ -104,7 +104,8 @@ export function Resources({data,review}:{data:Overview;review:(next:Rules)=>void
     <section className="card"><div className="spread"><h2>{t('文件请求','File requests')} <InfoTip text={scope}/></h2><small>UTC · {metrics.usage.day}</small></div><Usage data={data}/></section>
     <div className="grid">
       <form className="card fields" onSubmit={e=>{e.preventDefault();if(valid)review(next)}}>
-        <h2><Settings2/>{t('每人额度','Per-user limits')}</h2>
+        <div className="spread"><h2><Settings2/>{t('每人文件额度','File limits per user')}</h2>
+          <small>{t('每人上限 ','Per-user cap ')}{size(metrics.usage.limits.ownerBytes)}</small></div>
         <div className="quotas">{tiers.map(k=><label key={k}>{plans[k]}<span className="unit"><input type="number" min={1} max={max} required value={next[k]||''}
           onChange={e=>setNext({...next,[k]:Number(e.target.value)})}/>MB</span></label>)}</div>
         {!valid&&<span className="error">1 ≤ Free ≤ Plus ≤ Pro ≤ {max} MB</span>}

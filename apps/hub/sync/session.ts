@@ -108,6 +108,8 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
   const oauthProviders:OAuthProvider[]=configured && openOAuth
     ? (['google','github'] as const).filter(name=>providers?.includes(name)) : [];
   const vaultKey = hash(url + ':' + device);
+  let nextClaim = 0;
+  let verifiedByEmail = false;
   let controller = new AbortController();
   let closed = false;
   let session: z.infer<typeof tokens> | undefined;
@@ -225,7 +227,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     if (session && next.user.id !== session.user.id) throw new HttpError(409,'账号不一致');
     stopMail();
     if (!session) authSession = randomUUID();
-    if (!renewal) signedInAt=Date.now();
+    if (!renewal) { signedInAt=Date.now(); verifiedByEmail=false; }
     session = next;
     expires = Date.now() + next.expires_in*1000;
     await vault?.(vaultKey,next.refresh_token);
@@ -422,6 +424,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     get email() { return session?.user.email; },
     get authSession() { return authSession; },
     get recentLogin() { return session && recentLogin(); },
+    get resetAllowed() { return !!session && verifiedByEmail && recentLogin(); },
     get profileSession() { return worker ? authSession : undefined; },
     get plan() { return session && planFor(session.user); },
     get account() { return session && hash(url + ':' + session.user.id); },
@@ -430,6 +433,12 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       const expected=generation;
       const token = await vault(vaultKey);
       if (token && !closed && generation===expected && !session) await renew(token);
+    },
+    async claimInvite(code:string,email:string) {
+      if (session || !/^[0-9a-f]{32}$/.test(code) || nextClaim>Date.now()) throw new SignInError('inviteCode');
+      nextClaim=Date.now()+1500;
+      const ok=await api('/rest/v1/rpc/pellucid_claim_invite',{code,email_address:email});
+      if (ok!==true) throw new SignInError('inviteCode');
     },
     async send(email:string,locale?:LoginLocale) {
       await sendMail(email,{create_user:false},locale);
@@ -459,6 +468,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       try {
         const result=await api('/auth/v1/token?grant_type=pkce',response.exchange,undefined,'verify');
         await accept(result,expected,{email,requireConfirmed:true});
+        verifiedByEmail=true;
         await register();
         outcome='success';
       } finally { response.report(outcome); }
@@ -466,6 +476,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     async verify(email:string,code:string) {
       const expected = generation;
       await accept(await api('/auth/v1/verify',verification(url,email,code),undefined,'verify'),expected,{email});
+      verifiedByEmail=true;
     },
     async password(email:string,password:string) {
       const expected = generation;
@@ -511,12 +522,14 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     async setPassword(expected:string,password:string,nonce?:string,currentPassword?:string) {
       requireRecentLogin(expected);
       if (!validNewPassword(password)) throw new SignInError('newPassword');
+      if (password===currentPassword) throw new SignInError('samePassword');
       const jwt=await deviceAccess(expected,'setPassword');
       const result=await api('/auth/v1/user',{password,nonce,current_password:currentPassword},jwt,'setPassword');
       const current=currentUser(expected);
       const user=accountUser.safeParse(result);
       if (!user.success || user.data.id!==current.user.id ||
           user.data.email.toLowerCase()!==current.user.email.toLowerCase()) throw new HttpError(502,'无法确认密码修改结果');
+      verifiedByEmail=false;
     },
     async logout(alreadyEnded=false) {
       const old = session;
@@ -581,16 +594,23 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       currentUser(expected);
     },
     rpc,
-    async profile(expected:string, profile?:Profile, refreshPlan=false):Promise<AccountData & {plan?:Plan}> {
+    async profile(expected:string, profile?:Profile, refreshPlan=false, includeInfo=false):Promise<AccountData & {plan?:Plan}> {
       if (!worker || !session || expected!==authSession) throw new HttpError(401,'请重新打开账号设置');
       const jwt = await access();
       if (expected!==authSession) throw new HttpError(401,'登录已更改');
-      const [response,plan] = await Promise.all([request(worker+'/account',{
+      // Only the settings UI needs the supplemental counters. Older hosts
+      // without this RPC can still serve a profile and accept edits.
+      const [response,plan,info] = await Promise.all([request(worker+'/account',{
         method:profile?'PUT':'GET',redirect:'error',cache:'no-store',
         signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]),
         headers:{'X-Pellucid-Device':device,Authorization:'Bearer '+jwt,...(profile && {'Content-Type':'application/json'})},
         body:profile ? JSON.stringify(profile) : undefined,
-      }),refreshPlan && !profile ? refreshMembership(session) : undefined]);
+      }),refreshPlan && !profile ? refreshMembership(session) : undefined,
+      includeInfo && !profile ? api('/rest/v1/rpc/pellucid_account_info',{device_id:device},jwt,undefined,
+        AbortSignal.any([controller.signal,AbortSignal.timeout(5000)]))
+        .then(value=>z.strictObject({passwordSet:z.boolean(),textUsage:z.strictObject({
+          used:z.int().nonnegative(),limit:z.int().positive(),
+        })}).parse(value)).catch(()=>undefined) : undefined]);
       if (!response.ok) {
         void response.body?.cancel().catch(()=>{});
         if (response.status===409) throw new HttpError(409,'资料已在其他设备更改，请刷新后再编辑');
@@ -601,7 +621,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       const result = accountData.safeParse(await response.json());
       if (expected!==authSession) throw new HttpError(401,'登录已更改');
       if (!result.success) throw new HttpError(502,'无法读取个人资料');
-      return plan ? {...result.data,plan} : result.data;
+      return {...result.data,...info,...(plan && {plan})};
     },
     async fileRequest(key:string, method:string, bytes?:Buffer) {
       if (!worker) throw Error('worker not configured');

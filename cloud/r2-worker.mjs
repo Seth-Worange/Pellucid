@@ -56,7 +56,7 @@ async function admin(env,auth,device,request) {
   if (request.method!=='POST' || request.headers.get('content-type')!=='application/json' ||
       request.headers.has('content-encoding') || !Number.isSafeInteger(size) || size<1 || size>2048) return deny(400);
   const args=await request.json().catch(()=>null);
-  if (!['open','overview','list','member','policy','audit','devices','revoke','invites','invite','revokeInvite'].includes(args?.action)) return deny(400);
+  if (!['open','overview','list','member','policy','audit','devices','revoke','invites','invite','revokeInvite','createCode','revokeCode'].includes(args?.action)) return deny(400);
   const open=args.action==='open';
   const res=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/'+(open?'pellucid_admin_console':'pellucid_admin'),{
     method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),

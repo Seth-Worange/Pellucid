@@ -53,7 +53,8 @@
 .account-method > div { display: flex; align-items: baseline; flex: 1; min-width: 0; flex-wrap: wrap; gap: 1px 13px; font-size: .96rem; font-weight: 510; }
 .account-method > div bdi { font-size: .88rem; font-weight: 400; }
 .account-method .account-google, .account-dialog .account-google, .account-intent .account-google { border-radius: 50%; flex: none; }
-.account-method .account-linked { color: var(--positive); display: inline-flex; gap: 4px; font-size: .86rem; align-items: center; }
+:is(.account-method,.sign-in-inner) .account-linked { color: var(--positive); display: inline-flex; gap: 4px; font-size: .86rem; align-items: center; }
+.sign-in-inner .account-linked svg { flex-shrink: 0; }
 .account-method button.ghost { font-size: .9rem; font-weight: 500; padding-inline: 8px; color: var(--ink-secondary); }
 .account-method button.account-connect { color: color-mix(in srgb,var(--sky) 75%,var(--ink)); }
 .account-method button:not(.account-connect):is(:hover,:focus-visible):enabled { color: var(--negative); }

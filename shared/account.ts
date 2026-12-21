@@ -9,6 +9,8 @@ export type Plan = 'free' | 'plus' | 'pro';
 export type Profile = { revision:number; displayName:string; bio:string; avatar:string | null };
 export type AccountData = {
   profile:Profile;
+  passwordSet?:boolean;
+  textUsage?:{used:number;limit:number};
   quota:{reserved:number; stored:number; limit:number};
 };
 

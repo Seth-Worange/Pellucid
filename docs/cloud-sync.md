@@ -8,12 +8,13 @@
 
 以下步骤适用于已运行 001 至 004 的项目。新项目先完成第一节的基础配置，并按「管理后台」创建首位管理员。**先备份数据库，核对目标项目及管理员登录，再开启内测。** 仅更新桌面客户端不会启用服务端限额。
 
-1. 按[邀请设置](beta-access.md)执行 [005_beta_access.sql](../supabase/migrations/005_beta_access.sql) 并启用 Before User Created 钩子。迁移立即限制整个 Supabase 项目的新注册及首次验证，包括旧客户端和第三方登录。默认 30 个名额，含已验证账号与有效邀请。邀请保留 7 天，后台只登记邮箱，不发送邀请邮件。
+1. 按[邀请设置](beta-access.md)执行 [005_beta_access.sql](../supabase/migrations/005_beta_access.sql) 并启用 Before User Created 钩子。迁移立即限制整个 Supabase 项目的新注册及首次验证，包括旧客户端和第三方登录。内测邀请保留 7 天，后台不发送邀请邮件。
 2. 依次运行 [006_batch_read.sql](../supabase/migrations/006_batch_read.sql) 与 [007_text_budget.sql](../supabase/migrations/007_text_budget.sql)，保留已有数据。按下方「日常检查」更新 Worker 和管理后台，确认能看到内测名额、文字用量及文件用量。
 3. 在 007 之后执行 [008_note_leases.sql](../supabase/migrations/008_note_leases.sql)，再更新各设备的 Hub、桌面端和扩展。核对 `select to_regprocedure('public.pellucid_note_lease(uuid,jsonb)');` 的结果非空。如果项目没有安装 008，新客户端将无法在线取得同步笔记的编辑权限。旧客户端没有只读提示，可能继续在本地修改。
 4. 在 008 后应用 [009 账户管理](../supabase/migrations/20261221040044_pellucid_009_account_controls.sql)，再按下方「日常检查」更新原 Worker，保留同一个文件桶和 Durable Object。确认客户端配置了 Worker 地址。远程退出依赖 009，删除账户还需要新版 Worker 负责清理头像和云文件。
-5. 在独立测试账号验证受邀和未受邀注册、设备退出、离线变更与配额拦截。按需开通 [Google 与 GitHub 登录](oauth.md)或[验证邮件](auth-email.md)。第三方客户端密钥只保存到 Supabase。管理员后台继续使用原有登录方式。
-6. 严格控制费用时，在后台「同步与用量」关闭文件同步，保留文字同步。客户端默认关闭文件上传，旧资料库可能已开启。核对 Supabase 组织及 Cloudflare 整个账号的实际用量后，再决定是否放开文件传输。
+5. 应用 [010 邀请码与账户状态](../supabase/migrations/20261221070946_pellucid_010_invite_codes.sql) 和 [011 所有者名额](../supabase/migrations/20261221071359_pellucid_011_owner_seat.sql)，重新构建并部署后台。内测默认 30 个名额，项目所有者不占名额，其他已验证账号、待验证邮箱和有效邀请码共享上限。详见[邀请设置](beta-access.md)。
+6. 在独立测试账号验证受邀和未受邀注册、设备退出、离线变更与配额拦截。按需开通 [Google 与 GitHub 登录](oauth.md)或[验证邮件](auth-email.md)。第三方客户端密钥只保存到 Supabase。管理员后台继续使用原有登录方式。
+7. 严格控制费用时，在后台「同步与用量」关闭文件同步，保留文字同步。客户端默认关闭文件上传，旧资料库可能已开启。核对 Supabase 组织及 Cloudflare 整个账号的实际用量后，再决定是否放开文件传输。
 
 ### 用两台设备验证笔记交接
 

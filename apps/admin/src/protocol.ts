@@ -11,7 +11,9 @@ const email=z.string().trim().toLowerCase().max(254)
 export const command=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('open')}),
   z.strictObject({action:z.literal('overview')}),
-  z.strictObject({action:z.literal('invites')}),
+  z.strictObject({action:z.literal('invites'),codes:z.literal(true).optional()}),
+  z.strictObject({action:z.literal('createCode'),revision:count}),
+  z.strictObject({action:z.literal('revokeCode'),revision:count,id:z.uuid()}),
   z.strictObject({action:z.literal('invite'),revision:count,email}),
   z.strictObject({action:z.literal('revokeInvite'),revision:count,email}),
   z.strictObject({action:z.literal('devices'),id:z.uuid()}),
@@ -44,6 +46,7 @@ const list=z.strictObject({
 });
 const invites=z.strictObject({
   revision:count,capacity:z.int().min(20).max(50),members:count,
+  codes:z.array(z.strictObject({id:z.uuid(),expires:text})).max(50).optional(),
   pending:z.array(z.strictObject({email:text,expires:text})).max(50)
 });
 const auditValue=z.union([rules,member,z.strictObject({device:z.uuid(),revoked:z.boolean()}),
@@ -55,7 +58,9 @@ const audit=z.strictObject({entries:z.array(z.strictObject({
 const saved=z.strictObject({revision:count});
 const devices=z.strictObject({revision:count,devices:z.array(z.strictObject({id:z.uuid(),label:text,seen:text}))});
 export const adminResponse={open:z.strictObject({id:z.uuid()}),overview,devices,list,audit,member:saved,policy:saved,revoke:saved,
-  invites,invite:saved,revokeInvite:saved};
+  invites,invite:saved,revokeInvite:saved,revokeCode:saved,
+  createCode:saved.extend({code:z.string().regex(/^[0-9a-f]{32}$/),id:z.uuid(),expires:text})};
+export type CreatedCode=z.infer<typeof adminResponse.createCode>;
 export type AdminCommand=z.infer<typeof command>;
 export type AdminList=z.infer<typeof list>;
 export type AdminAudit=z.infer<typeof audit>;
@@ -65,4 +70,4 @@ export type User=AdminList['users'][number];
 export type Overview=z.infer<typeof overview>;
 export type Devices=z.infer<typeof devices>;
 export type Invites=z.infer<typeof invites>;
-export type Change=Extract<AdminCommand,{action:'member'|'policy'|'revoke'|'invite'|'revokeInvite'}>;
+export type Change=Extract<AdminCommand,{action:'member'|'policy'|'revoke'|'invite'|'revokeInvite'|'createCode'|'revokeCode'}>;

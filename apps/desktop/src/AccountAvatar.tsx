@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { Camera, RotateCcw } from 'lucide-react';
+import { Camera, Minus, Plus, RotateCcw } from 'lucide-react';
 import { avatarSize, type Plan } from '../../../shared/account.ts';
 import { L, type Locale } from './i18n.ts';
 
@@ -49,6 +49,14 @@ export async function readPhoto(file:File) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+export function savedPhoto(pixels:string) {
+  const frame=document.createElement('canvas');
+  frame.width=frame.height=avatarSize;
+  const rgba=Uint8ClampedArray.from(atob(pixels),c=>c.charCodeAt(0));
+  frame.getContext('2d')!.putImageData(new ImageData(rgba,avatarSize,avatarSize),0,0);
+  return frame;
+}
+
 export function avatarPixels(preview:HTMLCanvasElement) {
   const target=document.createElement('canvas');
   target.width=target.height=avatarSize;
@@ -69,19 +77,39 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
   const size=Math.min(photo.width,photo.height);
   const side=size/view.zoom;
   const reset=l('重置裁剪','Reset crop');
+  const shrink=l('缩小','Zoom out');
+  const enlarge=l('放大','Zoom in');
+  const maxZoom=4;
   const move=l('拖动或用方向键移动图片','Drag or use arrow keys to move the picture');
   function adjust(x:number,y:number,zoom=view.zoom) {
+    zoom=Math.min(maxZoom,Math.max(1,Math.round(zoom*100)/100));
     const clamp=(n:number,length:number)=>Math.sign(n)*Math.min(Math.abs(n),(length-size/zoom)/2);
     setView({x:clamp(x,photo.width),y:clamp(y,photo.height),zoom});
   }
   useLayoutEffect(()=>{
     const canvas=preview.current!;
+    const wheel=(event:WheelEvent)=>{
+      if (disabled || event.ctrlKey || drag.current) return;
+      event.preventDefault();
+      const rect=canvas.getBoundingClientRect();
+      if (!event.deltaY) return;
+      const zoom=Math.max(1,Math.min(maxZoom,view.zoom+(event.deltaY < 0 ? .1 : -.1)));
+      const shift=side-size/zoom;
+      adjust(view.x+shift*((event.clientX-rect.left)/rect.width-.5),
+        view.y+shift*((event.clientY-rect.top)/rect.height-.5),zoom);
+    };
+    canvas.addEventListener('wheel',wheel,{passive:false});
+    return ()=>canvas.removeEventListener('wheel',wheel);
+  },[preview,view,disabled,photo]);
+  useLayoutEffect(()=>{
+    const canvas=preview.current!;
     const ctx=canvas.getContext('2d')!;
+    ctx.imageSmoothingQuality='high';
     ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.drawImage(photo,(photo.width-side)/2+view.x,(photo.height-side)/2+view.y,side,side,0,0,canvas.width,canvas.height);
   },[photo,preview,side,view]);
   return <div className="account-crop">
-    <canvas ref={preview} width={avatarSize*2} height={avatarSize*2} tabIndex={disabled?-1:0}
+    <canvas ref={preview} width={avatarSize*4} height={avatarSize*4} tabIndex={disabled?-1:0}
       role="img" aria-label={move} title={move}
       onPointerDown={e=>{
         if (disabled || e.button!==0 || !e.isPrimary) return;
@@ -107,9 +135,16 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
         <button type="button" className="icon-btn sm" aria-label={reset} title={reset} disabled={disabled}
           onClick={()=>setView(centre)}><RotateCcw size={15}/></button>
       </div>
-      <input type="range" aria-label={l('缩放头像','Zoom photo')} min="1" max="3" step=".05"
-        value={view.zoom} aria-valuetext={Math.round(view.zoom*100)+'%'} disabled={disabled}
-        onChange={e=>adjust(view.x,view.y,e.target.valueAsNumber)}/>
+      <div className="account-zoom">
+        <button type="button" className="icon-btn sm" title={shrink} aria-label={shrink} disabled={disabled || view.zoom<=1}
+          onClick={()=>adjust(view.x,view.y,view.zoom-.25)}><Minus size={15}/></button>
+        <input type="range" aria-label={l('缩放头像','Zoom photo')} min="1" max={maxZoom} step=".01"
+          value={view.zoom} aria-valuetext={Math.round(view.zoom*100)+'%'} disabled={disabled}
+          onChange={e=>adjust(view.x,view.y,e.target.valueAsNumber)}/>
+        <button type="button" className="icon-btn sm" title={enlarge} aria-label={enlarge} disabled={disabled || view.zoom>=maxZoom}
+          onClick={()=>adjust(view.x,view.y,view.zoom+.25)}><Plus size={15}/></button>
+        <output>{Math.round(view.zoom*100)}%</output>
+      </div>
     </div>
   </div>;
 }

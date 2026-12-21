@@ -14,7 +14,8 @@ export const signInErrors = {
   deleteUnknown: ['未能确认删除结果，请检查网络并刷新账户状态。','Could not confirm deletion. Check your connection and refresh your account.'],
   accountUpgrade: ['账户服务尚未更新，请稍后重试。','The account service needs an update. Try again later.'],
   deviceChanged: ['设备登录状态已改变，请刷新设备列表。','The device session changed. Refresh the device list.'],
-  invite: ['当前为邀请内测，请使用受邀邮箱。','This beta requires an invitation. Use your invited email address.'],
+  invite: ['请使用受邀邮箱，或先在注册页兑换邀请码。','Use your invited email or redeem an invitation code on the sign-up page.'],
+  inviteCode: ['无法兑换。请核对邮箱和邀请码，或确认该邮箱是否已获邀请。','Check your email and invitation code. This email may already be invited.'],
   oauthFailed: ['未能完成授权，请重新登录。','Authorization failed. Please sign in again.'],
   oauthTimeout: ['授权已超时，请重新登录。','Authorization timed out. Please sign in again.'],
   oauthCancelled: ['已取消登录。','Sign-in cancelled.'],
@@ -91,6 +92,7 @@ export interface CloudStatus {
   adminUrl?: string;
   authSession?: string;
   recentLogin?: boolean;
+  resetAllowed?: boolean;
   profileSession?: string;
   retryAt?: Partial<Record<SignInMethod,number>>;
   enabled: boolean;

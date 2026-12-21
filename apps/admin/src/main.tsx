@@ -5,7 +5,8 @@ import {signIn,sendLink,RequestError,type Session} from './client.ts';
 import {t,zh,failure,Brand,Language,Modal,describe} from './ui.tsx';
 import {Dashboard,Resources} from './Dashboard.tsx';
 import {initial,Members,Detail,Log,type Query,type Review} from './Members.tsx';
-import {Invitations} from './Invitations.tsx';
+import {Invitations,IssuedCode} from './Invitations.tsx';
+import type {CreatedCode} from './protocol.ts';
 import type {AdminList,AdminAudit,User,Overview,Devices,Invites} from './protocol.ts';
 import {signInErrors,validNewPassword} from '../../../shared/cloud-sync.ts';
 import './style.css';
@@ -127,6 +128,7 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
   const [detail,show]=useState<{user:User;devices?:Devices}>();
   const [passwordDialog,showPassword]=useState(false);
   const [review,setReview]=useState<Review>();
+  const [issued,setIssued]=useState<CreatedCode>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [saved,setSaved]=useState(false);
@@ -156,7 +158,7 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
       }
       result={page:next,query:q,list};
     }else if(next==='invites'){
-      result={page:next,invites:await session.request({action:'invites'})};
+      result={page:next,invites:await session.request({action:'invites',codes:true})};
     }else if(next==='audit'){
       result={page:next,cursors,audit:await session.request({action:'audit',includeDevices:true,beforeRevision:cursors.at(-1)})};
     }else result={page:next,stats:await session.request({action:'overview'})};
@@ -231,13 +233,15 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
     </main>
     {passwordDialog&&<PasswordDialog session={session} close={ok=>{showPassword(false);setSaved(ok)}} exit={exit}/>}
     {view?.page==='members'&&detail&&<Detail {...detail} list={view.list} review={setReview} close={()=>show(undefined)}/>}
+    {issued&&<IssuedCode value={issued} close={()=>setIssued(undefined)}/>}
     {review&&<Modal title={t('确认更改','Confirm changes')} close={busy?undefined:()=>setReview(undefined)}>
       <strong className="wrap">{review.title}</strong>
       <div className="diff"><span>{review.before}</span><ArrowRight/><b>{review.after}</b></div>
       {review.effect&&<p>{review.effect}</p>}
       <footer><button disabled={busy} onClick={()=>setReview(undefined)}>{t('返回','Back')}</button>
-        <button className={['revoke','revokeInvite'].includes(review.change.action)?'destructive':'primary'} disabled={busy} onClick={()=>void run(async()=>{
-          await session.request(review.change);
+        <button className={['revoke','revokeInvite','revokeCode'].includes(review.change.action)?'destructive':'primary'} disabled={busy} onClick={()=>void run(async()=>{
+          if(review.change.action==='createCode')setIssued(await session.request(review.change));
+          else await session.request(review.change);
           setReview(undefined);show(undefined);setSaved(true);
           await reload();
         })}>{busy?<LoaderCircle className="spin"/>:null}{t('确认更改','Confirm changes')}</button></footer>

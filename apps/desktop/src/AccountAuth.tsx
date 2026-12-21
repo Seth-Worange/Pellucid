@@ -219,6 +219,24 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
   const emailId=useId();
   const email=useRef<HTMLInputElement>(null);
   const login=useRef<HTMLInputElement>(null);
+  const invite=useRef<HTMLInputElement>(null);
+  const [redeemed,setRedeemed]=useState('');
+  const [inviting,setInviting]=useState(false);
+  async function redeem() {
+    const input=email.current;
+    if (!input?.reportValidity() || waiting) return;
+    const code=invite.current?.value.replace(/[\s-]/g,'').toLowerCase()??'';
+    if (!/^[a-f0-9]{32}$/.test(code)) {
+      setError(errorText(locale,'inviteCode'));
+      invite.current?.focus();
+      return;
+    }
+    setError('');
+    const address=input.value.trim();
+    const result=await run({op:'claimInvite',email:address,code});
+    if (typeof result==='string') setError(errorText(locale,result));
+    else if (result) {setRedeemed(address);setInviting(false);}
+  }
   const [codeLength,setCodeLength]=useState(0);
   const [attempt,setAttempt]=useState<string>();
   const claimed=useRef<string|undefined>(undefined);
@@ -259,6 +277,7 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
   }
   function changeMode(next:typeof mode) {
     resetMail();
+    setInviting(false);
     setMode(next);
     setError('');
   }
@@ -278,6 +297,7 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (waiting || !email.current) return;
+    if (signup && inviting) {await redeem();return;}
     if (verify && !manualEntry) {
       if (!sent) await send();
       return;
@@ -300,7 +320,7 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
       setAttempt(result.mail?.attempt);
     }
   }
-  const actionWait=signup ? sendWait : wait;
+  const actionWait=inviting ? 0 : signup ? sendWait : wait;
   const label=linkTarget ? l('登录原账户','Sign in to your existing account') :
     signup ? l('创建 Pellucid 账户','Create your Pellucid account') :
     verify ? l('邮件登录','Sign in by email') : l('登录 Pellucid','Sign in to Pellucid');
@@ -342,14 +362,21 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
         <div className="sign-in-email">
           <div>
             <label htmlFor={emailId}>{l('邮箱','Email')}</label>
+            {signup && !redeemed && <button type="button" className="sign-in-link" aria-expanded={inviting}
+              disabled={waiting} onClick={()=>{setError('');setInviting(!inviting);}}>
+              {inviting?l('已获邮箱邀请','Invited by email'):l('使用邀请码','Use invitation code')}</button>}
             {verify && (sent || manualEntry) && <button type="button" className="sign-in-link"
               disabled={waiting || !!sendWait || !!codeLength} onClick={send}>{sendLabel}</button>}
           </div>
           <input id={emailId} ref={email} type="email" autoComplete="username" maxLength={320} required
             spellCheck={false} placeholder="name@example.com" autoCapitalize="none"
-            readOnly={waiting} onChange={resetMail}/>
+            readOnly={waiting} onChange={()=>{resetMail();setRedeemed('');}}/>
         </div>
-        {signup ? <NewPassword locale={locale} waiting={waiting}/> : !verify ?
+        {signup && redeemed && <span className="account-linked" role="status"><Check size={14}/>{l('已获邀请，请使用此邮箱注册','Invited. Sign up with this email.')}</span>}
+        {signup && inviting ? <label className="sign-in-email">{l('一次性邀请码','Single-use code')}
+          <input ref={invite} autoFocus required autoComplete="off" maxLength={64} spellCheck={false} readOnly={waiting}/>
+          <small className="muted">{l('兑换后将绑定上方邮箱。','Redeeming reserves the seat for the email above.')}</small>
+        </label> : signup ? <NewPassword locale={locale} waiting={waiting}/> : !verify ?
           <PasswordField key="password" locale={locale} title={l('密码','Password')} inputRef={login} waiting={waiting}
             extra={<button type="button" className="sign-in-link" disabled={waiting} onClick={()=>changeMode('verify')}>
               {l('用邮件登录','Use email link')}</button>}/> :
@@ -373,11 +400,12 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
         </> : <>
           <button type="submit" className="primary sign-in-primary" disabled={waiting || !!actionWait || (verify && !codeLength)}>
             {actionWait ? l(`${actionWait} 秒后重试`,`Retry in ${actionWait}s`) :
+              signup && inviting ? l('兑换邀请码','Redeem code') :
               signup ? busy==='signup' ? l('创建中…','Creating…') : l('创建账户','Create account') :
               busy==='verify' || busy==='password' ? l('登录中…','Signing in…') : l('登录','Sign in')}
           </button>
         </>}
-        {!verify && !!available?.length && <>
+        {!verify && !inviting && !!available?.length && <>
           <div className="sign-in-divider">{l('或','or')}</div>
           <div className="account-providers">
             {available.map(key=><button type="button" key={key} disabled={waiting} onClick={()=>linkTarget ? void start(key) : setChoice(key)}>
@@ -399,10 +427,14 @@ export function AccountLogin(props:LoginProps & LinkIntent & {
   </>;
 }
 
-export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,recheck}:Props & {session:string;email:string}) {
+export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,recheck,passwordSet,resetAllowed}:Props & {
+  session:string;email:string;passwordSet?:boolean;resetAllowed?:boolean;
+}) {
   const l=(zh:string,en:string)=>L(locale,zh,en);
   const [state,setState]=useState<'closed'|'open'|'saved'>('closed');
   const open=state==='open';
+  const label=passwordSet || state==='saved' ? l('修改密码','Change password') :
+    passwordSet===false ? l('设置密码','Set password') : l('账户密码','Account password');
   const [error,setError]=useState('');
   const [needCurrent,setNeedCurrent]=useState(false);
   const [needCode,setNeedCode]=useState(false);
@@ -439,6 +471,7 @@ export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,r
     const password=readNewPassword(event.currentTarget,locale,setError);
     if (!password) return;
     setError('');
+    if (current.current?.value===password) {setError(errorText(locale,'samePassword'));return;}
     const result=await run({op:'setPassword',session,password,currentPassword:current.current?.value,nonce:nonce.current?.value});
     if (typeof result==='string') {
       if (result==='currentPassword') {setNeedCurrent(true);current.current?.select();}
@@ -448,16 +481,16 @@ export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,r
   }
   return <>
     <button type="button" className="ghost account-entry" ref={toggle} disabled={waiting} aria-expanded={open}
-      aria-label={l('设置密码','Set password')} onClick={()=>open ? close() : recheck ? recheck() : setState('open')}>
-      <KeyRound size={16}/>{l('设置密码','Set password')}
+      aria-label={label} onClick={()=>open ? close() : recheck ? recheck() : setState('open')}>
+      <KeyRound size={16}/>{label}
       {state==='saved' && <span role="status"><Check size={14}/>{l('密码已更新','Password updated')}</span>}
       {open ? <ChevronDown size={16}/> : <ChevronRight size={16}/>}
     </button>
     {open && <form className="settings-stack account-editor" onSubmit={submit} onInput={()=>setError('')}>
       <input hidden type="email" autoComplete="username" readOnly value={email}/>
-      {needCurrent && <label>{l('当前密码','Current password')}
-        <input ref={current} autoFocus type="password" autoComplete="current-password" maxLength={512} required readOnly={waiting}/>
-      </label>}
+      {(needCurrent || passwordSet && !resetAllowed) && <PasswordField locale={locale} title={l('当前密码','Current password')}
+        inputRef={current} waiting={waiting} extra={<AccountInfo label={l('忘记密码','Forgot password')}
+          text={l('退出后选择「用邮件登录」，验证邮箱后重新设置密码。','Sign out and use an email link to verify your address and reset your password.')}/>}/>}
       <NewPassword locale={locale} waiting={waiting}/>
       {needCode && <div className="cloud-email-row">
         <label>{l('邮箱验证码','Email verification code')}
@@ -469,7 +502,7 @@ export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,r
         </button>
       </div>}
       {error && <p role="alert" className="error">{error}</p>}
-      <small className="muted">{l('保存后将替换原密码，其他设备可能需要重新登录。','This replaces any existing password. Other devices may need to sign in again.')}</small>
+      {passwordSet!==false && <small className="muted">{l('保存后将替换原密码，其他设备可能需要重新登录。','This replaces any existing password. Other devices may need to sign in again.')}</small>}
       <div className="actions">
         <button type="button" disabled={waiting} onClick={()=>close()}>{l('取消','Cancel')}</button>
         <button type="submit" className="primary" disabled={waiting || !!wait}>

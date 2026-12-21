@@ -6,6 +6,7 @@ export const initial = (name:string) => graphemes.segment(name).containing(0)?.s
 
 type Badge = {
   session:string;
+  plan?:CloudStatus['plan'];
   profileSession?:string;
   fallback:string;
   name?:string;
@@ -20,11 +21,36 @@ export const subscribeAccount = (notify:()=>void) => {
 };
 export const titleAccount = () => badge;
 
-export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profileSession'|'email'>) {
+let cached:{session:string;data:AccountData;at:number}|undefined;
+export const cachedAccount = (session?:string) => session && cached?.session===session ? cached.data : undefined;
+export function rememberAccount(session:string,data:AccountData) {
+  if (badge?.profileSession!==session || !validProfile(data.profile) || data.profile.revision<(badge.revision??0)) return;
+  const current=cachedAccount(session);
+  // Membership is refreshed independently. Do not replay a stale plan when
+  // reopening settings or when a later write returns only the profile.
+  cached={session,data:{...current,profile:data.profile,quota:data.quota,
+    passwordSet:data.passwordSet??current?.passwordSet,textUsage:data.textUsage??current?.textUsage},at:Date.now()};
+  updateTitlePortrait(session,data.profile);
+}
+export function invalidateAccount(session:string) {
+  if (cached?.session===session) cached=undefined;
+  if (pending?.session===session) pending=undefined;
+}
+export function passwordSaved(session:string) {
+  if (cached?.session===session) cached.data={...cached.data,passwordSet:true};
+}
+
+export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profileSession'|'email'|'plan'>) {
   const session = status?.email ? status.authSession : undefined;
   const profileSession = session ? status?.profileSession : undefined;
-  if (session===badge?.session && profileSession===badge?.profileSession) return;
-  badge = session && status?.email ? {session,profileSession,fallback:initial(status.email)} : undefined;
+  if (session===badge?.session && profileSession===badge?.profileSession) {
+    if (!badge || badge.plan===status?.plan) return;
+    badge={...badge,plan:status?.plan};
+  } else {
+    cached=undefined;
+    pending=undefined;
+    badge = session && status?.email ? {session,profileSession,plan:status.plan,fallback:initial(status.email)} : undefined;
+  }
   listeners.forEach(notify=>notify());
 }
 
@@ -35,13 +61,17 @@ export function updateTitlePortrait(session:string,profile:Profile) {
   listeners.forEach(notify=>notify());
 }
 
-// A restored session and the settings card may request the same thumbnail at
-// once. Share only the pending read. Writes and explicit refreshes bypass it.
+// Reuse this session's thumbnail immediately. Revalidate after a minute or
+// when an explicit refresh, write or sync makes the counters stale.
 export type AccountApi = <T>(path:string,token:string,body?:unknown)=>Promise<T>;
 let pending:{session:string;request:Promise<AccountData>}|undefined;
-export function readAccount(api:AccountApi,token:string,session:string) {
-  if (pending?.session===session) return pending.request;
-  const request = api<AccountData>('/v1/cloud/profile',token,{session}).finally(()=>{
+export function readAccount(api:AccountApi,token:string,session:string,force=false) {
+  if (!force && cached?.session===session && Date.now()-cached.at<60_000) return Promise.resolve(cached.data);
+  if (!force && pending?.session===session) return pending.request;
+  const request = api<AccountData>('/v1/cloud/profile',token,{session,includeInfo:true}).then(data=>{
+    if (pending?.request===request) rememberAccount(session,data);
+    return cachedAccount(session)??data;
+  }).finally(()=>{
     if (pending?.request===request) pending=undefined;
   });
   pending = {session,request};

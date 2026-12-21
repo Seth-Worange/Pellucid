@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cloud, ExternalLink, LogOut, Pencil, ShieldCheck } from 'lucide-react';
 import { nameLimit, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
-import { AccountAvatar, AvatarCrop, avatarPixels, readPhoto } from './AccountAvatar.tsx';
-import { readAccount, updateTitlePortrait, type AccountApi } from './account-profile.ts';
+import { AccountAvatar, AvatarCrop, avatarPixels, readPhoto, savedPhoto } from './AccountAvatar.tsx';
+import { cachedAccount, invalidateAccount, readAccount, rememberAccount, type AccountApi } from './account-profile.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 
@@ -13,7 +13,8 @@ type Props = {
   onPlan:(session:string,plan:Plan)=>void;
   api:AccountApi;
   waiting:boolean; signOut:()=>void; openAdmin?:()=>void;
-  children?:ReactNode;
+  children?:(data?:AccountData)=>ReactNode;
+  textUsage?:AccountData['textUsage'];
 };
 
 export function formatCloudBytes(n:number) {
@@ -23,9 +24,9 @@ export function formatCloudBytes(n:number) {
 
 const size=formatCloudBytes;
 
-export function AccountCard({locale,email,plan,session,token,api,waiting,signOut,usageVersion,onPlan,openAdmin,children,storageOnly}:Props) {
+export function AccountCard({locale,email,plan,session,token,api,waiting,signOut,usageVersion,onPlan,openAdmin,children,storageOnly,textUsage}:Props) {
   const l=(zh:string,en:string)=>L(locale,zh,en);
-  const [data,setData]=useState<AccountData>();
+  const [data,setData]=useState<AccountData | undefined>(()=>cachedAccount(session));
   const [draft,setDraft]=useState<Profile>();
   const [busy,setBusy]=useState<'load'|'save'|'image'>();
   const [error,setError]=useState<number|'image'|'invalid'|'plan'>();
@@ -34,27 +35,27 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   const [photo,setPhoto]=useState<{frame:HTMLCanvasElement;id:number}>();
   const sequence=useRef(0);
   const seenUsage=useRef(usageVersion);
-  const load=useCallback(async (profile?:Profile,refreshPlan=false)=>{
+  const load=useCallback(async (profile?:Profile,refreshPlan=false,force=false)=>{
     if (!session) return;
     const id=++sequence.current;
     setBusy(profile?'save':'load');
     setError(undefined);
     try {
       const result:ProfileResult=await (profile || refreshPlan
-        ? api<ProfileResult>('/v1/cloud/profile',token,{session,profile,refreshPlan})
-        : readAccount(api,token,session));
-      // A save can finish after the settings dialog closes.
-      updateTitlePortrait(session,result.profile);
+        ? api<ProfileResult>('/v1/cloud/profile',token,{session,profile,refreshPlan,includeInfo:refreshPlan})
+        : readAccount(api,token,session,force));
+      if (profile || refreshPlan) rememberAccount(session,result);
       if (sequence.current===id) {
         if (result.plan) onPlan(session,result.plan);
         else if (refreshPlan) setError('plan');
-        setData(result);
+        setData(cachedAccount(session)??result);
         setDraft(undefined);
         setPhoto(undefined);
       }
     } catch (err) {
       if (sequence.current===id) {
         const code=err instanceof Error && typeof err.cause==='number' ? err.cause : 502;
+        if (code===401 || code===409) invalidateAccount(session);
         if (code===401) { setDraft(undefined); setData(undefined); setPhoto(undefined); }
         setError(code);
       }
@@ -69,16 +70,26 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   useEffect(()=>{
     if (usageVersion===seenUsage.current || draft || busy) return;
     seenUsage.current=usageVersion;
-    void load();
+    void load(undefined,false,true);
   },[usageVersion,draft,busy,load]);
   const profile=draft ?? data?.profile;
   const name=profile?.displayName || email.split('@')[0];
   const quota=data?.quota;
+  const text=textUsage??data?.textUsage;
+  const textSpace=text && <div className="account-quota">
+    <div className="section-head"><span>{l('云端文字空间','Cloud text storage')}</span>
+      <span>{size(text.used)} <span className="muted">/ {size(text.limit)}</span></span>
+    </div>
+    <div className="account-meter" role="meter" aria-label={l('文字用量','Text usage')}
+      aria-valuenow={Math.min(text.used,text.limit)} aria-valuemin={0} aria-valuemax={text.limit}>
+      <i style={{width:Math.min(100,100*text.used/text.limit)+'%'}}/>
+    </div>
+  </div>;
   const lowSpace=quota && quota.reserved>=quota.limit*.9;
   const remaining=quota && size(Math.max(0,quota.limit-quota.reserved));
   const hasChanges=!!photo || (draft && data && (draft.displayName.trim()!==data.profile.displayName ||
     draft.avatar!==data.profile.avatar));
-  const changeImage=l('更换头像','Change picture');
+  const changeImage=profile?.avatar ? l('编辑头像','Edit picture') : l('更换头像','Change picture');
   const edit=l('编辑资料','Edit profile');
   const refresh=l('刷新资料、会员等级和用量','Refresh profile, plan and usage');
   const logout=l('退出登录','Sign out');
@@ -134,6 +145,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
         </small>}
       </>}
     </div>
+    {textSpace}
     {message && <p role="alert" className="error">{message}</p>}
   </section> : null;
 
@@ -143,7 +155,11 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
     {photo ? <AvatarCrop key={photo.id} photo={photo.frame} preview={preview} locale={locale}
       disabled={blocked || conflict} pick={()=>file.current?.click()}/> : <div className="account-identity">
       <AccountAvatar pixels={profile?.avatar} name={name} plan={plan} changeImage={changeImage}
-        disabled={!data || blocked || conflict} pick={()=>file.current?.click()}/>
+        disabled={!data || blocked || conflict} pick={()=>{
+          if (!profile?.avatar) return file.current?.click();
+          setDraft(profile);
+          setPhoto({frame:savedPhoto(profile.avatar),id:++sequence.current});
+        }}/>
       <div className="account-name">
         <strong dir="auto">{name}{plan==='free' && <small className="account-free">Free</small>}</strong>
         <span className="muted" dir="ltr">{email}</span>
@@ -186,7 +202,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
       </div>
     </form>}
     {message && <p role="alert" className="error">{message}</p>}
-    {!draft && children}
+    {!draft && children?.(data)}
     {openAdmin && !draft && <button type="button" className="ghost account-entry" disabled={blocked} onClick={openAdmin}>
       <ShieldCheck size={16}/>{l('管理后台','Admin console')}<ExternalLink size={15}/>
     </button>}

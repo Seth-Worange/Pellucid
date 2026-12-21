@@ -57,83 +57,61 @@ const style = `
 *{box-sizing:border-box}
 :root{
   color-scheme:light dark;
-  --paper:#f8faf7;--ink:#173930;--muted:#536960;--pine:#468c77;--gold:#c99d51;
-  --tint:#cce9df99;--warm:#f9e9c276;--shine:#ffffffb8;--edge:#ffffffed;
-  --shadow:#1746371c;--badge:#167657;--question:#976014;--cancel:#566e68;
+  --paper:#f6f6f8;--ink:#20212a;--muted:#5d6472;--cool:#dae6fa;--warm:#faebde;
+  --card:#ffffffbc;--rim:#fff;--glint:#fff9;--shadow:#38466316;
+  --tile:#fafafa;--accent:#237663;--warning:#975c14;--quiet:#535c76
 }
 @media(prefers-color-scheme:dark){
   :root{
-    --paper:#0b1716;--ink:#eff9f3;--muted:#b0c5bc;--pine:#74beaa;--gold:#deb670;
-    --tint:#1e594b80;--warm:#664e2233;--shine:#bbffdf0c;--edge:#ceffed36;
-    --shadow:#0004;--badge:#84dfb9;--question:#ffd391;--cancel:#c2d8d2;
+    --paper:#16171b;--ink:#f2f2f5;--muted:#babdc9;--cool:#252c3e;--warm:#31272b;
+    --card:#22242ccf;--rim:#ffffff20;--glint:#ffffff0a;--shadow:#0003;
+    --tile:#31343d;--accent:#a7ead6;--warning:#ffcb8b;--quiet:#c1c8dd
   }
 }
 body{
-  margin:0;min-height:100vh;min-height:100svh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;
-  background:radial-gradient(ellipse 44% 55% at 74% 33%,var(--warm),transparent),
-    radial-gradient(ellipse 59% 70% at 30% 52%,var(--tint),transparent),var(--paper);
+  margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:20px;
+  background:radial-gradient(ellipse 48% 68% at 20% 19%,var(--cool),transparent),
+    radial-gradient(ellipse 50% 64% at 80% 81%,var(--warm),transparent),var(--paper);
   color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-  -webkit-font-smoothing:antialiased;
+  -webkit-font-smoothing:antialiased
 }
-main{position:relative;width:100%;overflow-x:clip;isolation:isolate;text-align:center;padding:70px 20px 90px}
-.art{position:relative;height:112px;display:grid;place-items:center}
-.folds{position:absolute;z-index:-1;width:max(100vw,780px);height:clamp(195px,25vw,440px);pointer-events:none;color:var(--pine)}
+main{
+  width:min(100%,424px);text-align:center;padding:48px 24px 44px;border-radius:28px;
+  border:1px solid var(--rim);background:linear-gradient(145deg,var(--glint),transparent 55%),var(--card);
+  box-shadow:0 24px 68px -18px var(--shadow),0 2px 6px var(--shadow)
+}
+.art{display:grid;place-items:center}
 .seal{
-  position:relative;width:112px;height:112px;display:grid;place-items:center;border-radius:50%;
-  background:linear-gradient(140deg,var(--shine),transparent 66%);
-  box-shadow:inset 0 0 0 1px var(--edge),inset 1px 1px 3px var(--shine),0 12px 40px var(--shadow)
+  display:grid;place-items:center;width:76px;height:76px;border-radius:23px;
+  background:linear-gradient(145deg,var(--glint),transparent),var(--tile);
+  box-shadow:inset 0 0 0 1px var(--rim),0 6px 18px var(--shadow),0 1px 3px var(--shadow)
 }
-.seal:before,.seal:after{content:"";position:absolute;inset:-14px;border-radius:50%;border:1px solid var(--pine);opacity:.16}
-.seal:after{inset:-31px;opacity:.09}
-.mark{width:76px;height:76px;filter:drop-shadow(0 5px 6px var(--shadow))}
+.mark{width:60px;height:60px}
 [role=status]{position:relative}
 .badge{
-  position:absolute;top:-32px;left:calc(50% + 19px);width:36px;height:36px;
-  border-radius:50%;background:var(--badge);color:var(--paper);border:3px solid var(--paper);
-  display:grid;place-items:center;box-shadow:0 4px 10px var(--shadow)
+  position:absolute;top:-24px;left:calc(50% + 15px);width:29px;height:29px;display:grid;place-items:center;
+  border-radius:50%;background:var(--accent);color:var(--paper);border:3px solid var(--tile);
+  box-shadow:0 3px 9px var(--shadow)
 }
-.badge svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-.oauthFailed,.identityTaken,.invite,.oauthTimeout{--badge:var(--question)}
-.oauthCancelled,.waiting{--badge:var(--cancel)}
-h1{font-size:clamp(26px,3.6vw,34px);font-weight:600;letter-spacing:-.025em;line-height:1.25;margin:0;text-wrap:balance}
-p{font-size:clamp(15px,1.6vw,17px);line-height:1.65;color:var(--muted);margin:12px 0 0;text-wrap:balance}
-.message{padding-top:51px}
+.badge svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.oauthFailed,.identityTaken,.invite,.oauthTimeout{--accent:var(--warning)}
+.oauthCancelled,.waiting{--accent:var(--quiet)}
+h1{font-size:clamp(21px,4vw,25px);font-weight:600;letter-spacing:-.02em;line-height:1.35;margin:0;text-wrap:balance}
+p{font-size:15px;line-height:1.65;color:var(--muted);margin:10px 0 0;text-wrap:pretty}
+.message{padding-top:26px}
 @media(prefers-reduced-motion:no-preference){
-  .seal{animation:arrive .55s ease-out both}
-  .seal:after{animation:ripple 1.2s ease-out}
-  .message{animation:arrive .36s ease-out both}
-  .waiting svg{animation:spin 1.1s linear infinite}
-  .success path{stroke-dasharray:25;animation:draw .42s .12s ease-out both}
-  @keyframes arrive{from{opacity:0;transform:translateY(7px)}}
-  @keyframes ripple{from{transform:scale(.68);opacity:.35}}
+  main{animation:arrive .4s cubic-bezier(.2,.72,.22,1) both}
+  .message{animation:arrive .32s ease-out both}
+  .waiting svg{animation:spin 1s linear infinite}
+  .success .badge{animation:confirm .45s cubic-bezier(.18,.85,.32,1.4) both}
+  .success path{stroke-dasharray:25;animation:draw .36s .18s ease-out both}
+  @keyframes arrive{from{opacity:0;transform:translateY(8px)}}
+  @keyframes confirm{from{transform:scale(.65);opacity:0}}
   @keyframes spin{to{transform:rotate(360deg)}}
   @keyframes draw{from{stroke-dashoffset:25}}
 }
-@media(min-width:1920px) and (min-height:850px){
-  .art{height:136px}.seal{width:136px;height:136px}.mark{width:92px;height:92px}
-  .badge{width:42px;height:42px;top:-40px;left:calc(50% + 25px)}
-  .badge svg{width:22px;height:22px}h1{font-size:38px}p{font-size:18px}
-}
-@media(max-height:450px){main{padding-block:42px}.message{padding-top:36px}.folds{height:190px}}
+@media(max-height:420px){main{padding-block:26px}}
 `;
-
-// Fine, interleaved contours of an open book. The same paths scale across
-// narrow and ultrawide windows without bitmap assets or a canvas render loop.
-function folds() {
-  const leaves = Array.from({length:17},(_,i) =>
-    `<use href="#leaf" opacity=".26" transform="translate(0 ${i*2}) scale(1 ${(1-i*.047).toFixed(3)})"/>`).join('');
-  return `<svg class="folds" viewBox="0 0 1440 360" preserveAspectRatio="none" aria-hidden="true">
-    <defs>
-      <path id="leaf" d="M-30 87C230 338 386 -88 692 219"/>
-      <linearGradient id="fade"><stop stop-color="white"/><stop offset=".65" stop-color="white" stop-opacity=".75"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
-      <mask id="veil"><rect width="700" height="360" fill="url(#fade)"/></mask>
-      <g id="pages" mask="url(#veil)" fill="none" stroke="currentColor" stroke-width=".85">
-        ${leaves}<use href="#leaf" stroke="var(--gold)" stroke-width="1.1" opacity=".68" transform="translate(0 -10)"/>
-      </g>
-    </defs>
-    <use href="#pages"/><use href="#pages" transform="translate(1440 0) scale(-1 1)"/>
-  </svg>`;
-}
 
 function message(locale:LoginLocale, status:LoginOutcome|'waiting', linking:boolean) {
   const [heading,hint] = linking && status!=='identityTaken' && status!=='invite' ? linkCopy[locale][status] : copy[locale][status];
@@ -158,7 +136,7 @@ export function beginLoginPage(res:ServerResponse, locale:LoginLocale, linking=f
     <link rel="icon" href="${icon || 'data:,'}">
     <script nonce="${nonce}">history.replaceState(null,"","/")</script>
     <style nonce="${nonce}">${style}</style></head><body>
-    <main><div class="art" aria-hidden="true">${folds()}<div class="seal">${icon ? `<img class="mark" alt="" src="${icon}">` : 'P'}</div></div>
+    <main><div class="art" aria-hidden="true"><div class="seal">${icon ? `<img class="mark" alt="" src="${icon}">` : 'P'}</div></div>
     <div role="status" aria-live="polite">${message(locale,'waiting',linking)}`);
   return (result:LoginOutcome) => {
     if (!res.destroyed && !res.writableEnded) {

@@ -897,6 +897,32 @@ function authHub(t:TestContext,cloudFetch:typeof fetch) {
   };
 }
 
+test('invitation codes reserve an address without starting a session or sharing credentials',async t=>{
+  const email='reader@example.org',code=randomUUID().replaceAll('-','');
+  const action={op:'claimInvite',email,code};
+  for (const accepted of [true,false]) {
+    let requests=0;
+    const {call}=authHub(t,async (url,init)=>{
+      requests++;
+      assert.equal(String(url),authEnv.PELLUCID_SUPABASE_URL+'/rest/v1/rpc/pellucid_claim_invite');
+      assert.equal(init?.redirect,'error');
+      assert.equal(new Headers(init?.headers).get('Authorization'),null);
+      assert.deepEqual(JSON.parse(String(init?.body)),{code,email_address:email});
+      return Response.json(accepted);
+    });
+    assert.equal((await call(action,false)).statusCode,403);
+    assert.equal((await call({...action,code:'invalid'})).statusCode,400);
+    assert.equal((await call({...action,plan:'pro'})).statusCode,400);
+    const result=await call(action);
+    if (accepted) assert.equal(result.statusCode,200);
+    else assert.equal(result.json().signInError,'inviteCode');
+    assert.equal(result.json().authSession,undefined);
+    assert.ok(!result.body.includes(code) && !result.body.includes(email));
+    assert.equal((await call(action)).json().signInError,'inviteCode');
+    assert.equal(requests,1);
+  }
+});
+
 test('password sign-up waits for verification, conceals existing users and shares the email cooldown',async t=>{
   const email='reader@example.org', password=' test-only ';
   const user={email,id:randomUUID()};
@@ -1022,7 +1048,9 @@ test('an email user can set a password without a file service and sign back in w
   const login=(await call({op:'verify',email:user.email,code:'123456'})).json();
   assert.ok(login.authSession);
   assert.equal(login.profileSession,undefined);
+  assert.equal(login.resetAllowed,true);
   const action={op:'setPassword',session:login.authSession,password};
+  assert.equal((await call({...action,currentPassword:password})).json().signInError,'samePassword');
   assert.equal((await call(action,false)).statusCode,403);
   assert.equal((await call({...action,email:'other@example.org'})).statusCode,400);
   assert.equal((await call({...action,password:'short'})).json().signInError,'newPassword');
@@ -1032,6 +1060,7 @@ test('an email user can set a password without a file service and sign back in w
   assert.equal(update.json().enabled,false);
   assert.equal(update.json().admin,false);
   assert.equal(update.json().authSession,login.authSession);
+  assert.equal(update.json().resetAllowed,false);
   await call({op:'logout'});
   assert.equal((await call(action)).statusCode,401);
   const next=(await call({op:'password',email:user.email,password})).json();

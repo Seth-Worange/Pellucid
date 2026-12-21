@@ -12,6 +12,7 @@ import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import '../../../shared/note-diff.css';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { preparePaneMotion } from './pane-motion.ts';
 import type { ChangeEvent, CSSProperties, FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -387,8 +388,17 @@ function App() {
   // The edge buttons and their shortcuts always address the same physical slot.
   const leftPane = selectedId ? panes.order[0] : libraryFirst ? 'library' : undefined;
   const rightPane = selectedId ? panes.order[2] : !libraryFirst ? 'library' : undefined;
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  const motion = useRef<ReturnType<typeof preparePaneMotion>>(undefined);
+  useLayoutEffect(() => {
+    const play = motion.current;
+    motion.current = undefined;
+    return play?.();
+  }, [showLeft, showRight, readerOpen]);
   const toggleEdge = useCallback((left: boolean) => {
     const pane = left ? leftPane : rightPane;
+    if (!pane) return;
+    motion.current = preparePaneMotion(sidebarRef.current?.parentElement, pane, left);
     if (pane === 'library') setShowLeft(v => !v);
     if (pane === 'studio') setShowRight(v => !v);
     if (pane === 'reader') {
@@ -1157,27 +1167,24 @@ function App() {
   const sourcesById = useMemo(() => new Map(allSources.map(item => [item.id, item])), [allSources]);
   const projectsById = useMemo(() => new Map(chatProjects?.map(item => [item.sourceId, item])), [chatProjects]);
   const visited = useMemo(() => new Set(visitedTabs), [visitedTabs]);
-  const sidebarRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    const root = sidebarRef.current;
+    const root = sidebarRef.current?.firstElementChild;
     if (!root || !showLeft) return;
-    const updateClipped = () => {
+    // The initial ResizeObserver delivery also covers a changed list. Batch
+    // all measurements before touching attributes to avoid layout thrashing.
+    const ro = new ResizeObserver(() => {
       const nodes = root.querySelectorAll<HTMLElement>('.source-item-title, .lib-nav-label');
-      for (const el of nodes) {
-        const clipped = el.scrollWidth > el.clientWidth + 1;
-        if (clipped) el.dataset.clipped = 'true';
+      const clipped = Array.from(nodes, el => el.scrollWidth > el.clientWidth + 1);
+      nodes.forEach((el, i) => {
+        if (clipped[i] === (el.dataset.clipped === 'true')) return;
+        if (clipped[i]) el.dataset.clipped = 'true';
         else delete el.dataset.clipped;
-      }
-    };
-    const raf = requestAnimationFrame(updateClipped);
-    const ro = new ResizeObserver(updateClipped);
+      });
+    });
     ro.observe(root);
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-    };
-  }, [connected, showLeft, leftWidth, displayedSources, visibleTrash, collections, kindFilter, query]);
+    return () => ro.disconnect();
+  }, [connected, showLeft, displayedSources, visibleTrash, collections, kindFilter, query]);
 
   useUpdateGuard(() => importingUrl || savingSourceMeta);
   const starting = !connected && !!desktopBridge && !authError;

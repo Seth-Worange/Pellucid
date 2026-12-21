@@ -254,14 +254,14 @@ function Panel() {
   const readTab = useCallback(async () => {
     const read = ++tabRead.current;
     try {
-      let tab = BOUND_TAB_ID !== undefined
-        ? await browser.tabs.get(BOUND_TAB_ID).catch(() => undefined)
-        : undefined;
-      if (!tab) {
-        [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-      }
+      const tab = BOUND_TAB_ID !== undefined
+        ? await browser.tabs.get(BOUND_TAB_ID)
+        : (await browser.tabs.query({ active: true, currentWindow: true }))[0];
       if (read !== tabRead.current) return;
-      setPage(tab?.id !== undefined && tab.url ? { id: tab.id, url: sourceUrl(tab.url), windowId: tab.windowId } : null);
+      const next = tab?.id !== undefined && tab.url ? { id: tab.id, url: sourceUrl(tab.url), windowId: tab.windowId } : null;
+      // Anchor changes, repeated panel invocations and load completion can all
+      // refer to the same document. Keep its reading and chat effects mounted.
+      setPage(prev => prev?.id === next?.id && prev?.url === next?.url && prev?.windowId === next?.windowId ? prev : next);
     } catch {
       if (read === tabRead.current) setPage(null);
     }
@@ -356,7 +356,7 @@ function Panel() {
     };
     const activated = () => { if (BOUND_TAB_ID === undefined) void readTab(); };
     const invoked: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
-      if (area === 'session' && Object.keys(changes).some(key => key.startsWith('invoked:'))) void readTab();
+      if (BOUND_TAB_ID === undefined && area === 'session' && Object.keys(changes).some(key => key.startsWith('invoked:'))) void readTab();
       if (area === 'local') {
         if (changes.appearance?.newValue) {
           setAppearance({ ...DEFAULT_APPEARANCE, ...(changes.appearance.newValue as Partial<AppearanceSettings>) });
@@ -801,11 +801,28 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
       return;
     }
     if (!page) return;
-    void reader<boolean>(page.id, { type: 'reader:status' }).then(value => setEnabled(value), () => setEnabled(false));
     await browser.runtime.sendMessage({ type: 'panel:sync' }).then(result => unwrap(result as RequestResult<unknown>));
     const value = await api<{ reading: Reading | null }>(`/v1/page?url=${encodeURIComponent(page.url)}`, token);
     if (loadId === latestLoad.current) setReading(value.reading);
   }, [page, sourceId, token]);
+
+  useEffect(() => {
+    if (!page || sourceId) return;
+    // A real reload can replace the reader script without changing the URL.
+    // Recheck just its presence, without resetting selections or pending streams.
+    let request = 0;
+    const check = async () => {
+      const current = ++request;
+      const active = await reader<boolean>(page.id, { type: 'reader:status' }).catch(() => false);
+      if (current === request) setEnabled(active);
+    };
+    const updated: Parameters<typeof browser.tabs.onUpdated.addListener>[0] = (id, change) => {
+      if (id === page.id && change.status === 'complete') void check();
+    };
+    void check();
+    browser.tabs.onUpdated.addListener(updated);
+    return () => { request++; browser.tabs.onUpdated.removeListener(updated); };
+  }, [page, sourceId]);
 
   useEffect(() => {
     function refresh() { void load().catch(failure => setError(errorMessage(failure))).finally(() => setLoaded(true)); }

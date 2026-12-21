@@ -5,7 +5,7 @@ import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } f
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 import { AccountDialog, AccountInfo } from './AccountControls.tsx';
-import { updateTitleAccount } from './account-profile.ts';
+import { passwordSaved, updateTitleAccount } from './account-profile.ts';
 import { AccountCard, formatCloudBytes } from './AccountCard.tsx';
 import { AccountIdentities, AccountLogin, AccountPassword, LoginWindow } from './AccountAuth.tsx';
 import type { Plan } from '../../../shared/account.ts';
@@ -142,7 +142,8 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         return;
       }
       applyStatus(result);
-      if ((action.op==='sync' || action.op==='enable') && (result.files || result.fileLimit)) {
+      if (action.op==='setPassword' && result.profileSession) passwordSaved(result.profileSession);
+      if (action.op==='sync' || action.op==='enable' || action.op==='setPassword') {
         setUsageVersion(value=>value+1);
       }
       setCompare(undefined);
@@ -266,16 +267,20 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         <AccountCard storageOnly={syncView} key={status.authSession ?? status.profileSession ?? status.email} email={status.email} locale={locale} api={api} token={token}
           openAdmin={status.admin===true && status.profileSession && status.error!=='login' && adminConsoleUrl(status.adminUrl) && !confirm ? openAdmin : undefined}
           plan={status.plan ?? 'free'} onPlan={onPlan} session={status.profileSession} usageVersion={usageVersion} waiting={waiting}
-          signOut={()=>signOut()}>
-          {status.authSession && status.error!=='login' && status.error!=='binding' &&
+          textUsage={status.textUsage} signOut={()=>signOut()}>
+          {data=><>
+          {status.email && status.authSession && status.error!=='login' && status.error!=='binding' &&
             <AccountIdentities linkTarget={linkTarget} setLinkTarget={setLinkTarget} identities={status.identities} locale={locale} busy={busy} waiting={waiting || !!confirm} retryAt={status.retryAt} run={runAuth}
               session={status.authSession} email={status.email} profileSession={status.profileSession} oauthProviders={status.oauthProviders} oauthPending={status.oauthPending}
               linkedProviders={status.linkedProviders} cancelOAuth={cancelOAuth} recheck={recheck}/>}
-          {status.authSession && status.error!=='login' && <AccountPassword locale={locale} busy={busy} waiting={waiting || !!confirm}
-            retryAt={status.retryAt} run={runAuth} session={status.authSession} email={status.email} recheck={recheck}/>}
+          {status.email && status.authSession && status.error!=='login' && <AccountPassword locale={locale} busy={busy} waiting={waiting || !!confirm}
+            passwordSet={data?.passwordSet} resetAllowed={status.resetAllowed} retryAt={status.retryAt} run={runAuth} session={status.authSession} email={status.email} recheck={recheck}/>}
           <button className="ghost account-entry" type="button" onClick={props.navigate} disabled={waiting}>
-            <Cloud size={16}/>{l('云端同步','Cloud sync')}<span className="muted">{syncLabel}</span><ChevronRight size={16}/>
+            <Cloud size={16}/>{l('云端同步','Cloud sync')}<span className="muted">
+              {data && <>{formatCloudBytes(data.quota.stored)} / {formatCloudBytes(data.quota.limit)} · </>}{syncLabel}
+            </span><ChevronRight size={16}/>
           </button>
+          </>}
         </AccountCard>
         {syncView && status.error !== 'binding' && <section className="settings-card settings-stack sync-options">
           <div className="section-head">
@@ -284,14 +289,9 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             </strong>
             {status.enabled && <button className="ghost" type="button" disabled={waiting} onClick={()=>void run({op:'pause'})}>{l('暂停同步','Pause sync')}</button>}
           </div>
-          {status.textUsage && <div className="account-quota">
-            <div className="section-head"><span>{l('云端文字空间','Cloud text storage')}</span>
-              <span>{formatCloudBytes(status.textUsage.used)} <span className="muted">/ {formatCloudBytes(status.textUsage.limit)}</span></span>
-            </div>
-            <div className="account-meter" role="meter" aria-label={l('文字用量','Text usage')}
-              aria-valuenow={Math.min(status.textUsage.used,status.textUsage.limit)} aria-valuemin={0} aria-valuemax={status.textUsage.limit}>
-              <i style={{width:Math.min(100,100*status.textUsage.used/status.textUsage.limit)+'%'}}/>
-            </div>
+          {!status.profileSession && status.textUsage && <div className="section-head">
+            <span>{l('云端文字空间','Cloud text storage')}</span>
+            <span>{formatCloudBytes(status.textUsage.used)} / {formatCloudBytes(status.textUsage.limit)}</span>
           </div>}
           {!!status.blocked && <p role="status">{l(`${status.blocked} 项过大或格式异常，暂留本机，编辑后重试。`,
             `${status.blocked} items are too large or invalid. They remain local and will retry after editing.`)}</p>}
