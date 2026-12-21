@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PELLUCID_BUNDLE_ACCOUNTS: ${{ github.repository == 'Seth-Worange/Pellucid' && '1' || '0' }}
+
 jobs:
   build-macos:
     runs-on: macos-latest

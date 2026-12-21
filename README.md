@@ -115,7 +115,9 @@ Existing standalone installations can keep their original folder and pairing. En
 
 The desktop app and extension share a local Hub. It stores sources, annotations, chats, and notes in SQLite and files on your computer.
 
-Open **Settings → Storage** to check disk usage or move your library. Choose a private folder outside the application directory. The original copy stays in place by default. You can opt to permanently remove the original library files after verification.
+Official desktop builds include sign-in under **Settings → Account**. The beta is invitation-only. You can keep working locally without an account. Sync is off by default, and synced content is not end-to-end encrypted.
+
+Open **Settings → Storage & sync** to choose what to sync, check disk usage or move your library. Choose a private folder outside the application directory. The original copy stays in place by default. You can opt to permanently remove the original library files after verification.
 
 Online models, web search, translation, and Notion sync send relevant content to the services involved. A locally installed AI command-line tool may still use a cloud model. For offline reading, open a local file or a saved web snapshot.
 

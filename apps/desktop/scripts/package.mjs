@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
+import { accountDefaults, accountWorker } from '../electron/account-service.mjs';
+import { stageAccounts } from './package-accounts.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const desktopDir = resolve(here, '..');
@@ -64,6 +66,8 @@ writeFileSync(join(stageDir, 'package.json'), JSON.stringify({
   main: 'electron/main.mjs',
 }, null, 2));
 cpSync(join(desktopDir, 'electron'), join(stageDir, 'electron'), { recursive: true });
+const bundledAccounts = process.env.PELLUCID_BUNDLE_ACCOUNTS === '1'
+  ? await stageAccounts(join(stageDir, 'electron')) : undefined;
 cpSync(join(desktopDir, 'dist'), join(stageDir, 'dist'), { recursive: true });
 cpSync(join(desktopDir, 'dist-hub'), join(stageDir, 'dist-hub'), { recursive: true });
 
@@ -130,6 +134,16 @@ const appPaths = await packager({
 });
 
 const outDir = appPaths[0];
+if (bundledAccounts) {
+  const resources = targetPlatform === 'darwin' ? join(outDir, 'Pellucid.app/Contents/Resources') : join(outDir, 'resources');
+  const clean = accountDefaults(join(resources, 'app/electron'), {}, {});
+  if (clean.PELLUCID_SUPABASE_URL !== bundledAccounts.project ||
+      clean.PELLUCID_SUPABASE_PUBLISHABLE_KEY !== bundledAccounts.key ||
+      clean.PELLUCID_R2_WORKER_URL !== accountWorker || clean.PELLUCID_OAUTH_PROVIDERS !== 'google,github') {
+    throw Error('Packaged app is missing its sign-in configuration');
+  }
+  console.log('Verified packaged sign-in defaults on a clean profile');
+}
 const bundleName = `Pellucid-${targetPlatform}-${targetArch}`;
 console.log('已打包独立桌面应用：', outDir);
 
