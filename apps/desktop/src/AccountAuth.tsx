@@ -13,7 +13,7 @@ type Props = {
   run:(action:{op:string;[key:string]:unknown})=>Promise<CloudStatus|SignInError|undefined>;
 };
 
-function errorText(locale:Locale,reason:SignInError) {
+export function errorText(locale:Locale,reason:SignInError) {
   if (reason==='unavailable') return L(locale,'操作未确认，请检查网络和账号状态。','Could not confirm the result. Check your connection and account status.');
   const [zh,en]=signInErrors[reason];
   return L(locale,zh,en);

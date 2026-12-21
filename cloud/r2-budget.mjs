@@ -25,6 +25,18 @@ function readHistory(kv,currentDay) {
   return entries;
 }
 
+function rollDay(kv,state,today) {
+  if (!validUsage(state) || state.day>today) return false;
+  if (state.day===today) return true;
+  const entries=readHistory(kv,state.day);
+  if (!entries) return false;
+  const oldest=oldestDay(today);
+  kv.put('daily-history',[...entries,dailyUsage(state)].filter(entry=>entry.day>=oldest));
+  Object.assign(state,{day:today,reads:0,writes:0});
+  kv.put('totals',state);
+  return true;
+}
+
 // Count budget denials up to the cap per reason and UTC day. Saturation bounds
 // additional writes even when a client continuously retries a rejected request.
 const rejectionCap = 100;
@@ -46,10 +58,74 @@ function rejectReservation(kv,today,status,reason) {
 
 // Only the Worker has this binding. No R2 or Supabase credentials are stored here.
 export class FileBudget {
-  constructor(ctx) { this.storage = ctx.storage; }
+  constructor(ctx,env) { this.storage = ctx.storage; this.env=env; }
+
+  async alarm() {
+    const {storage,env}=this;
+    const {kv}=storage;
+    const jobs=await storage.list({prefix:'purge:',limit:8});
+    if (!jobs.size) return;
+    // Keep a retry scheduled across transient failures, even if this invocation
+    // is interrupted. Never persist a JWT, email or client-provided bucket key.
+    await storage.setAlarm(Date.now()+300_000);
+    for (const [key,{owner,ticket,after}] of jobs) {
+      if (Date.now()<after || !ownerId(owner) || !ownerId(ticket)) continue;
+      try {
+        if (!kv.get('deleted:'+owner)) {
+          const res=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/pellucid_deletion_committed',{
+            method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),
+            headers:{apikey:env.SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},
+            body:JSON.stringify({account_id:owner,ticket}),
+          });
+          if (res.status!==200) continue;
+          const committed=await res.json();
+          if (committed===false) {
+            if (Date.now()>after+600_000 && kv.get(key)?.ticket===ticket) kv.delete(key);
+            continue;
+          }
+          if (committed!==true) continue;
+          storage.transactionSync(()=>{
+            kv.put('deleted:'+owner,true);
+            for (const prefix of ['profile:','edits:','owner:','stored:']) kv.delete(prefix+owner);
+          });
+        }
+        // An R2 LIST consumes a Class A operation. Reserve it against the same
+        // hard daily write ceiling. Deletions never refund upload reservations.
+        const allowed=storage.transactionSync(()=>{
+          const totals=kv.get('totals');
+          if (!rollDay(kv,totals,day())) return false;
+          if (totals.writes>=limits.writes) return false;
+          kv.put('totals',{...totals,writes:totals.writes+1});
+          return true;
+        });
+        if (!allowed) continue;
+        const prefix=owner+'/';
+        const page=await env.FILES.list({prefix,limit:500});
+        const keys=page.objects.map(o=>o.key);
+        if (keys.some(k=>!k.startsWith(prefix))) continue;
+        if (keys.length) await env.FILES.delete(keys);
+        const hashes=await storage.list({prefix:'object:'+owner+':',limit:500});
+        if (hashes.size) await storage.delete([...hashes.keys()]);
+        if (!page.truncated && hashes.size<500) kv.delete(key);
+      } catch { /* An idempotent sweep of this owner will resume on the next alarm. */ }
+    }
+  }
 
   async fetch(request) {
     const input = await request.json();
+    if (input.op==='prepareDeletion') {
+      if (!ownerId(input.owner) || !ownerId(input.ticket)) return reply(400,{});
+      const after=Date.now()+120_000;
+      const prepared=await this.storage.transaction(async tx=>{
+        const key='purge:'+input.owner;
+        if (!validUsage(await tx.get('totals')) || await tx.get(key)) return false;
+        await tx.put(key,{owner:input.owner,ticket:input.ticket,after});
+        const alarm=await tx.getAlarm();
+        if (!alarm || alarm>after) await tx.setAlarm(after);
+        return true;
+      });
+      return reply(prepared?200:429,{prepared});
+    }
     const result = this.storage.transactionSync(() => {
       const kv = this.storage.kv;
       const today = day();
@@ -60,14 +136,7 @@ export class FileBudget {
       if (typeof state.enabled !== 'boolean' || !validUsage(state) || state.day > today) return [503,{error:'invalid budget'}];
       // Archive once on the first request of a new UTC day, including read-only
       // requests. Days without a recorded state are left absent from the series.
-      if (state.day !== today) {
-        const entries = readHistory(kv,state.day);
-        if (!entries) return [503,{error:'invalid budget history'}];
-        const oldest = oldestDay(today);
-        kv.put('daily-history',[...entries,dailyUsage(state)].filter(entry=>entry.day>=oldest));
-        Object.assign(state,{day:today,reads:0,writes:0});
-        kv.put('totals',state);
-      }
+      if (!rollDay(kv,state,today)) return [503,{error:'invalid budget history'}];
       if (input.op === 'initialize' && saved) return [409,{error:'already initialized'}];
       if (input.op === 'pause' || input.op === 'resume') state.enabled = input.op === 'resume';
       if (input.op==='summary') {
@@ -87,8 +156,14 @@ export class FileBudget {
           rejections:{paused,reads,writes,storage,cap:rejectionCap},
         }];
       }
+      if (input.op==='cancelDeletion') {
+        const key='purge:'+input.owner;
+        if (ownerId(input.owner) && ownerId(input.ticket) && kv.get(key)?.ticket===input.ticket) kv.delete(key);
+        return [200,{}];
+      }
       if (['reserve','confirm','account','saveProfile'].includes(input.op) && !ownerId(input.owner))
         return [400,{error:'invalid owner'}];
+      if (input.owner && kv.get('deleted:'+input.owner)) return [410,{}];
       // A policy can lower a limit, never increase the immutable safety ceiling.
       const limit=input.limit===undefined ? limits.ownerBytes : Math.min(input.limit,limits.ownerBytes);
       if (!valid(limit) || !limit) return [503,{error:'invalid limit'}];

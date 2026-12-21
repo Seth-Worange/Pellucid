@@ -1286,6 +1286,10 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .settings-rows > .setting-row { min-height: 52px; padding-block: 8px; }
 .settings-rows > .setting-row + .setting-row { border-top: 1px solid var(--divider); }
 .settings-stack { display: grid; gap: 12px; min-width: 0; }
+.sync-versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 222px), 1fr)); gap: 14px; }
+.sync-versions .settings-stack { grid-template-rows: auto 1fr auto; }
+.sync-versions textarea { width: 100%; min-width: 0; resize: vertical; line-height: 1.6; }
+.sync-versions .settings-stack > div:last-child { grid-row: 3; }
 .extension-setup { order: -1; }
 .extension-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .extension-actions button:last-child { margin-left: auto; }
@@ -3787,6 +3791,7 @@ select:focus-visible {
 }
 .note-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-muted); transition: background-color var(--dur-base) var(--ease); }
 .note-status.is-saved .note-status-dot { background: var(--positive); }
+.note-status.is-held .note-status-dot { background: var(--amber); }
 .note-status.is-editing .note-status-dot,
 .note-status.is-saving .note-status-dot { background: var(--amber); animation: aiLivePulse 1.4s ease-in-out infinite; }
 .note-status.is-failed, .note-status.is-conflict { background: var(--negative-soft); color: var(--negative); }
@@ -4344,6 +4349,7 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
   margin: 0 auto; width: 100%; max-width: 820px; padding: clamp(16px, 3vw, 46px);
   font-size: 1.1rem; line-height: 1.85; font-family: inherit; box-shadow: none;
 }
+.organizer-header button.note-name:disabled { opacity: 1; cursor: default; }
 .note-name {
   display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: inherit; font: inherit; min-height: 28px; text-align: left; padding: 2px 6px;

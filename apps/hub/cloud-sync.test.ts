@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { createHub } from './server.ts';
 import { hash,HttpError,openStore } from './store.ts';
 import { replica,type Rpc } from './sync/replica.ts';
+import { noteLeases } from './sync/note-leases.ts';
 import { syncSchedule } from './sync/schedule.ts';
 import { fileBudget, fileLimits, syncFiles } from './sync/files.ts';
 import { cloudSession } from './sync/session.ts';
@@ -45,6 +46,55 @@ function service() {
   };
   return {rpc,rows};
 }
+
+test('a locked note waits without blocking unrelated work or advancing the pull cursor on hand-off',async t=>{
+  const {store,sync}=library(t), {rows,rpc}=service();
+  const locked=store.createNote('Busy').id;
+  const other=store.createNote('Ready').id;
+  sync.enable('one',false);
+  let attempts=0;
+  const guarded:Rpc=async (op,args)=>{
+    if (op==='push' && args.key===locked) { attempts++; return {locked:true}; }
+    return rpc(op,args);
+  };
+  await sync.sync(guarded);
+  assert.ok(rows.has(other));
+  assert.equal(sync.pending(),1);
+  assert.equal(sync.due(),false);
+  await sync.sync(guarded);
+  assert.equal(attempts,1);
+  const {cursor}=sync.state();
+  await sync.sync(rpc,undefined,{key:locked});
+  assert.ok(rows.has(locked));
+  assert.equal(sync.pending(),0);
+  assert.equal(sync.state().cursor,cursor);
+});
+
+test('an expired or replaced editor cannot write and server failures never authorize offline editing',async t=>{
+  const {store}=library(t);
+  const key=store.createNote('First').id;
+  const client=randomUUID();
+  let time=1000, auth=randomUUID(), failure:Error|undefined;
+  const leases=noteLeases(store,{managed:()=>true,session:()=>auth,now:()=>time,
+    transfer:async()=>{},rpc:async()=>{
+      if (failure) throw failure;
+      return {state:'editing',rev:0};
+    }});
+  const start=()=>leases.command(key,{action:'start',client});
+  const rejected=()=>assert.rejects(leases.change(key,()=>assert.fail('stale write'),client),{status:423});
+  assert.equal((await start()).state,'editing');
+  assert.equal((await leases.command(key,{action:'start',client:randomUUID()})).state,'busy');
+  time+=81_000;
+  await rejected();
+  assert.equal((await leases.command(key,{action:'renew',client})).state,'lost');
+  assert.equal((await start()).state,'editing');
+  auth=randomUUID();
+  await rejected();
+  for (failure of [new HttpError(401,'expired'),new HttpError(423,'paused'),new HttpError(429,'limit'),new TypeError('invalid reply')]) {
+    assert.equal((await start()).state,'unavailable');
+    await rejected();
+  }
+});
 
 test('idle sync backs off, edits bypass idle time, wake is debounced and failures respect server time',()=>{
   const plan=syncSchedule(()=>0);
@@ -1107,6 +1157,84 @@ test('only trusted membership metadata controls badges and logout invalidates pr
     assert.equal(profileCalls,1);
     session.close();
   }
+});
+
+test('account controls bind the session, reject ambiguous confirmations and clear only after a matching receipt',async t=>{
+  const dir=directory(),uid=randomUUID(),email='user@example.org';
+  let deletes=0,remoteEnds=0,answer='wrong';
+  const other=randomUUID(),ref='c'.repeat(64);
+  const cloudFetch:typeof fetch=async (url,init)=>{
+    const target=new URL(String(url));
+    const input=JSON.parse(String(init?.body));
+    if (target.pathname.endsWith('/verify')) return Response.json({
+      user:{id:uid,email},access_token:'access',refresh_token:'refresh',expires_in:3600,
+    });
+    if (target.pathname.endsWith('/pellucid_sync')) {
+      if (input.op==='devices') return Response.json({message:'session expired'},{status:401});
+      assert.equal(input.op,'register');
+      return Response.json([{id:input.device_id,label:'Windows',seen:new Date().toISOString()}]);
+    }
+    if (target.pathname.endsWith('/pellucid_sign_out')) {
+      assert.equal(input.all_others,remoteEnds!==0);
+      assert.equal(input.target,remoteEnds===0?other:null);
+      assert.equal(input.handle,remoteEnds===0?ref:null);
+      remoteEnds++;
+      return Response.json([{id:input.device_id,label:'Windows',seen:new Date().toISOString(),ref:'b'.repeat(64)}]);
+    }
+    assert.equal(target.href,'https://files.example.org/account');
+    assert.equal(init?.method,'DELETE');
+    assert.equal(init?.redirect,'error');
+    assert.deepEqual(input,{confirmation:'DELETE '+email});
+    deletes++;
+    if (answer==='last') return new Response(null,{status:409});
+    return Response.json({deleted:answer==='ok'?uid:randomUUID()});
+  };
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',cloudFetch,
+    env:{PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+      PELLUCID_R2_WORKER_URL:'https://files.example.org'}});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const call=(payload:object)=>hub.inject({method:'POST',url:'/v1/cloud/action',headers,payload});
+  const login=async()=> (await call({op:'verify',email,code:'123456'})).json();
+  const {authSession:session,device}=await login();
+  const action={op:'deleteAccount',session,confirmation:'DELETE '+email};
+  assert.equal((await call({...action,session:randomUUID()})).statusCode,409);
+  assert.equal((await call({...action,confirmation:'DELETE '+email+' '})).statusCode,400);
+  assert.equal((await call({...action,owner:randomUUID()})).statusCode,400);
+  assert.equal((await call({op:'signOutDevice',session,target:device,ref:'a'.repeat(64)})).statusCode,409);
+  assert.equal((await call({op:'signOutDevice',session,target:other,ref})).statusCode,200);
+  assert.equal((await call({op:'signOutOthers',session})).statusCode,200);
+  assert.equal(remoteEnds,2);
+  assert.equal(deletes,0);
+  assert.equal((await call(action)).json().signInError,'deleteUnknown');
+  answer='last';
+  assert.equal((await call(action)).json().signInError,'lastAdmin');
+  answer='ok';
+  const done=(await call(action)).json();
+  assert.equal(done.email,undefined);
+  assert.equal(done.authSession,undefined);
+  assert.equal(done.enabled,false);
+  assert.equal(deletes,3);
+  const fresh=await login();
+  await call({op:'devices',session:fresh.authSession});
+  assert.equal((await hub.inject({method:'GET',url:'/v1/cloud/status',headers})).json().email,undefined);
+});
+
+test('deleting an account keeps local notes, foreign library bindings and traffic budgets',t=>{
+  const {store,sync}=library(t);
+  const {id}=store.createNote('Local');
+  store.saveNote(id,'Local copy',0);
+  sync.enable('owner',true,true,true);
+  store.db.exec('update sync_file_budget set writes=7');
+  sync.forgetDeletedAccount('someone else');
+  assert.equal(sync.state().account,'owner');
+  sync.forgetDeletedAccount('owner');
+  assert.equal(sync.state().account,null);
+  assert.equal(sync.pending(),0);
+  assert.equal(store.db.prepare('select writes from sync_file_budget').get()?.writes,7);
+  assert.equal(store.db.prepare('select title from sources where id=?').get(id)?.title,'Local');
+  sync.enable('new account',false);
+  assert.ok(sync.pending()>0);
 });
 
 test('admin status exposes only a trusted console URL and has no local admin proxy',async t=>{

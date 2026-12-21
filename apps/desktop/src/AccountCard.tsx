@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Cloud, ExternalLink, LogOut, Pencil, ShieldCheck } from 'lucide-react';
-import { bioLimit, nameLimit, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
+import { nameLimit, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
 import { AccountAvatar, AvatarCrop, avatarPixels, readPhoto } from './AccountAvatar.tsx';
 import { readAccount, updateTitlePortrait, type AccountApi } from './account-profile.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
@@ -77,7 +77,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   const lowSpace=quota && quota.reserved>=quota.limit*.9;
   const remaining=quota && size(Math.max(0,quota.limit-quota.reserved));
   const hasChanges=!!photo || (draft && data && (draft.displayName.trim()!==data.profile.displayName ||
-    draft.bio.trim()!==data.profile.bio || draft.avatar!==data.profile.avatar));
+    draft.avatar!==data.profile.avatar));
   const changeImage=l('更换头像','Change picture');
   const edit=l('编辑资料','Edit profile');
   const refresh=l('刷新资料、会员等级和用量','Refresh profile, plan and usage');
@@ -99,7 +99,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   }
   const message=error==='image' ? l('请选择 5 MB 以内的 JPG、PNG 或 WebP 图片。','Choose a JPG, PNG or WebP image up to 5 MB.') :
     error==='plan' ? l('会员等级和登录方式暂未刷新，请重试。','Could not refresh your plan and sign-in methods. Try again.') :
-    error==='invalid' ? l('请检查昵称和简介中的特殊字符。','Check your name and bio for unsupported characters.') :
+    error==='invalid' ? l('请检查昵称中的特殊字符。','Check your name for unsupported characters.') :
     error===401 ? l('登录已失效，请重新登录。','Session expired. Sign in again.') :
     error===429 ? l('今天的修改次数已达上限。','Daily profile edit limit reached.') :
     conflict ? l('其他设备已修改资料。重新加载会放弃本次编辑。','Profile changed on another device. Reloading discards your edits.') :
@@ -157,11 +157,10 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
         <button type="button" className="icon-btn sm account-logout" title={logout} aria-label={logout} onClick={signOut} disabled={!!draft || busy==='save' || waiting}><LogOut size={16}/></button>
       </div>}
     </div>}
-    {!draft && profile?.bio && <p dir="auto">{profile.bio}</p>}
     {draft && <form className="settings-stack account-editor" onSubmit={e=>{
       e.preventDefault();
       if (blocked || conflict || !hasChanges) return;
-      const next={...draft,displayName:draft.displayName.trim(),bio:draft.bio.trim()};
+      const next={...draft,displayName:draft.displayName.trim()};
       if (photo) {
         if (!preview.current) return;
         try { next.avatar=avatarPixels(preview.current); } catch { setError('image'); return; }
@@ -172,9 +171,6 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
       <label>{l('昵称','Display name')}
         <input autoFocus={!photo} value={draft.displayName} placeholder={email.split('@')[0]} readOnly={!!busy || conflict}
           maxLength={nameLimit} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
-      <label>{l('个人简介','Bio')}
-        <input value={draft.bio} readOnly={!!busy || conflict} maxLength={bioLimit}
-          onChange={e=>setDraft({...draft,bio:e.target.value})}/></label>
       <div className="section-head">
         {draft.avatar || photo ? <button type="button" className="ghost" disabled={!!busy || conflict} onClick={()=>{
           if (photo) setPhoto(undefined);

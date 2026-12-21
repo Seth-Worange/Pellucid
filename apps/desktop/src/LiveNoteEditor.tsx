@@ -19,6 +19,7 @@ import { L, type Locale } from './i18n.ts';
 import './live-note.css';
 
 type Props = {
+  hideTools?:boolean;
   value: string; locale: Locale; token: string; disabled: boolean; autoFocus: boolean;
   hint: string; host: RefObject<HTMLDivElement | null>;
   onChange: (value: string) => void; onSave: () => void; onError: (error: string) => void;
@@ -521,6 +522,7 @@ export default function LiveNoteEditor(props: Props) {
           },
         }),
         EditorState.changeFilter.of(tr => {
+          if (tr.docChanged && tr.startState.readOnly && !tr.effects.some(effect => effect.is(external))) return false;
           if (tr.newDoc.length <= MAX_NOTE_CHARS) return true;
           queueMicrotask(() => current.current.onError(L(current.current.locale, '笔记已超过字数上限', 'Note length limit exceeded')));
           return false;
@@ -593,8 +595,8 @@ export default function LiveNoteEditor(props: Props) {
     }
   }
   return <>
-    <NoteTools editor={editor} disabled={disabled} locale={locale} uploading={uploading} format={format}
-      chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />
+    {!props.hideTools && <NoteTools editor={editor} disabled={disabled} locale={locale} uploading={uploading} format={format}
+      chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />}
     <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
       if (e.target.files) void addImages(e.target.files,imageAt.current);
       e.target.value = '';

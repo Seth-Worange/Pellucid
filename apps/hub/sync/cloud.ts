@@ -2,9 +2,10 @@ import { z } from 'zod';
 import type { CloudStatus } from '../../../shared/cloud-sync.ts';
 import { HttpError, type Store } from '../store.ts';
 import { replica } from './replica.ts';
+import { noteLeases } from './note-leases.ts';
 import { syncSchedule } from './schedule.ts';
 import type { OpenOAuth } from './oauth.ts';
-import { cloudSession, SignInError, type Credentials } from './session.ts';
+import { cloudSession, CloudOffline, SignInError, type Credentials } from './session.ts';
 import { fileBudget, syncFiles } from './files.ts';
 import { projectedParts, snapshot, validateParts, type Parts } from './document.ts';
 import { nameLimit, profileText, validProfile, type Profile } from '../../../shared/account.ts';
@@ -33,6 +34,9 @@ const command = z.discriminatedUnion('op',[
     nonce:z.string().trim().regex(/^\d{6,10}$/).optional(),currentPassword:password.optional()}),
   z.object({op:z.literal('enable'),session:z.uuid().optional(),merge:z.literal(true),files:z.boolean(),includeChats:z.boolean().optional(),includeWeb:z.boolean().optional()}),
   z.object({op:z.literal('revoke'),session:z.uuid().optional(),target:z.uuid()}),
+  z.strictObject({op:z.literal('signOutDevice'),session:z.uuid(),target:z.uuid(),ref:z.string().regex(/^[0-9a-f]{64}$/)}),
+  z.strictObject({op:z.literal('signOutOthers'),session:z.uuid()}),
+  z.strictObject({op:z.literal('deleteAccount'),session:z.uuid(),confirmation:z.string().min(1).max(327)}),
   z.strictObject({op:z.literal('renameDevice'),session:z.uuid().optional(),label:z.string().trim().min(1).refine(s=>profileText(s,nameLimit))}),
   z.object({op:z.literal('resolve'),session:z.uuid().optional(),key:z.string().max(60),rev:z.int().positive(),generation:z.int().nonnegative(),use:z.enum(['local','cloud'])}),
   z.object({op:z.enum(['pause','sync','logout','devices']),session:z.uuid().optional()}),
@@ -51,7 +55,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   let devices: CloudStatus['devices'] = [];
   let error: CloudStatus['error'];
   const schedule = syncSchedule();
-  let received = 0, retryRestore = false;
+  let received = 0, retryRestore = false, offlineRestore = false;
   let usage:CloudStatus['textUsage'], usageChecked = 0;
   let running: Promise<void> | undefined;
   let stopped = false;
@@ -80,15 +84,36 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     };
   }
 
-  const pause = () => db.exec('UPDATE sync_state SET enabled=0');
-  async function clearLogin() {
+  const noteSession=()=>!stopped && enabled() && (session.syncRetryAt ?? 0)<=Date.now() ? session.authSession : undefined;
+  const notes=noteLeases(store,{
+    managed:key=>!!local.state().enabled && !store.library.isZotero(key),
+    restoringOffline:()=>retryRestore && offlineRestore && !session.authSession && !!local.state().account,
+    session:noteSession,rpc:session.rpc,
+    async transfer(key,auth,rev) {
+      while (running) await running.catch(()=>{});
+      if (auth!==noteSession()) throw new HttpError(409,'同步状态已改变');
+      await exclusive(async()=>{
+        const result=await local.sync(session.rpc,local.state().files ? files : undefined,{key,rev});
+        if (result.received) received++;
+        if (result.quotaFailure || result.fileFailure) {
+          schedule.fail(Date.now(),0,result.quotaFailure ? 900_000 : 30_000);
+          error=result.quotaFailure ? 'textLimit' : 'file';
+        }
+      });
+    },
+  });
+  function pause() {
+    notes.clear();
+    db.exec('UPDATE sync_state SET enabled=0');
+  }
+  async function clearLogin(alreadyEnded=false) {
     pause();
     devices=[];
     schedule.reset();
     retryRestore=false;
     usage=undefined;
     usageChecked=0;
-    try { await session.logout(); }
+    try { await session.logout(alreadyEnded); }
     catch { error='credential'; }
   }
   function exclusive(fn:()=>Promise<void>) {
@@ -147,18 +172,44 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     }
   }
 
+  // A signed-in device can be logged out remotely even with sync paused.
+  // Check on foreground and occasionally while idle, never on every UI poll.
+  let checkedAt=0;
+  async function checkDevices() {
+    checkedAt=Date.now();
+    try {
+      devices=await session.devices('devices');
+    } catch (e) {
+      if (e instanceof HttpError && e.status===401) {
+        error='login';
+        await clearLogin(true);
+      }
+      throw e;
+    }
+  }
+  async function checkIdleDevice() {
+    try { await checkDevices(); } catch { /* An outage must not remove a saved login. */ }
+  }
   // Do not perform even a DNS lookup on an unconfigured/local-only install.
   async function restore() {
     retryRestore=true;
-    await session.restore();
+    try { await session.restore(); }
+    catch (e) { offlineRestore=e instanceof CloudOffline; throw e; }
+    offlineRestore=false;
     retryRestore=false;
     if (!session.email) return;
     devices = await session.devices('devices');
+    checkedAt=Date.now();
     if (enabled()) await synchronize();
   }
   if (session.configured && options.credentials) void exclusive(() => attempt(restore));
   const timer = session.configured ? setInterval(() => {
-    if (stopped || running || (!retryRestore && !enabled()) || !schedule.due(Date.now(),()=>local.pending()>0)) return;
+    if (stopped || running) return;
+    if (!retryRestore && !enabled()) {
+      if (session.email && Date.now()-checkedAt>=600_000) void exclusive(checkIdleDevice);
+      return;
+    }
+    if (!schedule.due(Date.now(),local.due)) return;
     if (retryRestore) void exclusive(() => attempt(restore));
     else void exclusive(() => attempt(synchronize));
   },5000).unref() : undefined;
@@ -170,6 +221,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     if (input.op==='cancelEmail') { session.stopMail(input.attempt); return status(); }
     if (input.op==='wake') {
       if (!running && enabled() && schedule.wake(Date.now())) await exclusive(()=>attempt(synchronize));
+      else if (!running && session.email && !enabled() && Date.now()-checkedAt>=60_000) await exclusive(checkIdleDevice);
       return status();
     }
     await exclusive(async () => {
@@ -186,7 +238,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
         if (input.op==='oauth' || input.op==='password') session.stopMail();
         try {
           // Don't pause a saved library on an expired link, cancellation or failed login.
-          const register=async()=>{ pause(); devices=await session.devices('register'); };
+          const register=async()=>{ pause(); devices=await session.devices('register'); checkedAt=Date.now(); };
           if (input.op === 'oauth') await session.oauth(input.provider,input.locale,register);
           else if (input.op==='finishEmail') await session.finishEmail(input.attempt,register);
           else {
@@ -206,6 +258,27 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
         return;
       }
       if (!session.email) throw new HttpError(401,'请先登录');
+      if (input.op==='deleteAccount' || input.op==='signOutOthers' || input.op==='signOutDevice') {
+        try {
+          if (input.op==='deleteAccount') {
+            const account=session.account!;
+            await session.deleteAccount(input.session,input.confirmation);
+            error=undefined;
+            try { local.forgetDeletedAccount(account); }
+            finally { await clearLogin(true); }
+          } else {
+            devices=await session.signOutDevices(input.session,input.op==='signOutDevice' ? input : undefined);
+            checkedAt=Date.now();
+          }
+        } catch (e) {
+          if (e instanceof HttpError && e.status===401) {
+            error='login';
+            await clearLogin(true);
+          }
+          throw e;
+        }
+        return;
+      }
       if (input.op==='linkOAuth') {
         await session.linkOAuth(input.session,input.provider,input.locale);
         return;
@@ -230,8 +303,9 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
         devices=await session.devices('register',undefined,input.label);
         return;
       }
-      if (input.op === 'revoke' || input.op === 'devices') {
-        devices = await session.devices(input.op,input.op === 'revoke' ? input.target : undefined);
+      if (input.op==='devices') return checkDevices();
+      if (input.op === 'revoke') {
+        devices = await session.devices(input.op,input.target);
         return;
       }
       if (input.op === 'enable') {
@@ -251,7 +325,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     return status();
   }
   return {
-    configured:session.configured,status,act,
+    configured:session.configured,status,act,notes,
     profile(raw:unknown) {
       const input=profileCommand.parse(raw);
       return session.profile(input.session,input.profile,input.refreshPlan);
@@ -292,6 +366,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     },
     async close() {
       stopped=true;
+      notes.clear();
       clearInterval(timer);
       session.close();
       await running?.catch(() => {});

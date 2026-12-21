@@ -17,6 +17,38 @@ async function reserve(env,owner,method,size=0,limit) {
   } catch { return deny(503); }
 }
 
+// Persist a cleanup job BEFORE committing the Auth deletion. The alarm
+// checks the transaction receipt even if the HTTP response is lost.
+async function deleteAccount(env,request,auth,device,owner) {
+  const size=Number(request.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size<1 || size>1024 || request.headers.has('content-encoding') ||
+      request.headers.get('content-type')!=='application/json') return deny(400);
+  const body=await request.json().catch(()=>null);
+  if (typeof body?.confirmation!=='string' || !body.confirmation.startsWith('DELETE ') ||
+      Object.keys(body).length!==1) return deny(400);
+  const ticket=crypto.randomUUID();
+  const ready=await budget(env,{op:'prepareDeletion',owner,ticket});
+  if (!ready.ok) return deny(ready.status===429?429:503);
+  const response=await fetch(env.SUPABASE_URL+'/rest/v1/rpc/pellucid_delete_account',{
+    method:'POST',redirect:'manual',signal:AbortSignal.timeout(15000),
+    headers:{apikey:env.SUPABASE_PUBLISHABLE_KEY,Authorization:auth,'Content-Type':'application/json'},
+    body:JSON.stringify({device_id:device,confirmation:body.confirmation,ticket}),
+  });
+  if (response.status!==200) {
+    const reason=(await response.json().catch(()=>null))?.message;
+    if (response.status>=400 && response.status<500) {
+      await budget(env,{op:'cancelDeletion',owner,ticket});
+      if (reason==='last administrator') return deny(409);
+      if (reason==='recent sign in required') return deny(403);
+      if (response.status===401 || reason==='device revoked') return deny(401);
+      if (reason==='confirmation mismatch') return deny(400);
+    }
+    return deny(503);
+  }
+  if ((await response.json())?.deleted!==owner) return deny(503);
+  return Response.json({deleted:owner},{headers:{'Cache-Control':'no-store'}});
+}
+
 // The database verifies the session and returns the exact page of owners. The
 // browser cannot request arbitrary ledger keys, profiles or bucket listings.
 async function admin(env,auth,device,request) {
@@ -117,7 +149,7 @@ export default {
     }
     if (!account && !/^[a-f0-9]{64}$/.test(key)) return deny(400);
     const method = request.method;
-    if (!['HEAD','GET','PUT'].includes(method) || (account && method === 'HEAD')) return deny(405);
+    if (!(account ? ['GET','PUT','DELETE'] : ['HEAD','GET','PUT']).includes(method)) return deny(405);
     const size = method === 'PUT' ? Number(request.headers.get('content-length')) : 0;
     if (method === 'PUT' && (!request.body || !Number.isSafeInteger(size) || size < 1 ||
         size > (account ? profileBodyLimit : maxChunk) || request.headers.has('content-encoding'))) return deny(413);
@@ -132,13 +164,17 @@ export default {
         headers:{ apikey:env.SUPABASE_PUBLISHABLE_KEY, Authorization:auth, 'Content-Type':'application/json' },
         body:JSON.stringify({ op:'access', device_id:device, args:{} }),
       });
-      if (response.status !== 200) return deny([400,401,403].includes(response.status) ? 403 : 503);
+      if (response.status !== 200) {
+        if (account && method==='DELETE' && response.status===401) return deny(401);
+        return deny([400,401,403].includes(response.status) ? 403 : 503);
+      }
       access = await response.json();
     } catch { return deny(503); }
     const {id:owner,limit,files}=access ?? {};
     if (typeof owner !== 'string' || !uuid.test(owner) || !Number.isSafeInteger(limit) || limit<=0) return deny(403);
     if (account) {
       try {
+        if (method==='DELETE') return await deleteAccount(env,request,auth,device,owner);
         if (method === 'GET') return await budget(env,{op:'account',owner,limit});
         const profile = await request.json().catch(()=>null);
         if (!validProfile(profile)) return deny(400);
@@ -156,6 +192,7 @@ export default {
       try {
         await env.FILES.put(path,body,{ sha256:key, storageClass:'Standard' });
         const ack = await budget(env,{op:'confirm',owner,key,size});
+        if (ack.status===410) { await env.FILES.delete(path); return deny(403); }
         if (!ack.ok || (await ack.json()).confirmed !== true) return deny(503);
       } catch { return deny(503); }
       return new Response(null,{status:204});

@@ -23,6 +23,7 @@ import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { isStandaloneNote, CLI_DEFAULT_MODEL_LABELS, DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor, insightMarkdown, isCliProtocol, reasoningProfile } from '../../../shared/protocol.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
+import { useNoteAccess } from '../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview, HighlightColor, HubStatus,
   NoteSaveResult, NotionExportResult, NotionExportTarget, PdfIndexStatus, Question, Reading, ReadingOrganizer, ReasoningEffort, SearchHit, Source, SourceSummary, SynthesizeEvent, Turn,
@@ -463,7 +464,8 @@ function App() {
   const [showQuickUrl, setShowQuickUrl] = useState(false);
   const [importError, setImportError] = useState('');
   const [dragging, setDragging] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'cloud'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'appearance' | 'model' | 'local' | 'export' | 'connection' | 'cloud' | {reviewNote:string}>('general');
+  const reviewNote = useCallback((id:string) => { setSettingsTab({reviewNote:id}); setShowSettings(true); }, []);
   const openModels = useCallback(() => { setSettingsTab('model'); setShowSettings(true); }, []);
   const openAccount=useCallback((signedIn:boolean)=>{
     if (!signedIn) { setShowSignIn(true); return; }
@@ -987,6 +989,8 @@ function App() {
   }, [connected, refreshChatProjects]);
 
   const cloudReceived = useRef(0);
+  const hadConflicts = useRef(false);
+  const syncEnabled = useRef<boolean|undefined>(undefined);
   const refreshLibrary = useEffectEvent(() => {
     void loadSources();
     void refreshChatProjects();
@@ -1004,6 +1008,13 @@ function App() {
         : api<CloudStatus>('/v1/cloud/status',token)).catch(() => null);
       if (!state || closed || request!==sequence) return;
       updateTitleAccount(state);
+      if (syncEnabled.current!==undefined && syncEnabled.current!==state.enabled)
+        window.dispatchEvent(new Event('pellucid-note-scope'));
+      syncEnabled.current=state.enabled;
+      const hasConflicts=state.conflicts.length>0;
+      if (hasConflicts!==hadConflicts.current || hasConflicts && state.received!==cloudReceived.current)
+        window.dispatchEvent(new Event('pellucid-note-conflicts'));
+      hadConflicts.current=hasConflicts;
       if (state.received === cloudReceived.current) return;
       cloudReceived.current = state.received;
       refreshLibrary();
@@ -1942,6 +1953,7 @@ function App() {
           onChatProjectsChanged={refreshChatProjects}
           onImportWebUrl={importByUrl}
           onOpenSettings={openModels}
+          onReviewNote={reviewNote}
           onStatusChange={setHubStatus}
           onChanged={loadSources}
         />
@@ -2106,7 +2118,8 @@ function App() {
         setUiFontSize={setUiFontSize}
         onResetFontSize={() => setUiFontSize(14)}
         hasDesktopBridge={Boolean(desktopBridge)}
-        initialTab={settingsTab}
+        initialTab={typeof settingsTab==='string' ? settingsTab : 'storage'}
+        reviewNote={typeof settingsTab==='object' ? settingsTab.reviewNote : undefined}
         onCopyToken={desktopBridge ? () => desktopBridge.copyToken() : undefined}
         onPickDirectory={desktopBridge ? (title?: string) => desktopBridge.pickDirectory(title) : undefined}
         onReconnect={v => connect(desktopBridge ? token : v, true)}
@@ -2124,7 +2137,8 @@ function App() {
   </div>;
 }
 
-const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onStatusChange, onChanged, onImportWebUrl }: {
+const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+  onReviewNote: (id:string) => void;
   guideId?: number;
   endGuide: () => void;
   translateSelection: boolean;
@@ -2352,8 +2366,12 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
   const standalone = isStandaloneNote(reading?.source);
   const centerNote = standalone || noteTab;
   const note = noteView.body;
-  const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
-  const canPublishDraft = !busy && canEditNote && !noteView.conflict && !!note.trim();
+  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',
+    onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
+    visible:!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note')});
+  const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
+  const canEditNote = noteReady && !noteAccess.readOnly;
+  const canPublishDraft = !busy && noteReady && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
   useLayoutEffect(() => {
     setOmittedSections(defaultOmissions(proposal?.changes));
@@ -2921,6 +2939,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
         setStreamStatus('');
         setStreamSteps([]);
         deliveryKey = event.deliveryKey;
+        if (event.noteWriteDeferred) setNotice(L(locale,'回答已保存，笔记暂不可写，未追加内容','Answer saved. The note was unavailable and remains unchanged.'));
         if (event.note) {
           const saved = event.note;
           noteEditor.load(saved);
@@ -3425,6 +3444,13 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
   const canChangeChatPassage = !ephemeralMode && !busy;
   const canAskChatPassage = Boolean(ai && !busy);
   const canInsertChatPassage = Boolean(!busy && canEditNote && !noteView.conflict);
+  const insertInsight = (markdown:string) => void perform(async () => {
+    if (!canEditNote) throw Error(L(locale, '笔记暂不可编辑', 'Draft is currently read-only'));
+    await appendNoteText(noteEditor, cleanGeneratedNote(markdown));
+    setReviewingProposal(false);
+    setSection('note');
+    setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
+  });
   const chatPassagesValue = useMemo(() => ({
     locale,
     annotations: reading?.annotations ?? [],
@@ -3520,13 +3546,14 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                     save={name => onRenameNote(sourceId, name)} close={() => setRenamingNote(false)} />
                   : <h2><button className="note-name" type="button" draggable={!!splitHeader} title={L(locale, '重命名笔记', 'Rename note')}
                     data-copy-title={noteTitle || libraryTitle || reading.source.title}
-                    onClick={() => setRenamingNote(true)}>{noteTitle || libraryTitle || reading.source.title}</button></h2>)
+                    disabled={noteAccess.readOnly} onClick={() => setRenamingNote(true)}>{noteTitle || libraryTitle || reading.source.title}</button></h2>)
                   : !proposal && <h2>{L(locale, '阅读笔记', 'Reading note')}</h2>}
                 {proposal && !noteView.conflict && <div className="organizer-draft-switch" role="group" aria-label={L(locale, '稿件视图', 'Draft view')}>
                   <button type="button" className="study-subtab-btn" aria-pressed={!visibleProposal} onClick={() => setReviewingProposal(false)}>{L(locale, '阅读笔记', 'Reading note')}</button>
                   <button type="button" className="study-subtab-btn" aria-pressed={!!visibleProposal} onClick={() => setReviewingProposal(true)}>{L(locale, '查看更新', 'Review changes')}</button>
                 </div>}
                 <div className="actions">
+                  {noteAccess.control}
                   {!standalone && <button type="button" className="icon-btn sm"
                     aria-label={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
                     title={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
@@ -3538,7 +3565,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                     onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>}
                   <NoteActions locale={locale} disabled={!canPublishDraft || buildingCandidate} saveFile={saveNoteAs}
                     publish={publishDraft} destination={noteDestination === 'local' ? undefined : publishLabel}
-                    title={noteTitle || libraryTitle || reading.source.title} remove={!standalone && note.trim() ? removeReadingNote : undefined}>
+                    title={noteTitle || libraryTitle || reading.source.title} remove={canEditNote && !standalone && note.trim() ? removeReadingNote : undefined}>
                     {centerNote && !standalone && <>
                       <button disabled={busy || !canEditNote || !organizer || !!noteView.conflict || buildingCandidate}
                         onClick={() => ai ? void generateNote() : onOpenSettings()}>
@@ -3583,6 +3610,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                 <Suspense fallback={<div aria-busy="true" />}>
                   <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note}
                     disabled={!canEditNote || adoptingProposal} autoFocus={active && centerNote && showReader}
+                    hideTools={noteAccess.readOnly}
                     hint={standalone ? L(locale, '开始写作…', 'Start writing…') : L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')}
                     onChange={noteEditor.edit} onSave={() => void perform(() => noteEditor.save())} onError={setError}
                     upload={async file => {
@@ -3595,7 +3623,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                   <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
                   <textarea id={`note-conflict-${sourceId}`} rows={5} value={noteView.conflict.body} readOnly />
                   <p className="muted">{L(locale, '对照两份稿件，在编辑区合并后保存。', 'Compare both drafts, merge in the editor, then save.')}</p>
-                  <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存合并稿', 'Save merged draft')}</button>
+                  <button type="button" disabled={busy || !canEditNote} onClick={() => void perform(() => noteEditor.saveMerged())}>{L(locale, '已核对，保存合并稿', 'Save merged draft')}</button>
                 </div>}
               </div>}
               {visibleProposal ? <footer className="organizer-draft-footer">
@@ -3612,9 +3640,9 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                   onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
               </footer> : <footer className="organizer-draft-footer">
                 <div className="organizer-save">
-                  <p className={`note-status is-${noteView.status}`} role="status">
+                  <p className={`note-status is-${noteAccess.message ? 'held' : noteView.status}`} role="status">
                     <span className="note-status-dot" aria-hidden="true" />
-                    {({
+                    {noteAccess.message ?? ({
                       loading: L(locale, '正在加载笔记', 'Loading draft…'),
                       unavailable: L(locale, '笔记暂不可编辑', 'Draft unavailable'),
                       saved: L(locale, '已保存', 'Saved'),
@@ -3624,12 +3652,12 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                       conflict: L(locale, '有来自另一个窗口的修改', 'Modified in another window'),
                     })[noteView.status]}
                   </p>
-                  {['editing', 'failed'].includes(noteView.status) && <button type="button" className="ghost" disabled={busy}
+                  {canEditNote && ['editing', 'failed'].includes(noteView.status) && <button type="button" className="ghost" disabled={busy}
                     onClick={() => void perform(() => noteEditor.save())}>{noteView.status === 'failed' ? L(locale, '重试', 'Retry') : L(locale, '立即保存', 'Save now')}</button>}
                 </div>
                 {noteView.message && <p className="error organizer-save-error" role="alert">{noteView.message}</p>}
                 <div className="actions">
-                  {organizer?.undoRevision === reading.noteRevision && noteView.status === 'saved' && organizer?.undoRevision !== undefined &&
+                  {canEditNote && organizer?.undoRevision === reading.noteRevision && noteView.status === 'saved' && organizer?.undoRevision !== undefined &&
                     <button type="button" className="ghost" disabled={busy || buildingCandidate} onClick={() => void perform(async () => {
                       const { note: saved } = await api<NoteSaveResult>(path + '/organizer/undo', token, { revision: organizer.undoRevision });
                       noteEditor.load(saved);
@@ -4034,15 +4062,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
                       busy={busy}
                       readEvidence={() => api<CardEvidence[]>(`${path}/knowledge-cards/${item.id}/evidence`, token)}
                       onCite={handleSelectCitation}
-                      onInsert={() => {
-                        if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
-                        const md = cleanGeneratedNote(insightMarkdown(item, reading.turns));
-                        const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
-                        noteEditor.edit(next);
-                        setReviewingProposal(false);
-                        setSection('note');
-                        setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
-                      }}
+                      onInsert={() => insertInsight(insightMarkdown(item, reading.turns))}
                       onDelete={() => void perform(async () => {
                         setReading((await api<{ reading: Reading }>(`${path}/insights/${item.id}`, token, undefined, 'DELETE')).reading);
                         onChanged();
@@ -4154,15 +4174,7 @@ const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, s
               })}
               onCollectTurn={(turn, excerpt) => collectMaterial({ kind: 'answer', turnId: turn.id, createdAt: turn.createdAt, ...(excerpt ? { excerpt } : {}) })}
               onCollectSelection={anchor => collectMaterial({ kind: 'selection', anchor })}
-              onInsertInsightToNote={md => {
-                md = cleanGeneratedNote(md);
-                if (!canEditNote) { setError(L(locale, '笔记暂不可编辑', 'Draft is currently read-only')); return; }
-                const next = note.trim() ? `${note.trimEnd()}\n\n${md}` : md;
-                noteEditor.edit(next);
-                setReviewingProposal(false);
-                setSection('note');
-                setNotice(L(locale, '已插入到手写笔记', 'Inserted into Draft'));
-              }}
+              onInsertInsightToNote={insertInsight}
               onOpenSavedTab={() => { setSection('annotations'); setStudySubTab('saved'); }}
               onDistill={runDistill}
               onCancelDistill={() => pendingStream.current?.abort()}

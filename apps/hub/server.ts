@@ -154,7 +154,8 @@ function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T
   return input;
 }
 const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) }).transform(resolveQuestion);
-const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative() });
+const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative(), client:uuid.optional() });
+const noteAccess = z.strictObject({action:z.enum(['status','start','renew','finish']),client:uuid});
 const drawingEdit = z.object({
   id: uuid, upsert: z.array(drawing).max(10_000), remove: z.array(uuid).max(10_000), legacy: z.array(drawing).max(10_000).optional(),
 });
@@ -395,7 +396,7 @@ export function createHub(options: HubOptions) {
   function streamAI(
     reply: FastifyReply, sourceId: string,
     run: (signal: AbortSignal) => AsyncIterable<AnswerChunk>,
-    finish: (full: string, thinking: string, extraCitations: Citation[]) => AnswerEvent | SynthesizeEvent,
+    finish: (full: string, thinking: string, extraCitations: Citation[]) => AnswerEvent | SynthesizeEvent | Promise<AnswerEvent>,
     emitThinking = true,
   ) {
     if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
@@ -445,7 +446,7 @@ export function createHub(options: HubOptions) {
         }
         signal.throwIfAborted();
         if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
-        yield sse(finish(full, thinking.trim(), extraCitations));
+        yield sse(await finish(full, thinking.trim(), extraCitations));
       } catch (error) {
         if (!connection.signal.aborted) {
           const message = idle.signal.aborted ? '模型连续 5 分钟没有返回进展，请重试' : error instanceof HttpError ? error.message : '请求中断，请重试';
@@ -751,10 +752,14 @@ export function createHub(options: HubOptions) {
         store.db.prepare('DELETE FROM reading_materials WHERE source_id = ? AND id = ?').run(sourceId, materialId);
         return readOrganizer(store, sourceId);
       });
-      api.post('/organizer/undo', request => ({ note: store.undoReadingUpdate(id(request), publishNote.parse(request.body).revision) }));
+      api.post('/organizer/undo', request => {
+        const key=id(request), {revision}=publishNote.parse(request.body);
+        return cloud.notes.change(key,()=>({note:store.undoReadingUpdate(key,revision)}));
+      });
       api.post('/organizer/apply', request => {
         const { proposalId, selected, diagrams } = z.object({ proposalId: uuid, selected: z.array(z.string().max(2000)).max(200).optional(), diagrams: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}\.png$/)).optional() }).parse(request.body);
-        return { note: store.applyReadingProposal(id(request), proposalId, selected, diagrams) };
+        const key=id(request);
+        return cloud.notes.change(key,()=>({note:store.applyReadingProposal(key,proposalId,selected,diagrams)}));
       });
       api.delete('/organizer/proposal/:proposalId', request => {
         const sourceId = id(request);
@@ -771,7 +776,10 @@ export function createHub(options: HubOptions) {
           pinned: z.boolean().optional(),
           collection: z.string().max(60).optional(),
         }).parse(request.body);
-        return { source: store.updateSource(id(request), patch) };
+        const key=id(request);
+        const save=()=>({source:store.updateSource(key,patch)});
+        return patch.noteTitle || (patch.title && store.source(key).url.startsWith('local://note/'))
+          ? cloud.notes.change(key,save) : save();
       });
       api.get('/pdf', async (request, reply) => {
         const sourceId = id(request);
@@ -981,15 +989,24 @@ export function createHub(options: HubOptions) {
         if (running.has(sourceId)) throw new HttpError(409, '请等待当前问答完成');
         return { reading: store.clearTurns(sourceId, sessionId === 'original' ? null : sessionId) };
       });
+      api.post('/note/edit',{bodyLimit:512},(request,reply)=>{
+        const key=id(request),command=noteAccess.parse(request.body);
+        if (command.action!=='finish') store.source(key);
+        reply.header('Cache-Control','no-store');
+        return cloud.notes.command(key,command);
+      });
       api.delete('/note', request => {
         const sourceId = id(request);
         const { revision } = publishNote.parse(request.body);
-        const basis = readingNoteBasis(store, store.reading(sourceId));
-        return { note: store.deleteReadingNote(sourceId, revision, basis.basisKey!) };
+        return cloud.notes.change(sourceId,()=>{
+          const basis = readingNoteBasis(store, store.reading(sourceId));
+          return { note: store.deleteReadingNote(sourceId, revision, basis.basisKey!) };
+        });
       });
-      api.put('/note', (request, reply) => {
-        const { body, baseRevision } = note.parse(request.body);
-        const result = store.saveNote(id(request), body, baseRevision);
+      api.put('/note', async (request, reply) => {
+        const { body, baseRevision, client } = note.parse(request.body);
+        const key=id(request);
+        const result = await cloud.notes.change(key,()=>store.saveNote(key, body, baseRevision),client);
         if (!result.saved) return reply.code(409).send({ ...result, message: '笔记已在另一个窗口更新' });
         return result;
       });
@@ -1195,7 +1212,7 @@ export function createHub(options: HubOptions) {
             };
           },
         };
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), (full, thinking, extraCitations) => {
+        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), async (full, thinking, extraCitations) => {
           const normalized = normalizeMathDelimiters(full);
           const allCitations = [...context.citations, ...extraCitations];
           const usedCitations = refineCitationsForAnswer(
@@ -1230,9 +1247,18 @@ export function createHub(options: HubOptions) {
             const asset = allCitations.find(c => c.id === key)?.anchor?.imageAsset;
             return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
           }).trim();
-          const savedTurn = input.ephemeral ? turn : store.saveTurn(sourceId, turn, livePage,
-            addition ? { markdown: addition, citations: allCitations } : undefined);
-          return { type: 'done', turn: savedTurn, deliveryKey: context.delivery.key, ...(addition ? { note: store.noteVersion(sourceId) } : {}) };
+          const deliveryKey=context.delivery.key;
+          if (addition && !input.ephemeral) {
+            try {
+              const saved=await cloud.notes.change(sourceId,()=>store.saveTurn(sourceId,turn,livePage,{markdown:addition,citations:allCitations}));
+              return {type:'done',turn:saved,deliveryKey,note:store.noteVersion(sourceId)};
+            } catch (error) {
+              if (!(error instanceof HttpError && [412,423].includes(error.status))) throw error;
+              // Preserve the answer. Do not silently append it later.
+              return {type:'done',turn:store.saveTurn(sourceId,turn,livePage),deliveryKey,noteWriteDeferred:true};
+            }
+          }
+          return { type: 'done', turn: input.ephemeral ? turn : store.saveTurn(sourceId,turn,livePage), deliveryKey };
         }, true);
       });
       api.post('/note/excerpt', (request, reply) => {

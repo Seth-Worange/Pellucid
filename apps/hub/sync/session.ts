@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { hash, HttpError } from '../store.ts';
 import { fileWorkerOrigin, signInErrors, validNewPassword, type OAuthProvider, type SignInMethod } from '../../../shared/cloud-sync.ts';
-import { validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
+import { deletionPhrase, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
 import { browserSignIn, emailCallback, openOAuthIPC, type AuthorizeLink, type OpenOAuth } from './oauth.ts';
 import type { LoginLocale, LoginOutcome } from './oauth-page.ts';
 
 export type Credentials = (key: string, value?: string | null) => Promise<string | null>;
+// Only failures reported by the HTTP transport qualify for offline editing.
+export class CloudOffline extends Error {}
 export const credentialIPC: Credentials = async (key,value) => {
   if (!process.send || !process.connected) {
     if (value===null) throw new HttpError(503,'无法清除本机登录凭据');
@@ -52,7 +54,7 @@ const accountData = z.strictObject({
   quota:z.strictObject({reserved:z.int().nonnegative(),stored:z.int().nonnegative(),limit:z.int().positive()})
     .refine(q=>q.stored<=q.reserved),
 });
-const devices = z.array(z.object({id:z.uuid(), label:z.string(), seen:z.string()}));
+const devices = z.array(z.object({id:z.uuid(), label:z.string(), seen:z.string(),ref:z.string().regex(/^[0-9a-f]{64}$/).optional()}));
 function origin(input?: string) {
   if (!input) return;
   try {
@@ -141,6 +143,11 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       redirect:'error',cache:'no-store',signal,
       headers:{apikey,'Content-Type':'application/json',...(bearer && { Authorization:'Bearer ' + bearer })},
       body:JSON.stringify(payload),
+    }).catch((cause:unknown)=>{
+      if (!cancel.aborted && (cause instanceof TypeError || cause instanceof DOMException && cause.name==='TimeoutError')) {
+        throw new CloudOffline('云服务连接中断',{cause});
+      }
+      throw cause;
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({})) as {message?:string;msg?:string;error_code?:string;code?:string};
@@ -154,6 +161,10 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
         if (verb==='DELETE' && response.status!==401) throw new SignInError('unlinkFailed',409);
       }
       if (path.startsWith('/rest/v1/rpc/')) {
+        if (path.endsWith('/pellucid_sign_out')) {
+          if (code==='PGRST202') throw new SignInError('accountUpgrade',503);
+          if (response.status===409) throw new SignInError('deviceChanged',409);
+        }
         if (code==='PGRST202' && (path.endsWith('/pellucid_read_many') || path.endsWith('/pellucid_text_usage'))) return null;
         if (response.status===413 || error?.message==='document too large') throw new HttpError(413,'单篇资料超出同步大小限制');
         if (error?.message==='invalid document parts') throw new HttpError(422,'资料内容不符合云同步要求');
@@ -234,6 +245,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     return session.access_token;
   }
   async function rpc(op:string,args:Record<string,unknown> = {},signal?:AbortSignal) {
+    if (op==='note_lease') return api('/rest/v1/rpc/pellucid_note_lease',{device_id:device,args},await access(),undefined,signal);
     if (op==='read_many') return api('/rest/v1/rpc/pellucid_read_many',{device_id:device,keys:args.keys},await access());
     if (op==='text_usage') return api('/rest/v1/rpc/pellucid_text_usage',{device_id:device},await access());
     return api('/rest/v1/rpc/pellucid_sync',{op,device_id:device,args},await access(),undefined,signal);
@@ -506,7 +518,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       if (!user.success || user.data.id!==current.user.id ||
           user.data.email.toLowerCase()!==current.user.email.toLowerCase()) throw new HttpError(502,'无法确认密码修改结果');
     },
-    async logout() {
+    async logout(alreadyEnded=false) {
       const old = session;
       stopMail();
       generation++;
@@ -521,13 +533,52 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       delete retryAt.setPassword;
       mailQuota.delete('reauthenticate');
       // Attempt server sign-out even if the OS refuses to remove the saved token.
-      const signOut=old && api('/auth/v1/logout?scope=local',{},old.access_token).catch(()=>{});
+      const signOut=old && !alreadyEnded && api('/auth/v1/logout?scope=local',{},old.access_token).catch(()=>{});
       try { await vault?.(vaultKey,null); }
       finally { await signOut; }
     },
     async devices(op:'register'|'devices'|'revoke',target?:string,label?:string) {
       const os = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux';
       return devices.parse(await rpc(op, {target, label:label ?? os}));
+    },
+    async signOutDevices(expected:string,row?:{target:string;ref:string}) {
+      currentUser(expected);
+      if (row?.target===device) throw new SignInError('deviceChanged',409);
+      const result=await api('/rest/v1/rpc/pellucid_sign_out',{
+        device_id:device,target:row?.target??null,handle:row?.ref??null,all_others:!row,
+      },await access());
+      currentUser(expected);
+      const remaining=devices.parse(result);
+      if (!remaining.some(d=>d.id===device) ||
+          remaining.some(d=>row ? d.id===row.target && d.ref===row.ref : d.id!==device))
+        throw new SignInError('deviceChanged',409);
+      return remaining;
+    },
+    async deleteAccount(expected:string,confirmation:string) {
+      requireRecentLogin(expected);
+      const user=currentUser(expected).user;
+      if (confirmation!==deletionPhrase(user.email)) throw new SignInError('deleteMismatch');
+      if (!worker) throw new SignInError('accountUpgrade',503);
+      const jwt=await access();
+      currentUser(expected);
+      const response=await request(worker+'/account',{
+        method:'DELETE',redirect:'error',cache:'no-store',
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(40000)]),
+        headers:{'X-Pellucid-Device':device,Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
+        body:JSON.stringify({confirmation}),
+      }).catch(()=>{throw new SignInError('deleteUnknown',502);});
+      if (!response.ok) {
+        void response.body?.cancel().catch(()=>{});
+        if (response.status===409) throw new SignInError('lastAdmin',409);
+        if (response.status===400) throw new SignInError('deleteMismatch');
+        if (response.status===405 || response.status===404) throw new SignInError('accountUpgrade',503);
+        if (response.status===401) throw new SignInError('session',401);
+        if (response.status===403) throw new SignInError('recentLogin',403);
+        throw new SignInError('deleteUnknown',502);
+      }
+      const result=await response.json().catch(()=>null);
+      if (result?.deleted!==user.id) throw new SignInError('deleteUnknown',502);
+      currentUser(expected);
     },
     rpc,
     async profile(expected:string, profile?:Profile, refreshPlan=false):Promise<AccountData & {plan?:Plan}> {

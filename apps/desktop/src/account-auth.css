@@ -148,6 +148,21 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
 .account-devices .cloud-device-row + .cloud-device-row { padding-top: 12px; }
 .account-devices .cloud-device-row { font-size: .93rem; }
 .account-devices .cloud-device-row > .actions { font-size: .88rem; }
+.account-devices > .section-head:first-child { flex-wrap: wrap; gap: 4px; }
+.account-devices .cloud-device-row bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 530; }
+.account-devices .cloud-device-row small { font-size: .84rem; }
+.account-devices > [role=status] { overflow-wrap: anywhere; }
+.account-devices button.ghost { font-size: .9rem; font-weight: 500; color: var(--ink-secondary); }
+.account-devices button.device-logout { display: inline-flex; align-items: center; gap: 6px; }
+.account-devices button.ghost:hover:enabled { color: var(--negative); background: color-mix(in srgb,var(--negative) 8%,transparent); }
+.device-current { padding: 3px 8px; color: var(--sky); background: var(--active-row); border-radius: 10px; white-space: nowrap; }
+.account-delete-row { display: flex; justify-content: flex-end; padding-block: 5px 2px; }
+.account-delete-row button.delete-account { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; font-weight: 550; font-size: .93rem; }
+.account-dialog-body .account-delete-confirm { display: grid; gap: 8px; margin-top: 16px; font-size: .93rem; color: var(--ink); }
+.account-delete-confirm code { user-select: text; cursor: text; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: var(--track); font-size: .9rem; }
+.account-delete-confirm input { min-width: 0; width: 100%; font-size: 1rem; }
+.account-delete-confirm input:focus { outline: 2px solid var(--negative); outline-offset: 1px; }
+.account-dialog-body > p.error { margin-top: 10px; color: var(--negative); }
 .cloud-settings .sync-switches .section-head { min-height: 44px; }
 .cloud-settings .sync-switches label[for] { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
 .sync-switches label svg { flex: none; }
@@ -179,10 +194,11 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
 .account-dialog .actions { justify-content: flex-end; flex-wrap: wrap; gap: 9px; margin-top: 22px; }
 .account-dialog .actions button { padding: 7px 14px; min-width: 74px; min-height: 34px; white-space: normal; }
 .account-dialog-body:has(> .icon-btn) .actions button { flex: 1 1 auto; }
-.account-dialog[data-danger=true] button.primary {
+.account-dialog[data-danger=true] button.primary, .account-delete-row button.delete-account {
   background: #c92e40; border: 1px solid #ae2037; color: white; box-shadow: 0 2px 5px #ad203622,inset 0 1px 0 #ffffff26;
 }
-.account-dialog[data-danger=true] button.primary:hover:enabled { background: #af2034; }
+.account-dialog[data-danger=true] button.primary:hover:enabled, .account-delete-row button.delete-account:hover:enabled { background: #af2034; }
+.account-dialog[data-danger=true] button.primary:disabled { opacity: .47; box-shadow: none; }
 @media (prefers-reduced-motion: no-preference) {
   .account-dialog[open] { animation: account-appear .17s ease-out; }
   .account-info [role=tooltip]:popover-open { animation: account-appear .11s ease-out; }

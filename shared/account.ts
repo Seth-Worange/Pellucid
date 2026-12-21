@@ -4,6 +4,7 @@ export const avatarSize = 96;
 export const profileBodyLimit = 54 * 1024;
 export const nameLimit = 40;
 export const bioLimit = 120;
+export const deletionPhrase = (email:string) => 'DELETE '+email;
 export type Plan = 'free' | 'plus' | 'pro';
 export type Profile = { revision:number; displayName:string; bio:string; avatar:string | null };
 export type AccountData = {

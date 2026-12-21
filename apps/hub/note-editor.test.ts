@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createNoteEditor } from '../../shared/note-editor.ts';
+import { appendNoteText, createNoteEditor } from '../../shared/note-editor.ts';
 import type { NoteSaveResult } from '../../shared/protocol.ts';
 
 function memoryStorage() {
@@ -13,6 +13,21 @@ function memoryStorage() {
     removeItem: (key: string) => { values.delete(key); },
   };
 }
+
+test('a rejected shortcut leaves neither a phantom excerpt nor a recovery draft', async () => {
+  const storage=memoryStorage();
+  const editor=createNoteEditor('paper',storage,async draft=>{
+    if (!draft.client) throw new Error('busy');
+    return {saved:true,note:{revision:2,body:draft.body}};
+  });
+  editor.load({body:'original',revision:1});
+  await assert.rejects(appendNoteText(editor,'excerpt'),/busy/);
+  assert.deepEqual(editor.getSnapshot(),{body:'original',status:'saved'});
+  assert.equal(storage.length,0);
+  editor.setEditClient('writer');
+  await appendNoteText(editor,'excerpt');
+  assert.deepEqual(editor.getSnapshot(),{body:'original\n\nexcerpt',status:'saved'});
+});
 
 test('refreshing a conflict preserves edits back to the original text until resolved', async () => {
   const storage = memoryStorage();

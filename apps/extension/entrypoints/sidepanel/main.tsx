@@ -31,6 +31,7 @@ import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_N
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../../shared/note-editor.ts';
+import { useNoteAccess } from '../../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
   HubStatus, HighlightColor, NoteDestination, NotionExportTarget, NoteSaveResult, Question, ReaderRequest, Reading, RequestResult, SourceSummary, ReadingOrganizer, ThemeMode, Turn,
@@ -766,7 +767,9 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
   }), [noteSourceId, path, token]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   const note = noteView.body;
-  const canEditNote = noteView.status !== 'loading' && noteView.status !== 'unavailable';
+  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,visible:!!reading && visible && !temporary && section==='note'});
+  const noteReady=noteView.status !== 'loading' && noteView.status !== 'unavailable';
+  const canEditNote = noteReady && !noteAccess.readOnly;
   const streaming = Boolean(askStatus || pendingStream.current);
   const chatBusy = busy || streaming;
   useEffect(() => {
@@ -1033,6 +1036,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
               finished = true;
               return false;
             }
+            if (event.noteWriteDeferred) setNotice('回答已保存，笔记暂不可写，未追加内容');
             if (event.note) {
               const saved = event.note;
               noteEditor.load(saved);
@@ -1659,7 +1663,8 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                     ) : (
                       <h2 style={{ paddingLeft: 4 }}>阅读笔记</h2>
                     )}
-                    {!reviewingUpdate && !noteView.conflict && (note.trim() || notePreview) && (
+                    {noteAccess.control}
+                    {canEditNote && !reviewingUpdate && !noteView.conflict && (note.trim() || notePreview) && (
                       <button
                         type="button"
                         className="tool-btn"
@@ -1704,7 +1709,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                           />
                         </div>
                       )
-                    ) : notePreview && !noteView.conflict ? (
+                    ) : (notePreview || noteAccess.readOnly) && !noteView.conflict ? (
                       <div className="note-preview">
                         <MarkdownText
                           text={cleanNoteReferences(note, new Set((basis?.citations ?? []).map(c => c.id)))}
@@ -1731,7 +1736,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                           <div className="stack" style={{ padding: '0 12px 12px' }}>
                             <label htmlFor="note-conflict">另一窗口已保存的版本</label>
                             <textarea id="note-conflict" rows={4} value={noteView.conflict.body} readOnly />
-                            <button type="button" disabled={busy} onClick={() => void perform(() => noteEditor.saveMerged())}>
+                            <button type="button" disabled={busy || !canEditNote} onClick={() => void perform(() => noteEditor.saveMerged())}>
                               已核对，保存手写区
                             </button>
                           </div>
@@ -1773,7 +1778,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                     <footer className="organizer-draft-footer">
                       <div className="note-status-inline" role="status">
                         <span>
-                          {{
+                          {noteAccess.message ?? {
                             loading: '加载中…',
                             unavailable: '只读',
                             saved: '已保存',
@@ -1783,14 +1788,14 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                             conflict: '有版本冲突',
                           }[noteView.status]}
                         </span>
-                        {['editing', 'failed'].includes(noteView.status) && (
+                        {canEditNote && ['editing', 'failed'].includes(noteView.status) && (
                           <button type="button" className="chat-action-btn" disabled={busy} onClick={() => void perform(() => noteEditor.save())}>
                             立即保存
                           </button>
                         )}
                       </div>
                       <div className="actions">
-                        {basis?.undoRevision !== undefined && basis.undoRevision === reading.noteRevision && noteView.status === 'saved' && (
+                        {canEditNote && basis?.undoRevision !== undefined && basis.undoRevision === reading.noteRevision && noteView.status === 'saved' && (
                           <button
                             type="button"
                             className="ghost"
@@ -1809,7 +1814,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                         <button
                           type="button"
                           className="primary"
-                          disabled={busy || !canEditNote || !!noteView.conflict || !note.trim()}
+                          disabled={busy || !noteReady || !!noteView.conflict || !note.trim()}
                           onClick={() => void perform(async () => {
                             const revision = await noteEditor.publicationRevision();
                             const status = await api<{ noteDestination: NoteDestination }>('/v1/status', token);

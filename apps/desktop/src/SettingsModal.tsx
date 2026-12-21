@@ -70,6 +70,7 @@ interface Props {
   onResetFontSize: () => void;
   hasDesktopBridge: boolean;
   initialTab?: SettingsTab;
+  reviewNote?:string;
   signingIn:boolean;
   onSignIn:()=>void;
   onGuide: () => void;
@@ -231,7 +232,7 @@ export function SettingsModal({
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
   toolbarGlassAlpha, setToolbarGlassAlpha, toolbarGlassBlur, setToolbarGlassBlur, onResetToolbarGlass,
   fontEn, setFontEn, fontZh, setFontZh, uiFontSize, setUiFontSize, onResetFontSize,
-  hasDesktopBridge, initialTab = 'general', signingIn, onSignIn, onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
+  hasDesktopBridge, initialTab = 'general', reviewNote, signingIn, onSignIn, onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const outlineSide = useOutlineSide();
@@ -478,7 +479,7 @@ export function SettingsModal({
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && !sameOpenCodeService(aiBaseUrl, savedBaseUrl) && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
   const cloudAvailable=hasDesktopBridge && !!status.cloudConfigured;
-  const [cloudStorage,setCloudStorage]=useState(false);
+  const [cloudStorage,setCloudStorage]=useState(!!reviewNote);
   const tabs = NAV_ITEMS.filter(item => item.id==='storage' ? hasStorage || cloudAvailable : item.id!=='cloud' || cloudAvailable)
     .map(item=>item.id==='storage' && cloudAvailable ? {...item,label:'存储与同步',labelEn:'Storage & sync'} : item);
   const navIndex = Math.max(0, tabs.findIndex(n => n.id === tab));
@@ -591,7 +592,7 @@ export function SettingsModal({
                     <Cloud size={15}/>{L(locale,'云端同步','Cloud sync')}</button>
                 </div>}
                 {cloudAvailable && (cloudStorage || !hasStorage)
-                  ? !signingIn && <CloudSettings view="sync" locale={locale} token={token} api={apiFetch} onSignIn={onSignIn} navigate={()=>setTab('cloud')}/>
+                  ? !signingIn && <CloudSettings view="sync" reviewNote={reviewNote} locale={locale} token={token} api={apiFetch} onSignIn={onSignIn} navigate={()=>setTab('cloud')}/>
                   : hasStorage && <StorageSettings locale={locale} />}
               </div>}
               {tab === 'cloud' && !signingIn && <CloudSettings view="account" locale={locale} token={token} api={apiFetch} onSignIn={onSignIn}

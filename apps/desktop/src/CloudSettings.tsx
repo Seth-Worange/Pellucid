@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronRight, Cloud, CloudCheck, FileText, Globe, Laptop, LogOut, MessagesSquare, Pencil, X } from 'lucide-react';
-import { nameLimit, profileText } from '../../../shared/account.ts';
+import { AlertTriangle, ChevronRight, Cloud, CloudCheck, FileText, Globe, LogOut, MessagesSquare } from 'lucide-react';
+import { AccountSecurity } from './AccountSecurity.tsx';
 import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } from '../../../shared/cloud-sync.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -12,7 +12,7 @@ import type { Plan } from '../../../shared/account.ts';
 
 type Api = <T>(path:string,token:string,body?:unknown) => Promise<T>;
 type Connection = {locale:Locale;token:string;api:Api};
-type Props = Connection & {view:'account'|'sync';navigate:()=>void;onSignIn:()=>void};
+type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
 type Command = {op:string; [key:string]:unknown};
 type Version = {text:string;deleted:boolean};
@@ -45,7 +45,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const [chats,setChats] = useState(false);
   const [web,setWeb] = useState(false);
   const [usageVersion,setUsageVersion]=useState(0);
-  const [deviceName,setDeviceName]=useState<string>();
+  const [deleted,setDeleted]=useState(false);
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
   const [readError,setReadError] = useState('');
@@ -64,7 +64,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       setConfirm(undefined);
       if (previous?.email || !next) setLinkTarget(undefined);
       setCompare(undefined);
-      setDeviceName(undefined);
+      if (next?.email) setDeleted(false);
       setFiles(next?.files ?? false);
       setChats(next?.includeChats ?? false);
       setWeb(next?.includeWeb ?? false);
@@ -146,7 +146,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         setUsageVersion(value=>value+1);
       }
       setCompare(undefined);
-      if (action.op==='renameDevice' || action.op==='logout') setDeviceName(undefined);
+      if (action.op==='deleteAccount' && !result.email) setDeleted(true);
       if (action.op === 'logout' || action.op === 'enable') setFiles(false);
       window.dispatchEvent(new Event('pellucid-cloud-check'));
       return result;
@@ -174,6 +174,17 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       if (isCurrent()) setCompare({...row,...data});
     } catch (e) {if (isCurrent()) setError(String(e));}
   }
+  const requestedReview=useRef(props.view==='sync' ? props.reviewNote : undefined);
+  const reviewedRow=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    if (!requestedReview.current || !status?.email) return;
+    const row=status.conflicts.find(c=>c.key===requestedReview.current);
+    requestedReview.current=undefined;
+    if (row) void inspect(row);
+  },[status]);
+  useLayoutEffect(()=>{
+    reviewedRow.current?.scrollIntoView({block:'center'});
+  },[compare]);
   const waiting = !!busy || !!status?.syncing;
   const syncing = busy==='sync' || busy==='enable' || busy==='resolve' || (status?.syncing && !status.oauthPending);
   const cancelOAuth=()=>api('/v1/cloud/action',token,{op:'cancelOAuth'});
@@ -226,10 +237,9 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     const effect=l(`将退出本机上的 ${status.email}，并停止同步。本机资料会保留。`,
       `Signing out of ${status.email} will stop sync on this device. Local files and notes will be kept.`);
     setConfirm({action:{op:'logout'},title:recheck ? l('需要重新登录','Sign in again') : undefined,
-      message:recheck ? l('修改密码或登录方式需要在登录后 15 分钟内完成。','Change your password or sign-in methods within 15 minutes of signing in. ')+effect : effect});
+      message:recheck ? l('请在重新登录后 15 分钟内完成此操作。','Complete this action within 15 minutes of signing in again. ')+effect : effect});
   }
   const recheck=status?.recentLogin===false ? ()=>signOut(true) : undefined;
-  const removing=confirm?.action.op==='revoke';
   const enabling=confirm?.action.op==='enable';
   const scope=l('网页链接、Markdown 正文、PDF 条目、批注、笔记、合集和阅读进度','Web links, Markdown text, PDF entries, highlights, notes, collections and reading progress');
   const privacy=l('Zotero 资料留在本机。云端数据未做端到端加密。','Zotero stays local. Cloud data is not end-to-end encrypted.');
@@ -246,6 +256,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     status.pending ? l(`${status.pending} 项待同步`,`${status.pending} pending`) :
     status.lastSync ? l('上次同步 ','Last sync ')+new Date(status.lastSync).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'}) : l('尚未同步','Not synced yet');
   return <div className="settings-stack cloud-settings" aria-busy={waiting}>
+    {deleted && !status?.email && <p role="status">{l('账户已删除。本机资料已保留，云端文件将自动清理。','Account deleted. Local data was kept. Cloud files are scheduled for removal.')}</p>}
     {(error || readError || failure) && <p className="error" role="alert">{error || readError || failure}</p>}
     {!status ? <span role="status">{l('正在读取账号…','Loading account…')}</span> :
       !status.email ? <section className="settings-card section-head account-signed-out">
@@ -316,50 +327,37 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         </section>}
         {syncView && status.conflicts.length>0 && <section className="settings-card settings-stack">
           <strong>{l('同步冲突','Sync conflicts')}</strong>
-          {status.conflicts.map(row=><div className="settings-stack" key={row.key}>
+          {status.conflicts.map(row=><div className="settings-stack" key={row.key} ref={compare?.key===row.key ? reviewedRow : undefined}>
             <div className="section-head"><span>{row.title || l('资料库变更','Library changes')}</span>
-              <button type="button" className="tool-btn" onClick={()=>void inspect(row)}>{l('查看','Review')}</button></div>
-            {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation && (['local','cloud'] as const).map(use=>
+              <button type="button" className="tool-btn" aria-expanded={compare?.key===row.key}
+                onClick={()=>compare?.key===row.key ? setCompare(undefined) : void inspect(row)}>
+                {compare?.key===row.key ? l('收起','Collapse') : l('查看','Review')}</button></div>
+            {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation &&
+              <div className="sync-versions">{(['local','cloud'] as const).map(use=>
               <div key={use} className="settings-stack">
                 <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].deleted && l(' · 已删除',' · Deleted')}</strong>
                 {use==='cloud' && compare.cloud.invalid && <p className="error" role="alert">{l('云端数据格式异常，无法应用','Cloud data is invalid and cannot be applied.')}</p>}
-                {compare[use].text && <textarea rows={4} readOnly aria-label={use} value={compare[use].text}/>}
+                {compare[use].text && <textarea rows={7} readOnly aria-label={use==='local'?l('本机版本','Local version'):l('云端版本','Cloud version')} value={compare[use].text}/>}
                 <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({
                   message:use==='local' ? l('按本机版本处理冲突？云端冲突内容将被覆盖。','Resolve using this device? Conflicting cloud edits will be replaced.') :
                     l('按云端版本处理冲突？本机冲突内容将被覆盖。','Resolve using the cloud? Conflicting local edits will be replaced.'),
                   action:{op:'resolve',key:row.key,rev:row.rev,generation:row.generation,use}
                 })}>{use==='local'?l('保留本机版本','Keep local'):l('保留云端版本','Keep cloud')}</button></div>
-              </div>)}
+              </div>)}</div>}
           </div>)}
         </section>}
-        {!syncView && <section className="settings-card settings-stack account-devices">
-          <div className="section-head"><strong>{l('登录设备','Devices')}</strong>
-            <button type="button" className="icon-btn" aria-label={l('刷新设备','Refresh devices')} disabled={waiting} onClick={()=>void run({op:'devices'})}><RefreshIcon busy={busy==='devices'}/></button></div>
-          {status.devices.map(d=>d.id===status.device && deviceName!==undefined ?
-            <form key={d.id} className="cloud-device-form" onSubmit={e=>{
-              e.preventDefault();
-              if (!waiting && deviceName.trim() && profileText(deviceName.trim(),nameLimit)) void run({op:'renameDevice',label:deviceName.trim()});
-            }}>
-              <Laptop size={16}/><input autoFocus required maxLength={nameLimit} value={deviceName} disabled={waiting}
-                aria-label={l('本机名称','Device name')} onChange={e=>setDeviceName(e.target.value)}/>
-              <button type="submit" className="icon-btn sm" disabled={waiting || !deviceName.trim() || !profileText(deviceName.trim(),nameLimit)}
-                aria-label={l('保存名称','Save name')}><Check size={15}/></button>
-              <button type="button" className="icon-btn sm" disabled={waiting} onClick={()=>setDeviceName(undefined)}
-                aria-label={l('取消','Cancel')}><X size={15}/></button>
-            </form> : <div className="section-head cloud-device-row" key={d.id}>
-            <div><Laptop size={16}/><bdi>{d.label}</bdi><small className="muted">{new Date(d.seen).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'})}</small></div>
-            {d.id===status.device ? <span className="actions muted">{l('本机','This device')}
-              <button className="icon-btn sm" type="button" title={l('重命名本机','Rename this device')} aria-label={l('重命名本机','Rename this device')}
-                disabled={waiting} onClick={()=>setDeviceName(d.label)}><Pencil size={14}/></button></span> :
-              <button type="button" className="ghost" disabled={waiting} onClick={()=>setConfirm({message:l('停止这台设备的云端访问？设备上的本地副本会保留。','Revoke cloud access? Local copies on that device will remain.'),action:{op:'revoke',target:d.id}})}>{l('移除','Remove')}</button>}
-          </div>)}
-        </section>}
+        {!syncView && status.authSession && <AccountSecurity key={status.authSession} locale={locale} status={status}
+          session={status.authSession} email={status.email} busy={busy} waiting={waiting || !!confirm} run={runAuth}
+          recheck={recheck ? async ()=>{
+            const next=await run({op:'logout'});
+            if (next && typeof next!=='string' && !next.email && !next.error) props.onSignIn();
+          } : undefined}/>}
       </>}
     {confirm && <AccountDialog locale={locale} danger={!enabling} disabled={waiting}
-      title={confirm.title ?? (loggingOut ? l('退出登录？','Sign out?') : removing ? l('移除设备？','Remove device?') : l('处理同步冲突？','Resolve conflict?'))}
+      title={confirm.title ?? (loggingOut ? l('退出登录？','Sign out?') : l('处理同步冲突？','Resolve conflict?'))}
       description={confirm.message} cancel={()=>setConfirm(undefined)}
       icon={loggingOut ? <LogOut size={22}/> : enabling ? <Cloud size={22}/> : <AlertTriangle size={22}/>}
-      action={{label:confirm.label ?? (loggingOut ? l('退出登录','Sign out') : removing ? l('移除设备','Remove device') : l('确认覆盖','Replace')),
+      action={{label:confirm.label ?? (loggingOut ? l('退出登录','Sign out') : l('确认覆盖','Replace')),
         run:()=>void run(confirm.action)}}/>}
   </div>;
 }

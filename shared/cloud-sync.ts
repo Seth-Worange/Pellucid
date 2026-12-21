@@ -9,6 +9,11 @@ export type LoginIdentity = {
 };
 
 export const signInErrors = {
+  lastAdmin: ['请先指定另一位管理员，再删除此账户。','Assign another administrator before deleting this account.'],
+  deleteMismatch: ['确认文字与当前账户不符。','The confirmation does not match this account.'],
+  deleteUnknown: ['未能确认删除结果，请检查网络并刷新账户状态。','Could not confirm deletion. Check your connection and refresh your account.'],
+  accountUpgrade: ['账户服务尚未更新，请稍后重试。','The account service needs an update. Try again later.'],
+  deviceChanged: ['设备登录状态已改变，请刷新设备列表。','The device session changed. Refresh the device list.'],
   invite: ['当前为邀请内测，请使用受邀邮箱。','This beta requires an invitation. Use your invited email address.'],
   oauthFailed: ['未能完成授权，请重新登录。','Authorization failed. Please sign in again.'],
   oauthTimeout: ['授权已超时，请重新登录。','Authorization timed out. Please sign in again.'],
@@ -16,7 +21,7 @@ export const signInErrors = {
   linkingDisabled: ['项目尚未开启账号绑定，请在 Supabase 中开启 Allow manual linking。','Enable Allow manual linking in Supabase before linking accounts.'],
   identityTaken: ['该登录方式已属于其他账号。请先登录那个账号核对资料，两个账号不会自动合并。','This sign-in belongs to another account. Sign in there to review your data. Accounts stay separate.'],
   keepLogin: ['请先添加并验证另一个能登录当前邮箱的方式。','Add and verify another sign-in for your current email first.'],
-  recentLogin: ['请退出并重新登录，在 15 分钟内修改密码或登录方式。','Sign out and sign back in to change your password or sign-in methods within 15 minutes.'],
+  recentLogin: ['请退出并重新登录，在 15 分钟内完成此操作。','Sign out and sign back in, then complete this action within 15 minutes.'],
   unlinkFailed: ['未能确认解绑结果，请刷新登录方式。','Could not confirm removal. Refresh your sign-in methods.'],
   linkFailed: ['暂时无法确认绑定结果，请重试。','Could not verify the link. Please try again.'],
   linkTimeout: ['绑定已超时，请重试。','Linking timed out. Please try again.'],
@@ -79,7 +84,7 @@ export interface CloudStatus {
   mail?: {attempt:string;state:'waiting'|'ready'|'expired'};
   filesAvailable: boolean;
   device: string;
-  devices: { id: string; label: string; seen: string }[];
+  devices: { id: string; label: string; seen: string; ref?:string }[];
   email?: string;
   plan?: Plan;
   admin?: boolean;

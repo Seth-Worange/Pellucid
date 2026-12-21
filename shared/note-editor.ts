@@ -16,7 +16,7 @@ interface Recovery {
 export function createNoteEditor(
   sourceId: string,
   recoveryStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'>,
-  write: (draft: Recovery) => Promise<NoteSaveResult>,
+  write: (draft: Recovery & {client?:string}) => Promise<NoteSaveResult>,
 ) {
   const prefix = `pellucid-note-recovery:${sourceId}:`;
   const key = prefix + crypto.randomUUID();
@@ -28,6 +28,7 @@ export function createNoteEditor(
   let pendingWrite: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
+  let client:string|undefined;
   let uncertainWrite = false;
 
   function update(next: NoteView) {
@@ -165,7 +166,7 @@ export function createNoteEditor(
     const outgoing = { body: view.body, baseRevision: saved.revision };
     update({ ...view, status: 'saving' });
     pendingWrite = (async () => {
-      const result = await write(outgoing);
+      const result = await write(client ? {...outgoing,client} : outgoing);
       uncertainWrite = false;
       if (!result.saved && view.body !== result.note.body) {
         update({ body: view.body, status: 'conflict', conflict: result.note });
@@ -201,6 +202,22 @@ export function createNoteEditor(
 
   return {
     load, edit, save,
+    async append(text:string) {
+      if (!saved || view.conflict) throw new Error('请先完成笔记加载或处理编辑冲突');
+      const body=view.body+(view.body?'\n\n':'')+text;
+      if (body.length>MAX_NOTE_CHARS) throw new Error(`笔记最多支持 ${MAX_NOTE_CHARS} 字符`);
+      if (!client && view.status==='saved') {
+        // A shortcut outside the editor can be denied by the other device.
+        // Do not put the excerpt in the recovery buffer until accepted.
+        const result=await write({body,baseRevision:saved.revision});
+        load(result.note);
+        if (!result.saved && result.note.body!==body) throw new Error('笔记已更新，请重新插入');
+        return;
+      }
+      edit(body);
+      await save();
+    },
+    setEditClient(value?:string) { client=value; },
     getSnapshot: () => view,
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -240,8 +257,5 @@ export async function insertNoteImage(editor: ReturnType<typeof createNoteEditor
 }
 
 export async function appendNoteText(editor: ReturnType<typeof createNoteEditor>, text: string) {
-  const draft = editor.getSnapshot();
-  if (draft.conflict || draft.status === 'loading' || draft.status === 'unavailable') throw new Error('请先完成笔记加载或处理编辑冲突');
-  editor.edit(draft.body + (draft.body ? '\n\n' : '') + text);
-  await editor.save();
+  return editor.append(text);
 }

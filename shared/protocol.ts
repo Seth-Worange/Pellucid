@@ -647,7 +647,7 @@ export type AnswerEvent =
   | { type: 'status'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; turn: Turn; note?: NoteVersion; deliveryKey?: string }
+  | { type: 'done'; turn: Turn; note?: NoteVersion; noteWriteDeferred?: boolean; deliveryKey?: string }
   | { type: 'error'; message: string };
 
 export type SynthesizeEvent =

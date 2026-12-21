@@ -11,7 +11,7 @@ export async function setupSyncDb(db) {
     create table auth.users(id uuid primary key,email text,raw_app_meta_data jsonb default '{}',
       created_at timestamptz default now(),last_sign_in_at timestamptz,email_confirmed_at timestamptz default now(),
       banned_until timestamptz,deleted_at timestamptz);
-    create table auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz);
+    create table auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz,created_at timestamptz default now());
     create function auth.uid() returns uuid language sql as $$ select current_setting('app.uid')::uuid $$;
     create function auth.jwt() returns jsonb language sql as $$ select jsonb_build_object('session_id',current_setting('app.sid')) $$;
   `);

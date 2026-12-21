@@ -29,7 +29,8 @@ export function replica(store: Store) {
   const { db } = store;
   // Keep the outbox entry. A later edit increments generation automatically,
   // making the new snapshot eligible even if an older push failed in flight.
-  db.exec(`CREATE TABLE IF NOT EXISTS sync_blocked (
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS sync_deferred(key TEXT PRIMARY KEY,until_s INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS sync_blocked (
     key TEXT PRIMARY KEY REFERENCES sync_outbox(key) ON DELETE CASCADE, generation INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS sync_omitted(key TEXT PRIMARY KEY,names TEXT NOT NULL);
@@ -37,6 +38,8 @@ export function replica(store: Store) {
   const outbox = `FROM sync_outbox o LEFT JOIN sync_blocked b ON b.key=o.key AND b.generation=o.generation
     WHERE o.key NOT IN (SELECT key FROM sync_conflicts)`;
   const pending = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NULL`).get()!.n);
+  const due = () => !!db.prepare(`SELECT 1 ${outbox} AND b.key IS NULL
+    AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch()) LIMIT 1`).get();
   const blocked = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NOT NULL`).get()!.n);
   const block = db.prepare(`INSERT OR REPLACE INTO sync_blocked
     SELECT key,generation FROM sync_outbox WHERE key=? AND generation=?`);
@@ -199,7 +202,7 @@ export function replica(store: Store) {
     }
   }
 
-  async function sync(rpc: Rpc, files?: Files) {
+  async function sync(rpc: Rpc, files?: Files, focus?:{key:string;rev?:number}) {
     let cursor = Number(state().cursor);
     let received = false, fileFailure = false, quotaFailure = false;
     let rejectedBytes=Infinity, storageDenials=0;
@@ -212,7 +215,18 @@ export function replica(store: Store) {
         catch { queue(key); fileFailure=true; }
       }
     };
-    for (;;) {
+    // Hand off a single note without replaying other documents or advancing
+    // the global cursor. The next regular pull still visits every revision.
+    if (focus) {
+      const {key,rev}=focus;
+      db.prepare('DELETE FROM sync_deferred WHERE key=?').run(key);
+      if (rev && Number(known.get(key)?.rev ?? 0)<rev) {
+        const remote=remoteDoc.parse(await rpc('read',{key}));
+        if (remote.rev<rev) throw Error('invalid note revision');
+        await receive(key,remote);
+      }
+    }
+    while (!focus) {
       const page = changes.parse(await rpc('changes',{ cursor }));
       if (page.some(({rev},i)=>rev <= (i ? page[i-1].rev : cursor)) || new Set(page.map(r=>r.key)).size!==page.length) {
         throw Error('invalid cursor');
@@ -246,8 +260,11 @@ export function replica(store: Store) {
       }
       if (page.length < 64) break;
     }
-    const batch = db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL
-      ORDER BY o.key LIKE 'page:%', o.rowid`).all();
+    const batch = focus
+      ? db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL AND o.key=?`).all(focus.key)
+      : db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL
+        AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch())
+        ORDER BY o.key LIKE 'page:%', o.rowid`).all();
     for (const row of batch) {
       const key = String(row.key);
       if (store.library.isZotero(key)) { clear(key); continue; }
@@ -301,6 +318,11 @@ export function replica(store: Store) {
           else throw error;
           break;
         }
+        if (z.object({locked:z.literal(true)}).safeParse(response).success) {
+          // Retain the generation and let unrelated notes continue syncing.
+          db.prepare('INSERT OR REPLACE INTO sync_deferred VALUES(?,unixepoch()+60)').run(key);
+          break;
+        }
         const ack = z.object({ rev: revision, conflict:z.boolean().optional() }).parse(response);
         if (ack.conflict) {
           const remote = remoteDoc.parse(response);
@@ -316,8 +338,22 @@ export function replica(store: Store) {
         break;
       }
     }
-    db.prepare('UPDATE sync_state SET last_sync=?').run(Date.now());
+    if (!focus) {
+      db.exec('DELETE FROM sync_deferred WHERE until_s<=unixepoch()');
+      db.prepare('UPDATE sync_state SET last_sync=?').run(Date.now());
+    }
     return {received,fileFailure,quotaFailure};
   }
-  return { state, enable, sync, resolve, pending, blocked };
+  function forgetDeletedAccount(account:string) {
+    // A library can be signed in to a different, unbound account. Never
+    // discard that library's sync history or reset its local traffic budget.
+    if (state().account!==account) return;
+    transaction(db,()=>db.exec(`
+      UPDATE sync_state SET account=NULL,enabled=0,files=0,include_chats=0,include_web=0,cursor=0,last_sync=NULL;
+      DELETE FROM sync_base; DELETE FROM sync_conflicts; DELETE FROM sync_outbox;
+      DELETE FROM sync_omitted; DELETE FROM sync_chat_previous; DELETE FROM sync_deferred;
+      DELETE FROM sync_deferred_pages; DELETE FROM sync_files; DELETE FROM sync_remote_asset_refs;
+      DELETE FROM sync_pdfs;`));
+  }
+  return { state, enable, sync, resolve, pending, due, blocked, forgetDeletedAccount };
 }

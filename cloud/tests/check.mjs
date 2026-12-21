@@ -20,6 +20,7 @@ async function database(){
  await db.exec(`
    create role anon;
    create role authenticated;
+   create role supabase_auth_admin;
    create schema auth;
    create table auth.users(id uuid primary key,email text,raw_app_meta_data jsonb default '{}',
      created_at timestamptz default now(),last_sign_in_at timestamptz,email_confirmed_at timestamptz default now(),
@@ -43,10 +44,11 @@ async function database(){
  }
  async function call(uid,sid,data,kind='sync'){
  return db.transaction(async tx=>{
- await tx.query('insert into auth.users(id) values($1) on conflict do nothing',[uid]);
+ await tx.query('insert into auth.users(id) select $1 where not exists(select 1 from auth.users where id=$1)',[uid]);
  await tx.query("select set_config('app.uid',$1,true),set_config('app.sid',$2,true)",[uid,sid]);
  await tx.exec('set local role authenticated');
  if(kind==='open')return (await tx.query('select public.pellucid_admin_console($1) as reply',[data.device_id])).rows[0].reply;
+ if(kind==='lease')return (await tx.query('select public.pellucid_note_lease($1,$2) as reply',[data.device_id,JSON.stringify(data.args)])).rows[0].reply;
  if(kind==='admin')return (await tx.query('select public.pellucid_admin($1,$2) as reply',[data.device_id,JSON.stringify(data.args)])).rows[0].reply;
  return (await tx.query('select public.pellucid_sync($1,$2,$3) as reply',[data.op,data.device_id,JSON.stringify(data.args)])).rows[0].reply;
  });
@@ -84,6 +86,8 @@ const bind={SUPABASE_URL:env.PELLUCID_SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY:env.
 const manage=(op,secret=operator)=>worker.fetch(new Request('https://test-worker.workers.dev/_'+op,{
   method:op==='usage'?'GET':'POST',headers:{Authorization:'Bearer '+secret}
 }),bind);
+const offlineDevices=new Set();
+let leaseServer=false;
 const cloudFetch=globalThis.fetch=async(url,init)=>{
   const path=new URL(url).pathname;
   if(String(url).startsWith('https://test-worker.')){
@@ -91,6 +95,12 @@ const cloudFetch=globalThis.fetch=async(url,init)=>{
     return worker.fetch(new Request(url,init),bind);
   }
   const data=JSON.parse(init.body);
+  if(offlineDevices.has(data.device_id))throw new TypeError('offline');
+  if(path==='/rest/v1/rpc/pellucid_note_lease'){
+    if(!leaseServer)return Response.json({code:'PGRST202'},{status:404});
+    const {uid,sid}=sessions.get(init.headers.Authorization.slice(7));
+    return Response.json(await call(uid,sid,data,'lease'));
+  }
   if(path==='/auth/v1/verify'||path==='/auth/v1/token'){
     const email=data.email??sessions.get(data.refresh_token).email;
     if(!users.has(email))users.set(email,randomUUID())
@@ -416,12 +426,56 @@ try{
  await assert.rejects(db.transaction(async tx=>{await tx.exec('set local role anon');await tx.query("select public.pellucid_admin($1,'{}')",[randomUUID()])}),/permission denied/)
  await assert.rejects(db.transaction(async tx=>{await tx.exec('set local role anon');await tx.query('select public.pellucid_admin_console($1)',[randomUUID()])}),/permission denied/)
  console.log('PASS: independent admin session / overview / metrics / roles / device revoke / filtering / member suspension / plan expiry / ceilings / stale changes / audit')
- await b.req(path+'/note',{baseRevision:1,body:'B'},'PUT')
- await a.req(path+'/note',{baseRevision:1,body:'A'},'PUT')
+ const writer=randomUUID(),reader=randomUUID();
+ const edit=(hub,client,action='start')=>hub.req(path+'/note/edit',{client,action});
+ assert.equal((await edit(a,writer)).state,'unavailable');
+ for(const migration of ['005_beta_access','006_batch_read','007_text_budget','008_note_leases'])
+   await db.exec(readFileSync(new URL('../../supabase/migrations/'+migration+'.sql',import.meta.url),'utf8'));
+ leaseServer=true;
+ assert.equal((await edit(a,writer,'status')).state,'ready');
+ assert.equal((await edit(a,writer)).state,'editing');
+ assert.equal((await edit(b,reader)).state,'busy');
+ await b.req(path+'/note',{baseRevision:1,body:'blocked'},'PUT',423);
+ await b.req(path,{noteTitle:'blocked'},'PUT',423);
+ assert.equal((await b.req(path)).reading.noteRevision,1);
+ await a.req(path+'/note',{client:writer,baseRevision:1,body:'hand-off'},'PUT');
+ assert.equal((await edit(a,writer,'renew')).state,'editing');
+ assert.equal((await edit(a,writer,'finish')).state,'ready');
+ const next=await edit(b,reader);
+ assert.equal(next.state,'editing');
+ assert.equal(next.note.body,'hand-off');
+ await a.req(path+'/note',{client:writer,baseRevision:2,body:'stale'},'PUT',423);
+ await edit(b,reader,'finish');
+ offlineDevices.add(bb.device);
+ assert.equal((await edit(b,reader)).state,'offline');
+ await b.req(path+'/note',{client:reader,baseRevision:next.note.revision,body:'B'},'PUT');
+ assert.equal((await b.req(path)).reading.note,'B');
+ assert.equal((await edit(a,writer)).state,'editing');
+ await a.req(path+'/note',{client:writer,baseRevision:2,body:'A'},'PUT');
+ offlineDevices.clear();
+ assert.equal((await edit(b,reader)).state,'busy');
+ await edit(a,writer,'finish');
  await a.sync()
  const conflict=(await b.sync()).conflicts[0];assert.ok(conflict);
+ assert.equal((await b.req(path)).reading.note,'B');
+ assert.equal((await edit(b,reader,'status')).state,'conflict');
+ assert.equal((await edit(b,reader)).state,'conflict');
  await b.act('resolve',{...conflict,use:'cloud'})
+ assert.equal((await edit(b,reader,'status')).state,'ready');
  assert.equal((await b.req(path)).reading.note,'A');
+ const solo=await edit(a,writer);
+ assert.equal(solo.state,'editing');
+ offlineDevices.add(aa.device);
+ assert.equal((await edit(a,writer,'renew')).state,'offline');
+ await a.req(path+'/note',{client:writer,baseRevision:solo.note.revision,body:'offline-only'},'PUT');
+ offlineDevices.clear();
+ assert.equal((await edit(a,writer)).state,'editing');
+ assert.equal((await edit(a,writer,'finish')).state,'ready');
+ const handoff=await edit(b,reader);
+ assert.equal(handoff.state,'editing');
+ assert.equal(handoff.note.body,'offline-only');
+ await edit(b,reader,'finish');
+ console.log('PASS: two Hubs / exclusive editor / fresh hand-off / offline writing / conflicting versions preserved');
  await a.close()
  const a2=await device('a')
  assert.equal((await a2.status()).email,'test@example.org');
