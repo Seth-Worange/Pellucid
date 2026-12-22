@@ -145,5 +145,5 @@ export function noteLeases(store:Store,{managed,session,restoringOffline,rpc,tra
       } finally { await finish(key,entry); }
     });
   }
-  return {command,change,clear:()=>leases.clear()};
+  return {command,change,editing:(key:string)=>!!current(key),clear:()=>leases.clear()};
 }

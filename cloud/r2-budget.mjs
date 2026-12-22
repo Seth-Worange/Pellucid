@@ -60,6 +60,49 @@ function rejectReservation(kv,today,status,reason) {
 export class FileBudget {
   constructor(ctx,env) { this.storage = ctx.storage; this.env=env; }
 
+  async fileGc(action,args={}) {
+    const {SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,FILE_GC_TOKEN}=this.env;
+    if (!/^[a-f0-9]{64}$/.test(FILE_GC_TOKEN ?? '')) throw Error('Missing collector capability');
+    const response=await fetch(SUPABASE_URL+'/rest/v1/rpc/pellucid_file_gc',{
+      method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),
+      headers:{apikey:SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json'},
+      body:JSON.stringify({proof:FILE_GC_TOKEN,action,args}),
+    });
+    if (response.status!==200) throw Error('Collector unavailable');
+    return response.json();
+  }
+
+  // Only this singleton's scheduled job consumes claims. SQL fences new
+  // references across retries. There is no bucket scan or client delete API.
+  async collect() {
+    const {kv}=this.storage;
+    const totals=kv.get('totals');
+    if (!validUsage(totals) || !totals.enabled || !this.env.FILE_GC_TOKEN) return;
+    const jobs=await this.fileGc('claim');
+    if (!Array.isArray(jobs) || jobs.length>16) throw Error('Invalid collector response');
+    for (const {owner,key,ticket} of jobs) {
+      if (!ownerId(owner) || !ownerId(ticket) || typeof key!=='string' || !/^[a-f0-9]{64}$/.test(key))
+        throw Error('Invalid collector claim');
+      const index='object:'+owner+':'+key;
+      if (!kv.get('totals')?.enabled || kv.get('deleted:'+owner)) continue;
+      const size=kv.get(index);
+      if (size!==ticket) {
+        if (size!==undefined && (!valid(size) || !size || size>maxChunk)) continue;
+        if (size) await this.env.FILES.delete(owner+'/'+key);
+        this.storage.transactionSync(()=>{
+          if (kv.get(index)!==size || kv.get('deleted:'+owner)) return;
+          const stored=kv.get('stored:'+owner)??0;
+          if (!valid(stored) || stored<(size??0)) throw Error('Invalid file accounting');
+          // Keep the ticket until a fresh checksum-verified upload. Never
+          // credit daily operations, total bytes or per-user reservations.
+          kv.put(index,ticket);
+          if (size) kv.put('stored:'+owner,stored-size);
+        });
+      }
+      if (kv.get(index)===ticket) await this.fileGc('finish',{owner,key,ticket});
+    }
+  }
+
   async alarm() {
     const {storage,env}=this;
     const {kv}=storage;
@@ -113,6 +156,16 @@ export class FileBudget {
 
   async fetch(request) {
     const input = await request.json();
+    if (input.op==='collect') {
+      this.collecting??=this.collect().finally(()=>{this.collecting=null;});
+      await this.collecting;
+      return reply(200,{});
+    }
+    if (input.op==='confirm' && input.ticket!==undefined) {
+      if (!ownerId(input.owner) || !ownerId(input.ticket) || !/^[a-f0-9]{64}$/.test(input.key) ||
+          this.storage.kv.get('object:'+input.owner+':'+input.key)!==input.ticket) return reply(409,{});
+      if (await this.fileGc('restored',{owner:input.owner,key:input.key,ticket:input.ticket})!==true) return reply(409,{});
+    }
     if (input.op==='prepareDeletion') {
       if (!ownerId(input.owner) || !ownerId(input.ticket)) return reply(400,{});
       const after=Date.now()+120_000;
@@ -178,7 +231,9 @@ export class FileBudget {
           if (!/^[a-f0-9]{64}$/.test(input.key) || !valid(input.size) || !input.size || input.size > maxChunk)
             return [400,{error:'invalid confirmation'}];
           const key = 'object:'+id+':'+input.key;
-          if (!kv.get(key)) {
+          const prior=kv.get(key);
+          if (typeof prior==='string' && input.ticket!==prior) return [409,{}];
+          if (!prior || typeof prior==='string') {
             if (stored + input.size > reserved) return [503,{error:'missing reservation'}];
             kv.put(key,input.size);
             kv.put('stored:'+id,stored+input.size);
@@ -202,6 +257,8 @@ export class FileBudget {
       }
       if (input.op === 'reserve') {
         if (!state.enabled) return rejectReservation(kv,today,507,'paused');
+        const prior=input.key && kv.get('object:'+input.owner+':'+input.key);
+        if (typeof prior==='string' && input.method!=='PUT') return [404,{}];
         if (input.method === 'PUT') {
           if (!valid(input.size) || input.size === 0 || input.size > maxChunk) return [413,{error:'invalid size'}];
           const key = 'owner:' + input.owner;
@@ -213,6 +270,10 @@ export class FileBudget {
           state.bytes += input.size;
           state.writes++;
           kv.put(key, used + input.size);
+          if (typeof prior==='string') {
+            kv.put('totals',state);
+            return [200,{reserved:true,ticket:prior}];
+          }
         } else if (input.method === 'GET' || input.method === 'HEAD') {
           if (state.reads >= limits.reads) return rejectReservation(kv,today,429,'reads');
           state.reads++;

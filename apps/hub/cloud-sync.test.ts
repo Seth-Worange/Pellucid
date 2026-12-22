@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -246,7 +246,8 @@ test('a reading-only device preserves shared images and hidden annotation versio
   a.sync.enable('one',false,true);
   await a.sync.sync(rpc);
   assert.deepEqual(rows.get(id)?.body,{});
-  assert.equal(a.store.listTrash().length,1);
+  assert.equal(a.store.listTrash().length,0);
+  assert.equal(a.store.db.prepare('SELECT 1 FROM sources WHERE id=?').get(id),undefined);
 });
 
 test('web links retain anchors, hydrate on opt-in and never downgrade a real archive',async t=>{
@@ -362,8 +363,73 @@ test('two devices merge independent highlights, sessions and cards, isolate conc
   assert.equal(a.store.source(id).title,'Paper');
   a.store.purgeSource(id);
   await a.sync.sync(rpc);await b.sync.sync(rpc);
-  assert.equal(b.store.listTrash()[0]?.id,id);
-  assert.equal(b.store.noteVersion(id).body,'alpha');
+  assert.equal(b.store.listTrash().length,0);
+  assert.equal(b.store.db.prepare('SELECT 1 FROM sources WHERE id=?').get(id),undefined);
+  assert.equal(b.store.noteVersion(id).body,'');
+  assert.equal(b.sync.pending(),0);
+});
+
+test('remote purge waits for offline edits and explicit review, even with private chat sync disabled',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const edited=a.store.createNote('Offline').id,hidden=a.store.createNote('Private').id;
+  a.sync.enable('one',false);
+  b.sync.enable('one',false);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  b.store.saveNote(edited,'changed offline',0);
+  b.store.saveTurn(hidden,{id:randomUUID(),question:'private',answer:'still local',citations:[]});
+  for (const id of [edited,hidden]) a.store.trashSource(id);
+  a.store.emptyTrash();
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  const conflicts=b.store.db.prepare('SELECT key,rev FROM sync_conflicts').all();
+  assert.equal(conflicts.length,2);
+  assert.equal(b.store.noteVersion(edited).body,'changed offline');
+  assert.ok(b.store.source(hidden));
+  for (const row of conflicts) {
+    const gen=Number(b.store.db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(row.key)?.generation ?? 0);
+    b.sync.resolve(String(row.key),Number(row.rev),gen,row.key===edited?'local':'cloud');
+  }
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.noteVersion(edited).body,'changed offline');
+  assert.throws(()=>b.store.source(hidden));
+  assert.deepEqual(rows.get(hidden)?.body,{});
+});
+
+test('a local purge cannot erase new cloud conversations excluded on this device',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const id=a.store.createNote('Local').id;
+  a.sync.enable('one',false,true); b.sync.enable('one',false,false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  b.store.purgeSource(id);
+  a.store.saveTurn(id,{id:randomUUID(),question:'private question',answer:'changed online',citations:[]});
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  const conflict=b.store.db.prepare('SELECT remote FROM sync_conflicts WHERE key=?').get(id);
+  assert.ok(conflict);
+  assert.ok(!String(conflict.remote).includes('changed online'));
+  assert.ok(JSON.stringify(rows.get(id)?.body).includes('changed online'));
+});
+
+test('purge does not reimport a lost first acknowledgement or delete a restored item',async t=>{
+  const {store,sync}=library(t),{rpc,rows}=service();
+  const {id}=store.createNote('First');
+  sync.enable('one',false);
+  await assert.rejects(sync.sync(async(op,args)=>{
+    const result=await rpc(op,args);
+    if (op==='push' && args.key===id) throw Error('lost');
+    return result;
+  }),/lost/);
+  store.trashSource(id);
+  const stamp=store.trashSummary().stamp;
+  store.restoreSource(id);
+  assert.throws(()=>store.purgeSource(id,true),{status:409});
+  assert.throws(()=>store.emptyTrash(stamp),{status:409});
+  store.purgeSource(id);
+  await sync.sync(rpc);
+  assert.throws(()=>store.source(id));
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM sync_conflicts').get()?.n,1);
+  assert.ok(rows.get(id)?.body.meta);
+  const gen=Number(store.db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(id)?.generation);
+  sync.resolve(id,rows.get(id)!.rev,gen,'cloud');
+  assert.equal(store.source(id).title,'First');
 });
 
 test('lost ACK, optimistic push race and paginated catch-up do not drop edits',async t=>{
@@ -484,6 +550,68 @@ test('only a missing batch RPC enables cached fallback to individual reads',asyn
   assert.equal(probes,2);
   assert.equal(reads,5);
   assert.equal(sync.state().cursor,5);
+});
+
+test('NULs in extracted text keep offsets, do not change the original and do not conflict on round-trip',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const path=join(a.dir,'paper.pdf');
+  writeFileSync(path,'%PDF-1.4 test');
+  const {id}=a.store.importPdf({path});
+  const raw='α\0β 📄 \\u0000 \0end';
+  const {versionId}=a.store.updateArchive(id,raw);
+  const next=a.store.createNote('Next');
+  a.sync.enable('one',false);
+  b.sync.enable('one',false);
+  await a.sync.sync(rpc);
+  const text=rows.get(id)!.body['version:'+versionId];
+  assert.equal(text,'α\uFFFDβ 📄 \\u0000 \uFFFDend');
+  assert.equal(text.length,raw.length);
+  assert.equal(rows.has(next.id),true);
+  await b.sync.sync(rpc);
+  assert.equal(b.store.archive(id,versionId),text);
+  b.store.saveNote(id,'from second device',0);
+  await b.sync.sync(rpc);
+  await a.sync.sync(rpc);
+  assert.equal(a.store.noteVersion(id).body,'from second device');
+  assert.equal(a.store.archive(id,versionId),raw);
+  assert.equal(a.store.db.prepare('SELECT count(*) n FROM sync_conflicts').get()?.n,0);
+  a.store.updateSource(id,{pinned:true});
+  await a.sync.sync(async(op,args)=>{
+    if (op==='push' && args.key===id) assert.deepEqual(Object.keys(args.patch as Parts),['pinned']);
+    return rpc(op,args);
+  });
+  assert.equal(a.sync.pending(),0);
+});
+
+test('Postgres encoding errors isolate a push, but not reads or unrelated errors',async t=>{
+  const {store,sync}=library(t),{rpc,rows}=service();
+  const user={id:randomUUID(),email:'sync@example.invalid'};
+  const bad=store.createNote('Rejected').id,good=store.createNote('Next').id;
+  let failRead=false,code='22P05';
+  const session=cloudSession(authEnv,randomUUID(),async(url,init)=>{
+    if (String(url).endsWith('/verify')) return Response.json({user,access_token:'test',refresh_token:'test',expires_in:3600});
+    const {op,args}=JSON.parse(String(init?.body));
+    if (op==='push' && args.key===bad || op==='changes' && failRead) return Response.json({code},{status:400});
+    return Response.json(await rpc(op,args));
+  });
+  t.after(()=>session.close());
+  await session.verify(user.email,'123456');
+  sync.enable(user.id,false);
+  await sync.sync(session.rpc);
+  assert.deepEqual(sync.blockedTitles(),['Rejected']);
+  assert.equal(rows.has(good),true);
+  assert.equal(sync.pending(),0);
+  failRead=true;
+  await assert.rejects(sync.sync(session.rpc),{status:502});
+  assert.equal(sync.state().cursor,0);
+  failRead=false;
+  store.updateSource(bad,{title:'Updated'});
+  code='PGRST202';
+  await assert.rejects(sync.sync(session.rpc),{status:502});
+  assert.equal(sync.pending(),1);
+  assert.deepEqual(sync.blockedTitles(),[]);
+  await sync.sync(rpc);
+  assert.equal(rows.has(bad),true);
 });
 
 test('rejected documents stay local across restarts and only the failing generation is isolated',async t=>{
@@ -754,6 +882,55 @@ test('attachments are hashed and deduplicated, PDF is downloaded on demand, posi
   tamper=false;
   await fb.ensurePdf(pdf.id);
   assert.deepEqual(b.store.readPdfBinary(pdf.id),data);
+  const cached=join(b.dir,'pdfs',hash(data)+'.pdf');
+  const other=a.store.createNote('Keep my image').id;
+  a.store.saveNote(other,'![](assets/'+image+')',0);
+  a.store.trashSource(pdf.id);
+  await a.sync.sync(rpc,fa);await b.sync.sync(rpc,fb);
+  assert.ok(existsSync(cached));
+  a.store.purgeSource(pdf.id,true);
+  await a.sync.sync(rpc,fa);await b.sync.sync(rpc,fb);
+  assert.equal(existsSync(cached),false);
+  assert.ok(b.store.hasAsset(image));
+  assert.equal(b.store.db.prepare('SELECT 1 FROM reading_progress WHERE source_id=?').get(pdf.id),undefined);
+  a.store.purgeSource(other);
+  await a.sync.sync(rpc,fa);await b.sync.sync(rpc,fb);
+  assert.equal(b.store.hasAsset(image),false);
+});
+
+test('keeping a local copy after a remote purge rechecks collected attachments without re-uploading shared bytes',async t=>{
+  const a=library(t),b=library(t),{rows,rpc}=service();
+  const data=Buffer.from('%PDF-1.4 original'),pdf=a.store.importPdf({base64:data.toString('base64')});
+  const image=a.store.saveAsset('data:image/png;base64,YWJj');
+  a.store.saveNote(pdf.id,'![A](assets/'+image+')',0);
+  const bucket=new Map<string,Buffer>();
+  const writes:string[]=[];
+  const req=async(key:string,method:string,bytes?:Buffer)=>{
+    if (bytes) {writes.push(key);bucket.set(key,bytes);}
+    const value=bucket.get(key);
+    return new Response(method==='GET' && value ? new Uint8Array(value) : null,{status:value?200:404});
+  };
+  const fa=syncFiles(a.store,a.dir,req),fb=syncFiles(b.store,b.dir,req);
+  a.sync.enable('one',true); b.sync.enable('one',true);
+  await a.sync.sync(rpc,fa); await b.sync.sync(rpc,fb);
+  await fb.ensurePdf(pdf.id);
+  b.store.saveNote(pdf.id,'edited ![A](assets/'+image+')',1);
+  a.store.purgeSource(pdf.id);
+  await a.sync.sync(rpc,fa);
+  bucket.delete(hash(data));
+  await b.sync.sync(rpc,fb);
+  const gen=Number(b.store.db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(pdf.id)?.generation);
+  b.sync.resolve(pdf.id,rows.get(pdf.id)!.rev,gen,'local');
+  writes.length=0;
+  const result=await b.sync.sync(async(op,args)=>{
+    if (op==='push' && args.key===pdf.id && !bucket.has(hash(data))) throw new HttpError(424,'recheck');
+    return rpc(op,args);
+  },fb);
+  assert.deepEqual(writes,[hash(data)]);
+  assert.equal(result.fileFailure,false);
+  assert.equal(b.sync.pending(),0);
+  assert.ok(rows.get(pdf.id)?.body.pdf);
+  assert.ok(rows.get(pdf.id)?.body['image:'+image]);
 });
 
 test('late attachment opt-in, out-of-order position and missing linked file do not block text sync',async t=>{
@@ -1545,7 +1722,13 @@ test('cloud endpoints need desktop credentials and cannot send data before conse
   assert.ok(!login.body.includes('secret'));
   assert.deepEqual(ops,['/auth/v1/otp','/auth/v1/verify','register']);
   assert.equal((await call({op:'enable',files:false})).statusCode,400);
+  assert.equal(login.json().syncBound,false);
   assert.equal((await call({op:'enable',merge:true,files:false})).json().enabled,true);
+  const paused=(await call({op:'pause'})).json();
+  assert.equal(paused.enabled,false);
+  assert.equal(paused.syncBound,true);
+  assert.equal((await call({op:'enable',merge:true,files:false})).json().enabled,true);
+  assert.equal((await call({op:'sync'})).json().enabled,true);
   assert.equal((await call({op:'logout'})).json().enabled,false);
   const code='https://project.supabase.co/auth/v1/verify?token='+'b'.repeat(56)+'&type=signup';
   const signup=await call({op:'verify',email:'test@example.org',code});

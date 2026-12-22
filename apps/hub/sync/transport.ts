@@ -58,19 +58,24 @@ export function desktopCloudTransport(resolve:Resolver=proxyIPC, send:typeof fet
     const signal=init?.signal ?? (input instanceof Request ? input.signal : undefined);
     signal?.throwIfAborted();
     if (closed) throw new DOMException('Closed','AbortError');
-    if (['127.0.0.1','[::1]','localhost'].includes(url.hostname)) return send(input,init);
+    const loopback=['127.0.0.1','[::1]','localhost'].includes(url.hostname);
+    if (url.username || url.password || (url.protocol!=='https:' && !(loopback && url.protocol==='http:')))
+      throw new HttpError(503,'云端服务需要 HTTPS');
+    const secure={...init,redirect:'error',cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'} as const;
+    if (loopback && url.protocol==='http:') return send(input,secure);
     const [route,{Agent,ProxyAgent}]=await Promise.all([routeFor(url.origin),import('undici')]);
     signal?.throwIfAborted();
     if (closed) throw new DOMException('Closed','AbortError');
     let pool=pools.get(url.origin);
     if (pool?.route!==route) {
-      const dispatcher=route ? new ProxyAgent(route) : new Agent();
+      const tls={rejectUnauthorized:true,minVersion:'TLSv1.2'} as const;
+      const dispatcher=route ? new ProxyAgent({uri:route,requestTls:tls,proxyTls:tls}) : new Agent({connect:tls});
       // Retire only after outstanding requests (including downloads) drain.
       void pool?.dispatcher.close().catch(()=>{});
       pool={route,dispatcher};
       pools.set(url.origin,pool);
     }
-    const options={...init,dispatcher:pool.dispatcher};
+    const options={...secure,dispatcher:pool.dispatcher};
     try {
       return await send(input,options);
     } catch (error) {

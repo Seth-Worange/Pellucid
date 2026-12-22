@@ -43,9 +43,9 @@ const command = z.discriminatedUnion('op',[
   z.object({op:z.enum(['pause','sync','logout','devices']),session:z.uuid().optional()}),
 ]);
 
-export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.ProcessEnv;cloudFetch?:typeof fetch;credentials?:Credentials;openOAuth?:OpenOAuth}) {
+export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.ProcessEnv;cloudFetch?:typeof fetch;credentials?:Credentials;openOAuth?:OpenOAuth},busy?:(id:string)=>boolean) {
   const { db } = store;
-  const local = replica(store);
+  const local = replica(store,(key):boolean=>!!busy?.(key) || notes.editing(key));
   const device = String(local.state().device);
   const session = cloudSession(options.env ?? {},device,options.cloudFetch ?? fetch,options.credentials,options.openOAuth);
   const budget = fileBudget(store,session.fileRequest);
@@ -66,6 +66,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     const current = local.state();
     const same = bound();
     const blocked = budget.blocked();
+    const blockedItems = same ? local.blocked() : 0;
     const conflicts = same ? db.prepare(`SELECT c.key,c.rev,coalesce(o.generation,0) AS generation, coalesce(s.title,'') AS title
       FROM sync_conflicts c LEFT JOIN sync_outbox o ON c.key=o.key LEFT JOIN sources s ON s.id=c.key`).all() : [];
     return {
@@ -77,7 +78,8 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       fileUnavailable:same && blocked===3,
       retryAt:session.retryAt,
       enabled:enabled(),files:same && !!current.files,syncing:!!running,pending:same ? local.pending() : 0,
-      blocked:same ? local.blocked() : 0,textUsage:same ? usage : undefined,includeChats:same && !!current.include_chats,
+      syncBound:same,blocked:blockedItems,blockedTitles:blockedItems ? local.blockedTitles() : undefined,
+      textUsage:same ? usage : undefined,includeChats:same && !!current.include_chats,
       includeWeb:same && !!current.include_web,
       lastSync:same && current.last_sync ? Number(current.last_sync) : undefined,
       error:session.account && current.account && !same ? 'binding' : error,
@@ -133,7 +135,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       const result = await local.sync(session.rpc,local.state().files ? files : undefined);
       finished=true;
       if (result.received) received++;
-      const retryFiles=result.fileFailure && !!local.state().files;
+      const retryFiles=result.fileFailure;
       if (result.quotaFailure || retryFiles) {
         schedule.fail(Date.now(),0,result.quotaFailure ? 900_000 : 30_000);
         error = result.quotaFailure ? 'textLimit' : 'file';
@@ -366,7 +368,8 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
           else if (name.startsWith('collection:')) lines.push(name.slice(11));
           else if (name==='collection') lines.push(side[name]);
         }
-        return {text:lines.join('\n\n'),deleted:!!side.trash || !Object.keys(side).length};
+        const purged=key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;
+        return {text:lines.join('\n\n'),deleted:!!side.trash || purged,purged};
       }
       try {
         validateParts(key,remote);

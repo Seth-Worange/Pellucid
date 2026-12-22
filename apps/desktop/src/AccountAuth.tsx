@@ -4,7 +4,6 @@ import { signInErrors, validNewPassword, type CloudStatus, type OAuthProvider } 
 import { L, type Locale } from './i18n.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { AccountDialog, AccountInfo } from './AccountControls.tsx';
-import './account-auth.css';
 
 type SignInError = keyof typeof signInErrors | 'unavailable';
 type Props = {

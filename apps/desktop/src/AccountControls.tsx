@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CircleHelp, X } from 'lucide-react';
+import './account-auth.css';
 import { L, type Locale } from './i18n.ts';
 
 export function AccountDialog({title,description,icon,action,cancel,locale,danger,disabled,alternative,children,pending}:{

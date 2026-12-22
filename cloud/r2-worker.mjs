@@ -9,11 +9,13 @@ async function budget(env,input) {
   return counter.fetch('https://budget.invalid/',{method:'POST',body:JSON.stringify(input)});
 }
 
-async function reserve(env,owner,method,size=0,limit) {
+async function reserve(env,owner,method,size=0,limit,key) {
   try {
-    const reservation = await budget(env,{op:'reserve',owner,method,size,limit});
-    if (!reservation.ok) return deny([429,507].includes(reservation.status) ? reservation.status : 503);
-    if ((await reservation.json()).reserved !== true) return deny(503);
+    const reservation = await budget(env,{op:'reserve',owner,method,size,limit,key});
+    if (!reservation.ok) return deny([404,429,507].includes(reservation.status) ? reservation.status : 503);
+    const result=await reservation.json();
+    if (result.reserved !== true) return deny(503);
+    if (result.ticket) return {ticket:result.ticket};
   } catch { return deny(503); }
 }
 
@@ -136,6 +138,9 @@ async function manage(env,request,key,auth) {
 
 // The Supabase RPC verifies the user's JWT and the individual device session.
 export default {
+  async scheduled(_event,env) {
+    if (env.FILE_GC_TOKEN && !(await budget(env,{op:'collect'})).ok) throw Error('File collection unavailable');
+  },
   async fetch(request, env) {
     const key = new URL(request.url).pathname.slice(1);
     if(key==='console'||key.startsWith('console/')) return consolePage(env,request,key);
@@ -182,8 +187,8 @@ export default {
       } catch { return deny(503); }
     }
     if (files!==true) return deny(507);
-    const denied = await reserve(env,owner,method,size,limit);
-    if (denied) return denied;
+    const reservation = await reserve(env,owner,method,size,limit,key);
+    if (reservation instanceof Response) return reservation;
     const path = owner + '/' + key;
     const headers = { 'Cache-Control':'private, no-store', 'Content-Type':'application/octet-stream' };
     if (request.method === 'PUT') {
@@ -191,8 +196,9 @@ export default {
       if (body.byteLength !== size) return deny(413);
       try {
         await env.FILES.put(path,body,{ sha256:key, storageClass:'Standard' });
-        const ack = await budget(env,{op:'confirm',owner,key,size});
+        const ack = await budget(env,{op:'confirm',owner,key,size,ticket:reservation?.ticket});
         if (ack.status===410) { await env.FILES.delete(path); return deny(403); }
+        if (ack.status===409) return deny(409);
         if (!ack.ok || (await ack.json()).confirmed !== true) return deny(503);
       } catch { return deny(503); }
       return new Response(null,{status:204});

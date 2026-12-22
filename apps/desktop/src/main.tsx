@@ -102,6 +102,7 @@ const LiveNoteEditor = lazy(() => import('./LiveNoteEditor.tsx'));
 const SettingsModal = lazy(loadSettings);
 const loadSignIn = () => import('./CloudSettings.tsx').then(m=>({default:m.SignInDialog}));
 const SignInDialog = lazy(loadSignIn);
+const DeleteDialog = lazy(()=>import('./AccountControls.tsx').then(m=>({default:m.AccountDialog})));
 const warmAccount = (signedIn:boolean) => { if (signedIn) warmSettings(); else void loadSignIn().catch(()=>{}); };
 const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const warmSettings = () => { void loadSettings().catch(() => {}); };
@@ -440,6 +441,7 @@ function App() {
   });
   const [visitedTabs, setVisitedTabs] = useState<string[]>(() => selectedId ? [selectedId] : []);
   const initializedTabs = useRef(false);
+  const tabsCheckedAt = useRef(0);
   const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
   const split = useReadingSplit({
     selected: selectedId, tabs: tabIds, locale, space: winWidth - leftWidth - rightWidth - 8,
@@ -664,8 +666,9 @@ function App() {
   }, [connect, token]);
 
   const [trashedSources, setTrashedSources] = useState<SourceSummary[]>([]);
-  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
-  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  const [trashSummary,setTrashSummary]=useState({count:0,stamp:''});
+  const [purge,setPurge]=useState<{id:string;title:string}|{count:number;stamp:string}>();
+  const [purging,setPurging]=useState(false);
   const [confirmDissolveCol, setConfirmDissolveCol] = useState<string | null>(null);
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
@@ -681,7 +684,7 @@ function App() {
     const [data, allData, trashData, hitData] = await Promise.all([
       api<{ sources: SourceSummary[]; collections?: string[] }>(`/v1/sources?full=1${qs}`, token),
       (qs ? api<{ sources: SourceSummary[]; collections?: string[] }>('/v1/sources?full=1', token) : Promise.resolve(null)),
-      api<{ sources: SourceSummary[] }>('/v1/trash', token).catch(() => ({ sources: [] })),
+      api<{ sources: SourceSummary[]; count:number; stamp:string }>('/v1/trash', token).catch(() => ({ sources: [],count:0,stamp:'' })),
       query.trim() ? api<{ hits: SearchHit[] }>(`/v1/search?q=${encodeURIComponent(query.trim())}`, token) : Promise.resolve({ hits: [] }),
     ]);
     if (seq !== loadSourcesSeqRef.current) return;
@@ -689,12 +692,14 @@ function App() {
     setAllSources(allData ? allData.sources : data.sources);
     setCustomCollections((allData ?? data).collections ?? []);
     setTrashedSources(trashData.sources);
+    setTrashSummary({count:trashData.count,stamp:trashData.stamp});
     setSearchHits(hitData.hits);
-    if (!initializedTabs.current) {
+    if (!initializedTabs.current || tabsCheckedAt.current!==cloudReceived.current) {
+      tabsCheckedAt.current=cloudReceived.current;
       initializedTabs.current = true;
       const available = new Set((allData?.sources ?? data.sources).map(source => source.id));
-      setOpenTabs(items => items.filter(id => available.has(id)));
-      setNoteTabs(items => new Set([...items].filter(id => available.has(id))));
+      setOpenTabs(items => items.every(id=>available.has(id)) ? items : items.filter(id => available.has(id)));
+      setNoteTabs(items => [...items].every(id=>available.has(id)) ? items : new Set([...items].filter(id => available.has(id))));
       selectId(current => (current && available.has(current) ? current : null));
     }
   }, [connected, query, token]);
@@ -948,25 +953,18 @@ function App() {
     }
   }
 
-  async function purgeTrashedSource(id: string) {
+  async function confirmPurge() {
+    if (!purge || purging) return;
+    setPurging(true);
     setLibraryError('');
     try {
-      await api(`/v1/trash/${id}`, token, undefined, 'DELETE');
-      await loadSources();
+      const target='id' in purge ? '/v1/trash/'+purge.id : '/v1/trash?stamp='+purge.stamp;
+      await api(target, token, undefined, 'DELETE');
+      setUndoTrash(current=>'id' in purge && current?.id!==purge.id ? current : null);
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : L(locale, '彻底删除失败', 'Failed to permanently delete item'));
-    }
-  }
-
-  async function emptyTrash() {
-    setLibraryError('');
-    try {
-      await api('/v1/trash', token, undefined, 'DELETE');
-      setConfirmEmptyTrash(false);
-      await loadSources();
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : L(locale, '清空回收站失败', 'Failed to empty trash'));
-    }
+    } finally { setPurging(false);setPurge(undefined); }
+    await loadSources();
   }
 
   function closeTab(id: string) {
@@ -1645,7 +1643,7 @@ function App() {
                 type="button"
                 className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}`}
                 aria-current={collectionFilter === 'all' && kindFilter === 'trash' ? 'true' : undefined}
-                onClick={() => { selectLibraryView('trash'); setConfirmEmptyTrash(false); }}
+                onClick={() => selectLibraryView('trash')}
                 {...libraryDrop(dropInTrash)}
               >
                 <Trash2 size={14} strokeWidth={1.7} />
@@ -1686,16 +1684,9 @@ function App() {
                       <button
                         type="button"
                         className="chat-action-btn danger"
-                        onClick={() => {
-                          if (!confirmEmptyTrash) {
-                            setConfirmEmptyTrash(true);
-                            window.setTimeout(() => setConfirmEmptyTrash(false), 3000);
-                          } else {
-                            void emptyTrash();
-                          }
-                        }}
+                        onClick={() => setPurge(trashSummary)}
                       >
-                        <Trash2 size={12} /> {confirmEmptyTrash ? L(locale, '确认清空？', 'Empty Now?') : L(locale, '清空回收站', 'Empty Trash')}
+                        <Trash2 size={12} /> {L(locale, '清空回收站', 'Empty Trash')}
                       </button>
                   </div>}
                   {visibleTrash.length === 0 ? (
@@ -1718,30 +1709,15 @@ function App() {
                               >
                                 <RotateCcw size={12} />
                               </button>
-                              {confirmPurgeId === item.id ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="chat-action-btn danger"
-                                    onClick={() => { setConfirmPurgeId(null); void purgeTrashedSource(item.id); }}
-                                  >
-                                    {L(locale, '彻底删除', 'Delete')}
-                                  </button>
-                                  <button type="button" className="icon-btn xs" aria-label={L(locale, '取消', 'Cancel')} onClick={() => setConfirmPurgeId(null)}>
-                                    <X size={11} />
-                                  </button>
-                                </>
-                              ) : (
                                 <button
                                   type="button"
                                   className="icon-btn xs danger"
                                   title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
                                   aria-label={L(locale, '彻底删除', 'Delete permanently')}
-                                  onClick={() => setConfirmPurgeId(item.id)}
+                                  onClick={() => setPurge({id:item.id,title:item.title})}
                                 >
                                   <Trash2 size={12} />
                                 </button>
-                              )}
                             </div>
                           </div>
                           <div className="source-item-meta">
@@ -2135,6 +2111,15 @@ function App() {
         apiFetch={api}
       /></Suspense>
     )}</Presence>
+    {purge && <Suspense fallback={null}>
+      <DeleteDialog locale={locale} danger pending={purging} disabled={purging} icon={<Trash2 size={22}/>}
+        title={'id' in purge ? L(locale,'彻底删除这份资料？','Permanently delete this item?') :
+          L(locale,`清空回收站中的全部 ${purge.count} 项？`,`Permanently delete all ${purge.count} items in Trash?`)}
+        description={('id' in purge ? '“'+purge.title+'” ' : '')+L(locale,
+          '资料及其笔记、批注和问答将永久删除，无法撤销。已同步的资料也会从云端和其他同步设备删除。外部原文件会保留。',
+          'This permanently removes the selected items, notes, annotations and conversations. Synced items will also be deleted from the cloud and other syncing devices. External originals are kept.')}
+        cancel={()=>setPurge(undefined)} action={{label:L(locale,'彻底删除','Delete permanently'),run:()=>void confirmPurge()}}/>
+    </Suspense>}
     {showSignIn && <Suspense fallback={null}>
       <SignInDialog token={token} api={api} locale={locale} close={()=>setShowSignIn(false)} openAccount={()=>openAccount(true)}/>
     </Suspense>}

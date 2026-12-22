@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HttpError, type Store } from '../store.ts';
 import { transaction } from '../library.ts';
-import { applyRemote, conversationField, delta, fingerprints, merge, projectedParts, snapshot, validateParts, type Parts } from './document.ts';
+import { applyRemote, conversationField, delta, fingerprints, hasPrivateContent, merge, projectedParts, snapshot, validateParts, type Parts } from './document.ts';
 
 export type Rpc = (op: string, args: Record<string,unknown>) => Promise<unknown>;
 const revision = z.number().int().positive();
@@ -23,9 +23,10 @@ function sendable(key:string, parts:Parts) {
 export interface Files {
   prepare(key: string, parts: Parts): Promise<void>;
   receive(parts: Parts): Promise<void>;
+  recheck?(key:string, parts:Parts): Promise<void>;
 }
 
-export function replica(store: Store) {
+export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
   const { db } = store;
   // Keep the outbox entry. A later edit increments generation automatically,
   // making the new snapshot eligible even if an older push failed in flight.
@@ -41,6 +42,11 @@ export function replica(store: Store) {
   const due = () => !!db.prepare(`SELECT 1 ${outbox} AND b.key IS NULL
     AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch()) LIMIT 1`).get();
   const blocked = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NOT NULL`).get()!.n);
+  const blockedTitles = () => db.prepare(`SELECT CASE WHEN o.key='collections' THEN NULL
+      ELSE coalesce((SELECT substr(title,1,100) FROM sources WHERE id=
+        CASE WHEN o.key LIKE 'page:%' THEN substr(o.key,6) ELSE o.key END),'') END AS title
+    ${outbox} AND b.key IS NOT NULL ORDER BY o.rowid LIMIT 3`).all()
+    .map(row=>row.title===null ? null : String(row.title));
   const block = db.prepare(`INSERT OR REPLACE INTO sync_blocked
     SELECT key,generation FROM sync_outbox WHERE key=? AND generation=?`);
   const known = db.prepare('SELECT rev FROM sync_base WHERE key=?');
@@ -133,6 +139,7 @@ export function replica(store: Store) {
   }
 
   function install(key: string, remote: Remote, next: Parts) {
+    if (!next.meta && key!=='collections' && !key.startsWith('page:') && busy(key)) throw new HttpError(409,'请先结束正在进行的编辑或导出');
     applyRemote(store, key, next, () => {
       const hashes = fingerprints(remote.body);
       setBase(key,remote.rev,hashes,remote.keep);
@@ -150,9 +157,14 @@ export function replica(store: Store) {
     try {
       remote=project(key,raw);
       const local = snapshot(store,key);
-      if (local.trash && !remote.body.meta && !prior.hashes.meta && !dirty(key)) {
-        install(key,remote,remote.body);
-        return;
+      if (key!=='collections' && !key.startsWith('page:')) {
+        if (local.meta && !remote.body.meta && (!prior.hashes.meta || hasPrivateContent(store,key)))
+          throw Error('review deletion of local content');
+        // A new cloud revision can change only fields excluded on this
+        // device. A projected diff would miss those edits. Also covers the
+        // first upload committing just before the connection died.
+        if (!local.meta && remote.body.meta && dirty(key))
+          throw Error('review deletion of a newer cloud revision');
       }
       const next = merge(key,local,remote.body,prior.hashes);
       if (next) {
@@ -174,7 +186,7 @@ export function replica(store: Store) {
     if (!row || Number(dirty(key) ?? 0) !== generation) throw new HttpError(409,'内容已更改，请重新检查冲突');
     let remote:Remote = { rev,body: JSON.parse(String(row.remote)) as Parts };
     const local = snapshot(store,key);
-    if (use === 'local' && !Object.keys(local).length && !base(key).rev) {
+    if (use === 'local' && !Object.keys(local).length && !base(key).hashes.meta && !dirty(key)) {
       // An import collision (e.g. same URL with different IDs) does not
       // authorize deleting a document this replica has never owned.
       throw new HttpError(409,'本机没有该资料，不能删除云端副本。请检查是否有相同网址。');
@@ -186,13 +198,18 @@ export function replica(store: Store) {
       // contain an unprojected copy and need filtering here.
       if (row.omitted===null) remote=project(key,remote);
       else remote.keep=new Set<string>(JSON.parse(String(row.omitted)));
-      combined = merge(key,local,remote.body,base(key).hashes,use);
+      // An explicit decision on deletion overrides the usual unchanged-side
+      // shortcut, including when the first acknowledgement was lost.
+      if (!!local.meta===!!remote.body.meta) combined = merge(key,local,remote.body,base(key).hashes,use);
     } catch {
       if (use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
     }
     if (use === 'cloud' || combined && local.meta && remote.body.meta) {
       try { install(key,remote,combined ?? remote.body); }
-      catch { throw new HttpError(409,'无法应用此版本，请检查本机是否有相同网址或已关联的文件'); }
+      catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(409,'无法应用此版本，请检查本机是否有相同网址或已关联的文件');
+      }
     } else {
       transaction(db, () => {
         setBase(key,rev,fingerprints(remote.body),remote.keep);
@@ -289,7 +306,7 @@ export function replica(store: Store) {
         if (files) {
           try { await files.prepare(key,local); }
           catch { fileFailure = retryFile = true; }
-          if (store.library.isZotero(key)) break;
+          if (store.library.isZotero(key) || generation!==dirty(key)) break;
         }
         const diff = delta(local,hashes);
         if (diff.remove.length) {
@@ -309,6 +326,20 @@ export function replica(store: Store) {
         try { response = await rpc('push',{ key,base:rev,patch:diff.patch,remove:diff.remove }); }
         catch (error) {
           if (!(error instanceof HttpError)) throw error;
+          if (error.status===424) {
+            // Only revalidate stale content-addressed caches when the server
+            // explicitly rejects one. Never drop a manifest to force a push.
+            if (files?.recheck && attempt===0 && generation===dirty(key)) {
+              try {
+                await files.recheck(key,local);
+                if (generation===dirty(key)) continue;
+                break;
+              } catch { /* A missing local file must leave this item pending. */ }
+            }
+            fileFailure=true;
+            db.prepare('INSERT OR REPLACE INTO sync_deferred VALUES(?,unixepoch()+300)').run(key);
+            break;
+          }
           if (error.status===507) {
             quotaFailure=true;
             storageDenials++;
@@ -355,5 +386,5 @@ export function replica(store: Store) {
       DELETE FROM sync_deferred_pages; DELETE FROM sync_files; DELETE FROM sync_remote_asset_refs;
       DELETE FROM sync_pdfs;`));
   }
-  return { state, enable, sync, resolve, pending, due, blocked, forgetDeletedAccount };
+  return { state, enable, sync, resolve, pending, due, blocked, blockedTitles, forgetDeletedAccount };
 }

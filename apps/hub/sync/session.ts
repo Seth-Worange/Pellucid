@@ -197,6 +197,13 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
         }
         if (code==='PGRST202' && (path.endsWith('/pellucid_read_many') || path.endsWith('/pellucid_text_usage'))) return null;
         if (response.status===413 || error?.message==='document too large') throw new HttpError(413,'单篇资料超出同步大小限制');
+        if (response.status===409 && error?.message==='pellucid_file_recheck' && path.endsWith('/pellucid_sync'))
+          throw new HttpError(424,'云端附件需要重新核对');
+        // Only isolate a rejected document. A read or authentication failure
+        // must still stop the batch without advancing the cursor.
+        if (response.status===400 && (code==='22P05' || code==='22021') && path.endsWith('/pellucid_sync') &&
+          payload && typeof payload==='object' && 'op' in payload && payload.op==='push')
+          throw new HttpError(422,'资料中包含无法同步的字符');
         if (error?.message==='invalid document parts') throw new HttpError(422,'资料内容不符合云同步要求');
         if (error?.message==='pellucid_text_quota') throw new HttpError(507,'云端文本空间已满');
         if (response.status===429) {
@@ -654,7 +661,7 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     async fileRequest(key:string, method:string, bytes?:Buffer) {
       if (!worker) throw Error('worker not configured');
       return request(worker + '/' + key,{
-        method, redirect:'error', signal:AbortSignal.any([controller.signal,AbortSignal.timeout(90000)]),
+        method, redirect:'error', cache:'no-store', signal:AbortSignal.any([controller.signal,AbortSignal.timeout(90000)]),
         headers:{'X-Pellucid-Device': device,Authorization:'Bearer ' + await access()},
         body: bytes ? new Uint8Array(bytes) : undefined,
       });

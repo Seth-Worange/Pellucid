@@ -2130,9 +2130,14 @@ test('trash soft-deletes sources, restores them, revives on re-import, and purge
   const s2 = (await call('/v1/captures', { url: 'https://example.com/trash-2', title: 'Trash Two', markdown: 'Second trashed item' })).json<{ source: Source }>().source;
   assert.equal((await call(`/v1/sources/${s1.id}`, undefined, 'DELETE')).statusCode, 200);
   assert.equal((await call(`/v1/sources/${s2.id}`, undefined, 'DELETE')).statusCode, 200);
+  const before=(await call('/v1/trash')).json<{stamp:string;count:number}>();
+  assert.equal(before.count,2);
   assert.equal((await call(`/v1/trash/${s1.id}`, undefined, 'DELETE')).statusCode, 200);
-  assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 1);
-  assert.deepEqual((await call('/v1/trash', undefined, 'DELETE')).json(), { purged: 1 });
+  assert.equal((await call('/v1/trash?stamp='+before.stamp,undefined,'DELETE')).statusCode,409);
+  assert.equal((await call('/v1/trash',undefined,'DELETE')).statusCode,400);
+  const after=(await call('/v1/trash')).json<{stamp:string;count:number}>();
+  assert.equal(after.count,1);
+  assert.deepEqual((await call('/v1/trash?stamp='+after.stamp, undefined, 'DELETE')).json(), { purged: 1 });
   assert.equal((await call('/v1/trash')).json<{ sources: SourceSummary[] }>().sources.length, 0);
 });
 

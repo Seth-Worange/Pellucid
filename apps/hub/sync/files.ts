@@ -49,9 +49,9 @@ export function fileBudget(store:Store, send:FileRequest) {
 export function syncFiles(store: Store, dir: string, request: FileRequest) {
   const db = store.db;
   const downloads = new Map<string,Promise<void>>();
-  async function upload(id:string, bytes: Buffer, stillLocal: () => boolean) {
+  async function upload(id:string, bytes: Buffer, stillLocal: () => boolean, recheck=false) {
     const key = hash(bytes);
-    if (db.prepare('SELECT 1 FROM sync_files WHERE hash=?').get(key)) return key;
+    if (!recheck && db.prepare('SELECT 1 FROM sync_files WHERE hash=?').get(key)) return key;
     if (store.library.isZotero(id) || !stillLocal()) throw Error('local attachment changed');
     const head = await request(key,'HEAD');
     if (head.status === 404) {
@@ -155,6 +155,12 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
       } finally { await file.close(); }
       if (sha.digest('hex') !== pdf.hash) throw Error('PDF checksum mismatch');
       await rename(temporary,path);
+      // A remote manifest alone is never authority to upload a matching
+      // private local file. Remember only bytes downloaded and verified here.
+      transaction(db,()=>{
+        const remember=db.prepare("INSERT OR IGNORE INTO sync_files VALUES(?,'downloaded')");
+        for (const key of pdf.chunks) remember.run(key);
+      });
     } finally { await unlink(temporary).catch(() => {}); }
   }
 
@@ -167,11 +173,45 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
       try {
         await writeFile(temp,data,{flag:'wx',mode:0o600});
         await rename(temp,join(dir,'assets',name));
+        db.prepare("UPDATE sync_files SET descriptor='downloaded' WHERE hash=? AND descriptor='remote'").run(name.slice(0,64));
       } finally { await unlink(temp).catch(() => {}); }
     }
   }
 
   return {
+    async recheck(id:string, parts:Parts) {
+      const query=db.prepare('SELECT url FROM sources WHERE id=? AND is_zotero=0');
+      const url=query.get(id)?.url;
+      if (typeof url!=='string') throw Error('source changed');
+      const stillLocal=()=>query.get(id)?.url===url;
+      const verified=db.prepare("SELECT 1 FROM sync_files WHERE hash=? AND descriptor IN ('downloaded','uploaded')");
+      if (parts.pdf) {
+        const pdf=manifest.parse(JSON.parse(parts.pdf));
+        const path=url.startsWith('file://') ? fileURLToPath(url) :
+          url==='local://pdf/'+pdf.hash+'.pdf' || url==='local://cloud/'+id ? join(dir,'pdfs',pdf.hash+'.pdf') : null;
+        if (!path) throw Error('missing original');
+        const {file,info}=await openRegular(path,pdf.size);
+        try {
+          if (info.size!==pdf.size) throw Error('original changed');
+          const checked=new Set<string>();
+          for (const [i,key] of pdf.chunks.entries()) {
+            if (checked.has(key)) continue;
+            if (url.startsWith('local://cloud/') && !verified.get(key)) throw Error('unverified cloud reference');
+            const bytes=Buffer.alloc(Math.min(chunkSize,pdf.size-i*chunkSize));
+            const result=await file.read(bytes,0,bytes.length,i*chunkSize);
+            if (result.bytesRead!==bytes.length || hash(bytes)!==key) throw Error('chunk changed');
+            await upload(id,bytes,stillLocal,true);
+            checked.add(key);
+          }
+        } finally { await file.close(); }
+      }
+      const remote=db.prepare('SELECT 1 FROM sync_remote_asset_refs WHERE source_id=? AND name=?');
+      for (const name of assetNames(parts)) {
+        if (!parts['image:'+name]) continue;
+        const permitted=()=>stillLocal() && (!remote.get(id,name) || !!verified.get(name.slice(0,64)));
+        if (permitted()) await upload(id,await readLocalAsset(name),permitted,true);
+      }
+    },
     async prepare(key: string, parts: Parts) {
       if (key === 'collections' || key.startsWith('page:')) return;
       const row = db.prepare('SELECT kind,url FROM sources WHERE id=? AND is_zotero=0').get(key);

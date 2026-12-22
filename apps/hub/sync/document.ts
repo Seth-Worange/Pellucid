@@ -130,6 +130,10 @@ const wireRows = new Map(tables.map(([name,schema]) => [name, serialized(schema)
 const wireDrawing = serialized(drawing);
 const wireProgress = serialized(progress);
 const archiveText = text.max(MAX_ARCHIVE_CHARS);
+// PDF extraction can leave NULs in an otherwise valid UTF-8 archive. PostgreSQL
+// jsonb cannot represent them. Keep offsets stable and fingerprint the same
+// projection on every sync, without touching the source or its local archive.
+const syncArchive = (body:string) => body.replaceAll('\0','\uFFFD');
 const scope = (table: string) => table === 'insights' ? 'turnId IN (SELECT id FROM turns WHERE source_id=?)' : 'source_id=?';
 
 const assetName = /^[a-f0-9]{64}\.(?:png|jpg|webp)$/;
@@ -250,7 +254,7 @@ export function snapshot(store: Store, key: string): Parts {
   for (const row of versions) {
     const version = String(row.versionId);
     parts['version:' + version] = url.startsWith('local://note/') ? '' :
-      source.kind==='web' && !web ? WEB_LIVE_ARCHIVE : store.archive(key, version);
+      source.kind==='web' && !web ? WEB_LIVE_ARCHIVE : syncArchive(store.archive(key, version));
   }
   const drawings = db.prepare('SELECT drawings FROM pdf_drawings WHERE source_id=?').get(key);
   for (const item of JSON.parse(String(drawings?.drawings ?? '[]'))) parts['drawing:' + id.parse(item.id)] = JSON.stringify(item);
@@ -310,15 +314,24 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
   return result;
 }
 
+// A tombstone must never silently erase private edits outside this device's
+// projection. Only inspect hidden data when an actual purge is received.
+export function hasPrivateContent(store:Store,key:string) {
+  const {chats,web}=syncOptions(store);
+  const {db}=store;
+  if (db.prepare('SELECT 1 FROM reading_organizers WHERE source_id=? AND proposal IS NOT NULL').get(key)) return true;
+  if (!web && db.prepare(`SELECT 1 FROM sources s JOIN versions v ON v.source_id=s.id AND v.id=s.versionId
+    WHERE s.id=? AND s.kind='web' AND v.hash NOT LIKE 'link:%' AND v.hash<>?`).get(key,hash(WEB_LIVE_ARCHIVE))) return true;
+  if (chats) return false;
+  if (db.prepare(`SELECT 1 FROM sources WHERE id=? AND coalesce(chat_project_title,chat_project_auto_title,original_chat_title,original_chat_auto_title) IS NOT NULL`).get(key)) return true;
+  return ['turns','chat_sessions','knowledge_cards','reading_materials','reading_organizers'].some(table=>
+    db.prepare('SELECT 1 FROM '+table+' WHERE source_id=? LIMIT 1').get(key)) ||
+    !!db.prepare("SELECT 1 FROM annotations WHERE source_id=? AND json_extract(anchor,'$.chat') IS NOT NULL LIMIT 1").get(key);
+}
+
 function applyDocument(store: Store, key: string, parts: Parts) {
   const { db } = store;
   const current = db.prepare('SELECT * FROM sources WHERE id=?').get(id.parse(key));
-  if (!Object.keys(parts).length) {
-    db.prepare('DELETE FROM sync_deferred_pages WHERE source_id=?').run(key);
-    // A remote purge can never permanently erase the other computer's copy.
-    if (current) db.prepare('UPDATE sources SET deleted_at=coalesce(deleted_at,CURRENT_TIMESTAMP) WHERE id=?').run(key);
-    return;
-  }
   const info = meta.parse(JSON.parse(parts.meta));
   const title = titles.parse(JSON.parse(parts.title));
   const {chats}=syncOptions(store);
@@ -348,6 +361,13 @@ function applyDocument(store: Store, key: string, parts: Parts) {
   for (const [name, value] of Object.entries(parts)) {
     if (!name.startsWith('version:')) continue;
     const version = id.parse(name.slice(8));
+    // A remote annotation can refer back to a revision no longer in the
+    // current snapshot. Never insert a second hash under its existing ID.
+    if (current && value.includes('\uFFFD')) {
+      if (before[name]===value) continue;
+      if (!Object.hasOwn(before,name) && db.prepare('SELECT 1 FROM versions WHERE source_id=? AND id=?').get(key,version)
+        && syncArchive(store.archive(key,version))===value) continue;
+    }
     if (store.upsertVersion(key, archiveText.parse(value), version,info.kind==='web') !== version) throw Error('version mismatch');
   }
   if (!Object.hasOwn(parts, 'version:' + info.versionId)) throw Error('missing archive');
@@ -422,6 +442,14 @@ export function applyRemote(store: Store, key: string, parts: Parts, finish: () 
   validateParts(key, parts);
   if (store.library.isZotero(key)) throw Error('local attachment');
   const { db } = store;
+  if (key!=='collections' && !key.startsWith('page:') && !Object.keys(parts).length) {
+    store.purgeSyncedSource(key,()=>{
+      db.prepare("DELETE FROM sync_outbox WHERE key='page:'||?").run(key);
+      db.prepare("DELETE FROM sync_conflicts WHERE key='page:'||?").run(key);
+      finish();
+    });
+    return;
+  }
   transaction(db, () => {
     db.exec('UPDATE journal_mode_flag SET active=0');
     if (key === 'collections') {

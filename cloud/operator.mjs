@@ -1,6 +1,6 @@
 // Local deployment helper. The private operator token never goes into the
 // Worker bundle, desktop configuration, console output, or source control.
-import { createHash,randomBytes } from 'node:crypto';
+import { createHash,createHmac,randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync,writeFileSync,existsSync } from 'node:fs';
 import { parseEnv } from 'node:util';
@@ -13,7 +13,17 @@ const preview = new URL('../.pellucid-preview/.env',import.meta.url);
 const [command,host]=process.argv.slice(2);
 const name='pellucid-sync-test';
 const hash=text=>createHash('sha256').update(text).digest('hex');
-if(command==='configure'){
+if(command==='gc-verifier' || command==='gc-secret'){
+  const token=readFileSync(secret,'utf8').trim();
+  const cfg=JSON.parse(readFileSync(config,'utf8'));
+  if(!/^[a-f0-9]{64}$/.test(token)||cfg.vars.OPERATOR_HASH!==hash(token))throw Error('Operator identity mismatch');
+  const proof=createHmac('sha256',token).update('pellucid-file-gc-v1/'+cfg.vars.SUPABASE_URL).digest('hex');
+  if(command==='gc-verifier') console.log(hash(proof));
+  else {
+    if(process.stdout.isTTY || host!=='--pipe-to-wrangler')throw Error('Pipe directly to Wrangler secret put');
+    process.stdout.write(proof);
+  }
+}else if(command==='configure'){
   const env=parseEnv(readFileSync(preview,'utf8'));
   const project=new URL(env.PELLUCID_SUPABASE_URL);
   const key=env.PELLUCID_SUPABASE_PUBLISHABLE_KEY;
@@ -34,6 +44,7 @@ if(command==='configure'){
   writeFileSync(config,JSON.stringify({
     name,main:'r2-worker.mjs',compatibility_date:'2026-04-01',
     workers_dev:true,preview_urls:false,vars,
+    triggers:{crons:['17 * * * *']},
     assets:{directory:'../apps/admin/dist',binding:'ASSETS',run_worker_first:true},
     r2_buckets:[{binding:'FILES',bucket_name:name}],
     durable_objects:{bindings:[{name:'BUDGET',class_name:'FileBudget'}]},

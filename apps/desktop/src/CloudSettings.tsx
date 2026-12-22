@@ -15,7 +15,7 @@ type Connection = {locale:Locale;token:string;api:Api};
 type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
 type Command = {op:string; [key:string]:unknown};
-type Version = {text:string;deleted:boolean};
+type Version = {text:string;deleted:boolean;purged?:boolean};
 type Versions = {local:Version;cloud:Version & {invalid?:boolean}};
 
 function sameAccount(a?:CloudStatus,b?:CloudStatus) {
@@ -49,7 +49,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
   const [readError,setReadError] = useState('');
-  const [confirm,setConfirm] = useState<{message:string; action:Command;title?:string;label?:string}>();
+  const [confirm,setConfirm] = useState<{message:string; action:Command;title?:string;label?:string;scope?:string}>();
   const [compare,setCompare] = useState<CloudStatus['conflicts'][number] & Versions>();
   const lifetime=useRef(0);
   const readSequence=useRef(0);
@@ -226,7 +226,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     binding:l('这个资料库已绑定其他账号。请使用原账号登录。','This library belongs to another account. Sign in with the original account.'),
     login:l('登录已失效，请重新登录。','Session expired. Sign in again.'),
     credential:l('本机登录凭据未能清除，请重新登录后再次退出。','Could not clear saved sign-in data. Sign in and sign out again.'),
-    configuration:l('请检查云端服务配置。','Check the cloud service configuration.'),
+    configuration:l('云端服务未能完成请求，请稍后重试。','The cloud service could not complete the request. Try again later.'),
     network:l('同步中断，改动已保存在本机，将自动重试。','Changes saved locally. Sync will retry automatically.'),
     file:l('部分文件未同步。请检查源文件和连接，稍后将自动重试。','Some files are pending. Check the originals and your connection. Sync will retry.'),
     textLimit:l('文字同步空间不足。未同步的改动保留在本机。','Cloud text storage is full. Pending edits are safe on this device.'),
@@ -242,8 +242,13 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   }
   const recheck=status?.recentLogin===false ? ()=>signOut(true) : undefined;
   const enabling=confirm?.action.op==='enable';
-  const scope=l('网页链接、Markdown 正文、PDF 条目、批注、笔记、合集和阅读进度','Web links, Markdown text, PDF entries, highlights, notes, collections and reading progress');
-  const privacy=l('Zotero 资料留在本机。云端数据未做端到端加密。','Zotero stays local. Cloud data is not end-to-end encrypted.');
+  const scope=l('网页链接、Markdown 正文、PDF 条目和提取的文字、笔记、批注、合集及阅读进度',
+    'Web links, Markdown content, PDF entries and extracted text, notes, annotations, collections and reading progress');
+  const privacy=l('同步内容在传输时会加密。由于未采用端到端加密，云端服务仍可读取这些内容。',
+    'Data is encrypted in transit. Sync does not use end-to-end encryption, so the service can read synced content.');
+  const timing=l('开启后，改动通常会在几秒内开始同步。空闲时会定期检查更新，也可随时点「立即同步」。',
+    'Changes usually start syncing within seconds. Pellucid checks periodically when idle. Select Sync now to check immediately.');
+  const enableLabel=status?.syncBound ? l('恢复同步','Resume sync') : l('开启同步','Enable sync');
   const syncOptions=[
     {id:'web',label:l('网页离线正文','Offline web text'),icon:Globe,value:status?.enabled ? !!status.includeWeb : web,set:setWeb,
       message:l('离线正文和批注引用的历史版本','Offline text and versions referenced by highlights')},
@@ -252,10 +257,12 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     {id:'files',label:l('图片和 PDF 原件','Images and original PDFs'),icon:FileText,value:status?.enabled ? status.files : files,set:setFiles,
       message:l('资料库中的图片和 PDF 原件','Images and original PDFs in the library')},
   ].filter(option=>option.id!=='files' || status?.filesAvailable);
-  const syncLabel=syncing ? l('正在同步…','Syncing…') : !status?.enabled ? l('未开启','Off') :
+  const syncLabel=syncing ? l('正在同步…','Syncing…') : !status?.enabled ? (status?.syncBound ? l('已暂停','Paused') : l('未开启','Off')) :
     status.conflicts.length ? l(`${status.conflicts.length} 处冲突`,`${status.conflicts.length} conflicts`) :
     status.pending ? l(`${status.pending} 项待同步`,`${status.pending} pending`) :
+    status.blocked ? l(`${status.blocked} 项未同步`,`${status.blocked} not synced`) :
     status.lastSync ? l('上次同步 ','Last sync ')+new Date(status.lastSync).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'}) : l('尚未同步','Not synced yet');
+  const upToDate=status?.enabled && status.lastSync && !status.pending && !status.blocked && !status.conflicts.length && !failure && !syncing;
   return <div className="settings-stack cloud-settings" aria-busy={waiting}>
     {deleted && !status?.email && <p role="status">{l('账户已删除。本机资料已保留，云端文件将自动清理。','Account deleted. Local data was kept. Cloud files are scheduled for removal.')}</p>}
     {(error || readError || failure) && <p className="error" role="alert">{error || readError || failure}</p>}
@@ -285,7 +292,8 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         {syncView && status.error !== 'binding' && <section className="settings-card settings-stack sync-options">
           <div className="section-head">
             <strong>{l('资料同步','Library sync')}
-              <AccountInfo label={l('同步内容与隐私','Sync scope and privacy')} text={scope+l('。','. ')+privacy}/>
+              <AccountInfo label={l('同步内容与隐私','Sync scope and privacy')}
+                text={[timing,scope+l('。Zotero 资料留在本机。','. Zotero stays on this device.'),privacy].join(' ')}/>
             </strong>
             {status.enabled && <button className="ghost" type="button" disabled={waiting} onClick={()=>void run({op:'pause'})}>{l('暂停同步','Pause sync')}</button>}
           </div>
@@ -293,8 +301,12 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             <span>{l('云端文字空间','Cloud text storage')}</span>
             <span>{formatCloudBytes(status.textUsage.used)} / {formatCloudBytes(status.textUsage.limit)}</span>
           </div>}
-          {!!status.blocked && <p role="status">{l(`${status.blocked} 项过大或格式异常，暂留本机，编辑后重试。`,
-            `${status.blocked} items are too large or invalid. They remain local and will retry after editing.`)}</p>}
+          {!!status.blocked && <div className="sync-blocked" role="status">
+            <p>{l(`${status.blocked} 项内容过大或格式不受支持，已保留在本机。修改后会自动重试。`,
+              `${status.blocked} ${status.blocked===1?'item':'items'} could not sync due to size or format. Changes stay on this device. Editing an item retries it.`)}</p>
+            {status.blockedTitles?.map((title,i)=><div key={i}>{title===null ? l('合集','Collections') : title || l('未命名资料','Untitled item')}</div>)}
+            {status.blockedTitles && status.blocked>status.blockedTitles.length && <div>{l(`另有 ${status.blocked-status.blockedTitles.length} 项`,`And ${status.blocked-status.blockedTitles.length} more`)}</div>}
+          </div>}
           <div className="sync-switches">
             {syncOptions.map(({id,label,value,icon:Icon,set,message})=>
               <div className="section-head" key={id}>
@@ -304,25 +316,28 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
                     if (!status.enabled) {set(!value);return;}
                     const action={op:'enable',merge:true,files:status.files,
                       [id==='web'?'includeWeb':id==='chats'?'includeChats':'files']:!value};
-                    setConfirm({action,title:value ? l('停止同步','Stop syncing') : l('开启同步','Enable sync'),
+                    setConfirm({action,title:value ? l(`停止同步${label}？`,`Stop syncing ${label}?`) : l(`同步${label}？`,`Sync ${label}?`),
                       label:value ? l('停止同步','Stop syncing') : l('开启同步','Enable sync'),
-                      message:value ? l(`停止在本机同步「${label}」？已有副本将保留。`,`Stop syncing ${label.toLowerCase()} here? Existing copies will be kept.`) :
-                        l(`将与 ${status.email} 同步${message}。`,`Sync ${message.toLowerCase()} with ${status.email}. `)+privacy});
+                      scope:value ? undefined : message,
+                      message:value ? l('仅在这台设备上停止同步此类内容。本机和云端已有的副本都会保留。','This stops syncing these items on this device. Existing local and cloud copies will be kept.') :
+                        l('开启后，本机和云端会自动同步这类内容。','These items will sync automatically between this device and the cloud.')});
                   }}><span className="toggle-knob"/></button>
               </div>)}
           </div>
           {status.fileLimit && <p role="status">{l('文件同步已暂停，请检查用量限制。','File sync paused. Check usage limits.')}</p>}
           {status.fileUnavailable && <p role="status">{l('文件服务暂不可用，仅同步文本和记录。','File service unavailable. Syncing text and records only.')}</p>}
           <div className="section-head cloud-sync-row">
-            <div className="actions" role="status">{status.enabled ? <CloudCheck size={16}/> : <Cloud size={16}/>}{syncLabel}</div>
+            <div className="actions" role="status">{upToDate ? <CloudCheck size={16}/> : <Cloud size={16}/>}{syncLabel}</div>
             {status.enabled ? <button type="button" className="tool-btn" disabled={waiting} onClick={()=>void run({op:'sync'})}>
               <RefreshIcon busy={busy==='sync'}/>{l('立即同步','Sync now')}</button> :
               <button type="button" className="primary" disabled={waiting} onClick={()=>{
                 const selected=[scope,...syncOptions.filter(o=>o.value).map(o=>o.message)].join(l('、',', '));
-                setConfirm({title:l('合并并开启同步？','Merge and enable sync?'),label:l('合并并开启','Merge and enable'),
+                setConfirm({title:status.syncBound ? l('在这台设备上恢复同步？','Resume sync on this device?') : l('在这台设备上开启同步？','Enable sync on this device?'),
+                  label:enableLabel,scope:selected,
                   action:{op:'enable',merge:true,files:!!status.filesAvailable && files,includeChats:chats,includeWeb:web},
-                  message:l(`与 ${status.email} 合并并同步${selected}。`,`Merge and sync with ${status.email}. Included data is ${selected}. `)+privacy});
-              }}>{l('开启同步','Enable sync')}</button>}
+                  message:l('本机会上传所选资料，也会接收云端已有的资料。你在这里修改或删除的内容，也会在同一账户的其他同步设备上更新。',
+                    'This device will upload selected items and receive existing items from the cloud. Edits and deletions also apply to other devices syncing with this account.')});
+              }}>{enableLabel}</button>}
           </div>
         </section>}
         {syncView && status.conflicts.length>0 && <section className="settings-card settings-stack">
@@ -335,14 +350,18 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation &&
               <div className="sync-versions">{(['local','cloud'] as const).map(use=>
               <div key={use} className="settings-stack">
-                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].deleted && l(' · 已删除',' · Deleted')}</strong>
+                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}</strong>
                 {use==='cloud' && compare.cloud.invalid && <p className="error" role="alert">{l('云端数据格式异常，无法应用','Cloud data is invalid and cannot be applied.')}</p>}
                 {compare[use].text && <textarea rows={7} readOnly aria-label={use==='local'?l('本机版本','Local version'):l('云端版本','Cloud version')} value={compare[use].text}/>}
                 <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({
-                  message:use==='local' ? l('按本机版本处理冲突？云端冲突内容将被覆盖。','Resolve using this device? Conflicting cloud edits will be replaced.') :
+                  ...(compare[use].purged && {title:l('确认彻底删除？','Delete permanently?'),label:l('彻底删除','Delete permanently')}),
+                  message:compare[use].purged ? (use==='cloud' ?
+                    l('将永久删除这台设备上的资料，包括未同步的笔记、批注和问答。无法撤销。','This permanently deletes the local copy, including unsynced notes, annotations and conversations.') :
+                    l('将永久删除云端和其他同步设备上的资料，包括云端的新修改。无法撤销。','This permanently deletes the cloud copy and its latest edits across syncing devices.')) :
+                    use==='local' ? l('按本机版本处理冲突？云端冲突内容将被覆盖。','Resolve using this device? Conflicting cloud edits will be replaced.') :
                     l('按云端版本处理冲突？本机冲突内容将被覆盖。','Resolve using the cloud? Conflicting local edits will be replaced.'),
                   action:{op:'resolve',key:row.key,rev:row.rev,generation:row.generation,use}
-                })}>{use==='local'?l('保留本机版本','Keep local'):l('保留云端版本','Keep cloud')}</button></div>
+                })}>{compare[use].purged ? l('确认删除','Confirm deletion') : use==='local'?l('保留本机版本','Keep local'):l('保留云端版本','Keep cloud')}</button></div>
               </div>)}</div>}
           </div>)}
         </section>}
@@ -358,6 +377,14 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       description={confirm.message} cancel={()=>setConfirm(undefined)}
       icon={loggingOut ? <LogOut size={22}/> : enabling ? <Cloud size={22}/> : <AlertTriangle size={22}/>}
       action={{label:confirm.label ?? (loggingOut ? l('退出登录','Sign out') : l('确认覆盖','Replace')),
-        run:()=>void run(confirm.action)}}/>}
+        run:()=>void run(confirm.action)}}>
+      {confirm.scope && <div className="sync-consent">
+        <dl>
+          <dt>{l('当前账户','Account')}</dt><dd><bdi>{status?.email}</bdi></dd>
+          <dt>{l('同步内容','Content')}</dt><dd>{confirm.scope}{l('。不含 Zotero 资料。','. Excludes Zotero items.')}</dd>
+        </dl>
+        <p>{privacy}</p>
+      </div>}
+    </AccountDialog>}
   </div>;
 }

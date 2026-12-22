@@ -97,12 +97,14 @@ export interface CloudStatus {
   profileSession?: string;
   retryAt?: Partial<Record<SignInMethod,number>>;
   enabled: boolean;
+  syncBound?: boolean;
   files: boolean;
   fileLimit?: boolean;
   fileUnavailable?: boolean;
   syncing: boolean;
   pending: number;
   blocked?: number;
+  blockedTitles?: (string|null)[];
   textUsage?: { used:number; limit:number };
   includeChats?: boolean;
   includeWeb?: boolean;

@@ -168,6 +168,9 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
 .cloud-settings .sync-switches label[for] { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
 .sync-switches label svg { flex: none; }
 .cloud-settings .cloud-sync-row { font-size: .92rem; color: var(--ink-secondary); flex-wrap: wrap; }
+.sync-blocked { font-size: .92rem; overflow-wrap: anywhere; }
+.sync-blocked p { color: var(--negative); margin: 0 0 5px; }
+.sync-blocked > div { color: var(--ink-secondary); }
 .account-info { display: inline-flex; }
 .account-info button.icon-btn.sm { height: 24px; width: 24px; color: var(--ink-muted); }
 .account-info [role=tooltip] {
@@ -183,6 +186,14 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
   box-shadow: 0 22px 70px -10px #0d18274d, 0 3px 14px #0d182714; overflow: auto;
 }
 .account-dialog::backdrop { background: rgb(12 17 27 / .34); backdrop-filter: blur(5px); }
+.account-dialog:has(.sync-consent) { width: min(448px,calc(100vw - 32px)); }
+.sync-consent { font-size: .92rem; line-height: 1.55; }
+.sync-consent dl {
+  display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px 16px;
+  margin: 15px 0 12px; padding: 13px 0; border-block: 1px solid var(--divider);
+}
+.sync-consent dt, .sync-consent p { color: var(--ink-secondary); margin: 0; }
+.sync-consent dd { margin: 0; overflow-wrap: anywhere; }
 .account-dialog-body { padding: 23px; position: relative; }
 .account-dialog-body > .icon-btn { position: absolute; top: 14px; right: 14px; }
 .account-dialog-icon {

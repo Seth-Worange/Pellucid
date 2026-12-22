@@ -279,13 +279,13 @@ export function createHub(options: HubOptions) {
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const runtime = createRuntimeConfig(options);
   const store = openStore(options.dataDir, runtime.autoTitle, runtime.zoteroDirectory);
-  const cloud = createCloud(store,options);
   const translate = createSelectionTranslator(options.aiFetch);
   const token = Buffer.from(`Bearer ${options.token}`);
   const running = new Set<string>();
   const parsing = new Set<string>();
   const notionExports = new Set<string>();
   const recordingTitles = new Set<string>();
+  const cloud = createCloud(store,options,id=>hasActiveAiTask(id) || parsing.has(id) || notionExports.has(id));
   const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
 
   function aiContext(reading: Reading, input: Question) {
@@ -590,17 +590,20 @@ export function createHub(options: HubOptions) {
       store.moveToCollection([...new Set(ids)], collection);
       return { ok: true };
     });
-    api.get('/trash', () => ({ sources: store.listTrash() }));
+    api.get('/trash', () => ({ sources: store.listTrash(), ...store.trashSummary() }));
     api.post('/trash/:id/restore', request => {
       const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
       return { source: store.restoreSource(sourceId) };
     });
     api.delete('/trash/:id', request => {
       const { id: sourceId } = z.object({ id: uuid }).parse(request.params);
-      store.purgeSource(sourceId);
+      store.purgeSource(sourceId,true);
       return { deleted: true };
     });
-    api.delete('/trash', () => ({ purged: store.emptyTrash() }));
+    api.delete('/trash', request => {
+      const {stamp}=z.object({stamp:z.string().regex(/^[a-f0-9]{64}$/)}).parse(request.query);
+      return { purged: store.emptyTrash(stamp) };
+    });
     api.get('/search', request => {
       const { q } = z.object({ q: z.string().max(200).default('') }).parse(request.query);
       return { hits: store.searchAll(q) };

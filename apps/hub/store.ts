@@ -1239,50 +1239,55 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     }
   }
 
-  function purgeSource(id: string) {
-    const row = sourceRowAny(id);
-    if (!row) throw new HttpError(404, '找不到此来源');
+  // A pulled deletion and its acknowledgement must commit together. Delete
+  // only managed files, and only after SQLite has committed successfully.
+  function purgeSources(ids: string[], acknowledge?:()=>void) {
     const hashes = new Set<string>();
     const pdfUrls = new Set<string>();
     const assets = new Set<string>();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const owned = collectOwnedFiles(id);
-      for (const h of owned.hashes) hashes.add(h);
-      for (const u of owned.pdfUrls) pdfUrls.add(u);
-      for (const a of owned.assets) assets.add(a);
-      removeSourcePermanent(id);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-    reclaimUnreferencedFiles(hashes, pdfUrls, assets);
-  }
-
-  function emptyTrash(): number {
-    const hashes = new Set<string>();
-    const pdfUrls = new Set<string>();
-    const assets = new Set<string>();
-    let count = 0;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const ids = db.prepare('SELECT id FROM sources WHERE deleted_at IS NOT NULL').all() as Array<{ id: string }>;
-      count = ids.length;
-      for (const row of ids) {
-        const owned = collectOwnedFiles(row.id);
+    transaction(db,()=>{
+      if (acknowledge) db.exec('UPDATE journal_mode_flag SET active=0');
+      for (const id of ids) {
+        if (acknowledge && !sourceRowAny(id)) {
+          db.prepare('DELETE FROM sync_deferred_pages WHERE source_id=?').run(id);
+          continue;
+        }
+        const owned = collectOwnedFiles(id);
         for (const h of owned.hashes) hashes.add(h);
         for (const u of owned.pdfUrls) pdfUrls.add(u);
         for (const a of owned.assets) assets.add(a);
-        removeSourcePermanent(row.id);
+        removeSourcePermanent(id);
+        db.prepare('DELETE FROM sync_deferred_pages WHERE source_id=?').run(id);
       }
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+      if (acknowledge) {
+        db.exec('UPDATE journal_mode_flag SET active=1');
+        acknowledge();
+      }
+    });
     reclaimUnreferencedFiles(hashes, pdfUrls, assets);
-    return count;
+    return ids.length;
+  }
+
+  function purgeSource(id:string, fromTrash=false) {
+    const row=sourceRowAny(id);
+    if (!row) throw new HttpError(404,'找不到此来源');
+    if (fromTrash && !row.deletedAt) throw new HttpError(409,'资料已还原，请刷新回收站');
+    purgeSources([id]);
+  }
+
+  function purgeSyncedSource(id:string, acknowledge:()=>void) {
+    if (library.isZotero(id)) throw Error('local attachment');
+    purgeSources([id],acknowledge);
+  }
+
+  function trashSummary() {
+    const rows=db.prepare('SELECT id,deleted_at,updated_at FROM sources WHERE deleted_at IS NOT NULL ORDER BY rowid').all();
+    return {count:rows.length,stamp:hash(JSON.stringify(rows))};
+  }
+
+  function emptyTrash(expected?:string): number {
+    if (expected && expected!==trashSummary().stamp) throw new HttpError(409,'回收站内容已变化，请重新确认');
+    return purgeSources(db.prepare('SELECT id FROM sources WHERE deleted_at IS NOT NULL').all().map(row=>String(row.id)));
   }
 
   function deleteSource(id: string) {
@@ -1931,7 +1936,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   return {
     db, library, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, findPdfPages, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
-    updateArchive, deleteSource, trashSource, restoreSource, purgeSource, emptyTrash,
+    updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,

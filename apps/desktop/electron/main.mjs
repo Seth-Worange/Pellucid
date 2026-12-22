@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { cloudCredential } from './credential-vault.mjs';
 import { createUpdates, updateHistory } from './updates.mjs';
 import { accountDefaults, accountProxy } from './account-service.mjs';
 import { oauthURL } from './oauth.mjs';
@@ -296,23 +296,6 @@ function ensureHub() {
 // The renderer, extension and movable data folder never receive cloud tokens.
 // Without a protected OS keyring, login is intentionally session-only.
 let credentialQueue = Promise.resolve();
-async function cloudCredential({ key, value }) {
-  if (!/^[a-f0-9]{64}$/.test(key)) return null;
-  const path = join(app.getPath('userData'), 'cloud-' + key + '.bin');
-  if (value === null) {
-    try { await unlink(path); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    return 'cleared';
-  }
-  if (!safeStorage.isEncryptionAvailable() ||
-      (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) return null;
-  if (value === undefined) return safeStorage.decryptString(await readFile(path));
-  const temp = path + '.' + randomBytes(8).toString('hex') + '.tmp';
-  try {
-    await writeFile(temp,safeStorage.encryptString(value),{flag:'wx',mode:0o600});
-    await rename(temp,path);
-  } finally { await unlink(temp).catch(() => {}); }
-  return null;
-}
 
 async function startHub() {
   // The local library shouldn't have to wait for a slow corporate PAC server.
@@ -359,7 +342,7 @@ async function startHub() {
     }
     if (message.type === 'credential') {
       // An in-flight refresh must finish before a subsequent logout clears its file.
-      const op = credentialQueue.then(() => cloudCredential(message)).catch(() => null);
+      const op = credentialQueue.then(() => cloudCredential(app.getPath('userData'),safeStorage,message)).catch(() => null);
       credentialQueue = op.then(() => {});
       void op.then(value => {
         if (child.connected) child.send({type:'credential-response',id:message.id,value}, () => {});

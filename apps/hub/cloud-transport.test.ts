@@ -3,6 +3,23 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { desktopCloudTransport } from './sync/transport.ts';
 
+test('remote requests require TLS, never follow redirects and do not reuse browser state',async t=>{
+  let calls=0;
+  const transport=desktopCloudTransport(async()=>'DIRECT',async(_,init)=>{
+    calls++;
+    assert.equal(init?.cache,'no-store');
+    assert.equal(init?.redirect,'error');
+    assert.equal(init?.credentials,'omit');
+    assert.equal(init?.referrerPolicy,'no-referrer');
+    return new Response();
+  });
+  t.after(()=>transport.close());
+  for (const target of ['http://service.invalid','https://name@service.invalid','http://localhost.invalid'])
+    await assert.rejects(transport.request(target),{status:503});
+  await transport.request('https://service.invalid',{redirect:'follow',credentials:'include'});
+  assert.equal(calls,1);
+});
+
 test('cloud requests follow proxy changes without reusing a stale route or sending credentials in CONNECT', async t=>{
   const tunnels:{name:string;target?:string;credentials:boolean}[]=[];
   const servers=await Promise.all(['first','second'].map(async name=>{
