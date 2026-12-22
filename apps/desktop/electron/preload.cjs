@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('pellucidDesktop', {
   saveNoteFile: (format, title, markdown, english) => ipcRenderer.invoke('pellucid:save-note-file', format, title, markdown, english),
   pickDirectory: (title) => ipcRenderer.invoke('pellucid:pick-directory', title),
   storage: () => ipcRenderer.invoke('pellucid:storage'),
+  cache: (action,value) => ipcRenderer.invoke('pellucid:cache',action,value),
   changeStorage: english => ipcRenderer.invoke('pellucid:storage-change', english === true),
   setTheme: (mode) => ipcRenderer.invoke('pellucid:set-theme', mode),
 });

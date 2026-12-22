@@ -20,6 +20,7 @@ import './live-note.css';
 
 type Props = {
   hideTools?:boolean;
+  sourceMode: boolean;
   value: string; locale: Locale; token: string; disabled: boolean; autoFocus: boolean;
   hint: string; host: RefObject<HTMLDivElement | null>;
   onChange: (value: string) => void; onSave: () => void; onError: (error: string) => void;
@@ -162,7 +163,7 @@ function mountCell(parent: HTMLElement, text: string, label: string, change: (ne
       keymap.of([...inlineKeys, ...historyKeymap, ...defaultKeymap.filter(k => k.key !== 'Enter')]),
       EditorView.updateListener.of(update => {
         if (!update.docChanged || update.transactions.some(t => t.effects.some(e => e.is(external)))) return;
-        const next = update.state.doc.toString();
+        const next = editorText(update.state);
         if (next.includes('\n') || !change(next)) queueMicrotask(() => {
           if (cell.dom.isConnected && cell.state === update.state) cell.dispatch({
             changes: { from: 0, to: next.length, insert: update.startState.doc.toString() }, effects: external.of(null),
@@ -237,7 +238,16 @@ class Preview extends WidgetType {
 }
 
 type CodeCache = Map<string, ReturnType<typeof styleCode>>;
-function layout(state: EditorState, settings: Settings, inline: boolean, previous?: CodeCache) {
+// A layout pass and the change listener share the same immutable state.
+// Cache by state, not by document (undo history can retain old documents).
+const fullText=new WeakMap<EditorState,string>();
+function editorText(state:EditorState) {
+  let text=fullText.get(state);
+  if (text===undefined) { text=state.doc.toString(); fullText.set(state,text); }
+  return text;
+}
+
+function layout(state: EditorState, settings: Settings, inline: boolean, previous?: CodeCache, mayHaveMath=true) {
   const { doc } = state;
   const ranges: Range<Decoration>[] = [];
   const atoms: Range<Decoration>[] = [];
@@ -340,7 +350,8 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
       }
     }
   }});
-  const text = doc.toString();
+  const text = mayHaveMath ? editorText(state) : '';
+  const hasDollar=text.includes('$');
   let i = 0;
   for (const m of text.matchAll(/^\$\$[\s\S]+?\$\$[ \t]*$|(?<![\\$])\$(?![\s$])(?:\\.|[^$\n\\])+?\$(?!\$)/gm)) {
     const a = m.index, b = a + m[0].length;
@@ -349,7 +360,7 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
     atoms.push(Decoration.replace({ widget: new Preview(m[0], 'math', settings, state.readOnly),
       block: m[0].startsWith('$$') }).range(a, b));
   }
-  return { decorations: Decoration.set([...ranges, ...atoms], true), atoms: Decoration.set(atoms, true), headings, snippets };
+  return { decorations: Decoration.set([...ranges, ...atoms], true), atoms: Decoration.set(atoms, true), headings, snippets, hasDollar };
 }
 
 function liveMarkdown(settings: Settings, inline = false) {
@@ -357,7 +368,13 @@ function liveMarkdown(settings: Settings, inline = false) {
     create: state => layout(state, settings, inline),
     update(value, tr) {
       if (!tr.docChanged && !tr.reconfigured && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
-      const next = layout(tr.state, settings, inline, value.snippets);
+      // In prose-only notes just inspect the inserted ranges. As soon as
+      // math is possible scan the full text, including multiline delimiters.
+      let math=value.hasDollar;
+      if (!math && tr.docChanged) tr.changes.iterChanges((_a,_b,_c,_d,insert)=>{
+        if (!math) math=insert.toString().includes('$');
+      });
+      const next = layout(tr.state, settings, inline, value.snippets,math);
       if (next.headings.length === value.headings.length && next.headings.every((h,i) =>
         h.at === value.headings[i].at && h.title === value.headings[i].title && h.level === value.headings[i].level)) {
         next.headings = value.headings;
@@ -366,7 +383,10 @@ function liveMarkdown(settings: Settings, inline = false) {
     },
     provide: f => EditorView.decorations.from(f, value => value.decorations),
   });
-  return [field, EditorView.atomicRanges.of(view => view.state.field(field).atoms)] as const;
+  return [field, EditorView.atomicRanges.of(view => view.state.field(field).atoms), keymap.of([
+    { key: 'Backspace', run: v => eraseInline(v, false) },
+    { key: 'Delete', run: v => eraseInline(v, true) },
+  ])] as const;
 }
 
 // With no selection arm the next input instead of inserting empty delimiter pairs.
@@ -476,14 +496,12 @@ function eraseInline(view: EditorView, forward: boolean) {
 }
 
 const inlineKeys = [
-  { key: 'Backspace', run: (v: EditorView) => eraseInline(v, false) },
-  { key: 'Delete', run: (v: EditorView) => eraseInline(v, true) },
   { key: 'Mod-b', run: (v: EditorView) => format(v, '**', '**'), stopPropagation: true },
   { key: 'Mod-i', run: (v: EditorView) => format(v, '*', '*'), stopPropagation: true },
 ];
 
 export default function LiveNoteEditor(props: Props) {
-  const { host, locale, token, hint, disabled, autoFocus, value } = props;
+  const { host, locale, token, hint, disabled, autoFocus, value, sourceMode } = props;
   const current = useRef(props);
   const editor = useRef<EditorView | null>(null);
   const renderedBody = useRef(value);
@@ -494,16 +512,18 @@ export default function LiveNoteEditor(props: Props) {
   useUpdateGuard(() => uploading);
   useLayoutEffect(() => { current.current = props; });
   const display = useMemo(() => {
+    const label = sourceMode ? L(locale, 'Markdown 源码', 'Markdown source') : L(locale, '编辑笔记', 'Edit note');
+    const base = [placeholder(hint), EditorView.contentAttributes.of({ 'aria-label': label, 'aria-multiline': 'true' })];
+    if (sourceMode) return { extensions: [base, EditorView.editorAttributes.of({ class: 'is-source' })] };
     const live = liveMarkdown({ token, locale, openLink: url => current.current.openLink(url) });
     return { field: live[0], extensions: [
-      live, placeholder(hint),
-      EditorView.contentAttributes.of({ 'aria-label': L(locale, '编辑笔记', 'Edit note'), 'aria-multiline': 'true' }),
+      base, live,
       EditorView.updateListener.of(update => {
         const next = update.state.field(live[0]).headings;
         if (next !== update.startState.field(live[0], false)?.headings) setHeadings(next);
       }),
     ] };
-  }, [locale, token, hint]);
+  }, [locale, token, hint, sourceMode]);
   useLayoutEffect(() => {
     renderedBody.current = current.current.value;
     const view = new EditorView({
@@ -534,14 +554,14 @@ export default function LiveNoteEditor(props: Props) {
         ]),
         EditorView.updateListener.of(update => {
           if (update.docChanged && !update.transactions.some(t => t.effects.some(e => e.is(external)))) {
-            renderedBody.current = update.state.doc.toString();
+            renderedBody.current = editorText(update.state);
             current.current.onChange(renderedBody.current);
           }
         }),
       ],
     });
     editor.current = view;
-    setHeadings(view.state.field(display.field).headings);
+    if (display.field) setHeadings(view.state.field(display.field).headings);
     const unbind=lineHandle(view);
     return () => { unbind(); editor.current = null; view.destroy(); };
   }, [host]);
@@ -549,7 +569,18 @@ export default function LiveNoteEditor(props: Props) {
   useLayoutEffect(() => {
     const view = editor.current!;
     if (presentation.get(view.state) !== display.extensions) {
-      view.dispatch({ effects: presentation.reconfigure(display.extensions) });
+      // Wrapping and block heights change. Anchor a visible caret, or keep the
+      // reading position if the user has scrolled away from their selection.
+      const { head } = view.state.selection.main;
+      const caret = view.coordsAtPos(head);
+      const box = view.scrollDOM.getBoundingClientRect();
+      const scroll = caret && caret.bottom > box.top && caret.top < box.bottom
+        ? EditorView.scrollIntoView(head, {
+          y: 'start', yMargin: Math.max(0, Math.min(caret.top - box.top, box.height - 1.5 * view.defaultLineHeight)),
+        })
+        : view.scrollSnapshot();
+      view.dispatch({ effects: [presentation.reconfigure(display.extensions), arm.of(''), scroll] });
+      if (!display.field) setHeadings([]);
     }
   }, [display]);
   useLayoutEffect(() => {
@@ -560,7 +591,7 @@ export default function LiveNoteEditor(props: Props) {
     const append = value.startsWith(old);
     view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
       annotations: Transaction.addToHistory.of(false), effects: external.of(null) });
-    renderedBody.current = view.state.doc.toString();
+    renderedBody.current = editorText(view.state);
   }, [value, disabled]);
   useLayoutEffect(() => {
     if (autoFocus && !disabled && !current.current.value) editor.current?.focus();

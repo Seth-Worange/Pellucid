@@ -33,8 +33,9 @@ export function fileBudget(store:Store, send:FileRequest) {
     blocked:()=>Number(blocked.get()?.blocked ?? 1),
     async request(key:string,method:string,bytes?:Buffer) {
       const writing=method==='PUT';
-      if ((!writing && method!=='HEAD' && method!=='GET') || (writing && !bytes?.length)) throw Error('Invalid file request');
-      const size=writing ? bytes!.length : 0, writes=Number(writing), reads=1-writes;
+      const batch=method==='POST' ? z.array(digest).min(2).max(4).parse(JSON.parse(bytes!.toString())) : null;
+      if ((!batch && !writing && method!=='HEAD' && method!=='GET') || (writing && !bytes?.length)) throw Error('Invalid file request');
+      const size=writing ? bytes!.length : 0, writes=Number(writing), reads=batch?.length ?? 1-writes;
       if (!reserve.run(size,writes,reads,fileLimits.uploaded-size,fileLimits.writes-writes,fileLimits.reads-reads).changes) stop(1);
       const response=await send(key,method,bytes);
       if ([402,429,503,507].includes(response.status)) {
@@ -49,17 +50,42 @@ export function fileBudget(store:Store, send:FileRequest) {
 export function syncFiles(store: Store, dir: string, request: FileRequest) {
   const db = store.db;
   const downloads = new Map<string,Promise<void>>();
-  async function upload(id:string, bytes: Buffer, stillLocal: () => boolean, recheck=false) {
-    const key = hash(bytes);
-    if (!recheck && db.prepare('SELECT 1 FROM sync_files WHERE hash=?').get(key)) return key;
+  const known=db.prepare('SELECT 1 FROM sync_files WHERE hash=?');
+  let legacyChecks=false;
+  async function upload(id:string, bytes: Buffer, stillLocal: () => boolean, recheck=false, key=hash(bytes), present?:boolean) {
+    if (!recheck && known.get(key)) return key;
     if (store.library.isZotero(id) || !stillLocal()) throw Error('local attachment changed');
-    const head = await request(key,'HEAD');
-    if (head.status === 404) {
+    if (present===undefined) {
+      const head=await request(key,'HEAD');
+      if (!head.ok && head.status!==404) throw Error('file check failed');
+      present=head.ok;
+    }
+    if (!present) {
       if (store.library.isZotero(id) || !stillLocal()) throw Error('local attachment changed');
       if (!(await request(key,'PUT',bytes)).ok) throw Error('upload failed');
-    } else if (!head.ok) throw Error('file check failed');
+    }
     db.prepare("INSERT OR IGNORE INTO sync_files VALUES(?,'uploaded')").run(key);
     return key;
+  }
+  async function sendWindow(id:string, pending:Map<string,Buffer>, stillLocal:()=>boolean) {
+    const keys=[...pending.keys()];
+    let present:boolean[]|undefined;
+    if (keys.length>1 && !legacyChecks) {
+      if (!stillLocal()) throw Error('local attachment changed');
+      const response=await request(keys[0],'POST',Buffer.from(JSON.stringify(keys)));
+      if (response.status===405) legacyChecks=true;
+      else {
+        if (!response.ok) throw Error('batch check failed');
+        present=z.array(z.boolean()).length(keys.length).parse(await response.json());
+      }
+    }
+    // Drain both writes before returning on failure. Successful chunks are
+    // checkpointed independently, never the descriptor of a partial file.
+    for (let i=0;i<keys.length;i+=2) {
+      const results=await Promise.allSettled(keys.slice(i,i+2).map((key,j)=>
+        upload(id,pending.get(key)!,stillLocal,false,key,present?.[i+j])));
+      for (const result of results) if (result.status==='rejected') throw result.reason;
+    }
   }
   async function download(key: string, limit: number) {
     const response = await request(digest.parse(key),'GET');
@@ -117,12 +143,19 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
     const stillLocal = () => !!linked.get(id,url);
     try {
       if ([opened.info.size, opened.info.mtimeMs, opened.info.ctimeMs].join('/') !== stamp) throw Error('file changed before upload');
+      const pending=new Map<string,Buffer>();
       for (let pos=0;pos<info.size;pos+=chunkSize) {
         const data = Buffer.alloc(Math.min(chunkSize, info.size-pos));
         const { bytesRead } = await file.read(data,0,data.length,pos);
         if (bytesRead !== data.length || (!pos && data.toString('ascii',0,5) !== '%PDF-')) throw Error('invalid PDF');
         sha.update(data);
-        chunks.push(await upload(id,data,stillLocal));
+        const key=hash(data);
+        chunks.push(key);
+        if (!known.get(key)) pending.set(key,data);
+        if (pending.size===4 || pos+data.length===info.size) {
+          await sendWindow(id,pending,stillLocal);
+          pending.clear();
+        }
       }
       const end = await file.stat();
       if ([end.size,end.mtimeMs,end.ctimeMs].join('/') !== stamp) throw Error('file changed during upload');
@@ -145,12 +178,17 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
     try {
       const file = await open(temporary,'wx',0o600);
       try {
-        for (const [index,key] of pdf.chunks.entries()) {
-          const expected = Math.min(chunkSize,pdf.size-index*chunkSize);
-          const bytes = await download(key,expected);
-          if (bytes.length !== expected || (!index && bytes.toString('ascii',0,5) !== '%PDF-')) throw Error('invalid PDF');
-          sha.update(bytes);
-          await file.writeFile(bytes);
+        for (let start=0;start<pdf.chunks.length;start+=2) {
+          const results=await Promise.allSettled(pdf.chunks.slice(start,start+2).map((key,i)=>
+            download(key,Math.min(chunkSize,pdf.size-(start+i)*chunkSize))));
+          for (const [offset,result] of results.entries()) {
+            if (result.status==='rejected') throw result.reason;
+            const index=start+offset, bytes=result.value;
+            const expected=Math.min(chunkSize,pdf.size-index*chunkSize);
+            if (bytes.length !== expected || (!index && bytes.toString('ascii',0,5) !== '%PDF-')) throw Error('invalid PDF');
+            sha.update(bytes);
+            await file.writeFile(bytes);
+          }
         }
       } finally { await file.close(); }
       if (sha.digest('hex') !== pdf.hash) throw Error('PDF checksum mismatch');

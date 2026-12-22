@@ -1,5 +1,7 @@
 import { noteFlowPattern } from '../../shared/note-flow.ts';
 import { openLibrary, transaction } from './library.ts';
+import { openCatalog, noteTitle } from './catalog.ts';
+import { ASSET_NAME, MAX_ASSET_BYTES, openAssetCleanup, scanAssets } from './asset-cleanup.ts';
 import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readSync, readFileSync, writeFileSync, renameSync, existsSync, rmSync, lstatSync } from 'node:fs';
@@ -8,13 +10,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
-  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, SearchHit, Source, SourceSummary, Turn, TurnRevision, ZoteroCatalog,
+  LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, Source, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
 import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
-const ASSET_NAME = /^[a-f0-9]{64}\.(png|jpg|webp)$/;
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
-const MAX_ASSET_BYTES = 5 * 1024 * 1024;
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
 export class HttpError extends Error {
@@ -308,7 +308,10 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   mkdirSync(assetsDir, { recursive: true });
   mkdirSync(pdfsDir, { recursive: true });
   const db = new DatabaseSync(join(directory, 'pellucid.sqlite'));
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  // Let SQLite recycle the WAL only after a completed checkpoint. Active
+  // readers and uncommitted work must never be interrupted to reclaim space.
+  db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
+    PRAGMA wal_autocheckpoint=512; PRAGMA journal_size_limit=1048576;`);
   db.exec(schema);
   ensureColumn(db, 'sources', 'kind', "TEXT NOT NULL DEFAULT 'web'");
   ensureColumn(db, 'sources', 'updated_at', "TEXT NOT NULL DEFAULT ''");
@@ -420,6 +423,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     const version = db.prepare('SELECT id FROM versions WHERE source_id = ? AND hash = ?').get(id, digest);
     const versionId = version ? String(version.id) : importedId ?? randomUUID();
     if (!version) {
+      attachments.reuseArchive(markdown);
       const hydrated=marker && db.prepare('UPDATE versions SET hash=? WHERE id=? AND source_id=? AND hash=?').run(digest,versionId,id,marker).changes;
       if (!hydrated) db.prepare('INSERT INTO versions (id, source_id, hash) VALUES (?, ?, ?)').run(versionId, id, digest);
       const insert = db.prepare('INSERT INTO passages (version_id, text) VALUES (?, ?)');
@@ -480,45 +484,6 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     return source(id);
   }
 
-  function escapeLike(value: string) {
-    return value.replace(/[\\%_]/g, ch => `\\${ch}`);
-  }
-
-  function noteTitle(body: string) {
-    return body.trimStart().slice(0, 240).split('\n', 1)[0]?.replace(/^#{1,6}\s+/, '')
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|`/g, '').trim().slice(0, 120);
-  }
-
-  function listSources(query?: string, kind?: string, fullLibrary = false): SourceSummary[] {
-    const term = query?.trim();
-    const where: string[] = ['s.deleted_at IS NULL'];
-    const params: string[] = [];
-    if (term) {
-      const like = `%${escapeLike(term)}%`;
-      where.push("(s.title LIKE ? ESCAPE '\\' OR s.url LIKE ? ESCAPE '\\' OR s.note_title_override LIKE ? ESCAPE '\\')");
-      params.push(like, like, like);
-    }
-    if (kind && ['web', 'pdf', 'markdown'].includes(kind)) { where.push('s.kind = ?'); params.push(kind); }
-    const sql = `
-      SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pdf_metadata_title AS pdfMetadataTitle, s.pinned, s.collection, s.updated_at AS updatedAt,
-        s.note_title_override AS noteTitleOverride,
-        (SELECT substr(ltrim(n.body, char(9,10,13,32)),1,240) FROM notes n WHERE n.source_id=s.id) AS noteTitle,
-        (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id) AS annotationCount,
-        ((SELECT COUNT(*) FROM insights i JOIN turns t ON t.id = i.turnId WHERE t.source_id = s.id)
-          + (SELECT COUNT(*) FROM knowledge_cards k WHERE k.source_id = s.id)) AS insightCount,
-        (SELECT COUNT(*) FROM turns t WHERE t.source_id = s.id) AS turnCount,
-        (SELECT t.question FROM turns t WHERE t.source_id = s.id ORDER BY t.rowid DESC LIMIT 1) AS lastQuestion
-      FROM sources s
-      WHERE ${where.join(' AND ')}
-      ORDER BY s.pinned DESC, s.updated_at DESC, s.rowid DESC LIMIT ?
-    `;
-    return (db.prepare(sql).all(...params, fullLibrary ? -1 : 200) as Array<Record<string, unknown>>).map(row => ({
-      ...(row as unknown as Omit<SourceSummary, 'pinned' | 'collection'>),
-      noteTitle: row.noteTitleOverride?.toString() || (row.noteTitle?.toString().trim() ? noteTitle(String(row.noteTitle)) || String(row.title) : undefined),
-      pinned: Boolean(row.pinned),
-      collection: String(row.collection || ''),
-    }));
-  }
 
   function moveToCollection(ids: string[], collection: string) {
     db.exec('BEGIN IMMEDIATE');
@@ -541,30 +506,18 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     return new Map(rows.map(row => [String(row.url), { annotationCount: Number(row.annotationCount), turnCount: Number(row.turnCount) }]));
   }
 
-  function listTrash(): SourceSummary[] {
-    const sql = `
-      SELECT s.id, s.kind, s.url, s.title, s.versionId, s.parse_status AS parseStatus, s.pinned, s.collection,
-        s.updated_at AS updatedAt, s.deleted_at AS deletedAt,
-        (SELECT COUNT(*) FROM annotations a WHERE a.source_id = s.id) AS annotationCount,
-        ((SELECT COUNT(*) FROM insights i JOIN turns t ON t.id = i.turnId WHERE t.source_id = s.id)
-          + (SELECT COUNT(*) FROM knowledge_cards k WHERE k.source_id = s.id)) AS insightCount,
-        (SELECT COUNT(*) FROM turns t WHERE t.source_id = s.id) AS turnCount,
-        (SELECT t.question FROM turns t WHERE t.source_id = s.id ORDER BY t.rowid DESC LIMIT 1) AS lastQuestion
-      FROM sources s
-      WHERE s.deleted_at IS NOT NULL
-      ORDER BY s.deleted_at DESC, s.rowid DESC LIMIT 200
-    `;
-    return (db.prepare(sql).all() as Array<Record<string, unknown>>).map(row => ({
-      ...(row as unknown as Omit<SourceSummary, 'pinned' | 'collection'>),
-      pinned: Boolean(row.pinned),
-      collection: String(row.collection || ''),
-      deletedAt: row.deletedAt ? String(row.deletedAt) : undefined,
-    }));
+
+  function annotations(id: string, limit=-1): Annotation[] {
+    const rows = db.prepare('SELECT id, versionId, anchor, color, comment FROM annotations WHERE source_id = ? ORDER BY rowid LIMIT ?').all(id,limit);
+    return rows.map(row => ({ ...row, anchor: JSON.parse(String(row.anchor)) }) as Annotation);
   }
 
-  function annotations(id: string): Annotation[] {
-    const rows = db.prepare('SELECT id, versionId, anchor, color, comment FROM annotations WHERE source_id = ? ORDER BY rowid').all(id);
-    return rows.map(row => ({ ...row, anchor: JSON.parse(String(row.anchor)) }) as Annotation);
+  function noteSummary(id:string) {
+    source(id);
+    const count=db.prepare(`SELECT
+      (SELECT count(*) FROM insights i JOIN turns t ON t.id=i.turnId WHERE t.source_id=?) +
+      (SELECT count(*) FROM knowledge_cards WHERE source_id=?) AS total`).get(id,id);
+    return {annotations:annotations(id,30),note:noteVersion(id).body,insightCount:Number(count!.total)};
   }
 
   function parseRevisions(raw: unknown): TurnRevision[] | undefined {
@@ -1046,6 +999,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     const name = `${createHash('sha256').update(buf).digest('hex')}.${ext}`;
     const dest = join(assetsDir, name);
     if (!existsSync(dest)) writeFileSync(dest, buf, { mode: 0o600 });
+    attachments.stage(name);
     return name;
   }
 
@@ -1155,40 +1109,28 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return source(id);
   }
 
-  // Use the same references to identify candidates and to protect surviving files.
-  // In particular, an undo snapshot can be the only remaining owner of a picture.
-  const assetQueries = [
-    'SELECT anchor, comment FROM annotations',
-    'SELECT body FROM notes',
-    'SELECT snapshot FROM reading_materials',
-    'SELECT proposal, last_apply, owned_sections, note_citations FROM reading_organizers',
-    'SELECT selection, citations, question, answer, revisions FROM turns',
-    'SELECT i.text, i.answer_snapshot FROM insights i JOIN turns t ON t.id = i.turnId',
-    'SELECT text, provenance FROM knowledge_cards',
-    'SELECT drawings FROM pdf_drawings',
-    'SELECT local_body FROM notion_exports',
-  ];
-
-  function scanAssets(text: string, visit: (name: string) => void) {
-    for (const match of text.matchAll(/[a-f0-9]{64}\.(?:png|jpg|webp)/gi)) visit(match[0].toLowerCase());
-  }
-
-  function scanStoredAssets(visit: (name: string) => void, sourceId?: string) {
-    for (const sql of assetQueries) {
-      const rows = sourceId === undefined
-        ? db.prepare(sql).iterate()
-        : db.prepare(sql + ' WHERE source_id = ?').iterate(sourceId);
-      for (const row of rows) {
-        for (const value of Object.values(row)) if (typeof value === 'string') scanAssets(value, visit);
-      }
-    }
-  }
-
+  // Repeated storage previews only need the filenames in each immutable
+  // version. Check the file identity again before reusing the index.
+  const archiveImages = new Map<string,{identity:string;names:Set<string>}>();
   function scanArchive(digest: string, visit: (name: string) => void) {
     if (digest.startsWith('link:')) return true;
     if (!/^[a-f0-9]{64}$/.test(digest)) return false;
     try {
-      scanAssets(readFileSync(join(archiveDir, `${digest}.md`), 'utf8'), visit);
+      const path = join(archiveDir, `${digest}.md`);
+      if (!lstatSync(archiveDir).isDirectory()) return false;
+      const info=lstatSync(path,{bigint:true});
+      if (!info.isFile()) return false;
+      const identity=[info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
+      let index=archiveImages.get(digest);
+      if (index?.identity!==identity) {
+        const text=readFileSync(path,'utf8');
+        if (hash(text)!==digest) return false;
+        const names=new Set<string>();
+        scanAssets(text,name=>names.add(name));
+        index={identity,names};
+        if (archiveImages.size<4096 && names.size<=512) archiveImages.set(digest,index);
+      }
+      for (const name of index.names) visit(name);
       return true;
     } catch { return false; }
   }
@@ -1200,7 +1142,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     const pdfUrls = src?.url && src.url.startsWith('local://pdf/') ? [src.url] : [];
     const assets = new Set<string>();
     const collect = (name: string) => assets.add(name);
-    scanStoredAssets(collect, id);
+    attachments.scanStoredAssets(collect, id);
     for (const digest of hashes) scanArchive(digest, collect);
     const cloud = db.prepare("SELECT json_extract(descriptor,'$.hash') AS hash FROM sync_pdfs WHERE source_id=?").get(id)?.hash;
     if (cloud) pdfUrls.push('local://pdf/' + cloud + '.pdf');
@@ -1212,6 +1154,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
       if (!/^[a-f0-9]{64}$/.test(digest)) continue;
       const stillUsed = db.prepare('SELECT 1 FROM versions WHERE hash = ? LIMIT 1').get(digest);
       if (!stillUsed) {
+        archiveImages.delete(digest);
         try { rmSync(join(archiveDir, `${digest}.md`), { force: true }); } catch { /* ignore */ }
       }
     }
@@ -1226,16 +1169,9 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     }
     if (!assets.size) return;
     // One pass per purge batch, not a full library scan per image.
-    const preserve = (name: string) => assets.delete(name);
-    scanStoredAssets(preserve);
-    if (!assets.size) return;
-    for (const row of db.prepare('SELECT DISTINCT hash FROM versions').iterate()) {
-      // An unreadable archive leaves ownership unknown. Keep the remaining files.
-      if (!scanArchive(String(row.hash), preserve) || !assets.size) return;
-    }
+    if (!attachments.excludeReferences(assets,false)) return;
     for (const name of assets) {
-      if (!ASSET_NAME.test(name)) continue;
-      try { rmSync(join(assetsDir, name), { force: true }); } catch { /* best effort */ }
+      try { attachments.remove(name); } catch { /* best effort */ }
     }
   }
 
@@ -1367,6 +1303,14 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   function pdfPages(versionId: string, start: number, end: number) {
     return db.prepare('SELECT page, text FROM pdf_pages WHERE version_id = ? AND page BETWEEN ? AND ? ORDER BY page')
       .all(versionId, start, end) as Array<{ page: number; text: string }>;
+  }
+
+  function pdfSamples(versionId:string, pages:number[]) {
+    if (!pages.length) return [];
+    const rows=db.prepare(`SELECT page,substr(text,1,80) AS preview FROM pdf_pages
+      WHERE version_id=? AND page IN (${pages.map(()=>'?').join(',')})`).all(versionId,...pages);
+    const byPage=new Map(rows.map(row=>[Number(row.page),String(row.preview)]));
+    return pages.flatMap(page=>byPage.has(page) ? [{page,preview:byPage.get(page)!}] : []);
   }
 
   function findPdfPages(versionId: string, terms: string[], start: number, end: number) {
@@ -1846,75 +1790,6 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return { ...current, body };
   }
 
-  function excerptAround(text: string, term: string) {
-    const clean = text.replace(/\s+/g, ' ').trim();
-    const idx = clean.toLowerCase().indexOf(term.toLowerCase());
-    if (idx < 0) return clean.slice(0, 140);
-    const start = Math.max(0, idx - 48);
-    const end = Math.min(clean.length, idx + term.length + 80);
-    return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
-  }
-
-  function searchAll(rawQuery: string): SearchHit[] {
-    const term = rawQuery.trim();
-    if (!term) return [];
-    const like = `%${escapeLike(term)}%`;
-    const hits: SearchHit[] = [];
-
-    const annRows = db.prepare(`
-      SELECT a.id AS annotationId, a.source_id AS sourceId, a.anchor, a.comment, s.title, s.kind
-      FROM annotations a JOIN sources s ON s.id = a.source_id
-      WHERE s.deleted_at IS NULL AND (json_extract(a.anchor, '$.exact') LIKE ? ESCAPE '\\' OR a.comment LIKE ? ESCAPE '\\')
-      ORDER BY s.updated_at DESC LIMIT 12
-    `).all(like, like) as Array<{ annotationId: string; sourceId: string; anchor: string; comment: string; title: string; kind: Source['kind'] }>;
-    for (const row of annRows) {
-      const anchor = JSON.parse(row.anchor);
-      const joined = row.comment ? `${anchor.exact} — ${row.comment}` : anchor.exact;
-      hits.push({
-        sourceId: row.sourceId, title: row.title, kind: row.kind, hitKind: 'annotation',
-        snippet: excerptAround(joined, term), annotationId: row.annotationId, anchor,
-      });
-    }
-
-    const noteRows = db.prepare(`
-      SELECT n.source_id AS sourceId, n.body, s.title, s.kind
-      FROM notes n JOIN sources s ON s.id = n.source_id
-      WHERE s.deleted_at IS NULL AND n.body LIKE ? ESCAPE '\\'
-      ORDER BY s.updated_at DESC LIMIT 8
-    `).all(like) as Array<{ sourceId: string; body: string; title: string; kind: Source['kind'] }>;
-    for (const row of noteRows) {
-      hits.push({ sourceId: row.sourceId, title: row.title, kind: row.kind, hitKind: 'note', snippet: excerptAround(row.body, term) });
-    }
-
-    const docRows = [...term].length >= 3
-      ? db.prepare(`
-          SELECT s.id AS sourceId, s.title, s.kind, p.text
-          FROM passages p JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND passages MATCH ?
-          ORDER BY rank LIMIT 15
-        `).all(`"${term.replaceAll('"', '""')}"`) as Array<{ sourceId: string; title: string; kind: Source['kind']; text: string }>
-      : db.prepare(`
-          SELECT s.id AS sourceId, s.title, s.kind, p.text
-          FROM passages p JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND p.text LIKE ? ESCAPE '\\'
-          LIMIT 15
-        `).all(like) as Array<{ sourceId: string; title: string; kind: Source['kind']; text: string }>;
-    const pdfRows = [...term].length >= 3
-      ? db.prepare(`SELECT s.id AS sourceId, s.title, s.kind, p.text
-          FROM pdf_pages_fts f JOIN pdf_pages p ON p.id = f.rowid JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND pdf_pages_fts MATCH ? ORDER BY rank LIMIT 24`)
-        .all(`"${term.replaceAll('"', '""')}"`)
-      : db.prepare(`SELECT s.id AS sourceId, s.title, s.kind, p.text
-          FROM pdf_pages p JOIN sources s ON s.versionId = p.version_id
-          WHERE s.deleted_at IS NULL AND p.text LIKE ? ESCAPE '\\' LIMIT 24`).all(like);
-    const seenDoc = new Set<string>();
-    for (const row of [...pdfRows as typeof docRows, ...docRows]) {
-      if (seenDoc.has(row.sourceId)) continue;
-      seenDoc.add(row.sourceId);
-      hits.push({ sourceId: row.sourceId, title: row.title, kind: row.kind, hitKind: 'document', snippet: excerptAround(row.text, term) });
-    }
-    return hits.slice(0, 30);
-  }
 
   // Upgrade saved vector regions in place. Other drawings keep their original representation.
   db.exec('BEGIN IMMEDIATE');
@@ -1932,10 +1807,13 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   }
 
   const library = openLibrary(db);
+  const catalog = openCatalog(db);
+  const attachments = openAssetCleanup(db,assetsDir,scanArchive);
   configureZotero(zoteroDirectory);
   return {
-    db, library, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, listSources, moveToCollection, listTrash, searchAll, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
-    readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, findPdfPages, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
+    sweepAttachments: attachments.sweep,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
+    readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,

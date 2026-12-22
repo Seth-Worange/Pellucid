@@ -1,4 +1,4 @@
-import { validProfile, type AccountData, type Profile } from '../../../shared/account.ts';
+import { avatarSize, validProfile, type AccountData, type Profile } from '../../../shared/account.ts';
 import type { CloudStatus } from '../../../shared/cloud-sync.ts';
 
 const graphemes = new Intl.Segmenter(undefined, {granularity:'grapheme'});
@@ -14,12 +14,37 @@ type Badge = {
   revision?:number;
 };
 let badge:Badge|undefined;
+let statusSnapshot:{token:string;value:CloudStatus;at:number}|undefined;
+// Only for the first paint of account settings. Never reuse a sign-in attempt,
+// another Hub's state, or the previous user's controls after a session change.
+export function cachedStatus(token:string) {
+  const saved=statusSnapshot;
+  return saved && saved.token===token && saved.value.authSession===badge?.session &&
+    Date.now()-saved.at<30_000 ? saved.value : undefined;
+}
+export function rememberStatus(token:string,value?:CloudStatus) {
+  updateTitleAccount(value);
+  statusSnapshot=value?.authSession && value.email && !value.mail && !value.oauthPending
+    ? {token,value,at:Date.now()} : undefined;
+}
 const listeners = new Set<()=>void>();
 export const subscribeAccount = (notify:()=>void) => {
   listeners.add(notify);
   return () => { listeners.delete(notify); };
 };
 export const titleAccount = () => badge;
+
+// The title bar and the editor share a tiny, session-scoped decoded thumbnail.
+let thumbnail:{pixels:string;image:ImageData}|undefined;
+export function portraitImage(pixels:string) {
+  if (thumbnail?.pixels===pixels) return thumbnail.image;
+  const raw=atob(pixels);
+  const rgba=new Uint8ClampedArray(raw.length);
+  for (let i=0;i<raw.length;i++) rgba[i]=raw.charCodeAt(i);
+  const image=new ImageData(rgba,avatarSize,avatarSize);
+  if (badge?.pixels===pixels) thumbnail={pixels,image};
+  return image;
+}
 
 let cached:{session:string;data:AccountData;at:number}|undefined;
 export const cachedAccount = (session?:string) => session && cached?.session===session ? cached.data : undefined;
@@ -49,6 +74,8 @@ export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profi
   } else {
     cached=undefined;
     pending=undefined;
+    statusSnapshot=undefined;
+    thumbnail=undefined;
     badge = session && status?.email ? {session,profileSession,plan:status.plan,fallback:initial(status.email)} : undefined;
   }
   listeners.forEach(notify=>notify());
@@ -57,6 +84,7 @@ export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profi
 export function updateTitlePortrait(session:string,profile:Profile) {
   // Never paint a previous account or replace an edit with a slower initial read.
   if (badge?.profileSession!==session || !validProfile(profile) || (badge.revision ?? -1)>=profile.revision) return;
+  if (badge.pixels!==profile.avatar) thumbnail=undefined;
   badge = {...badge,name:profile.displayName,pixels:profile.avatar,revision:profile.revision};
   listeners.forEach(notify=>notify());
 }

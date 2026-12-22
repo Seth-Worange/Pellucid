@@ -1,4 +1,5 @@
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
+import { ChatTurnSlot, createTurnObserver } from './ChatTurnSlot.tsx';
 import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
 import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
@@ -281,9 +282,9 @@ export interface QueuedQuestion {
 }
 
 interface ChatPanelProps {
+  targetTurnId?: string;
   locale: Locale;
   sourceKind: SourceKind;
-  sourceTitle: string;
   hasAnnotations: boolean;
   turns: Turn[];
   insights: Insight[];
@@ -348,8 +349,8 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  active = true,
-  locale, sourceKind, sourceTitle, hasAnnotations, turns, insights, hubStatus, token, busy,
+  active = true, targetTurnId,
+  locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
@@ -473,6 +474,55 @@ export function ChatPanel({
   };
 
   const aiEnabled = hubStatus.aiEnabled;
+  const [observeTurn] = useState(createTurnObserver);
+  const canCollect = !ephemeralMode && Boolean(onCollectTurn);
+  const canOpenWebUrl = Boolean(onOpenWebCitationUrl);
+  const canOpenLibrary = Boolean(onOpenLibraryCitation);
+  // Appending a reply or typing in the composer does not change earlier turns.
+  const replacement = streaming ? replacingTurnId : undefined;
+  const replacementQuestion = replacement ? pendingQuestion : undefined;
+  const replacementStatus = replacement ? streamStatus : undefined;
+  const replacementSteps = replacement ? streamSteps : undefined;
+  const replacementActive = !!replacement && active;
+  const history = useMemo(() => turns.map((turn, index) => {
+    const isReplacing = replacement === turn.id;
+    return (
+      <ChatTurnSlot key={turn.id} observe={observeTurn} question={turn.question}
+        defer={turns.length > 24 && index < turns.length - 6 && !isReplacing && targetTurnId !== turn.id}>
+        <ChatTurnItem
+          locale={locale}
+          turn={turn}
+          savedCount={savedCountByTurnId.get(turn.id) ?? 0}
+          busy={busy}
+          canRegenerate={aiEnabled}
+          ephemeral={ephemeralMode}
+          canCollect={canCollect}
+          canOpenWebUrl={canOpenWebUrl}
+          isReplacing={isReplacing}
+          live={isReplacing && replacementActive}
+          liveQuestion={isReplacing ? replacementQuestion : undefined}
+          streamStatus={isReplacing ? replacementStatus : undefined}
+          streamSteps={isReplacing ? replacementSteps : undefined}
+          preview={isReplacing ? preview : undefined}
+          onCite={stableCite}
+          onLocate={stableLocate}
+          onOpenLibrary={canOpenLibrary ? stableOpenLibrary : undefined}
+          onOpenWebUrl={stableOpenWebUrl}
+          onSave={stableSave}
+          onCollect={stableCollect}
+          onEdit={stableEdit}
+          onRegenerate={stableRegenerate}
+          onSwitchRevision={stableSwitchRevision}
+          onDelete={stableDelete}
+          onOpenSaved={stableOpenSaved}
+        />
+      </ChatTurnSlot>
+    );
+  }), [turns, locale, savedCountByTurnId, busy, aiEnabled, ephemeralMode, canCollect, canOpenWebUrl,
+    canOpenLibrary, targetTurnId, observeTurn, replacement, replacementQuestion, replacementStatus,
+    replacementSteps, replacementActive, preview, stableCite, stableLocate, stableOpenLibrary, stableOpenWebUrl,
+    stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
+
   const favModels: ModelOption[] = (() => {
     const list = [...(hubStatus.aiFavoriteModels ?? [])];
     const currentId = activeModel || hubStatus.aiModel || '';
@@ -714,39 +764,7 @@ export function ChatPanel({
             </div>
           )}
 
-          {turns.map(turn => {
-            const isReplacing = Boolean(streaming && replacingTurnId === turn.id);
-            return (
-              <div key={turn.id} className="chat-turn-slot">
-                <ChatTurnItem
-                  locale={locale}
-                  turn={turn}
-                  savedCount={savedCountByTurnId.get(turn.id) ?? 0}
-                  busy={busy}
-                  canRegenerate={aiEnabled}
-                  ephemeral={ephemeralMode}
-                  canCollect={!ephemeralMode && Boolean(onCollectTurn)}
-                  canOpenWebUrl={Boolean(onOpenWebCitationUrl)}
-                  isReplacing={isReplacing}
-                  liveQuestion={isReplacing ? pendingQuestion : undefined}
-                  streamStatus={isReplacing ? streamStatus : undefined}
-                  streamSteps={isReplacing ? streamSteps : undefined}
-                  preview={isReplacing ? preview : undefined}
-                  onCite={stableCite}
-                  onLocate={stableLocate}
-                  onOpenLibrary={onOpenLibraryCitation ? stableOpenLibrary : undefined}
-                  onOpenWebUrl={stableOpenWebUrl}
-                  onSave={stableSave}
-                  onCollect={stableCollect}
-                  onEdit={stableEdit}
-                  onRegenerate={stableRegenerate}
-                  onSwitchRevision={stableSwitchRevision}
-                  onDelete={stableDelete}
-                  onOpenSaved={stableOpenSaved}
-                />
-              </div>
-            );
-          })}
+          {history}
 
           {streaming && !replacingTurnId && (
             <div className="chat-turn">
@@ -789,6 +807,7 @@ export function ChatPanel({
               )}
               <div className="chat-ai-row">
                 <StreamingReplyBody
+                  active={active}
                   locale={locale}
                   streamStatus={streamStatus}
                   streamSteps={streamSteps}
@@ -1144,16 +1163,20 @@ function InterruptedReply({ preview, locale }: { preview: ChatPreview; locale: L
   </details>;
 }
 
+const pausedSubscription = () => () => {};
+
 function StreamingReplyBody({
-  locale, streamStatus, streamSteps, preview,
+  active, locale, streamStatus, streamSteps, preview,
 }: {
+  active: boolean;
   locale: Locale;
   streamStatus?: string;
   streamSteps?: string[];
   preview: ChatPreview;
 }) {
-  const { text: partial, thinking: partialThinking, seconds: thinkingSeconds } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  const { text: partial, thinking: partialThinking, seconds: thinkingSeconds } = useSyncExternalStore(active ? preview.subscribe : pausedSubscription, preview.getSnapshot);
   const [started] = useState(() => performance.now());
+  if (!active) return null;
   const waiting = (!partialThinking || !!partial) && <WaitTime locale={locale} since={started} />;
   return (
     <div className="chat-ai-body">
@@ -1208,7 +1231,7 @@ function StreamingReplyBody({
 
 const ChatTurnItem = memo(function ChatTurnItem({
   locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
-  isReplacing, liveQuestion, streamStatus, streamSteps, preview,
+  live, isReplacing, liveQuestion, streamStatus, streamSteps, preview,
   onCite, onLocate, onOpenLibrary, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   locale: Locale;
@@ -1219,6 +1242,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   ephemeral?: boolean;
   canCollect?: boolean;
   canOpenWebUrl?: boolean;
+  live: boolean;
   isReplacing?: boolean;
   liveQuestion?: string;
   streamStatus?: string;
@@ -1367,6 +1391,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
       <div className="chat-ai-row">
         {isReplacing && preview ? (
           <StreamingReplyBody
+            active={live}
             locale={locale}
             streamStatus={streamStatus}
             streamSteps={streamSteps}

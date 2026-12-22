@@ -76,7 +76,7 @@ revoke all on function pellucid_private.file_refs(jsonb),pellucid_private.track_
 -- Dedicated capability, separate from the operator token and user sessions.
 -- Pending -> deleting is a durable fence. Neither a timeout nor a failed
 -- Worker response permits a stale client to republish a deleted reference.
-create or replace function public.pellucid_file_gc(proof text, action text, args jsonb)
+create or replace function pellucid_private.file_gc_request(proof text, action text, args jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare uid uuid; job record; work jsonb:='[]'; corpus text;
 begin
@@ -117,6 +117,11 @@ begin
   end if;
   raise invalid_parameter_value;
 end $$;
+revoke all on function pellucid_private.file_gc_request(text,text,jsonb) from public,authenticated;
+grant execute on function pellucid_private.file_gc_request(text,text,jsonb) to anon;
+create or replace function public.pellucid_file_gc(proof text, action text, args jsonb)
+returns jsonb language sql security invoker set search_path=''
+return pellucid_private.file_gc_request(proof,action,args);
 revoke all on function public.pellucid_file_gc(text,text,jsonb) from public,authenticated;
 grant execute on function public.pellucid_file_gc(text,text,jsonb) to anon;
 commit;

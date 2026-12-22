@@ -7,7 +7,7 @@ import worker,{FileBudget} from '../r2-worker.mjs';
 
 const proof='a'.repeat(64);
 const sha=value=>createHash('sha256').update(value).digest('hex');
-const migration='20261222031500_pellucid_012_file_gc';
+const migration='20261222083124_pellucid_012_file_gc';
 
 test('only newly purged, unreferenced attachments qualify after the grace period',async t=>{
   const db=new PGlite();
@@ -95,6 +95,17 @@ test('scheduled cleanup retries both services, protects the budget and requires 
     return Response.json(true);
   });
   await budget({op:'initialize'});
+  const check=async keys=>{
+    const body=JSON.stringify(keys);
+    return worker.fetch(new Request('https://test.invalid/'+key,{method:'POST',body,
+      headers:{Authorization:'Bearer fake','X-Pellucid-Device':device,'content-length':String(body.length)}}),env);
+  };
+  const calls=[];
+  env.FILES.head=async path=>{calls.push(path);return path===owner+'/'+key?{}:null;};
+  assert.equal((await check([key,key])).status,400);
+  assert.deepEqual(await (await check([key,sha('other')])).json(),[true,false]);
+  assert.deepEqual(calls,[owner+'/'+key,owner+'/'+sha('other')]);
+  assert.equal(kv.get('totals').reads,2);
   assert.equal((await request('PUT')).status,204);
   await budget({op:'pause'});
   await collect();
@@ -111,6 +122,8 @@ test('scheduled cleanup retries both services, protects the budget and requires 
   assert.equal(kv.get('totals').bytes,3);
   assert.equal(kv.get('owner:'+owner),3);
   assert.equal((await request('HEAD')).status,404);
+  assert.deepEqual(await (await check([key,sha('other')])).json(),[false,false]);
+  assert.equal(calls.length,3);
   assert.equal((await budget({op:'confirm',owner,key,size:3})).status,409);
   assert.equal((await request('PUT')).status,204);
   assert.equal(stage,'active');

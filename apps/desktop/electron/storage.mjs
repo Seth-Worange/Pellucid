@@ -17,15 +17,16 @@ async function inventory(root, strict) {
         if (strict) throw Error('检测到符号链接，请先检查资料目录');
         continue;
       }
-      const kind = category || (Object.hasOwn(folders, name) ? folders[name] : name.startsWith(database) ? 'database' : 'other');
+      const kind = category || (Object.hasOwn(folders, name) ? folders[name] :
+        name===database+'-wal' || name===database+'-shm' ? 'journal' : name.startsWith(database) ? 'database' : 'other');
       if (item.isDirectory()) await walk(name, kind);
       else if (item.isFile()) {
         const info = await lstat(join(root, name)).catch(err => {
           if (strict || err.code !== 'ENOENT') throw err;
         });
         if (!info?.isFile()) continue;
-        bytes[kind] += info.size;
-        files.push(name);
+        bytes[kind] = (bytes[kind] ?? 0) + info.size;
+        if (strict) files.push(name);
       } else if (strict) throw Error('目录中包含不支持的特殊文件');
     }
   }
@@ -37,6 +38,54 @@ export async function describeStorage(path) {
   const { bytes, total } = await inventory(path, false);
   const disk = await statfs(path).catch(() => null);
   return { path, bytes, total, free: disk ? disk.bavail * disk.bsize : null };
+}
+
+// Only Chromium HTTP caches. Cookies, site storage, the library and downloaded
+// originals have different lifetimes and never participate in this policy.
+export function cacheManager(config, sessions) {
+  const choices=[64,128,256,512,1024,2048];
+  const initial=256;
+  let limit=initial;
+  let queue=readFile(config,'utf8').then(raw=>{
+    const saved=Number(raw);
+    if (choices.includes(saved)) limit=saved;
+  }).catch(()=>{});
+  async function inspect() {
+    const sizes=await Promise.all(sessions.map(s=>s.getCacheSize()));
+    if (sizes.some(size=>!Number.isSafeInteger(size) || size<0)) throw Error('Cache unavailable');
+    return sizes;
+  }
+  const sum=sizes=>sizes.reduce((total,size)=>total+size,0);
+  async function run(action,value) {
+    if (action==='limit') {
+      if (!choices.includes(value)) throw Error('Invalid cache limit');
+      const temp=config+'.'+randomUUID()+'.tmp';
+      try {
+        await writeFile(temp,String(value),{flag:'wx',mode:0o600});
+        await rename(temp,config);
+        limit=value;
+      } finally { await unlink(temp).catch(()=>{}); }
+    } else if (!['status','clear','check'].includes(action)) throw Error('Unknown cache action');
+    let sizes=await inspect();
+    if (action==='clear') {
+      await Promise.all(sessions.map(s=>s.clearCache()));
+      sizes=await inspect();
+    } else if (action!=='status' && sum(sizes)>limit*1_000_000) {
+      // Electron evicts a whole session. Clear the largest first and stop
+      // as soon as the combined footprint is within the selected limit.
+      for (const index of sizes.map((_,i)=>i).sort((a,b)=>sizes[b]-sizes[a])) {
+        if (sum(sizes)<=limit*1_000_000) break;
+        if (sizes[index]) await sessions[index].clearCache();
+        sizes=await inspect();
+      }
+    }
+    return {used:sum(sizes),limit,choices};
+  }
+  return (action,value)=>{
+    const result=queue.then(()=>run(action,value));
+    queue=result.catch(()=>{});
+    return result;
+  };
 }
 
 export async function readLocation(config, fallback) {

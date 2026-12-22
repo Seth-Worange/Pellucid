@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { ChatProject } from '../../shared/protocol.ts';
+import type { CatalogResult, ChatProject } from '../../shared/protocol.ts';
 import { normalizeMathDelimiters, PDF_INDEX_BATCH, WEB_LIVE_ARCHIVE, type PdfIndexStatus } from '../../shared/protocol.ts';
 import { test, type TestContext } from 'node:test';
 import { HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, imageAttachmentAnchor, insightMarkdown, type AnswerEvent, type ContextPreview, type NoteSaveResult, type NotionExportTarget, type Reading, type Source, type SourceSummary, type SynthesizeEvent } from '../../shared/protocol.ts';
@@ -437,6 +437,65 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
+test('catalog reuses unchanged summaries and immediately reflects captures, edits and trash', async t => {
+  const {call,capture,hub,auth}=await fixture(t);
+  const read=async (revision='',q='')=>{
+    const response=await call('/v1/catalog?'+new URLSearchParams({revision,q}));
+    assert.equal(response.statusCode,200,response.body.slice(0,200));
+    assert.equal(response.headers['cache-control'],'no-store');
+    return response.json<CatalogResult>();
+  };
+  assert.equal((await hub.inject({url:'/v1/catalog',headers:{host:auth.host}})).statusCode,401);
+  const initial=await read();
+  assert.deepEqual(initial.snapshot?.sources,[]);
+  const {id}=await capture('match in archived content');
+  const added=await read(initial.revision,'match');
+  assert.equal(added.snapshot?.sources[0]?.id,id);
+  assert.equal(added.hits[0]?.sourceId,id);
+  const again=await read(added.revision,'archived');
+  assert.equal(again.snapshot,undefined);
+  assert.equal(again.hits[0]?.sourceId,id);
+  assert.equal((await read(again.revision,'unrelated')).hits.length,0);
+  const path='/v1/sources/'+id;
+  assert.equal((await call(path,{pinned:true},'PUT')).statusCode,200);
+  const pinned=await read(again.revision);
+  assert.equal(pinned.snapshot?.sources[0]?.pinned,true);
+  assert.equal((await call(path,undefined,'DELETE')).statusCode,200);
+  const trashed=await read(pinned.revision,'match');
+  assert.deepEqual(trashed.snapshot?.sources,[]);
+  assert.deepEqual(trashed.hits,[]);
+  assert.equal(trashed.snapshot?.trashSummary.count,1);
+  assert.equal(trashed.snapshot?.trash[0]?.id,id);
+  assert.equal((await call('/v1/trash/'+id+'/restore',{})).statusCode,200);
+  const restored=await read(trashed.revision,'match');
+  assert.equal(restored.snapshot?.trashSummary.count,0);
+  assert.equal(restored.hits[0]?.sourceId,id);
+});
+
+test('catalog revision follows committed summaries, ignores reading position and resets after restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'pellucid-catalog-'));
+  let store=openStore(dir);
+  t.after(async()=>{store.db.close();await rm(dir,{recursive:true,force:true});});
+  const {db,library}=store;
+  db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<205)
+    INSERT INTO sources(id,title,url,versionId) SELECT n,'Item','https://example.org/'||n,'v'||n FROM seq`);
+  assert.equal(store.listSources().length,200);
+  assert.equal(store.sourceCount(),205);
+  const before=library.revision();
+  db.exec("BEGIN; UPDATE sources SET title='temporary'; ROLLBACK");
+  library.saveProgress('1',1,'digest');
+  assert.equal(library.revision(),before);
+  db.exec("UPDATE journal_mode_flag SET active=0; INSERT INTO notes(source_id,body) VALUES('1','Remote note'); UPDATE journal_mode_flag SET active=1");
+  const received=library.revision();
+  assert.notEqual(received,before);
+  library.addCollections(['testing']);
+  const modified=library.revision();
+  assert.notEqual(modified,received);
+  db.close();
+  store=openStore(dir);
+  assert.notEqual(store.library.revision(),modified);
+});
+
 test('the welcome guide is a real library document, seeded once and never overwritten on replay', async t => {
   const { call } = await fixture(t);
   const guide = async (firstRun: boolean) => (await call('/v1/local/welcome', { english: false, firstRun })).json<{ source: Source | null }>().source;
@@ -628,6 +687,23 @@ test('chat can append a cited screenshot note without overwriting handwriting or
   assert.equal((await reading()).noteRevision, draft.noteRevision);
   const reverted = await call(path + '/organizer/undo', { revision: draft.noteRevision });
   assert.equal(reverted.json().note.body, hand);
+});
+
+test('focused translation keeps the selection and a smaller evidence budget than broad reading',async t=>{
+  const {call,capture}=await fixture(t,async function*(){ yield 'unused'; });
+  const content=Array.from({length:38},(_,i)=>'Section '+i+' '+('abcdefghij '.repeat(19))).join('\n\n');
+  const {id}=await capture(content);
+  async function context(question:string) {
+    const response=await call('/v1/sources/'+id+'/context',{id:randomUUID(),question,selection,
+      livePage:{url:article,text:content}});
+    assert.equal(response.statusCode,200);
+    return response.json<ContextPreview>().citations;
+  }
+  const focused=await context('翻译选中的内容'), broad=await context('概括全文');
+  const length=(items:ContextPreview['citations'])=>items.reduce((sum,item)=>sum+item.text.length,0);
+  assert.equal(focused[0].kind,'selection');
+  assert.ok(length(focused)<=6000);
+  assert.ok(length(broad)>6000);
 });
 
 test('chat limits document and note context, requires write intent and keeps temporary history off disk', async t => {

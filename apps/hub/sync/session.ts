@@ -195,7 +195,8 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
           if (code==='PGRST202') throw new SignInError('accountUpgrade',503);
           if (response.status===409) throw new SignInError('deviceChanged',409);
         }
-        if (code==='PGRST202' && (path.endsWith('/pellucid_read_many') || path.endsWith('/pellucid_text_usage'))) return null;
+        if (code==='PGRST202' && (path.endsWith('/pellucid_read_many') || path.endsWith('/pellucid_read_delta') ||
+          path.endsWith('/pellucid_text_usage'))) return null;
         if (response.status===413 || error?.message==='document too large') throw new HttpError(413,'单篇资料超出同步大小限制');
         if (response.status===409 && error?.message==='pellucid_file_recheck' && path.endsWith('/pellucid_sync'))
           throw new HttpError(424,'云端附件需要重新核对');
@@ -628,7 +629,11 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       if (result?.deleted!==user.id) throw new SignInError('deleteUnknown',502);
       currentUser(expected);
     },
-    rpc,
+    rpc:Object.assign(rpc,{
+      async readDelta(requests:{key:string;have:Record<string,string>}[],chats:boolean,web:boolean) {
+        return api('/rest/v1/rpc/pellucid_read_delta',{device_id:device,requests,include_chats:chats,include_web:web},await access());
+      },
+    }),
     async profile(expected:string, profile?:Profile, refreshPlan=false, includeInfo=false):Promise<AccountData & {plan?:Plan}> {
       if (!worker || !session || expected!==authSession) throw new HttpError(401,'请重新打开账号设置');
       const jwt = await access();

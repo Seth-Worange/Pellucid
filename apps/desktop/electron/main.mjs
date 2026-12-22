@@ -6,7 +6,7 @@ import { cloudCredential } from './credential-vault.mjs';
 import { createUpdates, updateHistory } from './updates.mjs';
 import { accountDefaults, accountProxy } from './account-service.mjs';
 import { oauthURL } from './oauth.mjs';
-import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from './storage.mjs';
+import { cacheManager, copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from './storage.mjs';
 import { noteFilename, saveNoteFile } from './note-files.mjs';
 import { Agent, request } from 'node:http';
 import { homedir } from 'node:os';
@@ -414,6 +414,7 @@ async function serveWorkbench(incoming) {
       // Static assets can load alongside the Hub. Keep API requests behind its verified startup.
       if (startingHub) await startingHub;
       const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
+        || (incoming.method === 'POST' && url.pathname === '/v1/storage/attachments')
         || (incoming.method === 'PUT' && url.pathname === '/v1/settings')
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
         || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
@@ -764,7 +765,12 @@ if (!singleLock) {
       }
     } finally { savingFile = false; }
   });
+  let cache;
   handle('storage', async () => ({ ...await describeStorage(dataDir), fixedLocation }));
+  handle('cache', (action,value) => {
+    if (!['status','clear','limit'].includes(action)) throw Error('Invalid cache command');
+    return cache(action,value);
+  });
   handle('storage-change', async english => {
     if (fixedLocation || migrating || updating || quitting || savingFile) return false;
     const pick = await dialog.showOpenDialog(mainWindow, {
@@ -940,6 +946,14 @@ if (!singleLock) {
         app.dock?.setIcon(brandIcon(256));
       }
       protocol.handle('pellucid', serveWorkbench);
+      cache=cacheManager(join(app.getPath('userData'),'cache-limit'),[
+        session.defaultSession,session.fromPartition('persist:pellucid-web'),
+      ]);
+      const trim=()=>void cache('check').catch(()=>{});
+      trim();
+      const cacheTimer=setInterval(trim,5*60_000);
+      cacheTimer.unref();
+      app.once('will-quit',()=>clearInterval(cacheTimer));
       if (!existsSync(join(dist, 'index.html'))) throw new Error('请先构建 Pellucid 桌面工作台');
       if (process.platform === 'win32') app.setAppUserModelId(preview ? 'app.pellucid.preview' : 'app.pellucid.desktop');
       const updaterPath = join(here, 'updater-vendor.cjs');

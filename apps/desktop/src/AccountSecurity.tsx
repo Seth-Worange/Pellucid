@@ -52,10 +52,10 @@ export function AccountSecurity({locale,status,email,session,busy,waiting,rechec
     if (op==='signOutOthers') setNotice(l('其他设备已退出登录','Signed out of all other devices'));
   }
   useEffect(()=>{
-    if (checked.current || waiting) return;
+    if (checked.current || waiting || Date.now()-(status.devicesCheckedAt??0)<60_000) return;
     checked.current=true;
     void execute('devices');
-  },[waiting]);
+  },[waiting,status.devicesCheckedAt]);
   function confirm() {
     if (!action || waiting) return;
     if (action.op==='deleteAccount') {

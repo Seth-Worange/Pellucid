@@ -111,7 +111,7 @@ const cloudFetch=globalThis.fetch=async(url,init)=>{
     return Response.json({user:{id:uid,email,user_metadata:{pellucid_plan:'pro',pellucid_admin:true},app_metadata:metadata},access_token:token,refresh_token:token,expires_in:3600});
   }
   // This fixture intentionally uses a pre-006 server.
-  if(['/rest/v1/rpc/pellucid_read_many','/rest/v1/rpc/pellucid_text_usage'].includes(path))
+  if(['/rest/v1/rpc/pellucid_read_many','/rest/v1/rpc/pellucid_read_delta','/rest/v1/rpc/pellucid_text_usage'].includes(path))
     return Response.json({code:'PGRST202'},{status:404})
   if(['/rest/v1/rpc/pellucid_sync','/rest/v1/rpc/pellucid_admin','/rest/v1/rpc/pellucid_admin_console'].includes(path)){
     const kind=path.endsWith('admin_console')?'open':path.endsWith('admin')?'admin':'sync';

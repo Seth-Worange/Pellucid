@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { avatarSize } from '../../../shared/account.ts';
-import { cachedAccount, initial, passwordSaved, readAccount, rememberAccount, subscribeAccount, titleAccount, updateTitleAccount, updateTitlePortrait } from '../src/account-profile.ts';
+import { cachedAccount, cachedStatus, initial, passwordSaved, readAccount, rememberAccount, rememberStatus, subscribeAccount, titleAccount, updateTitleAccount, updateTitlePortrait } from '../src/account-profile.ts';
 
 const session = id => ({authSession:id, profileSession:id, email:'reader@example.org'});
 const avatar = Buffer.alloc(avatarSize * avatarSize * 4, 128).toString('base64');
 const profile = {revision:1, displayName:'林', avatar, bio:''};
+
+test('immediate account preview stays within the same Hub and live session',t=>{
+  t.after(()=>rememberStatus('hub'));
+  const status={...session('one'),devices:[{id:'one'}]};
+  rememberStatus('hub',status);
+  assert.equal(cachedStatus('hub'),status);
+  assert.equal(cachedStatus('other'),undefined);
+  rememberStatus('hub',{...status,oauthPending:true});
+  assert.equal(cachedStatus('hub'),undefined);
+  rememberStatus('hub',status);
+  updateTitleAccount(session('two'));
+  assert.equal(cachedStatus('hub'),undefined);
+  rememberStatus('hub',status);
+  rememberStatus('hub');
+  assert.equal(cachedStatus('hub'),undefined);
+});
 
 test('the title keeps the latest saved portrait across status polls and clears it on account changes', t => {
   let changes = 0;

@@ -5,7 +5,7 @@ import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } f
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 import { AccountDialog, AccountInfo } from './AccountControls.tsx';
-import { passwordSaved, updateTitleAccount } from './account-profile.ts';
+import { cachedStatus, passwordSaved, rememberStatus } from './account-profile.ts';
 import { AccountCard, formatCloudBytes } from './AccountCard.tsx';
 import { AccountIdentities, AccountLogin, AccountPassword, LoginWindow } from './AccountAuth.tsx';
 import type { Plan } from '../../../shared/account.ts';
@@ -15,7 +15,7 @@ type Connection = {locale:Locale;token:string;api:Api};
 type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
 type Command = {op:string; [key:string]:unknown};
-type Version = {text:string;deleted:boolean;purged?:boolean};
+type Version = {text:string;deleted:boolean;purged?:boolean;missing?:boolean};
 type Versions = {local:Version;cloud:Version & {invalid?:boolean}};
 
 function sameAccount(a?:CloudStatus,b?:CloudStatus) {
@@ -23,7 +23,7 @@ function sameAccount(a?:CloudStatus,b?:CloudStatus) {
 }
 
 function matchesConflict(status:CloudStatus|undefined,row:CloudStatus['conflicts'][number]) {
-  return status?.conflicts.some(c=>c.key===row.key && c.rev===row.rev && c.generation===row.generation);
+  return status?.conflicts.some(c=>c.key===row.key && c.rev===row.rev && c.generation===row.generation && c.sourceRev===row.sourceRev);
 }
 
 export function CloudSettings(props:Props) {
@@ -39,8 +39,8 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const syncView=view==='sync';
   const [linkTarget,setLinkTarget]=useState<OAuthProvider>();
   const l = (zh:string,en:string) => L(locale,zh,en);
-  const [status,setStatus] = useState<CloudStatus>();
-  const currentStatus=useRef<CloudStatus>(undefined);
+  const [status,setStatus] = useState<CloudStatus|undefined>(()=>view==='account' ? cachedStatus(token) : undefined);
+  const currentStatus=useRef(status);
   const [files,setFiles] = useState(false);
   const [chats,setChats] = useState(false);
   const [web,setWeb] = useState(false);
@@ -58,7 +58,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const applyStatus=useCallback((next?:CloudStatus)=>{
     const previous=currentStatus.current;
     currentStatus.current=next;
-    if (next || previous?.authSession) updateTitleAccount(next);
+    if (next || previous?.authSession) rememberStatus(token,next);
     if (!next || !sameAccount(previous,next)) {
       compareSequence.current++;
       setConfirm(undefined);
@@ -77,7 +77,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       setCompare(value=>value && matchesConflict(next,value) ? value : undefined);
     }
     setStatus(next);
-  },[]);
+  },[token]);
   const read = useCallback(() => api<CloudStatus>('/v1/cloud/status',token),[api,token]);
   const cancelMail=useCallback((attempt:string)=>api('/v1/cloud/action',token,{op:'cancelEmail',attempt}),[api,token]);
   const onPlan=useCallback((session:string,plan:Plan)=>{
@@ -90,7 +90,6 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     }).catch(()=>{}); // The regular local status poll will retry.
   },[applyStatus,read]);
   useLayoutEffect(()=>{
-    applyStatus(undefined);
     setBusy('');setError('');setReadError('');
     return ()=>{
       lifetime.current++;
@@ -273,7 +272,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       </section> : <>
         <AccountCard storageOnly={syncView} key={status.authSession ?? status.profileSession ?? status.email} email={status.email} locale={locale} api={api} token={token}
           openAdmin={status.admin===true && status.profileSession && status.error!=='login' && adminConsoleUrl(status.adminUrl) && !confirm ? openAdmin : undefined}
-          plan={status.plan ?? 'free'} onPlan={onPlan} session={status.profileSession} usageVersion={usageVersion} waiting={waiting}
+          plan={status.plan ?? 'free'} onPlan={onPlan} session={status.profileSession} usageVersion={usageVersion} waiting={waiting && busy!=='devices'}
           textUsage={status.textUsage} signOut={()=>signOut()}>
           {data=><>
           {status.email && status.authSession && status.error!=='login' && status.error!=='binding' &&
@@ -343,25 +342,26 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         {syncView && status.conflicts.length>0 && <section className="settings-card settings-stack">
           <strong>{l('同步冲突','Sync conflicts')}</strong>
           {status.conflicts.map(row=><div className="settings-stack" key={row.key} ref={compare?.key===row.key ? reviewedRow : undefined}>
-            <div className="section-head"><span>{row.title || l('资料库变更','Library changes')}</span>
+            <div className="section-head"><span>{row.title || l('资料库变更','Library changes')}{row.key.startsWith('web:') && l(' · 同一网址',' · Same URL')}</span>
               <button type="button" className="tool-btn" aria-expanded={compare?.key===row.key}
                 onClick={()=>compare?.key===row.key ? setCompare(undefined) : void inspect(row)}>
                 {compare?.key===row.key ? l('收起','Collapse') : l('查看','Review')}</button></div>
             {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation &&
               <div className="sync-versions">{(['local','cloud'] as const).map(use=>
               <div key={use} className="settings-stack">
-                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}</strong>
+                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].missing ? l(' · 尚未导入',' · Not imported') : compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}</strong>
                 {use==='cloud' && compare.cloud.invalid && <p className="error" role="alert">{l('云端数据格式异常，无法应用','Cloud data is invalid and cannot be applied.')}</p>}
                 {compare[use].text && <textarea rows={7} readOnly aria-label={use==='local'?l('本机版本','Local version'):l('云端版本','Cloud version')} value={compare[use].text}/>}
-                <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({
+                {!compare[use].missing && <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({
                   ...(compare[use].purged && {title:l('确认彻底删除？','Delete permanently?'),label:l('彻底删除','Delete permanently')}),
                   message:compare[use].purged ? (use==='cloud' ?
                     l('将永久删除这台设备上的资料，包括未同步的笔记、批注和问答。无法撤销。','This permanently deletes the local copy, including unsynced notes, annotations and conversations.') :
                     l('将永久删除云端和其他同步设备上的资料，包括云端的新修改。无法撤销。','This permanently deletes the cloud copy and its latest edits across syncing devices.')) :
+                    compare.local.missing ? l('将云端版本导入本机？原有云端资料会保留。','Import the cloud version on this device? The cloud copy will be kept.') :
                     use==='local' ? l('按本机版本处理冲突？云端冲突内容将被覆盖。','Resolve using this device? Conflicting cloud edits will be replaced.') :
                     l('按云端版本处理冲突？本机冲突内容将被覆盖。','Resolve using the cloud? Conflicting local edits will be replaced.'),
-                  action:{op:'resolve',key:row.key,rev:row.rev,generation:row.generation,use}
-                })}>{compare[use].purged ? l('确认删除','Confirm deletion') : use==='local'?l('保留本机版本','Keep local'):l('保留云端版本','Keep cloud')}</button></div>
+                  action:{op:'resolve',key:row.key,rev:row.rev,generation:row.generation,sourceRev:row.sourceRev,use}
+                })}>{compare[use].purged ? l('确认删除','Confirm deletion') : use==='local'?l('保留本机版本','Keep local'):compare.local.missing?l('重试导入','Retry import'):l('保留云端版本','Keep cloud')}</button></div>}
               </div>)}</div>}
           </div>)}
         </section>}

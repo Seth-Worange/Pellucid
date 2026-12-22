@@ -106,8 +106,13 @@ test('idle sync backs off, edits bypass idle time, wake is debounced and failure
   assert.equal(plan.due(time+599_999,()=>false),false);
   assert.equal(plan.due(time+600_000,()=>false),true);
   assert.equal(plan.due(time+5_000,()=>true),true);
+  assert.equal(plan.due(time+5_000,progress=>progress),false);
+  assert.equal(plan.due(time+30_000,progress=>progress),true);
   assert.equal(plan.wake(time+29_999),false);
   assert.equal(plan.wake(time+30_000),true);
+  plan.success(time,true);
+  assert.equal(plan.due(time+5_000,()=>true),false);
+  assert.equal(plan.due(time+10_000,()=>true),true);
   plan.fail(time,time+750_000);
   assert.equal(plan.wake(time+300_000),false);
   assert.equal(plan.due(time+749_999,()=>true),false);
@@ -521,16 +526,56 @@ test('unexpected batch order, stale revisions and excessive response bytes do no
   }
 });
 
+test('a delta uses the advertised snapshot, appends turns once and preserves edits during flight',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const id=a.store.createNote('Delta').id;
+  const note='evidence'.repeat(5000);
+  a.store.saveNote(id,note,0);
+  const turn=randomUUID();
+  a.store.saveTurn(id,{id:turn,question:'first',answer:'first answer',citations:[]});
+  for (const side of [a,b]) side.sync.enable('one',false,true,true);
+  await a.sync.sync(rpc);
+  await b.sync.sync(rpc);
+  b.store.db.exec("CREATE TEMP TRIGGER prevent_rebuild BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT,'old turn deleted'); END");
+  const next=randomUUID();
+  a.store.saveTurn(id,{id:next,question:'second',answer:'second answer',citations:[]});
+  a.store.db.prepare("UPDATE turns SET created_at='2099-01-01T00:00:00.000Z' WHERE id=?").run(next);
+  await a.sync.sync(rpc);
+  const cursor=b.sync.state().cursor;
+  const doc=rows.get(id)!;
+  rpc.readDelta=async()=>[{key:id,rev:doc.rev,body:{},same:[],hidden:[],total:1}];
+  await assert.rejects(b.sync.sync(rpc),/incomplete field inventory/);
+  rpc.readDelta=async()=>[{key:id,rev:doc.rev,body:{},same:['unknown'],hidden:[],total:1}];
+  await assert.rejects(b.sync.sync(rpc),/invalid reused/);
+  assert.equal(b.sync.state().cursor,cursor);
+  rpc.readDelta=async requests=>{
+    assert.equal(requests[0].key,id);
+    assert.match(requests[0].have.note,/^[a-f0-9]{64}$/);
+    b.store.saveNote(id,'edited while loading',1);
+    const body={...doc.body};
+    delete body.note;
+    return [{key:id,rev:doc.rev,body,same:['note'],hidden:[],total:Object.keys(doc.body).length}];
+  };
+  await b.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body.note,'edited while loading');
+  assert.deepEqual(b.store.reading(id).turns.map(t=>t.id),[turn,next]);
+  assert.equal(b.store.db.prepare('SELECT count(*) n FROM sync_conflicts').get()?.n,0);
+});
+
 test('only a missing batch RPC enables cached fallback to individual reads',async t=>{
   const {sync}=library(t),{rpc,rows}=service();
   const user={id:randomUUID(),email:'batch@example.invalid'},device=randomUUID();
   sync.enable(user.id,false);
-  let probes=0,reads=0;
+  let probes=0,reads=0,deltaProbes=0;
   const session=cloudSession(authEnv,device,async(url,init)=>{
     const body=JSON.parse(String(init?.body));
     if (String(url).endsWith('/verify')) return Response.json({user,access_token:'test',refresh_token:'test',expires_in:3600});
     assert.equal(new Headers(init?.headers).get('Authorization'),'Bearer test');
     assert.equal(body.device_id,device);
+    if (String(url).endsWith('/pellucid_read_delta')) {
+      deltaProbes++;
+      return Response.json({code:'PGRST202'},{status:404});
+    }
     if (String(url).endsWith('/pellucid_read_many')) {
       assert.deepEqual(body.keys,[...rows.keys()]);
       if (++probes===1) return Response.json({message:'sync paused'},{status:423});
@@ -547,6 +592,7 @@ test('only a missing batch RPC enables cached fallback to individual reads',asyn
   await sync.sync(session.rpc);
   for (let rev=4;rev<=5;rev++) rows.set(randomUUID(),{rev,body:{}});
   await sync.sync(session.rpc);
+  assert.equal(deltaProbes,1);
   assert.equal(probes,2);
   assert.equal(reads,5);
   assert.equal(sync.state().cursor,5);
@@ -863,6 +909,7 @@ test('attachments are hashed and deduplicated, PDF is downloaded on demand, posi
   const shared=new Map<string,Buffer>();
   let tamper=false;
   const req=async (key:string,method:string,bytes?:Buffer)=>{
+    if(method==='POST') return new Response(null,{status:405}); // old Worker
     if(method==='PUT') { assert.equal(hash(bytes!),key);shared.set(key,bytes!); }
     const body=shared.get(key);
     return new Response(method==='GET' && body ? new Uint8Array(tamper ? Buffer.from('bad') : body) : null,{status:body ? 200:404});
@@ -933,6 +980,38 @@ test('keeping a local copy after a remote purge rechecks collected attachments w
   assert.ok(rows.get(pdf.id)?.body['image:'+image]);
 });
 
+test('PDF windows deduplicate, bound writes and resume after a failed chunk without publishing a partial descriptor',async t=>{
+  const {store,dir}=library(t);
+  const path=join(dir,'large.pdf');
+  const first=Buffer.alloc(4*1024*1024,1),last=Buffer.from('last');
+  first.write('%PDF-1.7');
+  writeFileSync(path,Buffer.concat([first,first,last]));
+  const {id}=store.importPdf({path});
+  const calls:string[]=[];
+  let fail=true;
+  const budget=fileBudget(store,async(key,method,bytes)=>{
+    calls.push(method);
+    if (method==='POST') {
+      assert.deepEqual(JSON.parse(bytes!.toString()),[hash(first),hash(last)]);
+      return Response.json([false,false]);
+    }
+    if (method==='HEAD') return new Response(null,{status:404});
+    if (key===hash(last) && fail) throw Error('interrupted');
+    await new Promise(resolve=>setTimeout(resolve,5));
+    return new Response(null,{status:204});
+  });
+  const files=syncFiles(store,dir,budget.request);
+  const parts:Parts={};
+  await assert.rejects(files.prepare(id,parts),/interrupted/);
+  assert.equal(parts.pdf,undefined);
+  assert.deepEqual(calls,['POST','PUT','PUT']);
+  assert.equal(store.db.prepare('SELECT reads FROM sync_file_budget').get()?.reads,2);
+  fail=false;
+  await files.prepare(id,parts);
+  assert.deepEqual(calls,['POST','PUT','PUT','HEAD','PUT']);
+  assert.deepEqual(JSON.parse(String(parts.pdf)).chunks,[hash(first),hash(first),hash(last)]);
+});
+
 test('late attachment opt-in, out-of-order position and missing linked file do not block text sync',async t=>{
   const a=library(t),b=library(t),{rpc}=service();
   const file=join(a.dir,'linked.pdf');
@@ -971,18 +1050,222 @@ test('late attachment opt-in, out-of-order position and missing linked file do n
   assert.equal(a.store.db.prepare('SELECT count(*) AS n FROM sync_outbox').get()?.n,1);
 });
 
-test('a duplicate web address on a second device cannot silently remove the cloud item', async t => {
+test('a duplicate web address joins independent edits, uses one remote key and keeps both local IDs', async t => {
   const a=library(t),b=library(t),{rpc,rows}=service();
   const item={url:'https://example.org/duplicate',title:'Paper',markdown:'Text'};
   const source=a.store.capture(item);
-  b.store.capture(item);
-  a.sync.enable('one',false);
-  b.sync.enable('one',false);
+  const other=b.store.capture({...item,url:item.url+'#heading'});
+  const mark=(comment:string)=>({id:randomUUID(),comment,anchor:{exact:'Text',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16)}});
+  a.store.addAnnotation(source.id,mark('A'));
+  b.store.addAnnotation(other.id,mark('B'));
+  b.store.saveNote(other.id,'Local note',0);
+  const turn=randomUUID();
+  a.store.saveTurn(source.id,{id:turn,question:'Q',answer:source.id,citations:[
+    {kind:'document',text:'Text',id:'1',sourceId:source.id,versionId:source.versionId},
+  ]});
+  a.sync.enable('one',false,true,true);
+  b.sync.enable('one',false,true,true);
   await a.sync.sync(rpc);
   await b.sync.sync(rpc);
-  const row=b.store.db.prepare('SELECT * FROM sync_conflicts WHERE key=?').get(source.id)!;
-  assert.throws(()=>b.sync.resolve(source.id,Number(row.rev),0,'local'));
+  await a.sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+  assert.throws(()=>b.sync.resolve(source.id,1,0,'local'));
   assert.ok(rows.get(source.id)?.body.meta);
+  assert.equal(rows.has(other.id),false);
+  assert.equal(b.sync.remoteKey(other.id),source.id);
+  assert.equal(a.store.annotations(source.id).length,2);
+  assert.equal(b.store.annotations(other.id).length,2);
+  assert.equal(b.store.db.prepare('SELECT source_id FROM turns WHERE id=?').get(turn)?.source_id,other.id);
+  const answer=b.store.db.prepare('SELECT citations,answer FROM turns WHERE id=?').get(turn)!;
+  assert.equal(JSON.parse(String(answer.citations))[0].versionId,other.versionId);
+  assert.equal(JSON.parse(String(answer.citations))[0].sourceId,other.id);
+  assert.equal(answer.answer,source.id);
+  assert.equal(a.store.noteVersion(source.id).body,'Local note');
+  a.store.saveNote(source.id,'Second edit',1);
+  await a.sync.sync(rpc);
+  await replica(b.store).sync(rpc);
+  assert.equal(b.store.noteVersion(other.id).body,'Second edit');
+  b.store.trashSource(other.id);
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.listTrash().length,1);
+  b.store.purgeSource(other.id);
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.deepEqual(rows.get(source.id)?.body,{});
+  assert.equal(a.store.listTrash().length,0);
+});
+
+test('turning on offline web text after matching two links asks before replacing different archives',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/hidden',title:'Same'};
+  const left=a.store.capture({...item,markdown:'older capture'});
+  const right=b.store.capture({...item,markdown:'other capture'});
+  a.sync.enable('one',false,false,true);
+  b.sync.enable('one',false,false,false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+  b.store.saveNote(right.id,'new note',0);
+  await b.sync.sync(rpc);
+  assert.equal(rows.get(left.id)!.body['version:'+left.versionId],'older capture');
+  b.sync.enable('one',false,false,true);
+  await b.sync.sync(rpc);
+  const row=b.store.db.prepare('SELECT * FROM sync_conflicts').get()!;
+  assert.equal(row.related,right.id);
+  assert.equal(b.store.archive(right.id,right.versionId),'other capture');
+  assert.equal(rows.get(left.id)!.body['version:'+left.versionId],'older capture');
+  b.sync.resolve(String(row.key),Number(row.rev),1,'cloud');
+  await b.sync.sync(rpc);
+  assert.equal(b.store.archive(right.id,right.versionId),'other capture');
+  assert.equal(b.store.archive(right.id,b.store.source(right.id).versionId),'older capture');
+  assert.equal(b.store.noteVersion(right.id).body,'new note');
+  assert.equal(b.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+});
+
+test('a cloud tombstone while a same-URL decision is pending cannot remove the independent local copy',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/race',title:'Same',markdown:'Text'};
+  const left=a.store.capture(item).id,right=b.store.capture(item).id;
+  a.store.saveNote(left,'cloud',0); b.store.saveNote(right,'unsent',0);
+  a.sync.enable('one',false); b.sync.enable('one',false);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT related FROM sync_conflicts').get()?.related,right);
+  a.store.purgeSource(left);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  assert.equal(b.store.noteVersion(right).body,'unsent');
+  assert.equal(b.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+  assert.equal(rows.get(right)?.body.note,'unsent');
+  assert.deepEqual(rows.get(left)?.body,{});
+});
+
+test('a busy reader defers matching without publishing a duplicate or overwriting edits',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/in-use',title:'Same',markdown:'Text'};
+  const left=a.store.capture(item).id,right=b.store.capture(item).id;
+  let active=true;
+  const sync=replica(b.store,key=>active && key===right);
+  a.sync.enable('one',false);sync.enable('one',false);
+  await a.sync.sync(rpc);await sync.sync(rpc);
+  assert.equal(rows.has(right),false);
+  b.store.saveNote(right,'still typing',0);
+  active=false;
+  await sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+  assert.equal(rows.get(left)?.body.note,'still typing');
+  assert.equal(rows.has(right),false);
+});
+
+test('review reports an unimported document, never a purge, and restores a web capture deleted during review',async t=>{
+  const {createCloud}=await import('./sync/cloud.ts');
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const email='reader@example.org';
+  const cloud=createCloud(b.store,{dataDir:b.dir,env:{
+    PELLUCID_SUPABASE_URL:'https://project.supabase.co',PELLUCID_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_test',
+  },cloudFetch:async(url,init)=>{
+    if (String(url).endsWith('/verify')) return Response.json({user:{id:randomUUID(),email},access_token:'token',refresh_token:'refresh',expires_in:3600});
+    if (String(url).endsWith('/pellucid_read_delta')) return Response.json({code:'PGRST202'},{status:404});
+    const {op,args}=JSON.parse(String(init?.body));
+    if (op==='register') return Response.json([]);
+    if (op==='text_usage') return Response.json({used:1,limit:100});
+    return Response.json(await rpc(op,args));
+  }});
+  t.after(()=>cloud.close());
+  const item={url:'https://example.org/late',title:'Shared URL',markdown:'Body'};
+  const left=a.store.capture(item).id,right=b.store.capture(item).id;
+  a.store.saveNote(left,'online',0);b.store.saveNote(right,'offline',0);
+  a.sync.enable('one',false);await a.sync.sync(rpc);
+  await cloud.act({op:'verify',email,code:'123456'});
+  const initial=await cloud.act({op:'enable',merge:true,files:false});
+  const row=initial.conflicts[0];
+  assert.equal(row.title,'Shared URL');
+  assert.match(cloud.compare(row.key).local.text,/offline/);
+  assert.equal(cloud.compare(row.key).local.purged,false);
+  b.store.purgeSource(right);
+  const review=cloud.status().conflicts[0];
+  assert.equal(cloud.compare(review.key).local.missing,true);
+  assert.equal(cloud.compare(review.key).local.purged,false);
+  await assert.rejects(cloud.act({op:'resolve',...row,use:'cloud'}));
+  await assert.rejects(cloud.act({op:'resolve',...review,use:'local'}));
+  const resolved=await cloud.act({op:'resolve',...review,use:'cloud'});
+  assert.equal(resolved.conflicts.length,0);
+  assert.equal(b.store.noteVersion(right).body,'online');
+  assert.equal(rows.get(left)?.body.note,'online');
+  assert.equal(rows.has(right),false);
+  for (const entry of [a.store.createNote('New'),a.store.importMarkdown({markdown:'Some text'}),
+    a.store.importPdf({base64:Buffer.from('%PDF-1.4 test').toString('base64')})]) {
+    await a.sync.sync(rpc);
+    const incoming=rows.get(entry.id)!;
+    b.store.db.prepare('INSERT INTO sync_conflicts(key,rev,remote) VALUES(?,?,?)').run(entry.id,incoming.rev,JSON.stringify(incoming.body));
+    assert.equal(cloud.compare(entry.id).local.missing,true);
+    assert.equal(cloud.compare(entry.id).local.purged,false);
+    assert.throws(()=>b.sync.resolve(entry.id,incoming.rev,0,'local'));
+    assert.ok(rows.get(entry.id)?.body.meta);
+  }
+});
+
+test('legacy duplicate after the cursor is reconciled without deleting either cloud record',async t=>{
+  const a=library(t),{rpc,rows}=service();
+  const {id}=a.store.capture({url:'https://example.org/legacy',title:'Diy-LLM',markdown:'offline text'});
+  a.sync.enable('one',false,true,false);
+  await a.sync.sync(rpc);
+  const key=randomUUID(),versionId=randomUUID();
+  const body={...rows.get(id)!.body};
+  delete body['version:'+JSON.parse(body.meta).versionId];
+  body.meta=JSON.stringify({...JSON.parse(body.meta),versionId});
+  body['version:'+versionId]=WEB_LIVE_ARCHIVE;
+  await rpc('push',{key,base:0,patch:body,remove:[]});
+  const rev=rows.get(key)!.rev;
+  a.store.db.prepare('INSERT INTO sync_conflicts(key,rev,remote,omitted) VALUES(?,?,?,?)').run(key,rev,JSON.stringify(body),'[]');
+  a.store.db.prepare('UPDATE sync_state SET cursor=?').run(rev);
+  a.store.db.prepare("UPDATE sources SET updated_at='2024-01-01' WHERE id=?").run(id);
+  assert.throws(()=>a.sync.resolve(key,rev,0,'local'));
+  await a.sync.sync(rpc);
+  assert.equal(a.store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+  assert.equal(a.store.db.prepare('SELECT count(*) n FROM sources').get()!.n,1);
+  assert.equal(a.store.db.prepare('SELECT updated_at FROM sources WHERE id=?').get(id)!.updated_at,'2024-01-01');
+  assert.equal(a.store.archive(id,a.store.source(id).versionId),'offline text');
+  assert.ok(rows.get(id)!.body.meta && rows.get(key)!.body.meta);
+  const secondary=[key,id].sort()[1];
+  await rpc('push',{key:secondary,base:rows.get(secondary)!.rev,patch:{note:'later edit'},remove:[]});
+  await a.sync.sync(rpc);
+  assert.equal(a.store.noteVersion(id).body,'later edit');
+  await rpc('push',{key:secondary,base:rows.get(secondary)!.rev,patch:{},remove:Object.keys(rows.get(secondary)!.body)});
+  await a.sync.sync(rpc);
+  assert.equal(a.store.noteVersion(id).body,'later edit');
+});
+
+test('conflicting notes on one URL require review and reject decisions after another edit',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/review',title:'Same',markdown:'Text'};
+  const left=a.store.capture(item).id,right=b.store.capture(item).id;
+  a.store.saveNote(left,'cloud',0); b.store.saveNote(right,'local',0);
+  a.sync.enable('one',false);b.sync.enable('one',false);
+  await a.sync.sync(rpc);await b.sync.sync(rpc);
+  const row=b.store.db.prepare('SELECT * FROM sync_conflicts').get()!;
+  assert.equal(row.related,right);
+  assert.equal(rows.has(right),false);
+  assert.equal(rows.get(left)?.body.note,'cloud');
+  b.store.saveNote(right,'new local',1);
+  assert.throws(()=>b.sync.resolve(String(row.key),Number(row.rev),1,'cloud'));
+  b.sync.resolve(String(row.key),Number(row.rev),2,'local');
+  await b.sync.sync(rpc);await a.sync.sync(rpc);
+  assert.equal(a.store.noteVersion(left).body,'new local');
+  assert.equal(rows.has(right),false);
+});
+
+test('independent notes, Markdown and PDF imports with matching content are never joined by title or hash',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const sources=[a,b].map(({store,sync},i)=>{
+    const ids=[store.createNote('Same'),store.importMarkdown({markdown:'# Same'}),
+      store.importPdf({base64:Buffer.from('%PDF-1.4 matching').toString('base64')})].map(r=>r.id);
+    for (const key of ids) store.saveNote(key,'device '+i,0);
+    sync.enable('one',false);
+    return ids;
+  });
+  await a.sync.sync(rpc);await b.sync.sync(rpc);await a.sync.sync(rpc);
+  for (const {store} of [a,b]) {
+    assert.equal(store.db.prepare('SELECT count(*) n FROM sources').get()!.n,6);
+    assert.equal(store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+    for (const [i,ids] of sources.entries()) for (const key of ids) assert.equal(store.noteVersion(key).body,'device '+i);
+  }
 });
 
 test('Supabase default email links are scoped to the configured project, purpose and email',async t=>{

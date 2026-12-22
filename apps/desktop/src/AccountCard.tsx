@@ -38,7 +38,8 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
   const load=useCallback(async (profile?:Profile,refreshPlan=false,force=false)=>{
     if (!session) return;
     const id=++sequence.current;
-    setBusy(profile?'save':'load');
+    const background=!profile && !refreshPlan && !!cachedAccount(session);
+    if (!background) setBusy(profile?'save':'load');
     setError(undefined);
     try {
       const result:ProfileResult=await (profile || refreshPlan
@@ -49,8 +50,10 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
         if (result.plan) onPlan(session,result.plan);
         else if (refreshPlan) setError('plan');
         setData(cachedAccount(session)??result);
-        setDraft(undefined);
-        setPhoto(undefined);
+        if (!background) {
+          setDraft(undefined);
+          setPhoto(undefined);
+        }
       }
     } catch (err) {
       if (sequence.current===id) {
@@ -60,7 +63,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
         setError(code);
       }
     } finally {
-      if (sequence.current===id) setBusy(undefined);
+      if (!background && sequence.current===id) setBusy(undefined);
     }
   },[api,session,token,onPlan]);
   useEffect(()=>{
@@ -172,7 +175,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
       </div>
       {!draft && <div className="actions account-tools">
         {data && <button type="button" className="tool-btn" aria-label={edit} title={edit} disabled={blocked}
-          onClick={()=>{setError(undefined);setDraft(data.profile);}}>
+          onClick={()=>{sequence.current++;setError(undefined);setDraft(data.profile);}}>
           <Pencil size={14}/><span>{edit}</span></button>}
         {session && <button type="button" className="icon-btn sm" aria-label={l('刷新账户和登录方式','Refresh account and sign-in methods')}
           title={l('刷新账户和登录方式','Refresh account and sign-in methods')} disabled={blocked} onClick={()=>void load(undefined,true)}><RefreshIcon busy={busy==='load'}/></button>}

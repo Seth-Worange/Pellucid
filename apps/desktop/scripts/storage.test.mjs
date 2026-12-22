@@ -3,8 +3,45 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from '../electron/storage.mjs';
+import { cacheManager, copyLibrary, describeStorage, insideApplication, migrationTarget, previousLibrary, readLocation, reconnectLibrary } from '../electron/storage.mjs';
 import { openStore } from '../../hub/store.ts';
+
+test('HTTP cache limit persists, trims the largest session first and never touches site data',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'pellucid-cache-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const config=join(root,'limit');
+  const calls=[];
+  const sessions=[10,90].map((n,index)=>{
+    let bytes=n*1_000_000;
+    return {getCacheSize:async()=>bytes,clearCache:async()=>{calls.push(index);bytes=0;},
+      clearStorageData:()=>assert.fail('must preserve website data')};
+  });
+  const cache=cacheManager(config,sessions);
+  assert.equal((await cache('check')).used,100_000_000);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(cache('limit',-1));
+  await assert.rejects(cache('limit','64'));
+  const [after,recheck]=await Promise.all([cache('limit',64),cache('status')]);
+  assert.deepEqual(after,recheck);
+  assert.equal(after.used,10_000_000);
+  assert.deepEqual(calls,[1]);
+  const restarted=cacheManager(config,sessions);
+  assert.equal((await restarted('status')).limit,64);
+  assert.equal((await restarted('clear')).used,0);
+  assert.deepEqual(calls,[1,0,1]);
+  await writeFile(config,'invalid');
+  assert.equal((await cacheManager(config,sessions)('status')).limit,256);
+});
+
+test('storage separates SQLite recovery files from documents and never treats them as browser cache',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'pellucid-measure-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  for(const name of ['pellucid.sqlite','pellucid.sqlite-wal','pellucid.sqlite-shm']) await writeFile(join(root,name),'data');
+  const {bytes,total}=await describeStorage(root);
+  assert.equal(total,12);
+  assert.equal(bytes.database,4);
+  assert.equal(bytes.journal,8);
+});
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pellucid-path-')));

@@ -175,6 +175,17 @@ export interface SourceSummary extends Source {
   deletedAt?: string;
 }
 
+export interface CatalogResult {
+  revision: string;
+  hits: SearchHit[];
+  snapshot?: {
+    sources: SourceSummary[];
+    collections: string[];
+    trash: SourceSummary[];
+    trashSummary: { count: number; stamp: string };
+  };
+}
+
 export interface LocalMarkdownImport {
   plainText?: boolean;
   path?: string;

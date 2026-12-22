@@ -24,7 +24,7 @@ type Options={
 export function noteLeases(store:Store,{managed,session,restoringOffline,rpc,transfer,now=Date.now}:Options) {
   const leases=new Map<string,Entry>();
   const queue=new Map<string,Promise<unknown>>();
-  const conflicted=store.db.prepare('SELECT 1 FROM sync_conflicts WHERE key=?');
+  const conflicted=store.db.prepare('SELECT 1 FROM sync_conflicts WHERE ? IN (key,related)');
   const pending=store.db.prepare('SELECT 1 FROM sync_outbox WHERE key=?');
   const base=store.db.prepare('SELECT rev FROM sync_base WHERE key=?');
   function serial<T>(key:string,work:()=>Promise<T>) {

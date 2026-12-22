@@ -403,9 +403,18 @@ function applyDocument(store: Store, key: string, parts: Parts) {
   // rolls back the entire remote edit rather than applying a partial document.
   const names = Object.keys({ ...before, ...parts }).filter(k => before[k] !== parts[k]);
   const affected = new Set(names.map(k => k.split(':')[0]));
+  // A chronological append cannot invalidate existing foreign keys, rowids
+  // or insights. Out-of-order inserts and parent changes still rebuild.
+  const added=names.filter(k=>k.startsWith('turns:'));
+  let appendTurns=false;
+  if (current && added.length && !affected.has('chat_sessions') && added.every(k=>!Object.hasOwn(before,k))) {
+    const last=db.prepare('SELECT max(coalesce(created_at,\'null\')) AS stamp FROM turns WHERE source_id=?').get(key)?.stamp;
+    appendTurns=!last || added.every(k=>String(JSON.parse(parts[k]).created_at).localeCompare(String(last))>0);
+  }
   if (affected.has('chat_sessions')) affected.add('turns');
-  if (affected.has('turns')) affected.add('insights');
+  if (affected.has('turns') && !appendTurns) affected.add('insights');
   for (const [table] of tables.slice().reverse()) {
+    if (table==='turns' && appendTurns) continue;
     if (affected.has(table)) db.prepare('DELETE FROM ' + table + ' WHERE ' + scope(table)
       + (!chats && table==='annotations' ? " AND json_extract(anchor,'$.chat') IS NULL" : '')).run(key);
   }
@@ -414,7 +423,9 @@ function applyDocument(store: Store, key: string, parts: Parts) {
     const columns = Object.keys(schema.shape);
     const fields = table === 'insights' ? columns : ['source_id', ...columns];
     const insert = db.prepare('INSERT INTO ' + table + '(' + fields.join(',') + ') VALUES(' + fields.map(() => '?').join(',') + ')');
-    const rows = Object.entries(parts).filter(([k]) => k.startsWith(table + ':')).map(([k,v]) => {
+    const keys=table==='turns' && appendTurns ? added : Object.keys(parts).filter(k=>k.startsWith(table+':'));
+    const rows = keys.map(k => {
+      const v=parts[k];
       const row = schema.parse(JSON.parse(v));
       if (k !== table + ':' + row.id) throw Error('invalid row identity');
       return { source_id: key, ...row } as Record<string, string | number | null>;

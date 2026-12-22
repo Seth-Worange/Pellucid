@@ -41,7 +41,19 @@ export function openLibrary(db: DatabaseSync) {
       );
       CREATE TABLE IF NOT EXISTS sync_outbox (key TEXT PRIMARY KEY, generation INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS sync_base (key TEXT PRIMARY KEY, rev INTEGER NOT NULL, hashes TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sync_omitted(key TEXT PRIMARY KEY,names TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sync_chat_previous(key TEXT PRIMARY KEY,hashes TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sync_conflicts (key TEXT PRIMARY KEY, rev INTEGER NOT NULL, remote TEXT NOT NULL, omitted TEXT);
+      CREATE TABLE IF NOT EXISTS sync_web_routes (
+        local_id TEXT PRIMARY KEY, remote_id TEXT UNIQUE NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sync_web_copies (
+        remote_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, rev INTEGER NOT NULL, hashes TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sync_web_versions (
+        remote_id TEXT NOT NULL, remote_version TEXT NOT NULL, local_version TEXT NOT NULL,
+        PRIMARY KEY(remote_id,remote_version), UNIQUE(remote_id,local_version)
+      );
       CREATE TABLE IF NOT EXISTS sync_files (hash TEXT PRIMARY KEY, descriptor TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sync_remote_asset_refs (
         source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -75,6 +87,9 @@ export function openLibrary(db: DatabaseSync) {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('sync_conflicts') WHERE name='omitted'").get()) {
       db.exec('ALTER TABLE sync_conflicts ADD COLUMN omitted TEXT');
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sync_conflicts') WHERE name='related'").get()) {
+      db.exec('ALTER TABLE sync_conflicts ADD COLUMN related TEXT');
+    }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('sync_state') WHERE name='include_chats'").get()) {
       db.exec(`ALTER TABLE sync_state ADD COLUMN include_chats INTEGER NOT NULL DEFAULT 0;
         UPDATE sync_state SET include_chats=1 WHERE account IS NOT NULL`);
@@ -90,8 +105,16 @@ export function openLibrary(db: DatabaseSync) {
     // TEMP triggers are scoped to this Hub connection. Remote changes are applied
     // on the same synchronous connection with journaling suspended in-transaction.
     const triggers: string[] = [];
+    // The desktop can reuse its summaries across searches. Invalidate them
+    // even for local-only libraries and while applying a remote transaction.
+    const summaries = new Set(['sources','notes','annotations','turns','insights','knowledge_cards','collections']);
+    db.exec('CREATE TEMP TABLE catalog_revision(n INTEGER); INSERT INTO catalog_revision VALUES(0)');
     for (const [table, [key, columns]] of Object.entries(tracked)) {
       for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+        if (summaries.has(table)) {
+          triggers.push(`CREATE TEMP TRIGGER catalog_${table}_${event} AFTER ${event} ON main.${table}
+            BEGIN UPDATE catalog_revision SET n=n+1; END;`);
+        }
         const row = event === 'DELETE' ? 'OLD' : 'NEW';
         const expr = key.replaceAll('$', row);
         const sourceId = table === 'reading_progress' ? row + '.source_id' : expr;
@@ -112,7 +135,13 @@ export function openLibrary(db: DatabaseSync) {
   });
 
   const zotero = db.prepare('SELECT 1 FROM sources WHERE id=? AND is_zotero=1');
+  const instance = randomUUID();
+  const revision = db.prepare('SELECT n, data_version FROM catalog_revision, pragma_data_version');
   return {
+    revision: () => {
+      const row = revision.get()!;
+      return `${instance}:${row.n}:${row.data_version}`;
+    },
     isZotero: (key: string) => !!zotero.get(key.startsWith('page:') ? key.slice(5) : key),
     collections: () => db.prepare('SELECT name FROM collections ORDER BY name').all().map(row => String(row.name)),
     addCollections(names: string[]) {

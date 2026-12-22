@@ -8,9 +8,18 @@ export function createAnnotationEdits() {
   const pending = new Map<string, Promise<void>>();
   const submitted = new Map<string, AnnotationPatch>();
   const listeners = new Map<string, Set<() => void>>();
+  const pendingListeners = new Set<() => void>();
+  const hasPending = () => drafts.size > 0 || pending.size > 0;
+  let wasPending = false;
+  function notifyPending() {
+    if (wasPending === hasPending()) return;
+    wasPending = !wasPending;
+    pendingListeners.forEach(fn => fn());
+  }
   const notify = (id: string) => listeners.get(id)?.forEach(fn => fn());
   function edit(id: string, text: string) {
     drafts.set(id, text);
+    notifyPending();
     notify(id);
   }
   async function save(id: string, patch: AnnotationPatch, write: (patch: AnnotationPatch) => Promise<void>) {
@@ -24,6 +33,7 @@ export function createAnnotationEdits() {
     // A failed request must not block the next save.
     const tail = operation.catch(() => {});
     pending.set(id, tail);
+    notifyPending();
     try {
       await operation;
       if (text !== undefined && drafts.get(id) === text && submitted.get(id) === patch) {
@@ -33,11 +43,20 @@ export function createAnnotationEdits() {
     } finally {
       if (pending.get(id) === tail) pending.delete(id);
       if (submitted.get(id) === patch) submitted.delete(id);
+      notifyPending();
     }
   }
   return {
-    edit, save,
-    hasPending: () => drafts.size > 0 || pending.size > 0,
+    edit, save, hasPending,
+    discard(id: string) {
+      if (!drafts.delete(id)) return;
+      notify(id);
+      notifyPending();
+    },
+    subscribePending(fn: () => void) {
+      pendingListeners.add(fn);
+      return () => { pendingListeners.delete(fn); };
+    },
     draft: (id: string) => drafts.get(id),
     subscribe(id: string, fn: () => void) {
       const group = listeners.get(id) ?? new Set<() => void>();

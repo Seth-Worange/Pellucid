@@ -87,6 +87,7 @@ export interface CloudStatus {
   filesAvailable: boolean;
   device: string;
   devices: { id: string; label: string; seen: string; ref?:string }[];
+  devicesCheckedAt?:number;
   email?: string;
   plan?: Plan;
   admin?: boolean;
@@ -110,6 +111,6 @@ export interface CloudStatus {
   includeWeb?: boolean;
   lastSync?: number;
   error?: 'network' | 'login' | 'configuration' | 'binding' | 'file' | 'paused' | 'credential' | 'textLimit' | 'rateLimit';
-  conflicts: { key:string; title:string; rev:number; generation:number }[];
+  conflicts: { key:string; title:string; rev:number; generation:number; sourceRev?:number }[];
   received: number;
 }

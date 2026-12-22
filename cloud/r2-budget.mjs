@@ -259,6 +259,16 @@ export class FileBudget {
         if (!state.enabled) return rejectReservation(kv,today,507,'paused');
         const prior=input.key && kv.get('object:'+input.owner+':'+input.key);
         if (typeof prior==='string' && input.method!=='PUT') return [404,{}];
+        if (input.method==='CHECK') {
+          const keys=input.keys;
+          if (!Array.isArray(keys) || keys.length<1 || keys.length>8 ||
+              keys.some(k=>typeof k!=='string' || !/^[a-f0-9]{64}$/.test(k))) return [400,{}];
+          const check=keys.filter(k=>typeof kv.get('object:'+input.owner+':'+k)!=='string');
+          if (state.reads+check.length>limits.reads) return rejectReservation(kv,today,429,'reads');
+          state.reads+=check.length;
+          kv.put('totals',state);
+          return [200,{check}];
+        }
         if (input.method === 'PUT') {
           if (!valid(input.size) || input.size === 0 || input.size > maxChunk) return [413,{error:'invalid size'}];
           const key = 'owner:' + input.owner;

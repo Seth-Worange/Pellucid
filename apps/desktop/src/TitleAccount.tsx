@@ -1,15 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { UserRound } from 'lucide-react';
 import { avatarSize } from '../../../shared/account.ts';
-import { initial, readAccount, subscribeAccount, titleAccount, updateTitlePortrait, type AccountApi } from './account-profile.ts';
+import { initial, portraitImage, readAccount, subscribeAccount, titleAccount, updateTitlePortrait, type AccountApi } from './account-profile.ts';
 import { L, type Locale } from './i18n.ts';
 
 export function Portrait({name,pixels}:{name:string;pixels?:string|null}) {
   const canvas=useRef<HTMLCanvasElement>(null);
   useLayoutEffect(()=>{
     if (!pixels || !canvas.current) return;
-    const rgba=Uint8ClampedArray.from(atob(pixels),c=>c.charCodeAt(0));
-    canvas.current.getContext('2d')?.putImageData(new ImageData(rgba,avatarSize,avatarSize),0,0);
+    canvas.current.getContext('2d')?.putImageData(portraitImage(pixels),0,0);
   },[pixels]);
   return pixels ? <canvas width={avatarSize} height={avatarSize} ref={canvas}/> : initial(name);
 }

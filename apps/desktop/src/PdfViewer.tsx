@@ -8,6 +8,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { selectionLayer } from './pdf-selection.ts';
+import { createPageRetirementQueue, sharePageReads } from './pdf-resources.ts';
 import { TextLayerBuilder } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { blobToUploadableDataUrl, uploadImageAsset } from './imageUtils.ts';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -24,6 +25,7 @@ import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+const retirePage = createPageRetirementQueue();
 
 async function pdfPageText(doc: PDFDocumentProxy, pageNumber: number) {
   const page = await doc.getPage(pageNumber);
@@ -244,6 +246,7 @@ function hitTestDrawing(d: PageDrawing, nx: number, ny: number, tol = 0.014): bo
 
 interface PdfViewerProps {
   locale: Locale;
+  visible?: boolean;
   sideBySide?: boolean;
   stacked?: boolean;
   active?: boolean;
@@ -252,7 +255,6 @@ interface PdfViewerProps {
   annotations: Annotation[];
   activeAnnotationId?: string;
   toolbarOpen?: boolean;
-  locateTarget?: { page: number; seq: number };
   citeFlash?: PdfCiteFlash | null;
   onToolbar: (state: FloatingToolbarState | null) => void;
   onOpenAnnotation: (id: string) => void;
@@ -268,10 +270,11 @@ const EMPTY_ANNOTATIONS: Annotation[] = [];
 const EMPTY_DRAWINGS: PageDrawing[] = [];
 
 export const PdfViewer = memo(function PdfViewer({
-  locale, active = true, sideBySide, stacked, sourceId, token, annotations,
-  activeAnnotationId, toolbarOpen, locateTarget, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
+  locale, active = true, visible = active, sideBySide, stacked, sourceId, token, annotations,
+  activeAnnotationId, toolbarOpen, citeFlash, onToolbar: showToolbar, onOpenAnnotation, onIndexStatus, onMetadataTitle, onDrawingsSaved, onOpenExternal, onNotice, onError,
 }: PdfViewerProps) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const readText = useMemo(() => doc && sharePageReads(page => pdfPageText(doc, page)), [doc]);
   const [numPages, setNumPages] = useState(0);
   const [baseSize, setBaseSize] = useState<{ width: number; height: number }>({ width: 612, height: 792 });
   const [scale, setScale] = useState(1);
@@ -681,8 +684,21 @@ export const PdfViewer = memo(function PdfViewer({
     return () => { cancelled = true; };
   }, [doc, onMetadataTitle]);
 
+  // Finish an in-flight index batch, then wait without polling or aborting a write.
+  // A visible split pane and the current tab can both need text for AI questions.
+  const indexGate = useRef<Promise<void> | null>(null);
+  useLayoutEffect(() => {
+    if (active || visible) return;
+    let resume: () => void;
+    indexGate.current = new Promise<void>(resolve => { resume = resolve; });
+    return () => {
+      indexGate.current = null;
+      resume();
+    };
+  }, [active, visible, doc]);
+
   useEffect(() => {
-    if (!indexSource || indexSource.doc !== doc) return;
+    if (!indexSource || indexSource.doc !== doc || !readText) return;
     const controller = new AbortController();
     const { signal } = controller;
     const { digest, headings } = indexSource;
@@ -709,11 +725,13 @@ export const PdfViewer = memo(function PdfViewer({
         if (status.digest === digest) { setIndex(status); onIndexStatus(status); }
         setIndexing(done < totalPages);
         while (done < totalPages) {
+          if (indexGate.current) await indexGate.current;
+          signal.throwIfAborted();
           const startPage = done + 1;
           const pages: string[] = [];
           for (let p = startPage; p <= Math.min(totalPages, done + PDF_INDEX_BATCH); p++) {
             signal.throwIfAborted();
-            pages.push(await pdfPageText(doc, p));
+            pages.push(await readText(p));
           }
           signal.throwIfAborted();
           status = await requestIndex({
@@ -732,23 +750,28 @@ export const PdfViewer = memo(function PdfViewer({
       }
     })();
     return () => controller.abort();
-  }, [doc, indexSource, onIndexStatus, retryIndex, sourceId, token]);
+  }, [doc, indexSource, onIndexStatus, retryIndex, sourceId, token, readText]);
 
   // Local Find still works while indexing or when the Hub index is unavailable.
-  const needsPageTexts = showFind || Boolean(citeFlash?.text && !citeFlash.page);
+  const needsPageTexts = Boolean(showFind && findQuery.trim()) ||
+    Boolean(citeFlash?.text && !citeFlash.page && handledCiteSeqRef.current !== citeFlash.seq);
   useEffect(() => {
-    if (!doc || !needsPageTexts || pageTexts.length) return;
+    if (!needsPageTexts) {
+      if (pageTexts.length) setPageTexts([]);
+      return;
+    }
+    if (!visible || !doc || !readText || pageTexts.length) return;
     let cancelled = false;
     void (async () => {
       const texts: string[] = [];
       for (let p = 1; p <= doc.numPages; p++) {
         if (cancelled) return;
-        texts.push(await pdfPageText(doc, p).catch(() => ''));
+        texts.push((await readText(p).catch(() => '')).toLowerCase());
       }
       if (!cancelled) setPageTexts(texts);
     })();
     return () => { cancelled = true; };
-  }, [doc, needsPageTexts, pageTexts.length]);
+  }, [doc, readText, visible, needsPageTexts, pageTexts.length]);
 
   const measurePage = useCallback((page: number) => pageRefs.current.get(page)?.getBoundingClientRect(), []);
   const captureZoomAnchor = useCallback((pointer?: { x: number; y: number }) => {
@@ -850,7 +873,7 @@ export const PdfViewer = memo(function PdfViewer({
     pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start' });
   }, [numPages, progress]);
 
-  async function followLink(link: PdfLink) {
+  const followLink = useCallback(async (link: PdfLink) => {
     const seq = ++linkSeq.current;
     if (link.url) { onOpenExternal(link.url); return; }
     if (!doc || !link.dest) return;
@@ -863,7 +886,7 @@ export const PdfViewer = memo(function PdfViewer({
     } catch {
       if (seq === linkSeq.current) onNotice?.(L(locale, '无法找到这个链接指向的位置', 'The link destination could not be found'));
     }
-  }
+  }, [doc, jumpToPage, locale, onNotice, onOpenExternal]);
 
   useEffect(() => {
     if (!active || !doc || !numPages || restoredPageRef.current) return;
@@ -872,11 +895,6 @@ export const PdfViewer = memo(function PdfViewer({
     if (saved > 1 && saved <= numPages) jumpToPage(saved, false);
     restoredPageRef.current = true;
   }, [active, doc, jumpToPage, numPages, progress]);
-
-  useEffect(() => {
-    if (!locateTarget) return;
-    jumpToPage(locateTarget.page, false);
-  }, [jumpToPage, locateTarget]);
 
   // Jump ONCE per citeFlash.seq — never include currentPage in deps so user scrolling is NEVER locked!
   useEffect(() => {
@@ -900,7 +918,7 @@ export const PdfViewer = memo(function PdfViewer({
         compactClean.slice(midStart, midStart + 32),
       ].filter(s => s.length >= 8);
       for (const probe of probes) {
-        const found = pageTexts.findIndex(pt => pt.replace(/\s+/g, '').toLowerCase().includes(probe));
+        const found = pageTexts.findIndex(pt => pt.replace(/\s+/g, '').includes(probe));
         if (found >= 0) { targetPage = found + 1; break; }
       }
     }
@@ -908,11 +926,13 @@ export const PdfViewer = memo(function PdfViewer({
     const clamped = Math.max(1, Math.min(numPages, targetPage));
     setActiveCite({ page: clamped, rects: citeFlash.rects, text: cleanText, seq: citeFlash.seq });
     jumpToPage(clamped, false);
-    const timer = setTimeout(() => {
-      setActiveCite(cur => (cur?.seq === citeFlash.seq ? null : cur));
-    }, 4500);
-    return () => clearTimeout(timer);
   }, [citeFlash, jumpToPage, numPages, pageTexts]);
+
+  useEffect(() => {
+    if (!activeCite) return;
+    const timer = setTimeout(() => setActiveCite(null), 4500);
+    return () => clearTimeout(timer);
+  }, [activeCite]);
 
   const fitWidth = useCallback(() => {
     const el = scrollerRef.current;
@@ -1060,7 +1080,7 @@ export const PdfViewer = memo(function PdfViewer({
     if (!q || !pageTexts.length) return [] as number[];
     const list: number[] = [];
     pageTexts.forEach((text, i) => {
-      if (text.toLowerCase().includes(q)) list.push(i + 1);
+      if (text.includes(q)) list.push(i + 1);
     });
     return list;
   }, [findQuery, pageTexts]);
@@ -1096,7 +1116,12 @@ export const PdfViewer = memo(function PdfViewer({
   const pageVisCallbacksRef = useRef(new Map<Element, (visible: boolean) => void>());
   const pageObserverRef = useRef<IntersectionObserver | null>(null);
   useEffect(() => {
+    if (!visible) {
+      for (const notify of pageVisCallbacksRef.current.values()) notify(false);
+      return;
+    }
     const observer = new IntersectionObserver(entries => {
+      if (pageObserverRef.current !== observer) return;
       const map = pageVisCallbacksRef.current;
       for (const entry of entries) map.get(entry.target)?.(entry.isIntersecting);
     }, { root: scrollerRef.current, rootMargin: '600px 0px' });
@@ -1106,7 +1131,7 @@ export const PdfViewer = memo(function PdfViewer({
       observer.disconnect();
       if (pageObserverRef.current === observer) pageObserverRef.current = null;
     };
-  }, [doc]);
+  }, [doc, visible]);
 
   const observePageVisibility = useCallback((el: HTMLElement, onChange: (visible: boolean) => void) => {
     pageVisCallbacksRef.current.set(el, onChange);
@@ -1468,8 +1493,9 @@ export const PdfViewer = memo(function PdfViewer({
           onPointerLeave={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) endPan(event); }}
         >
           {loading && <div className="empty-pad muted">{L(locale, '正在打开 PDF 文档…', 'Opening PDF document…')}</div>}
-          {doc && Array.from({ length: numPages }, (_, i) => i + 1).map(pageNum => (
-            <PdfPageView
+          {doc && Array.from({ length: numPages }, (_, i) => {
+            const pageNum = i + 1;
+            return <PdfPageView
               key={pageNum}
               locale={locale}
               doc={doc}
@@ -1508,8 +1534,8 @@ export const PdfViewer = memo(function PdfViewer({
               onOpenAnnotation={onOpenAnnotation}
               onNotice={onNotice}
               onError={onError}
-            />
-          ))}
+            />;
+          })}
         </div>
         {autoScroll && (
           <div ref={autoScrollRegionRef} className="pdf-autoscroll-region" aria-hidden="true">
@@ -1598,7 +1624,7 @@ const PdfPageView = memo(function PdfPageView({
   const [pdfPage, setPdfPage] = useState<PDFPageProxy | null>(null);
   // Keep the measured page box even when offscreen rendering resources are released.
   const [baseViewport, setBaseViewport] = useState<ReturnType<PDFPageProxy['getViewport']>>();
-  const [visible, setVisible] = useState(pageNum <= 3);
+  const [visible, setVisible] = useState(false);
   const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [matchedCiteRects, setMatchedCiteRects] = useState<PdfRect[]>([]);
   const [drag, setDrag] = useState<{ kind: 'area' | 'rect' | 'ellipse' | 'arrow' | 'note'; x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -1674,31 +1700,29 @@ const PdfPageView = memo(function PdfPageView({
     return () => { selectionRef.current = null; controller.abort(); builder.cancel(); };
   }, [pdfPage, unit, renderError]);
 
+  // Keep page dimensions stable when dropping the raster, links and selection DOM.
+  const pinned = !!(citeHighlight || noteDraft || drag || liveStroke || draftRects);
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (!visible) {
-      // Release offscreen page bitmap buffers, text layer DOM and PDFPageProxy after a grace period so long PDFs stay lean.
-      if (!canvas.width && !canvas.height && !pdfPage) return;
-      const releaseTimer = window.setTimeout(() => {
-        canvas.width = 0;
-        canvas.height = 0;
-        if (tileCanvasRef.current) {
-          tileCanvasRef.current.width = 0;
-          tileCanvasRef.current.height = 0;
-          tileCanvasRef.current.style.display = 'none';
-        }
-        lastPreview.current = null;
-        if (!citeHighlight && !noteDraft) {
-          textLayerRef.current?.replaceChildren();
-          setPdfPage(null);
-        }
-      }, 4500);
-      return () => clearTimeout(releaseTimer);
-    }
-    if (!pdfPage || !unit) return;
+    if (visible || pinned || !pdfPage || !canvas) return;
+    return retirePage(canvas.width * canvas.height * 4, () => {
+      canvas.width = canvas.height = 0;
+      lastPreview.current = null;
+      setLinks([]);
+      setPdfPage(null);
+      pdfPage.cleanup();
+    });
+  }, [visible, pinned, pdfPage]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!visible || !canvas || !pdfPage || !unit) return;
     const hideTileIfReady = () => {
-      if (!tiled && tileCanvasRef.current) tileCanvasRef.current.style.display = 'none';
+      const tile = tileCanvasRef.current;
+      if (!tiled && tile) {
+        tile.style.display = 'none';
+        if (tile.width || tile.height) tile.width = tile.height = 0;
+      }
     };
     const previous = lastPreview.current;
     if (previous?.page === pdfPage && previous.rotation === rotation && previous.scale === previewScale) {
@@ -1708,9 +1732,9 @@ const PdfPageView = memo(function PdfPageView({
     let cancelled = false;
     let task: ReturnType<PDFPageProxy['render']> | undefined;
     const timer = window.setTimeout(async () => {
+      const buffer = document.createElement('canvas');
       try {
         const preview = unit.clone({ scale: previewScale });
-        const buffer = document.createElement('canvas');
         buffer.width = Math.max(1, Math.round(preview.width));
         buffer.height = Math.max(1, Math.round(preview.height));
         task = pdfPage.render({ canvas: buffer, viewport: preview });
@@ -1722,9 +1746,10 @@ const PdfPageView = memo(function PdfPageView({
         lastPreview.current = { page: pdfPage, rotation, scale: previewScale };
         hideTileIfReady();
       } catch (error) { if (!cancelled) renderError(error); }
+      finally { buffer.width = buffer.height = 0; }
     }, previous ? 65 : 0);
     return () => { cancelled = true; clearTimeout(timer); task?.cancel(); };
-  }, [pdfPage, unit, rotation, visible, tiled, previewScale, renderError, !!citeHighlight, !!noteDraft]);
+  }, [pdfPage, unit, rotation, visible, tiled, previewScale, renderError]);
 
   useEffect(() => {
     const tile = tileCanvasRef.current, wrap = wrapRef.current, scroller = scrollerRef.current;
@@ -1754,8 +1779,10 @@ const PdfPageView = memo(function PdfPageView({
       coverage = bounds;
       const rect = { x: bounds.left / box.width, y: bounds.top / box.height,
         w: (bounds.right - bounds.left) / box.width, h: (bounds.bottom - bounds.top) / box.height };
+      let buffer: HTMLCanvasElement | undefined;
       try {
         const region = renderPdfRegion(pdfPage, viewport, rect);
+        buffer = region.canvas;
         task = region.task;
         await task.promise;
         if (cancelled || task !== region.task) return;
@@ -1765,6 +1792,8 @@ const PdfPageView = memo(function PdfPageView({
         Object.assign(tile.style, pdfRectStyle(rect), { display: 'block' });
       } catch (error) {
         if (!cancelled && coverage === bounds) { coverage = undefined; renderError(error); }
+      } finally {
+        if (buffer) buffer.width = buffer.height = 0;
       }
     };
     const schedule = () => { timer ??= window.setTimeout(paint, 45); };
@@ -2034,7 +2063,8 @@ const PdfPageView = memo(function PdfPageView({
     try {
       const { canvas: crop, task } = renderPdfRegion(pdfPage, viewport, norm);
       const png = task.promise.then(() => new Promise<Blob>((resolve, reject) => crop.toBlob(blob =>
-        blob ? resolve(blob) : reject(new Error(L(locale, '无法读取框选区域', 'Could not read the selected region'))), 'image/png')));
+        blob ? resolve(blob) : reject(new Error(L(locale, '无法读取框选区域', 'Could not read the selected region'))), 'image/png')))
+        .finally(() => { crop.width = crop.height = 0; });
       const upload = async () => uploadImageAsset(await blobToUploadableDataUrl(await png), token);
       if (shape) {
         shape.imageAsset = await upload();
@@ -2107,6 +2137,11 @@ const PdfPageView = memo(function PdfPageView({
 
   function overlayStyle(rect: PdfRect) {
     return pdfRectStyle(rotatePdfRect(rect, rotation));
+  }
+
+  if (!visible && !pdfPage && !pinned) {
+    return <div ref={wrapRef} data-pdf-page={pageNum} data-pdf-rotation={rotation}
+      className="pdf-page" style={{ width, height }} />;
   }
 
   return <div

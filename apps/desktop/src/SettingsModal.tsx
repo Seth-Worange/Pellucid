@@ -2,7 +2,7 @@ import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Activity, AlertCircle, Brain, Cable, Check, Cpu, Eye, FileOutput, FileText, FolderOpen,
+  AlertCircle, Brain, Cable, Check, Cpu, Eye, FileOutput, FileText, FolderOpen,
   Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
@@ -593,7 +593,7 @@ export function SettingsModal({
                 </div>}
                 {cloudAvailable && (cloudStorage || !hasStorage)
                   ? !signingIn && <CloudSettings view="sync" reviewNote={reviewNote} locale={locale} token={token} api={apiFetch} onSignIn={onSignIn} navigate={()=>setTab('cloud')}/>
-                  : hasStorage && <StorageSettings locale={locale} />}
+                  : hasStorage && <StorageSettings locale={locale} token={token} api={apiFetch} />}
               </div>}
               {tab === 'cloud' && !signingIn && <CloudSettings view="account" locale={locale} token={token} api={apiFetch} onSignIn={onSignIn}
                 navigate={()=>{setCloudStorage(true);setTab('storage');}}/>}

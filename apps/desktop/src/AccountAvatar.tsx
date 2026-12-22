@@ -4,6 +4,7 @@ import { avatarSize, type Plan } from '../../../shared/account.ts';
 import { L, type Locale } from './i18n.ts';
 
 import { Portrait } from './TitleAccount.tsx';
+import { portraitImage } from './account-profile.ts';
 const names = {free:'Free',plus:'Plus',pro:'Pro'};
 
 export function AccountAvatar({pixels,name,plan,changeImage,disabled,pick}:{
@@ -42,9 +43,11 @@ export async function readPhoto(file:File) {
     const frame=document.createElement('canvas');
     frame.width=Math.max(1,Math.round(w*scale));
     frame.height=Math.max(1,Math.round(h*scale));
-    const ctx=frame.getContext('2d')!;
-    ctx.imageSmoothingQuality='high';
-    ctx.drawImage(image,0,0,frame.width,frame.height);
+    const bitmap=await createImageBitmap(file,{
+      resizeWidth:frame.width,resizeHeight:frame.height,resizeQuality:'high',
+    });
+    try { frame.getContext('2d')!.drawImage(bitmap,0,0); }
+    finally { bitmap.close(); }
     return frame;
   } finally { URL.revokeObjectURL(url); }
 }
@@ -52,8 +55,7 @@ export async function readPhoto(file:File) {
 export function savedPhoto(pixels:string) {
   const frame=document.createElement('canvas');
   frame.width=frame.height=avatarSize;
-  const rgba=Uint8ClampedArray.from(atob(pixels),c=>c.charCodeAt(0));
-  frame.getContext('2d')!.putImageData(new ImageData(rgba,avatarSize,avatarSize),0,0);
+  frame.getContext('2d')!.putImageData(portraitImage(pixels),0,0);
   return frame;
 }
 
@@ -74,6 +76,12 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
   const l=(zh:string,en:string)=>L(locale,zh,en);
   const [view,setView]=useState(centre);
   const drag=useRef<{id:number;x:number;y:number;scale:number}|null>(null);
+  const pending=useRef<{frame:number;x:number;y:number}|undefined>(undefined);
+  function cancelFrame() {
+    if (pending.current) cancelAnimationFrame(pending.current.frame);
+    pending.current=undefined;
+  }
+  useLayoutEffect(()=>cancelFrame,[]);
   const size=Math.min(photo.width,photo.height);
   const side=size/view.zoom;
   const reset=l('重置裁剪','Reset crop');
@@ -81,10 +89,11 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
   const enlarge=l('放大','Zoom in');
   const maxZoom=4;
   const move=l('拖动或用方向键移动图片','Drag or use arrow keys to move the picture');
-  function adjust(x:number,y:number,zoom=view.zoom) {
+  function adjust(x:number,y:number,zoom=view.zoom,redraw=false) {
     zoom=Math.min(maxZoom,Math.max(1,Math.round(zoom*100)/100));
     const clamp=(n:number,length:number)=>Math.sign(n)*Math.min(Math.abs(n),(length-size/zoom)/2);
-    setView({x:clamp(x,photo.width),y:clamp(y,photo.height),zoom});
+    const nextX=clamp(x,photo.width),nextY=clamp(y,photo.height);
+    setView(v=>!redraw && v.x===nextX && v.y===nextY && v.zoom===zoom ? v : {x:nextX,y:nextY,zoom});
   }
   useLayoutEffect(()=>{
     const canvas=preview.current!;
@@ -104,7 +113,7 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
   useLayoutEffect(()=>{
     const canvas=preview.current!;
     const ctx=canvas.getContext('2d')!;
-    ctx.imageSmoothingQuality='high';
+    ctx.imageSmoothingQuality=drag.current ? 'low' : 'high';
     ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.drawImage(photo,(photo.width-side)/2+view.x,(photo.height-side)/2+view.y,side,side,0,0,canvas.width,canvas.height);
   },[photo,preview,side,view]);
@@ -117,10 +126,29 @@ export function AvatarCrop({photo,preview,locale,disabled,pick}:{
         drag.current={id:e.pointerId,x:view.x+e.clientX*scale,y:view.y+e.clientY*scale,scale};
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
-      onLostPointerCapture={()=>{drag.current=null;}}
+      onPointerUp={e=>{
+        const d=drag.current;
+        if (!d || d.id!==e.pointerId) return;
+        cancelFrame();
+        drag.current=null;
+        if (!disabled) adjust(d.x-e.clientX*d.scale,d.y-e.clientY*d.scale,view.zoom,true);
+      }}
+      onLostPointerCapture={()=>{cancelFrame();drag.current=null;}}
       onPointerMove={e=>{
         const d=drag.current;
-        if (d && !disabled && d.id===e.pointerId) adjust(d.x-e.clientX*d.scale,d.y-e.clientY*d.scale);
+        if (!d || disabled || d.id!==e.pointerId) return;
+        const x=d.x-e.clientX*d.scale,y=d.y-e.clientY*d.scale;
+        if (pending.current) {
+          pending.current.x=x;
+          pending.current.y=y;
+        } else {
+          const frame=requestAnimationFrame(()=>{
+            const point=pending.current;
+            pending.current=undefined;
+            if (point) adjust(point.x,point.y);
+          });
+          pending.current={frame,x,y};
+        }
       }}
       onKeyDown={e=>{
         if (disabled || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) return;

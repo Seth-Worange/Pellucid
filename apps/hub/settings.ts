@@ -419,6 +419,10 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     get typoraDirectory() { return active.typoraDirectory; },
     get noteDestination() { return active.noteDestination; },
     get maxContextChars() { return active.maxContextChars; },
+    contextWindow(model?:string) {
+      return !model || model===active.aiModel ? active.aiModelCapabilities?.contextWindow
+        : active.aiFavoriteModels.find(item=>item.id===model)?.capabilities?.contextWindow;
+    },
     get parserUrl() { return active.parserUrl; },
     get modelScope() { return active.modelScope; },
     get delivery() { return active.delivery; },

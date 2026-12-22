@@ -9,6 +9,7 @@ import { cloudSession, CloudOffline, SignInError, type Credentials } from './ses
 import { fileBudget, syncFiles } from './files.ts';
 import { projectedParts, snapshot, validateParts, type Parts } from './document.ts';
 import { nameLimit, profileText, validProfile, type Profile } from '../../../shared/account.ts';
+import { WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 
 const profileCommand = z.strictObject({
   session:z.uuid(),profile:z.custom<Profile>(validProfile).optional(),refreshPlan:z.boolean().optional(),includeInfo:z.boolean().optional(),
@@ -39,7 +40,8 @@ const command = z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('signOutOthers'),session:z.uuid()}),
   z.strictObject({op:z.literal('deleteAccount'),session:z.uuid(),confirmation:z.string().min(1).max(327)}),
   z.strictObject({op:z.literal('renameDevice'),session:z.uuid().optional(),label:z.string().trim().min(1).refine(s=>profileText(s,nameLimit))}),
-  z.object({op:z.literal('resolve'),session:z.uuid().optional(),key:z.string().max(60),rev:z.int().positive(),generation:z.int().nonnegative(),use:z.enum(['local','cloud'])}),
+  z.object({op:z.literal('resolve'),session:z.uuid().optional(),key:z.string().max(60),rev:z.int().positive(),generation:z.int().nonnegative(),
+    sourceRev:z.int().nonnegative().optional(),use:z.enum(['local','cloud'])}),
   z.object({op:z.enum(['pause','sync','logout','devices']),session:z.uuid().optional()}),
 ]);
 
@@ -67,10 +69,15 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     const same = bound();
     const blocked = budget.blocked();
     const blockedItems = same ? local.blocked() : 0;
-    const conflicts = same ? db.prepare(`SELECT c.key,c.rev,coalesce(o.generation,0) AS generation, coalesce(s.title,'') AS title
-      FROM sync_conflicts c LEFT JOIN sync_outbox o ON c.key=o.key LEFT JOIN sources s ON s.id=c.key`).all() : [];
+    const conflicts = same ? db.prepare(`SELECT c.key,c.rev,coalesce(o.generation,0) AS generation,coalesce(b.rev,0) AS sourceRev,
+      coalesce(s.title,CASE WHEN json_valid(json_extract(c.remote,'$.title'))
+        THEN substr(json_extract(json_extract(c.remote,'$.title'),'$.title'),1,400) END,'') AS title
+      FROM sync_conflicts c LEFT JOIN sync_base b ON b.key=c.related
+      LEFT JOIN sync_outbox o ON coalesce(c.related,c.key)=o.key
+      LEFT JOIN sources s ON s.id=coalesce(c.related,c.key)`).all() : [];
     return {
       configured:session.configured,filesAvailable:session.filesAvailable && blocked!==1,device,devices,email:session.email,
+      devicesCheckedAt:session.email && devices.length ? checkedAt : undefined,
       oauthProviders:session.oauthProviders,oauthPending:session.oauthPending,linkedProviders:session.linkedProviders,
       identities:session.identities,mail:session.mail,recentLogin:session.recentLogin,resetAllowed:session.resetAllowed,
       plan:session.plan,admin:session.admin,adminUrl:session.adminUrl,profileSession:session.profileSession,authSession:session.authSession,
@@ -91,7 +98,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   const notes=noteLeases(store,{
     managed:key=>!!local.state().enabled && !store.library.isZotero(key),
     restoringOffline:()=>retryRestore && offlineRestore && !session.authSession && !!local.state().account,
-    session:noteSession,rpc:session.rpc,
+    session:noteSession,rpc:(op,args)=>session.rpc(op,{...args,key:local.remoteKey(String(args.key))}),
     async transfer(key,auth,rev) {
       while (running) await running.catch(()=>{});
       if (auth!==noteSession()) throw new HttpError(409,'同步状态已改变');
@@ -128,7 +135,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   async function synchronize(manual=false) {
     if (!enabled()) throw new HttpError(409,'请先开启同步');
     if (local.state().files && !session.filesAvailable) throw new HttpError(409,'文件服务未配置');
-    const dirty = local.pending()>0;
+    const dirty = local.due();
     const cursor = local.state().cursor;
     let finished=false;
     try {
@@ -317,6 +324,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       if (input.op === 'renameDevice') {
         // The RPC binds registration to this device and the signed-in session.
         devices=await session.devices('register',undefined,input.label);
+        checkedAt=Date.now();
         return;
       }
       if (input.op==='devices') return checkDevices();
@@ -332,7 +340,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       if (!bound()) throw new HttpError(409,'账号与当前资料库不匹配');
       if (input.op === 'pause') { pause(); return; }
       if (input.op === 'resolve') {
-        local.resolve(input.key,input.rev,input.generation,input.use);
+        local.resolve(input.key,input.rev,input.generation,input.use,input.sourceRev);
         received++;
       }
       if (enabled() && (session.syncRetryAt ?? 0)>Date.now()) error='rateLimit';
@@ -351,10 +359,15 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       const row = db.prepare('SELECT * FROM sync_conflicts WHERE key=?').get(key);
       if (!row) throw new HttpError(404,'冲突已处理');
       let remote = JSON.parse(String(row.remote)) as Parts;
-      const current = snapshot(store,key);
+      const source=String(row.related??key);
+      const duplicate=!!row.related;
+      const current = snapshot(store,source);
+      const missing=!current.meta && key!=='collections' && !key.startsWith('page:') &&
+        (duplicate || !db.prepare('SELECT 1 FROM sync_outbox WHERE key=?').get(key));
       function preview(side:Parts, other:Parts) {
         const lines:string[] = [];
         if (side.title) lines.push(JSON.parse(side.title).title);
+        if (duplicate && side.meta) lines.push(JSON.parse(side.meta).url);
         if (side.note) lines.push(side.note);
         for (const name of Object.keys(side)) {
           if (side[name] === other[name] || lines.length > 10) continue;
@@ -364,15 +377,16 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
           } else if (name.startsWith('turns:')) {
             const item = JSON.parse(side[name]);
             lines.push(item.question + '\n' + item.answer.slice(0,500));
-          } else if (name.startsWith('version:')) lines.push(side[name].slice(0,500));
+          } else if (name.startsWith('version:') && side[name]!==WEB_LIVE_ARCHIVE) lines.push(side[name].slice(0,500));
           else if (name.startsWith('collection:')) lines.push(name.slice(11));
           else if (name==='collection') lines.push(side[name]);
         }
-        const purged=key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;
-        return {text:lines.join('\n\n'),deleted:!!side.trash || purged,purged};
+        const absent=side===current && missing;
+        const purged=!absent && key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;
+        return {text:lines.join('\n\n'),deleted:!!side.trash || purged,purged,missing:absent};
       }
       try {
-        validateParts(key,remote);
+        validateParts(duplicate ? key.slice(4) : key,remote);
         remote=projectedParts(remote,!!local.state().include_chats,!!local.state().include_web);
       }
       catch { return {local:preview(current,{}),cloud:{text:'',deleted:false,invalid:true}}; }

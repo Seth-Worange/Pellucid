@@ -48,10 +48,29 @@ export function createReaderLocator(root: HTMLElement) {
 }
 
 export function locateInReader(anchor: Anchor, root: HTMLElement, index = buildTextIndex(root)): Range | null {
-  const { text, segments } = index;
+  const { text } = index;
   const pos = text.startsWith(anchor.exact, anchor.start) ? anchor.start : text.indexOf(anchor.exact);
   if (pos < 0 || !anchor.exact) return null;
-  const end = pos + anchor.exact.length;
+  return textRange(index, pos, pos + anchor.exact.length);
+}
+
+type TextIndex = ReturnType<typeof buildTextIndex>;
+
+export function findReaderMatches(index: TextIndex, query: string): Range[] {
+  const term = query.trim();
+  if (!term) return [];
+  // Match against the original string. Case conversion can change UTF-16 offsets.
+  const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  const ranges: Range[] = [];
+  for (const match of index.text.matchAll(pattern)) {
+    const range = textRange(index, match.index, match.index + match[0].length);
+    if (range) ranges.push(range);
+    if (ranges.length === 200) break;
+  }
+  return ranges;
+}
+
+function textRange({ segments }: TextIndex, pos: number, end: number): Range | null {
   function segmentAt(offset: number) {
     let low = 0, high = segments.length;
     while (low < high) {

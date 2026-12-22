@@ -1683,6 +1683,7 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   content-visibility: auto;
   contain-intrinsic-size: auto 180px;
 }
+.chat-turn-slot[data-windowed] { content-visibility: visible; }
 .chat-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 16px 12px; border-bottom: 1px solid var(--divider); flex-shrink: 0;

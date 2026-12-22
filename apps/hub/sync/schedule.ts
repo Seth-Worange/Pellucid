@@ -4,8 +4,11 @@ export function syncSchedule(random = Math.random) {
   const delay = (ms:number) => Math.round(ms * (1 + random() * 0.15));
   return {
     reset() { idle = failures = next = previous = 0; },
-    due(now:number, dirty:()=>boolean) {
-      return now >= next || (!failures && dirty());
+    due(now:number, dirty:(includeProgress:boolean)=>boolean) {
+      // Coalesce scrolling into the next regular pull; content changes can
+      // still wake a long idle interval. Manual sync bypasses this timer.
+      const elapsed=now-previous;
+      return now>=next || (!failures && (idle>0 || elapsed>=10_000) && dirty(elapsed>=30_000));
     },
     wake(now:number) {
       if (failures || now - previous < 30_000) return false;

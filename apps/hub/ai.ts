@@ -437,9 +437,10 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const includeDocument = input.includeDocument !== false;
   const includeNotes = input.includeNotes ?? !blocksNotes.test(input.question);
   const useLivePage = includeDocument && source.kind === 'web' && Boolean(input.livePage?.text?.trim());
-  const markdown = !includeDocument ? '' : useLivePage ? input.livePage!.text.trim() : store.archive(source.id, source.versionId);
   const livePageUrl = useLivePage ? input.livePage!.url : undefined;
   const pdfIndex = includeDocument && source.kind === 'pdf' ? store.pdfIndex(source.versionId) : undefined;
+  const markdown = !includeDocument || (pdfIndex?.indexedPages && !input.selection?.exact) ? ''
+    : useLivePage ? input.livePage!.text.trim() : store.archive(source.id, source.versionId);
   const synthesize = input.mode === 'synthesize';
   const distill = input.mode === 'distill';
   const sessionTurns = input.ephemeral ? [] : turns.filter(turn => turn.sessionId === input.sessionId);
@@ -473,10 +474,19 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   let documentIndex = 0;
   let webIndex = 0;
   let remaining = Math.max(4_000, Math.min(120_000, maxChars));
+  const passages=new Map<string,string>();
   function add(evidence: Evidence, limit: number) {
+    if (remaining<=0) return;
     const text = trimToSentenceEnd(evidence.text, Math.min(remaining, limit));
     if (!text) return;
+    // Historical citations and the current lookup can point at the exact
+    // same passage. Never collapse distinct versions or anchor locations.
+    // Knowledge cards retain a separate citation for each contributing turn.
+    const key=!distill && !synthesize && evidence.kind==='document'
+      ? JSON.stringify([evidence.sourceId,evidence.versionId,evidence.anchor,text]) : undefined;
+    if (key && passages.has(key)) return passages.get(key);
     const id = evidence.kind === 'web' ? `W${++webIndex}` : `E${++documentIndex}`;
+    if (key) passages.set(key,id);
     citations.push({ ...evidence, text, id });
     remaining -= text.length;
     return id;
@@ -529,7 +539,8 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
     const relevant = (includeNotes ? annotations.slice().reverse() : []).map(annotation => {
       const text = `${annotation.anchor.exact}${annotation.comment ? `\n我的批注：${annotation.comment}` : ''}`;
-      return { annotation, text, score: terms.filter(term => text.toLowerCase().includes(term)).length };
+      const lower=text.toLowerCase();
+      return { annotation, text, score: terms.filter(term => lower.includes(term)).length };
     }).sort((a, b) => b.score - a.score);
     for (const { annotation, text } of relevant.slice(0, 6)) {
       add({ versionId: annotation.versionId, kind: 'annotation', text, anchor: annotation.anchor }, 500);
@@ -540,9 +551,14 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     // Selections and annotations have their own scope.
   } else if (pdfIndex?.indexedPages) {
     const requested = !synthesize && !distill ? requestedPdfPages(input.question) : [];
+    const pageTerms = requested.length ? extractQueryTerms(seed.trim()) : [];
     const byPage = requested.map(page => {
-      const direct = readDocumentPageRange(store, source, undefined, undefined, page);
-      const matches = searchDocumentPassages(store, source, undefined, undefined, seed, page);
+      const passages=page<=pdfIndex.indexedPages ? pdfPagePassages(store.pdfPages(source.versionId,page,page)) : [];
+      const ranked=rankPdfPassages(passages,pageTerms,seed.trim());
+      // A page without indexed text may still exist in a parsed archive.
+      const parsed=source.parseStatus==='parsed';
+      const direct = !passages.length && parsed ? readDocumentPageRange(store, source, undefined, undefined, page) : passages.slice(0,4);
+      const matches = !ranked.length && parsed ? searchDocumentPassages(store, source, undefined, undefined, seed, page) : ranked;
       return [...new Map([...matches, ...direct].map(hit => [hit.text, hit])).values()].slice(0, 4);
     });
     const direct = Array.from({ length: 4 }, (_, offset) => byPage.flatMap(hits => hits[offset] ?? [])).flat();
@@ -760,6 +776,11 @@ function pdfPagePassages(rows: Array<{ page: number; text: string }>) {
       .map(piece => ({ page, text: `## 第 ${page} 页\n\n${piece.trim()}`, anchor: makeDocCiteAnchor(piece, page) }))));
 }
 
+function rankPdfPassages(candidates:ReturnType<typeof pdfPagePassages>,terms:string[],query:string) {
+  const byText=new Map(candidates.map(hit=>[hit.text,hit]));
+  return rankPassagesByRelevance([...byText.keys()],terms,query,5).map(text=>byText.get(text)!);
+}
+
 export function searchDocumentPassages(
   store: Store,
   source: Source,
@@ -778,10 +799,8 @@ export function searchDocumentPassages(
     const end = Math.min(pdfIndex.indexedPages, endPage ?? page ?? pdfIndex.indexedPages);
     const rows = start === end ? store.pdfPages(source.versionId, start, end)
       : store.findPdfPages(source.versionId, terms, start, end);
-    const candidates = pdfPagePassages(rows);
-    const byText = new Map(candidates.map(hit => [hit.text, hit]));
-    const texts = rankPassagesByRelevance([...byText.keys()], terms, cleanQ, 5);
-    if (texts.length || source.parseStatus !== 'parsed') return texts.map(text => byText.get(text)!);
+    const hits=rankPdfPassages(pdfPagePassages(rows),terms,cleanQ);
+    if (hits.length || source.parseStatus !== 'parsed') return hits;
   }
   const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
   const markdown = useLive ? liveMarkdown!.trim() : store.archive(source.id, source.versionId);
@@ -818,10 +837,9 @@ export function readDocumentPageRange(
     const hits = rows.flatMap(row => pdfPagePassages([row]).slice(0, 4));
     if (hits.length || source.parseStatus !== 'parsed') return hits;
   }
-  const stored = store.archive(source.id, source.versionId);
-  if (source.kind === 'pdf' && stored === PDF_PENDING_ARCHIVE) return [];
   const useLive = source.kind === 'web' && Boolean(liveMarkdown?.trim());
-  const markdown = useLive ? liveMarkdown!.trim() : stored;
+  const markdown = useLive ? liveMarkdown!.trim() : store.archive(source.id, source.versionId);
+  if (source.kind === 'pdf' && markdown === PDF_PENDING_ARCHIVE) return [];
   const allChunks = splitIntoCiteChunks(markdown, 360);
   const hasExplicitPages = allChunks.some(c => typeof c.page === 'number');
   const selected = hasExplicitPages || source.kind === 'pdf'
@@ -1362,14 +1380,15 @@ class AgentSession {
         read_conversation: tool({
           description: 'Read more of an earlier reply in this conversation. turnsBack=1 reads the previous reply. Offset is in characters.',
           inputSchema: z.object({ turnsBack: z.number().int().min(1), offset: z.number().int().nonnegative().default(0) }),
-          execute: async ({ turnsBack, offset }) => this.tools.readConversation!(turnsBack, offset) ?? { error: '没有这轮对话' },
+          execute: async ({ turnsBack, offset }) => this.retrieve('read_conversation',[turnsBack,offset],
+            async()=>this.tools.readConversation!(turnsBack,offset) ?? {error:'没有这轮对话'}),
         }),
       } : {}),
       ...(this.scope?.document && this.tools.getOutline ? {
         get_document_outline: tool({
           description: 'Get the section headings, total page count, and per-page brief overview of the current document before reading specific pages.',
           inputSchema: z.object({}),
-          execute: async () => this.tools.getOutline!(),
+          execute: async () => this.retrieve('get_document_outline',[],()=>this.tools.getOutline!()),
         }),
       } : {}),
       ...(this.scope?.document ? {
@@ -1399,7 +1418,8 @@ class AgentSession {
           }),
           execute: async ({ startPage, endPage }) => {
             try {
-              const hits = await this.retrieve('read_document_page', [startPage, endPage], () => this.tools.readPageRange(startPage, endPage));
+              const end=Math.min(startPage+2,Math.max(startPage,endPage??startPage));
+              const hits = await this.retrieve('read_document_page', [startPage, end], () => this.tools.readPageRange(startPage, endPage));
               return { passages: this.registerDocPassages(hits, pendingCitations) };
             } catch (err) {
               return { error: err instanceof Error ? err.message : '读取页码失败' };
@@ -2220,7 +2240,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
         system += '\n\n' + (input.organizer.readingNote ? readingNoteGuide
           : '按阅读目的写一份 Markdown 分析。只使用本次选定的材料和图片，用 [E1] 等编号。区分证据、用户的疑问和你的推断。用户原话及原图会由程序另附，请勿复述成用户观点或输出图片链接。');
       }
-      const payload = buildPayloadText(input, context);
+      const payload = isCliProtocol(protocol) ? buildPayloadText(input, context) : '';
       const chatModel = input.model?.trim() || config.model;
       const chatHasVision = config.openCodeModels?.find(m => m.id === chatModel)?.capabilities?.vision ?? inferModelCapabilities(chatModel).vision;
       const selectedModel = images?.length && !chatHasVision && config.visionModel ? config.visionModel : chatModel;
@@ -2258,7 +2278,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
         let truncated = false;
         let lastHeartbeat = Date.now();
         try {
-          const chunks = streamByProtocol(config, system, attempt ? buildPayloadText(nextInput, nextContext) : payload,
+          const chunks = streamByProtocol(config, system, attempt && isCliProtocol(protocol) ? buildPayloadText(nextInput, nextContext) : payload,
             selectedModel, attemptSignal, sessionSeed, images, effort, attempt ? undefined : chat,
             attempt ? buildTurnMessages(nextInput, nextContext, images) : turnMessages);
           for await (const chunk of chunks) {

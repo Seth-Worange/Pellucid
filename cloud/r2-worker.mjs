@@ -154,7 +154,15 @@ export default {
     }
     if (!account && !/^[a-f0-9]{64}$/.test(key)) return deny(400);
     const method = request.method;
-    if (!(account ? ['GET','PUT','DELETE'] : ['HEAD','GET','PUT']).includes(method)) return deny(405);
+    if (!(account ? ['GET','PUT','DELETE'] : ['HEAD','GET','PUT','POST']).includes(method)) return deny(405);
+    let keys;
+    if (method==='POST') {
+      const length=Number(request.headers.get('content-length'));
+      if (!Number.isSafeInteger(length) || length<1 || length>600 || request.headers.has('content-encoding')) return deny(413);
+      keys=await request.json().catch(()=>null);
+      if (!Array.isArray(keys) || keys[0]!==key || keys.length>8 || new Set(keys).size!==keys.length ||
+          keys.some(k=>typeof k!=='string'|| !/^[a-f0-9]{64}$/.test(k))) return deny(400);
+    }
     const size = method === 'PUT' ? Number(request.headers.get('content-length')) : 0;
     if (method === 'PUT' && (!request.body || !Number.isSafeInteger(size) || size < 1 ||
         size > (account ? profileBodyLimit : maxChunk) || request.headers.has('content-encoding'))) return deny(413);
@@ -187,6 +195,18 @@ export default {
       } catch { return deny(503); }
     }
     if (files!==true) return deny(507);
+    // One access check and one atomic budget reservation per window. A
+    // deletion ticket always masks the object, including during restoration.
+    if (keys) {
+      try {
+        const res=await budget(env,{op:'reserve',method:'CHECK',owner,limit,keys});
+        if (!res.ok) return deny([429,507].includes(res.status)?res.status:503);
+        const {check}=await res.json();
+        if (!Array.isArray(check) || check.some(k=>!keys.includes(k))) return deny(503);
+        const present=await Promise.all(keys.map(async k=>check.includes(k) && !!await env.FILES.head(owner+'/'+k)));
+        return Response.json(present,{headers:{'Cache-Control':'private, no-store'}});
+      } catch { return deny(503); }
+    }
     const reservation = await reserve(env,owner,method,size,limit,key);
     if (reservation instanceof Response) return reservation;
     const path = owner + '/' + key;

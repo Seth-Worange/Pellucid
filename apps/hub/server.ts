@@ -9,9 +9,10 @@ import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { anchor, drawing } from './annotation-schema.ts';
+import { ASSET_NAME } from './asset-cleanup.ts';
 import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
-import type { AnswerEvent, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
+import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { scanLocalAiProviders } from './local-ai.ts';
@@ -209,7 +210,7 @@ const modelListBody = z.object({
   aiKey: z.string().max(512).optional(),
 });
 const ocrBody = z.object({
-  asset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/),
+  asset: z.string().regex(ASSET_NAME),
   kind: z.enum(['formula', 'table', 'text']).default('formula'),
 });
 const card = z.object({
@@ -297,7 +298,12 @@ export function createHub(options: HubOptions) {
     }
     const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
       && !input.excludeCitationIds?.length;
-    const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, 12_000) : runtime.maxContextChars;
+    // This is an evidence budget in characters, not a tokenizer. Keep the
+    // original ceiling for unknown models and leave room for tools on small ones.
+    const window=runtime.contextWindow(input.model?.trim());
+    const focused=input.selection?.exact && /翻译|润色|改写|translate|rephrase|proofread/iu.test(input.question);
+    const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, focused ? 6_000 : 12_000,
+      window && window<=16_384 ? Math.max(4000,Math.floor(window/2)) : 12_000) : runtime.maxContextChars;
     const context = input.mode === 'synthesize' && input.organizer
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
       : prepareContext(store, reading, input, initialBudget);
@@ -476,6 +482,19 @@ export function createHub(options: HubOptions) {
         throw new HttpError(403, '请在已连接的 Pellucid 桌面应用中执行此设置操作');
       }
     };
+    api.post('/storage/attachments', {bodyLimit:384*1024}, (request,reply) => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      reply.header('Cache-Control','no-store');
+      const input=z.strictObject({
+        action:z.enum(['inspect','maintain','clean']),
+        protected:z.array(z.string().regex(ASSET_NAME)).max(4096),
+        stamp:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      }).refine(value=>(value.action==='clean')===!!value.stamp).parse(request.body);
+      if (input.action!=='inspect' && (running.size || parsing.size || notionExports.size || cloud.status().syncing)) {
+        return reply.code(409).send({message:'请等待当前任务完成',attachmentBusy:true});
+      }
+      return store.sweepAttachments(input);
+    });
     api.get('/zotero', async request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       if (!runtime.zoteroDirectory) throw new HttpError(400, '请先连接 Zotero 数据目录');
@@ -569,6 +588,17 @@ export function createHub(options: HubOptions) {
         const text = await ocr(image, kind, signal);
         return { text: normalizeMathDelimiters(text) };
       } finally { cleanup(); }
+    });
+    api.get('/catalog', (request,reply): CatalogResult => {
+      reply.header('Cache-Control','no-store');
+      const {q,revision:known} = z.object({q:z.string().max(200).default(''),revision:z.string().max(100).optional()}).parse(request.query);
+      const revision = store.library.revision();
+      const hits = store.searchAll(q);
+      if (known===revision) return {revision,hits};
+      return {revision,hits,snapshot:{
+        sources:store.listSources(undefined,undefined,true), collections:store.library.collections(),
+        trash:store.listTrash(), trashSummary:store.trashSummary(),
+      }};
     });
     api.get('/sources', request => {
       const { q, kind, full } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional(), full: z.literal('1').optional() }).parse(request.query);
@@ -1124,12 +1154,12 @@ export function createHub(options: HubOptions) {
         const livePage = input.includeDocument !== false && reading.source.kind === 'web' ? input.livePage : undefined;
         const livePageUrl = livePage?.text.trim() ? livePage.url : undefined;
         const scope = context.toolScope;
-        const activeMarkdown = scope?.document
+        const pdfIndex = scope?.document && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
+        const activeMarkdown = scope?.document && !pdfIndex?.digest
           ? (livePageUrl ? input.livePage!.text.trim() : store.archive(sourceId, reading.source.versionId))
           : '';
-        const pageNumbers = [...activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)].map(m => Number(m[1]));
-        const maxPage = pageNumbers.length ? Math.max(...pageNumbers) : undefined;
-        const pdfIndex = scope?.document && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
+        let maxPage=0;
+        for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
@@ -1155,7 +1185,7 @@ export function createHub(options: HubOptions) {
               ? { pageCount: pdfIndex.totalPages, indexedPages: pdfIndex.indexedPages, textPages: pdfIndex.textPages }
               : maxPage ? { pageCount: maxPage } : {}),
             ...(scope?.notes ? { annotationCount: reading.annotations.length, hasNote: Boolean(reading.note?.trim()) } : {}),
-            ...(scope?.library ? { libraryCount: store.listSources().length } : {}),
+            ...(scope?.library ? { libraryCount: store.sourceCount() } : {}),
           },
           getOutline: async () => {
             const index = pdfIndex?.digest ? store.pdfIndex(reading.source.versionId) : undefined;
@@ -1163,23 +1193,22 @@ export function createHub(options: HubOptions) {
             const headings = index.headings.map(({ title, page, level }) => ({ text: title, page, level }));
             const samples = [...new Set(headings.length ? headings.map(item => item.page)
               : [1, Math.ceil(index.totalPages / 4), Math.ceil(index.totalPages / 2), Math.ceil(index.totalPages * 3 / 4), index.totalPages])].slice(0, 24);
-            const pages = samples.flatMap(page => store.pdfPages(reading.source.versionId, page, page)
-              .map(row => ({ page, preview: row.text.slice(0, 80) })));
+            const pages = store.pdfSamples(reading.source.versionId,samples);
             return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
           },
           searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage),
           readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage),
           getNotesAndAnnotations: async () => {
-            const latest = store.reading(sourceId);
+            const latest = store.noteSummary(sourceId);
             return {
-              annotations: latest.annotations.slice(0, 30).map(a => ({
+              annotations: latest.annotations.map(a => ({
                 color: a.color,
                 exact: a.anchor.exact.slice(0, 400),
                 comment: a.comment,
                 ...(a.anchor.page ? { page: a.anchor.page } : {}),
               })),
               note: stripTableLayouts(latest.note ?? '').slice(0, 4_000),
-              insightCount: latest.insights.length,
+              insightCount: latest.insightCount,
             };
           },
           searchLibrary: async q => store.searchAll(q)

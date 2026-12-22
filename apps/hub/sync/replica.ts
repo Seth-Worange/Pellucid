@@ -1,15 +1,70 @@
 import { z } from 'zod';
-import { HttpError, type Store } from '../store.ts';
+import { WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
+import { hash, HttpError, type Store } from '../store.ts';
 import { transaction } from '../library.ts';
+import { joinWeb, translate, translateName, webRoutes } from './web.ts';
 import { applyRemote, conversationField, delta, fingerprints, hasPrivateContent, merge, projectedParts, snapshot, validateParts, type Parts } from './document.ts';
 
-export type Rpc = (op: string, args: Record<string,unknown>) => Promise<unknown>;
+export type Rpc = {
+  (op: string, args: Record<string,unknown>): Promise<unknown>;
+  readDelta?(requests:{key:string;have:Parts}[], chats:boolean, web:boolean):Promise<unknown>;
+};
 const revision = z.number().int().positive();
 const itemKey = z.union([z.literal('collections'), z.uuid(), z.string().startsWith('page:').refine(k => z.uuid().safeParse(k.slice(5)).success)]);
 const remoteDoc = z.object({ rev: revision, body: z.record(z.string(),z.string()) });
 const changes = z.array(z.object({ key: itemKey, rev: revision })).max(64);
 const documents = z.array(remoteDoc.extend({ key:itemKey })).max(64);
 type Remote = z.infer<typeof remoteDoc> & {keep?:Set<string>};
+const fieldNames=z.array(z.string().min(1).max(128)).max(50_000);
+const patches=z.array(remoteDoc.extend({key:itemKey,same:fieldNames,hidden:fieldNames,total:z.number().int().nonnegative()})).max(64);
+
+// Keep the exact values advertised before I/O. Re-reading them after an edit
+// could acknowledge a newer local change as though it came from the server.
+async function pullDelta(read:NonNullable<Rpc['readDelta']>,keys:string[],
+  local:(key:string)=>{parts:Parts;hashes:Parts}|undefined,chats:boolean,web:boolean) {
+  const retained=new Map<string,Parts>();
+  let fields=640, bytes=8*1024*1024, inventory=100_000;
+  const requests=keys.map(key=>{
+    const have:Parts=Object.create(null), values:Parts=Object.create(null);
+    retained.set(key,values);
+    if (fields && bytes>0 && inventory>0 && key!=='collections' && !key.startsWith('page:')) {
+      const current=local(key);
+      if (current) for (const [name,value] of Object.entries(current.parts)) {
+        if (value.length<128) continue;
+        const size=Buffer.byteLength(value);
+        if (size<256 || size>bytes) continue;
+        // Only advertise values previously shared with this account.
+        if (!current.hashes[name] || hash(value)!==current.hashes[name]) continue;
+        have[name]=current.hashes[name];
+        values[name]=value;
+        bytes-=size;
+        inventory-=Buffer.byteLength(JSON.stringify(name))+72;
+        if (!--fields || inventory<=0) break;
+      }
+    }
+    return {key,have};
+  });
+  const reply=await read(requests,chats,web);
+  if (reply===null) return null;
+  if (Buffer.byteLength(JSON.stringify(reply))>2*1024*1024) throw Error('invalid delta size');
+  return patches.parse(reply).map(({key,rev,body,same,hidden,total},i)=>{
+    if (key!==keys[i]) throw Error('invalid delta order');
+    if (Object.keys(body).length+same.length+hidden.length!==total) throw Error('incomplete field inventory');
+    const values=retained.get(key)!;
+    for (const name of same) {
+      if (!Object.hasOwn(values,name) || Object.hasOwn(body,name)) throw Error('invalid reused field');
+      body[name]=values[name];
+    }
+    const keep=new Set<string>();
+    for (const name of hidden) {
+      if (!body.meta || keep.has(name) || Object.hasOwn(body,name)) throw Error('invalid hidden field');
+      if (!web && name.startsWith('version:') && JSON.parse(body.meta).kind==='web') body[name]=WEB_LIVE_ARCHIVE;
+      else if (chats || name==='chat' || !conversationField(name)) throw Error('invalid hidden scope');
+      keep.add(name);
+    }
+    return {key,rev,body,keep};
+  });
+}
 
 function sendable(key:string, parts:Parts) {
   try { validateParts(key,parts); }
@@ -28,19 +83,21 @@ export interface Files {
 
 export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
   const { db } = store;
+  const web=webRoutes(store);
   // Keep the outbox entry. A later edit increments generation automatically,
   // making the new snapshot eligible even if an older push failed in flight.
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS sync_deferred(key TEXT PRIMARY KEY,until_s INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS sync_blocked (
     key TEXT PRIMARY KEY REFERENCES sync_outbox(key) ON DELETE CASCADE, generation INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS sync_omitted(key TEXT PRIMARY KEY,names TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS sync_chat_previous(key TEXT PRIMARY KEY,hashes TEXT NOT NULL);`);
+  );`);
   const outbox = `FROM sync_outbox o LEFT JOIN sync_blocked b ON b.key=o.key AND b.generation=o.generation
-    WHERE o.key NOT IN (SELECT key FROM sync_conflicts)`;
+    WHERE o.key NOT IN (SELECT key FROM sync_conflicts)
+      AND NOT EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.related=o.key)`;
   const pending = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NULL`).get()!.n);
-  const due = () => !!db.prepare(`SELECT 1 ${outbox} AND b.key IS NULL
-    AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch()) LIMIT 1`).get();
+  const eligible=db.prepare(`SELECT 1 ${outbox} AND b.key IS NULL
+    AND (? OR o.key NOT LIKE 'page:%')
+    AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch()) LIMIT 1`);
+  const due = (includeProgress=true) => !!eligible.get(Number(includeProgress));
   const blocked = () => Number(db.prepare(`SELECT count(*) AS n ${outbox} AND b.key IS NOT NULL`).get()!.n);
   const blockedTitles = () => db.prepare(`SELECT CASE WHEN o.key='collections' THEN NULL
       ELSE coalesce((SELECT substr(title,1,100) FROM sources WHERE id=
@@ -50,7 +107,11 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
   const block = db.prepare(`INSERT OR REPLACE INTO sync_blocked
     SELECT key,generation FROM sync_outbox WHERE key=? AND generation=?`);
   const known = db.prepare('SELECT rev FROM sync_base WHERE key=?');
-  let legacyReads = false;
+  // Recheck deferred joins once the reader has finished writing. On restart,
+  // try stored matches once. Genuine disagreements still require a choice.
+  const retryJoins=new Set(db.prepare('SELECT key FROM sync_conflicts WHERE related IS NOT NULL')
+    .all().map(row=>String(row.key)));
+  let legacyReads = false, legacyDelta = false;
   const state = () => db.prepare('SELECT * FROM sync_state').get()!;
   const base = (key: string) => {
     const row = db.prepare('SELECT rev,hashes FROM sync_base WHERE key=?').get(key);
@@ -69,7 +130,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     // An omitted keep argument is reserved for acknowledgements of local edits.
     if (options.include_chats && options.include_web) return {...remote,keep:new Set<string>()};
     validateParts(key,remote.body);
-    const keep=new Set<string>();
+    const keep=new Set(remote.keep);
     return {rev:remote.rev,body:projectedParts(remote.body,!!options.include_chats,!!options.include_web,keep),keep};
   }
   const dirty = (key: string) => db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(key)?.generation;
@@ -122,6 +183,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
         // Replay each current snapshot through the new projection before any
         // push. Retain fingerprints for the three-way merge and unsent edits.
         db.exec(`UPDATE sync_state SET cursor=0;
+          UPDATE sync_web_copies SET rev=0;
           UPDATE sync_base SET rev=0 WHERE key<>'collections' AND key NOT LIKE 'page:%' AND hashes<>'{}';
           DELETE FROM sync_conflicts WHERE key<>'collections' AND key NOT LIKE 'page:%';
           DELETE FROM sync_blocked;
@@ -150,46 +212,168 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     });
   }
 
-  function reconcile(key: string, raw: Remote) {
+  function duplicate(key:string,local:string,remote:Remote,prefer?:'local'|'cloud') {
+    if (busy(local) || db.prepare('SELECT 1 FROM sync_conflicts WHERE key=?').get(local)) {
+      retryJoins.add('web:'+key);
+      throw Error('source busy');
+    }
+    if (store.library.isZotero(local)) throw Error('local attachment');
+    const current=snapshot(store,local);
+    const match=web.match(remote.body);
+    const old=web.remoteKey(local);
+    const prior=base(local);
+    if (!current.meta && prefer==='cloud' && !match && remote.body.meta && JSON.parse(remote.body.meta).kind==='web') {
+      // The local capture was purged during review. An explicit restore may
+      // re-create it, but cannot turn that purge into a delete of the other ID.
+      const restored=translate(remote.body,new Map(),key,local);
+      applyRemote(store,local,restored,()=>{
+        if (old===key || !prior.hashes.meta) {
+          db.prepare('DELETE FROM sync_web_copies WHERE remote_id=?').run(key);
+          web.save(key,local,new Map());
+          setBase(local,remote.rev,fingerprints(restored),remote.keep);
+          clear(local);
+        } else {
+          web.remember(key,local,remote.rev,fingerprints(restored));
+          queue(local);
+        }
+        db.prepare('DELETE FROM sync_conflicts WHERE key=?').run('web:'+key);
+      });
+      return;
+    }
+    if (!current.meta || match!==local) throw Error('source changed');
+    const shadow=web.copy.get(key);
+    const previous=JSON.parse(String(shadow?.hashes??'{}')) as Parts;
+    const {result,ids,remote:normalized}=joinWeb(current,remote.body,previous,key,local,prefer);
+    // Prefer an existing cloud ID to an unsent capture. For old libraries with
+    // both IDs already published, converge independently of feed order. Keep
+    // the other ID intact and watch for further changes, never send a purge.
+    const primary=!shadow && (!prior.hashes.meta || key<=old);
+    const keep=new Set([...remote.keep??[]].map(name=>translateName(name,ids)));
+    const acknowledge=(after:Parts)=>{
+      if (primary) {
+        if (prior.hashes.meta && old!==key) web.remember(old,local,prior.rev,prior.hashes);
+        web.save(key,local,ids);
+        setBase(local,remote.rev,fingerprints(normalized),keep);
+      } else web.remember(key,local,remote.rev,fingerprints(normalized));
+      const diff=delta(after,base(local).hashes);
+      if (diff.remove.length || Object.keys(diff.patch).length) queue(local);
+      db.prepare('DELETE FROM sync_conflicts WHERE key=? OR (key=? AND related IS NULL AND key<>?)')
+        .run('web:'+key,key,local);
+    };
+    // A redundant link only needs routing metadata. Do not move it to the
+    // top of Recents or rewrite the archive, note and search indexes.
+    const names=Object.keys(result);
+    if (names.length===Object.keys(current).length && names.every(name=>result[name]===current[name])) {
+      transaction(db,()=>acknowledge(current));
+    } else applyRemote(store,local,result,()=>acknowledge(snapshot(store,local)));
+  }
+
+  function conflict(key:string,rev:number,remote?:Remote,related?:string) {
+    db.prepare('INSERT OR REPLACE INTO sync_conflicts(key,rev,remote,omitted,related) VALUES(?,?,?,?,?)')
+      .run(key,rev,JSON.stringify(remote?.body ?? {invalid:''}),remote?.keep ? JSON.stringify([...remote.keep]) : null,related??null);
+  }
+
+  function seen(key:string) {
+    const copy=web.copy.get(key);
+    if (copy) return Number(copy.rev);
+    // A late acknowledgement for a previously unsent capture can arrive
+    // after routing has changed. Never use the other document's revision.
+    if (web.remoteKey(key)!==key) return 0;
+    return Number(known.get(web.localKey(key))?.rev??0);
+  }
+
+  function reconcile(wire: string, raw: Remote) {
+    const copy=web.copy.get(wire);
+    const key=web.localKey(wire);
     const prior = base(key);
-    if (prior.rev >= raw.rev) return;
+    if (seen(wire)>=raw.rev) return;
     let remote:Remote|undefined;
+    const waiting=db.prepare('SELECT related FROM sync_conflicts WHERE key=?').get('web:'+wire);
+    let related=copy ? String(copy.local_id) : waiting?.related ? String(waiting.related) :
+      web.remoteKey(wire)!==wire ? wire : undefined;
     try {
       remote=project(key,raw);
+      validateParts(key,remote.body);
+      if (related && web.remoteKey(related)!==wire && !remote.body.meta) {
+        // A tombstone for a folded copy never deletes the surviving document.
+        const target=related;
+        transaction(db,()=>{
+          web.remember(wire,target,raw.rev,{});
+          db.prepare('DELETE FROM sync_conflicts WHERE key=?').run('web:'+wire);
+        });
+        return;
+      }
       const local = snapshot(store,key);
+      if (related && web.remoteKey(related)===wire && !remote.body.meta) {
+        db.prepare('DELETE FROM sync_conflicts WHERE key=?').run('web:'+wire);
+        related=undefined;
+      }
+      if (!related && wire===key && !local.meta && !prior.hashes.meta && !dirty(key) && remote.body.meta) {
+        related=web.match(remote.body);
+      }
+      if (related) {
+        duplicate(wire,related,remote);
+        return;
+      }
+      if (remote.body.meta) {
+        const ids=web.mapping(wire);
+        // Two link-only captures can reveal distinct archives on opt-in.
+        // Leave both immutable version IDs intact for the review.
+        for (const [from,to] of ids) {
+          const a=local['version:'+to],b=remote.body['version:'+from];
+          if (a!==undefined && b!==undefined && a!==WEB_LIVE_ARCHIVE && b!==WEB_LIVE_ARCHIVE && a!==b) {
+            related=key;
+            throw Error('review distinct offline archives');
+          }
+        }
+        remote.body=translate(remote.body,ids,wire,key);
+        if (remote.keep) remote.keep=new Set([...remote.keep].map(name=>translateName(name,ids)));
+      }
       if (key!=='collections' && !key.startsWith('page:')) {
         if (local.meta && !remote.body.meta && (!prior.hashes.meta || hasPrivateContent(store,key)))
           throw Error('review deletion of local content');
         // A new cloud revision can change only fields excluded on this
         // device. A projected diff would miss those edits. Also covers the
         // first upload committing just before the connection died.
-        if (!local.meta && remote.body.meta && dirty(key))
-          throw Error('review deletion of a newer cloud revision');
+        if (!local.meta && remote.body.meta) {
+          if (dirty(key)) throw Error('review deletion of a newer cloud revision');
+          // A missing row alone is never a delete intent, even with an old base.
+          install(key,remote,remote.body);
+          return;
+        }
       }
       const next = merge(key,local,remote.body,prior.hashes);
       if (next) {
-        // applyRemote validates next. If we merged locally, also check the raw
-        // remote copy before it can provide attachment metadata or a baseline.
-        if (next!==remote.body) validateParts(key,remote.body);
         install(key,remote,next);
         return;
       }
     } catch { /* Keep invalid changes isolated so other sources can still sync. */ }
     // Keep only the selected fields and the names needed to protect hidden
     // dependencies. A failed projection must not persist the unfiltered body.
-    db.prepare('INSERT OR REPLACE INTO sync_conflicts(key,rev,remote,omitted) VALUES(?,?,?,?)')
-      .run(key,raw.rev,JSON.stringify(remote?.body ?? {invalid:''}),remote?.keep ? JSON.stringify([...remote.keep]) : null);
+    conflict(related?'web:'+wire:key,raw.rev,remote,related);
   }
 
-  function resolve(key: string, rev: number, generation: number, use: 'local' | 'cloud') {
+  function resolve(key: string, rev: number, generation: number, use: 'local' | 'cloud',sourceRev?:number) {
     const row = db.prepare('SELECT * FROM sync_conflicts WHERE key=? AND rev=?').get(key,rev);
-    if (!row || Number(dirty(key) ?? 0) !== generation) throw new HttpError(409,'内容已更改，请重新检查冲突');
+    if (!row || Number(dirty(String(row.related??key)) ?? 0) !== generation) throw new HttpError(409,'内容已更改，请重新检查冲突');
     let remote:Remote = { rev,body: JSON.parse(String(row.remote)) as Parts };
+    if (row.related) {
+      if (sourceRev!==undefined && sourceRev!==base(String(row.related)).rev)
+        throw new HttpError(409,'内容已更改，请重新检查冲突');
+      try {
+        const wire=z.uuid().parse(key.slice(4));
+        validateParts(wire,remote.body);
+        if (row.omitted===null) remote=project(wire,remote);
+        else remote.keep=new Set<string>(JSON.parse(String(row.omitted)));
+        duplicate(wire,String(row.related),remote,use);
+        return;
+      } catch { throw new HttpError(409,'无法安全同步同网址资料，请结束编辑后重新同步'); }
+    }
     const local = snapshot(store,key);
-    if (use === 'local' && !Object.keys(local).length && !base(key).hashes.meta && !dirty(key)) {
+    if (use === 'local' && !Object.keys(local).length && !dirty(key) && key!=='collections' && !key.startsWith('page:')) {
       // An import collision (e.g. same URL with different IDs) does not
       // authorize deleting a document this replica has never owned.
-      throw new HttpError(409,'本机没有该资料，不能删除云端副本。请检查是否有相同网址。');
+      throw new HttpError(409,'本机尚未导入这份资料，云端版本已保留。');
     }
     let combined:Parts|null=null;
     try {
@@ -203,6 +387,14 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       if (!!local.meta===!!remote.body.meta) combined = merge(key,local,remote.body,base(key).hashes,use);
     } catch {
       if (use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
+    }
+    if (use==='cloud' && !local.meta && !dirty(key)) {
+      const related=web.match(remote.body);
+      if (related) {
+        try { duplicate(key,related,remote); }
+        catch { throw new HttpError(409,'本机有同一网址的资料，请立即同步后核对差异。'); }
+        return;
+      }
     }
     if (use === 'cloud' || combined && local.meta && remote.body.meta) {
       try { install(key,remote,combined ?? remote.body); }
@@ -227,9 +419,9 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       if (store.library.isZotero(key)) return;
       reconcile(key,remote);
       received = true;
-      if (files && base(key).rev === remote.rev) {
+      if (files && seen(key) === remote.rev) {
         try { await files.receive(projectedParts(remote.body,!!state().include_chats,!!state().include_web)); }
-        catch { queue(key); fileFailure=true; }
+        catch { queue(String(web.copy.get(key)?.local_id??web.localKey(key))); fileFailure=true; }
       }
     };
     // Hand off a single note without replaying other documents or advancing
@@ -238,9 +430,10 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       const {key,rev}=focus;
       db.prepare('DELETE FROM sync_deferred WHERE key=?').run(key);
       if (rev && Number(known.get(key)?.rev ?? 0)<rev) {
-        const remote=remoteDoc.parse(await rpc('read',{key}));
+        const wire=web.remoteKey(key);
+        const remote=remoteDoc.parse(await rpc('read',{key:wire}));
         if (remote.rev<rev) throw Error('invalid note revision');
-        await receive(key,remote);
+        await receive(wire,remote);
       }
     }
     while (!focus) {
@@ -248,12 +441,28 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       if (page.some(({rev},i)=>rev <= (i ? page[i-1].rev : cursor)) || new Set(page.map(r=>r.key)).size!==page.length) {
         throw Error('invalid cursor');
       }
-      const needed = page.filter(({key,rev})=> Number(known.get(key)?.rev ?? 0)<rev && !store.library.isZotero(key));
+      const needed = page.filter(({key,rev})=>seen(key)<rev && !store.library.isZotero(key));
       let index = 0;
-      let bodies:z.infer<typeof documents> = [];
+      let bodies:(Remote & {key:string})[] = [];
       for (const { key,rev } of page) {
         if (needed[index]?.key===key) {
-          if (!legacyReads && !bodies.length && needed.length-index>1) {
+          let oversized=false;
+          if (rpc.readDelta && !legacyDelta && !bodies.length &&
+              needed.some((item,i)=>i>=index && item.key!=='collections' && !item.key.startsWith('page:'))) {
+            const options=state();
+            const keys=needed.slice(index).map(item=>item.key);
+            const batch=await pullDelta(rpc.readDelta,keys,wire=>{
+              const local=web.localKey(wire);
+              if (web.remoteKey(local)!==wire || store.library.isZotero(local)) return;
+              const {hashes}=base(local);
+              if (!hashes.meta) return;
+              try { return {parts:snapshot(store,local),hashes}; }
+              catch { return; } // No local proof. Request the complete fields.
+            },!!options.include_chats,!!options.include_web);
+            if (batch===null) legacyDelta=true;
+            else { bodies=batch; oversized=!batch.length; }
+          }
+          if (!oversized && !legacyReads && !bodies.length && needed.length-index>1) {
             const keys = needed.slice(index).map(item=>item.key);
             const reply = await rpc('read_many',{keys});
             // Only an explicitly missing RPC permits downgrading. Authentication
@@ -276,6 +485,50 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
         cursor = rev;
       }
       if (page.length < 64) break;
+    }
+    if (!focus) {
+      for (const id of [...retryJoins]) {
+        const row=db.prepare('SELECT * FROM sync_conflicts WHERE key=? AND related IS NOT NULL').get(id);
+        if (row && busy(String(row.related))) continue;
+        retryJoins.delete(id);
+        if (!row || row.omitted===null) continue;
+        try {
+          const key=z.uuid().parse(id.slice(4));
+          const body=JSON.parse(String(row.remote)) as Parts;
+          validateParts(key,body);
+          duplicate(key,String(row.related),{rev:Number(row.rev),body,keep:new Set(JSON.parse(String(row.omitted)))});
+          received=true;
+          if (files) await files.receive(body).catch(()=>{queue(String(row.related));fileFailure=true;});
+        } catch { /* Keep both versions for explicit review. */ }
+      }
+      // v0.2.4 already advanced its cursor past failed unique-URL inserts.
+      // Revisit those saved projections even when the feed is empty.
+      const legacy=db.prepare(`SELECT c.* FROM sync_conflicts c WHERE c.related IS NULL AND length(c.key)=36
+        AND NOT EXISTS (SELECT 1 FROM sources WHERE id=c.key)
+        AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE key=c.key)
+        AND NOT EXISTS (SELECT 1 FROM sync_base WHERE key=c.key)`).all();
+      for (const row of legacy) {
+        const key=String(row.key);
+        try {
+          const body=JSON.parse(String(row.remote)) as Parts;
+          validateParts(key,body);
+          const local=web.match(body);
+          if (!local) continue;
+          const raw={body,rev:Number(row.rev)};
+          const remote=row.omitted===null ? project(key,raw) : {...raw,keep:new Set<string>(JSON.parse(String(row.omitted)))};
+          try {
+            duplicate(key,local,remote);
+            if (files) await files.receive(remote.body).catch(()=>{queue(local);fileFailure=true;});
+          }
+          catch {
+            transaction(db,()=>{
+              conflict('web:'+key,raw.rev,remote,local);
+              db.prepare('DELETE FROM sync_conflicts WHERE key=?').run(key);
+            });
+          }
+          received=true;
+        } catch { /* A malformed import must stay available for review. */ }
+      }
     }
     const batch = focus
       ? db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL AND o.key=?`).all(focus.key)
@@ -323,7 +576,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
           break;
         }
         let response:unknown;
-        try { response = await rpc('push',{ key,base:rev,patch:diff.patch,remove:diff.remove }); }
+        try { response = await rpc('push',{base:rev,...web.outbound(key,diff.patch,diff.remove)}); }
         catch (error) {
           if (!(error instanceof HttpError)) throw error;
           if (error.status===424) {
@@ -357,7 +610,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
         const ack = z.object({ rev: revision, conflict:z.boolean().optional() }).parse(response);
         if (ack.conflict) {
           const remote = remoteDoc.parse(response);
-          await receive(key,remote);
+          await receive(web.remoteKey(key),remote);
           if (db.prepare('SELECT 1 FROM sync_conflicts WHERE key=?').get(key)) break;
           continue;
         }
@@ -379,12 +632,14 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     // A library can be signed in to a different, unbound account. Never
     // discard that library's sync history or reset its local traffic budget.
     if (state().account!==account) return;
+    retryJoins.clear();
     transaction(db,()=>db.exec(`
       UPDATE sync_state SET account=NULL,enabled=0,files=0,include_chats=0,include_web=0,cursor=0,last_sync=NULL;
       DELETE FROM sync_base; DELETE FROM sync_conflicts; DELETE FROM sync_outbox;
+      DELETE FROM sync_web_routes; DELETE FROM sync_web_copies; DELETE FROM sync_web_versions;
       DELETE FROM sync_omitted; DELETE FROM sync_chat_previous; DELETE FROM sync_deferred;
       DELETE FROM sync_deferred_pages; DELETE FROM sync_files; DELETE FROM sync_remote_asset_refs;
       DELETE FROM sync_pdfs;`));
   }
-  return { state, enable, sync, resolve, pending, due, blocked, blockedTitles, forgetDeletedAccount };
+  return { state, enable, sync, resolve, pending, due, blocked, blockedTitles, forgetDeletedAccount,remoteKey:web.remoteKey };
 }
