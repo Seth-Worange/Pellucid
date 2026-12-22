@@ -32,10 +32,11 @@ export function TitleAccount({locale,api,token,open,warm}:TitleAccountProps) {
     return ()=>{active=false;window.removeEventListener('online',load);};
   },[api,token,session]);
   const plan=user?.plan??'free';
-  const label=user ? L(locale,'账户','Account')+(user.name ? ' · '+user.name : '')+' · '+({free:'Free',plus:'Plus',pro:'Pro'})[plan] : L(locale,'登录 Pellucid','Sign in to Pellucid');
+  const restoring=!!user && !user.session;
+  const label=restoring ? L(locale,'正在恢复登录','Restoring session') : user ? L(locale,'账户','Account')+(user.name ? ' · '+user.name : '')+' · '+({free:'Free',plus:'Plus',pro:'Pro'})[plan] : L(locale,'登录 Pellucid','Sign in to Pellucid');
   return <button type="button" className="title-account" data-plan={user && plan} data-liquid-glass="navigation" aria-label={label} title={label}
-    aria-haspopup="dialog" onClick={()=>open(!!user)} onPointerEnter={()=>warm(!!user)} onFocus={()=>warm(!!user)}>
-    {user ? <span aria-hidden="true"><Portrait name={user.name || user.fallback} pixels={user.pixels}/></span>
+    aria-haspopup="dialog" disabled={restoring} aria-busy={restoring} onClick={()=>open(!!user?.session)} onPointerEnter={()=>warm(!!user?.session)} onFocus={()=>warm(!!user?.session)}>
+    {user ? <span className="portrait-ring" aria-hidden="true"><Portrait name={user.name || user.fallback} pixels={user.pixels}/></span>
       : <UserRound size={17} strokeWidth={1.8} aria-hidden="true"/>}
   </button>;
 }

@@ -2947,7 +2947,10 @@ test('deduplicates favorite models, accepts rendered answer excerpts in organize
 test('standalone notes and reading notes share the index, save conflicts and trash recovery', async t => {
   const { call, capture } = await fixture(t);
   const page = await capture('original article');
-  const first = (await call('/v1/notes', { title: '未命名笔记' })).json().source;
+  const {source:first,reading} = (await call('/v1/notes', { title: '未命名笔记' })).json();
+  assert.equal(reading.source.id,first.id);
+  assert.equal(reading.noteRevision,0);
+  assert.equal(reading.note,null);
   const second = (await call('/v1/notes', { title: '未命名笔记' })).json().source;
   assert.notEqual(first.id, second.id);
   const path = '/v1/sources/' + first.id;

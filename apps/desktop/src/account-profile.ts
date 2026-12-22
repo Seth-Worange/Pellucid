@@ -5,7 +5,7 @@ const graphemes = new Intl.Segmenter(undefined, {granularity:'grapheme'});
 export const initial = (name:string) => graphemes.segment(name).containing(0)?.segment.toUpperCase() || '';
 
 type Badge = {
-  session:string;
+  session?:string;
   plan?:CloudStatus['plan'];
   profileSession?:string;
   fallback:string;
@@ -65,10 +65,12 @@ export function passwordSaved(session:string) {
   if (cached?.session===session) cached.data={...cached.data,passwordSet:true};
 }
 
-export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profileSession'|'email'|'plan'>) {
+export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profileSession'|'email'|'plan'|'portrait'|'restoring'>) {
   const session = status?.email ? status.authSession : undefined;
   const profileSession = session ? status?.profileSession : undefined;
-  if (session===badge?.session && profileSession===badge?.profileSession) {
+  const portrait=status?.portrait;
+  if (!session && !badge && !portrait) return;
+  if (session && session===badge?.session && profileSession===badge?.profileSession) {
     if (!badge || badge.plan===status?.plan) return;
     badge={...badge,plan:status?.plan};
   } else {
@@ -76,7 +78,9 @@ export function updateTitleAccount(status?:Pick<CloudStatus,'authSession'|'profi
     pending=undefined;
     statusSnapshot=undefined;
     thumbnail=undefined;
-    badge = session && status?.email ? {session,profileSession,plan:status.plan,fallback:initial(status.email)} : undefined;
+    // The encrypted thumbnail is decorative only. A real session always revalidates it.
+    badge = session && status?.email ? {session,profileSession,plan:status.plan,fallback:initial(status.email),pixels:portrait?.pixels}
+      : status?.restoring && portrait ? {fallback:'',pixels:portrait.pixels,plan:portrait.plan} : undefined;
   }
   listeners.forEach(notify=>notify());
 }

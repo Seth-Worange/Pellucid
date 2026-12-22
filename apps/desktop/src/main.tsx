@@ -1,4 +1,5 @@
-import { DocumentWorkspace, type ChatRemoval, type OpenSection } from './DocumentWorkspace.tsx';
+import type { ChatRemoval, OpenSection } from './DocumentWorkspace.tsx';
+import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge, type ThemeMode } from './desktop-bridge.ts';
 import { api, readHub } from './hub-client.ts';
@@ -195,6 +196,7 @@ function App() {
   const [showSourceInfo, setShowSourceInfo] = useState(false);
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
   const [cloudAvailable,setCloudAvailable] = useState(false);
+  const startupAccount=useRef<Promise<CloudStatus|null>>(undefined);
   const [collectionsOpen, setCollectionsOpen] = useState(true);
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [addingToCollection, setAddingToCollection] = useState<string>();
@@ -220,6 +222,10 @@ function App() {
     });
   }, []);
   const [selectedId, selectId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
+  const [createdNote,setCreatedNote] = useState<Reading>();
+  useEffect(()=>{
+    if (createdNote && createdNote.source.id!==selectedId) setCreatedNote(undefined);
+  },[selectedId,createdNote]);
   const setSelectedId = useCallback((id: string | null) => {
     setReaderOpen(true);
     selectId(id);
@@ -473,6 +479,9 @@ function App() {
     setAuthError('');
     try {
       const status = await api<Partial<HubStatus>>('/v1/status', value);
+      // Start the protected local read before mounting the library and restored tab.
+      if (desktopBridge && status.cloudConfigured)
+        startupAccount.current=api<CloudStatus>('/v1/cloud/status?startup=local',value).catch(()=>null);
       setCloudAvailable(!!status.cloudConfigured);
       if (status.autoSourceTitle !== undefined) setAutoSourceTitle(status.autoSourceTitle);
       else if (desktopBridge && localStorage.getItem('pellucid-auto-pdf-title') === '0') {
@@ -504,6 +513,12 @@ function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (selectedId) {
+      if (noteTabs.has(selectedId)) warmNote();
+      else void DocumentWorkspace.warm().catch(()=>{});
+    }
+  },[selectedId,noteTabs]);
   useEffect(() => {
     if (token) void connect(token);
   }, [connect, token]);
@@ -832,14 +847,23 @@ function App() {
   useEffect(() => {
     if (!cloudAvailable || !connected || !desktopBridge) return;
     let closed = false;
+    let startup=true;
     let sequence=0;
     const check = async (event?:Event) => {
       if (document.hidden) return;
       const request=++sequence;
-      const wake=event?.type==='focus' || event?.type==='online';
-      const state = await (wake ? api<CloudStatus>('/v1/cloud/action',token,{op:'wake'})
-        : api<CloudStatus>('/v1/cloud/status',token)).catch(() => null);
+      const wake=!startup && (event?.type==='focus' || event?.type==='online');
+      const initial=startupAccount.current;
+      startupAccount.current=undefined;
+      let state = await (initial ?? (wake ? api<CloudStatus>('/v1/cloud/action',token,{op:'wake'})
+        : api<CloudStatus>(startup?'/v1/cloud/status?startup=local':'/v1/cloud/status',token))).catch(() => null);
       if (!state || closed || request!==sequence) return;
+      if (state.restoring) {
+        rememberStatus(token,state);
+        state=await api<CloudStatus>('/v1/cloud/status?startup=login',token).catch(()=>null);
+        if (!state || closed || request!==sequence) return;
+      }
+      startup=false;
       rememberStatus(token,state);
       if (syncEnabled.current!==undefined && syncEnabled.current!==state.enabled)
         window.dispatchEvent(new Event('pellucid-note-scope'));
@@ -903,16 +927,24 @@ function App() {
   }
 
   const [creatingNote, setCreatingNote] = useState(false);
+  useEffect(()=>{
+    if (!connected || selectedId || !window.requestIdleCallback) return;
+    const idle=window.requestIdleCallback(warmNote);
+    return ()=>window.cancelIdleCallback(idle);
+  },[connected,selectedId]);
   async function newNote() {
     if (creatingNote) return;
+    warmNote();
     setCreatingNote(true);
     setLibraryError('');
     try {
-      const { source } = await api<{ source: Source }>('/v1/notes', token, { title: L(locale, '未命名笔记', 'Untitled note') });
+      const { source,reading } = await api<{ source: Source; reading?:Reading }>('/v1/notes', token, { title: L(locale, '未命名笔记', 'Untitled note') });
       setQuery('');
       selectLibraryView('notes');
-      await loadSources();
+      setCreatedNote(reading);
       selectLibrarySource(source.id, true);
+      // Clearing a search already triggers a catalogue refresh.
+      if (!query.trim() || kindFilter==='trash') void loadSources();
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : String(err));
     } finally { setCreatingNote(false); }
@@ -1124,7 +1156,8 @@ function App() {
               const isNote = noteTabs.has(id) || isStandaloneNote(source);
               const Icon = isNote ? PenLine : source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
               const active = id === selectedId;
-              const label = (noteTabs.has(id) && !isStandaloneNote(source) ? source?.noteTitle : undefined) ?? source?.title ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
+              const label = (noteTabs.has(id) && !isStandaloneNote(source) ? source?.noteTitle : undefined) ?? source?.title ??
+                (createdNote?.source.id===id ? createdNote.source.title : undefined) ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
               return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
                 {renamingTab === id ? <NoteNameInput value={label} locale={locale} save={name => renameNote(id, name)}
                   close={() => setRenamingTab(current => current === id ? undefined : current)} /> :
@@ -1707,6 +1740,7 @@ function App() {
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
         <DocumentWorkspace
+          created={createdNote?.source.id===id ? createdNote : undefined}
           guideId={guide?.id === id && !showSettings && !showSignIn && !showImport ? guide.seq : undefined}
           endGuide={endGuide}
           splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}

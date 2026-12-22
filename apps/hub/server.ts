@@ -511,6 +511,8 @@ export function createHub(options: HubOptions) {
     api.get('/cloud/status', (request,reply) => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       reply.header('Cache-Control','no-store');
+      const {startup}=request.query as {startup?:string};
+      if (startup==='local' || startup==='login') return cloud.startupStatus(startup==='login');
       return cloud.status();
     });
     api.post('/cloud/profile',{bodyLimit:profileBodyLimit},async (request,reply)=>{
@@ -715,7 +717,8 @@ export function createHub(options: HubOptions) {
     });
     api.post('/notes', request => {
       const { title } = z.object({ title: z.string().trim().min(1).max(120) }).parse(request.body);
-      return { source: store.createNote(title) };
+      const source=store.createNote(title);
+      return { source, reading:store.reading(source.id) };
     });
     // No source, archive, saved turns, or local tools are created for side-panel chats.
     api.post('/temporary/ask', (request, reply) => {

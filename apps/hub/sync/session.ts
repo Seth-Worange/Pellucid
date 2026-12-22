@@ -2,11 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { hash, HttpError } from '../store.ts';
 import { fileWorkerOrigin, signInErrors, validNewPassword, type OAuthProvider, type SignInMethod } from '../../../shared/cloud-sync.ts';
-import { deletionPhrase, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
+import { avatarSize, deletionPhrase, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
 import { browserSignIn, emailCallback, openOAuthIPC, type AuthorizeLink, type OpenOAuth } from './oauth.ts';
 import type { LoginLocale, LoginOutcome } from './oauth-page.ts';
 
-export type Credentials = (key: string, value?: string | null) => Promise<string | null>;
+const savedPortrait=z.strictObject({
+  owner:z.string().regex(/^[a-f0-9]{64}$/),plan:z.enum(['free','plus','pro']),
+  pixels:z.string().length(avatarSize*avatarSize*4/3*4).regex(/^[A-Za-z0-9+/]+$/),
+});
+type SavedPortrait=z.infer<typeof savedPortrait>;
+type CredentialResult=string | {token:string;portrait:unknown} | null;
+export type Credentials = (key: string, value?: string | null, portrait?:SavedPortrait) => Promise<CredentialResult>;
 // Only failures reported by the HTTP transport qualify for offline editing.
 export class CloudOffline extends Error {}
 const interrupted = new Set(['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN']);
@@ -14,26 +20,26 @@ const interrupted = new Set(['ECONNRESET','ECONNREFUSED','EPIPE','UND_ERR_SOCKET
 function gatewayPage(response:Response) {
   return [400,401,403,407].includes(response.status) && /^text\/html\b/i.test(response.headers.get('content-type') ?? '');
 }
-export const credentialIPC: Credentials = async (key,value) => {
+export const credentialIPC: Credentials = async (key,value,portrait) => {
   if (!process.send || !process.connected) {
     if (value===null) throw new HttpError(503,'无法清除本机登录凭据');
     return null;
   }
   const id = randomUUID();
   return new Promise((resolve,reject) => {
-    function finish(result: string | null) {
+    function finish(result: CredentialResult) {
       clearTimeout(timer);
       process.off('message',listener);
       if (value===null && result!=='cleared') reject(new HttpError(503,'无法清除本机登录凭据'));
       else resolve(value===undefined ? result : null);
     }
     function listener(msg: unknown) {
-      const reply = msg as { type:string; id:string; value:string | null };
+      const reply = msg as { type:string; id:string; value:CredentialResult };
       if (reply?.type === 'credential-response' && reply.id === id) finish(reply.value);
     }
     const timer = setTimeout(() => finish(null),5000);
     process.on('message',listener);
-    process.send?.({type:'credential',key,id,value},error => { if (error) finish(null); });
+    process.send?.({type:'credential',key,id,value,portrait,withPortrait:value===undefined},error => { if (error) finish(null); });
   });
 };
 
@@ -113,6 +119,8 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
   const oauthProviders:OAuthProvider[]=configured && openOAuth
     ? (['google','github'] as const).filter(name=>providers?.includes(name)) : [];
   const vaultKey = hash(url + ':' + device);
+  let portrait:SavedPortrait|undefined;
+  let portraitRevision=-1;
   let nextClaim = 0;
   let verifiedByEmail = false;
   let controller = new AbortController();
@@ -266,7 +274,9 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     if (!renewal) { signedInAt=Date.now(); verifiedByEmail=false; }
     session = next;
     expires = Date.now() + next.expires_in*1000;
-    await vault?.(vaultKey,next.refresh_token);
+    if (!renewal || portrait?.owner!==hash(url+':'+next.user.id)) portrait=undefined;
+    if (portrait) portrait.plan=planFor(next.user);
+    await vault?.(vaultKey,next.refresh_token,portrait);
   }
   function renew(token: string) {
     const expected = generation;
@@ -464,11 +474,17 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
     get profileSession() { return worker ? authSession : undefined; },
     get plan() { return session && planFor(session.user); },
     get account() { return session && hash(url + ':' + session.user.id); },
-    async restore() {
+    get portrait() {
+      return portrait && {pixels:portrait.pixels,plan:portrait.plan};
+    },
+    async restore(onLocal?:()=>void) {
       if (!configured || !vault) return;
       const expected=generation;
-      const token = await vault(vaultKey);
-      if (token && !closed && generation===expected && !session) await renew(token);
+      const stored = await vault(vaultKey);
+      if (!stored || closed || generation!==expected || session) return;
+      if (worker && typeof stored!=='string') portrait=savedPortrait.safeParse(stored.portrait).data;
+      onLocal?.();
+      await renew(typeof stored==='string' ? stored : stored.token);
     },
     async claimInvite(code:string,email:string) {
       if (session || !/^[0-9a-f]{32}$/.test(code) || nextClaim>Date.now()) throw new SignInError('inviteCode');
@@ -575,6 +591,8 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       if (!closed) controller=new AbortController();
       refresh=undefined;
       session = undefined;
+      portrait = undefined;
+      portraitRevision=-1;
       authSession = undefined;
       signedInAt=0;
       syncRetryAt=undefined;
@@ -661,6 +679,14 @@ export function cloudSession(env: NodeJS.ProcessEnv, device: string, request: ty
       const result = accountData.safeParse(await response.json());
       if (expected!==authSession) throw new HttpError(401,'登录已更改');
       if (!result.success) throw new HttpError(502,'无法读取个人资料');
+      const pixels=result.data.profile.avatar;
+      if (session && result.data.profile.revision>portraitRevision) {
+        portraitRevision=result.data.profile.revision;
+        if ((portrait?.pixels??null)!==pixels) {
+          portrait=pixels ? {owner:hash(url+':'+session.user.id),plan:planFor(session.user),pixels} : undefined;
+          void vault?.(vaultKey,session.refresh_token,portrait).catch(()=>{});
+        }
+      }
       return {...result.data,...info,...(plan && {plan})};
     },
     async fileRequest(key:string, method:string, bytes?:Buffer) {

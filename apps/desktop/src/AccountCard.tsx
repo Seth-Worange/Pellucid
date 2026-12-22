@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Cloud, ExternalLink, LogOut, Pencil, ShieldCheck } from 'lucide-react';
 import { nameLimit, validProfile, type AccountData, type Plan, type Profile } from '../../../shared/account.ts';
 import { AccountAvatar, AvatarCrop, avatarPixels, readPhoto, savedPhoto } from './AccountAvatar.tsx';
-import { cachedAccount, invalidateAccount, readAccount, rememberAccount, type AccountApi } from './account-profile.ts';
+import { cachedAccount, invalidateAccount, readAccount, rememberAccount, titleAccount, type AccountApi } from './account-profile.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
 
@@ -76,6 +76,8 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
     void load(undefined,false,true);
   },[usageVersion,draft,busy,load]);
   const profile=draft ?? data?.profile;
+  const badge=titleAccount();
+  const pixels=profile ? profile.avatar : session && badge?.profileSession===session ? badge.pixels : undefined;
   const name=profile?.displayName || email.split('@')[0];
   const quota=data?.quota;
   const text=textUsage??data?.textUsage;
@@ -163,7 +165,7 @@ export function AccountCard({locale,email,plan,session,token,api,waiting,signOut
       onChange={e=>{const img=e.target.files?.[0];e.target.value='';if(img)void pick(img);}}/>
     {photo ? <AvatarCrop key={photo.id} photo={photo.frame} preview={preview} locale={locale}
       disabled={blocked || conflict} pick={()=>file.current?.click()}/> : <div className="account-identity">
-      <AccountAvatar pixels={profile?.avatar} name={name} plan={plan} changeImage={changeImage}
+      <AccountAvatar pixels={pixels} name={name} plan={plan} changeImage={changeImage}
         disabled={!data || blocked || conflict} pick={()=>{
           if (!profile?.avatar) return file.current?.click();
           setDraft(profile);

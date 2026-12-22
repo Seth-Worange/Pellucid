@@ -93,6 +93,8 @@ export interface CloudStatus {
   admin?: boolean;
   adminUrl?: string;
   authSession?: string;
+  restoring?: boolean;
+  portrait?: {pixels:string;plan:Plan};
   recentLogin?: boolean;
   resetAllowed?: boolean;
   profileSession?: string;

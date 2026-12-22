@@ -25,6 +25,13 @@ test('credential vault binds encrypted sessions, accepts legacy tokens and fails
   assert.equal(await vault(key),'old-token');
   await vault(key,'new-token');
   assert.equal(await vault(key),'new-token');
+  const portrait={pixels:'encrypted-picture',plan:'plus',owner:'account'};
+  await cloudCredential(dir,storage,{key,value:'new-token',portrait},'linux');
+  assert.deepEqual(await cloudCredential(dir,storage,{key,withPortrait:true},'linux'),{token:'new-token',portrait});
+  assert.equal(await vault(key),'new-token');
+  assert.equal((await readFile(path(key),'utf8')).includes(portrait.pixels),false);
+  await vault(key,'new-token');
+  assert.equal(await cloudCredential(dir,storage,{key,withPortrait:true},'linux'),'new-token');
   assert.equal((await readFile(path(key),'utf8')).includes('new-token'),false);
   await copyFile(path(key),path(other));
   assert.equal(await vault(other),null);

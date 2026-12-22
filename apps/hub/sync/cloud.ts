@@ -94,8 +94,13 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     };
   }
 
+  // Startup has two milestones. Neither waits for device registration or a library sync.
+  const localReady=Promise.withResolvers<void>();
+  const loginReady=Promise.withResolvers<void>();
+  let restoring=!!(session.configured && options.credentials);
   const noteSession=()=>!stopped && enabled() && (session.syncRetryAt ?? 0)<=Date.now() ? session.authSession : undefined;
   const notes=noteLeases(store,{
+    loginReady:restoring ? loginReady.promise : undefined,
     managed:key=>!!local.state().enabled && !store.library.isZotero(key),
     restoringOffline:()=>retryRestore && offlineRestore && !session.authSession && !!local.state().account,
     session:noteSession,rpc:(op,args)=>session.rpc(op,{...args,key:local.remoteKey(String(args.key))}),
@@ -211,8 +216,13 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   // Do not perform even a DNS lookup on an unconfigured/local-only install.
   async function restore() {
     retryRestore=true;
-    try { await session.restore(); }
+    try { await session.restore(localReady.resolve); }
     catch (e) { offlineRestore=e instanceof CloudOffline; throw e; }
+    finally {
+      restoring=false;
+      localReady.resolve();
+      loginReady.resolve();
+    }
     offlineRestore=false;
     retryRestore=false;
     if (!session.email) return;
@@ -350,6 +360,10 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
   }
   return {
     configured:session.configured,status,act,notes,
+    async startupStatus(wait:boolean):Promise<CloudStatus> {
+      if (restoring) await (wait ? loginReady : localReady).promise;
+      return {...status(),restoring,portrait:restoring || session.profileSession ? session.portrait : undefined};
+    },
     profile(raw:unknown) {
       const input=profileCommand.parse(raw);
       return session.profile(input.session,input.profile,input.refreshPlan,input.includeInfo);

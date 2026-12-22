@@ -13,6 +13,7 @@ type Entry={client:string;lease:string;session:string;until:number;offline:boole
 type Options={
   managed:(key:string)=>boolean;
   session:()=>string|undefined;
+  loginReady?:Promise<void>;
   restoringOffline?:()=>boolean;
   rpc:Rpc;
   transfer:(key:string,session:string,rev?:number)=>Promise<void>;
@@ -21,7 +22,7 @@ type Options={
 
 // PostgreSQL owns the 90 s lease. Use a shorter local deadline measured from
 // before the round trip. Nothing here is persisted or restored after a restart.
-export function noteLeases(store:Store,{managed,session,restoringOffline,rpc,transfer,now=Date.now}:Options) {
+export function noteLeases(store:Store,{managed,session,loginReady,restoringOffline,rpc,transfer,now=Date.now}:Options) {
   const leases=new Map<string,Entry>();
   const queue=new Map<string,Promise<unknown>>();
   const conflicted=store.db.prepare('SELECT 1 FROM sync_conflicts WHERE ? IN (key,related)');
@@ -109,6 +110,11 @@ export function noteLeases(store:Store,{managed,session,restoringOffline,rpc,tra
     return serial(key,async ():Promise<NoteLeaseReply>=>{
       if (!managed(key)) return {state:'local'};
       if (action==='status') return {state:conflicted.get(key) ? 'conflict' : 'ready'};
+      // Stay in this note's queue so an early autosave cannot overtake login.
+      if (action==='start' && !session() && loginReady) {
+        await loginReady;
+        if (!managed(key)) return {state:'local'};
+      }
       if (action==='finish') {
         const entry=current(key);
         return {state:entry?.client===client ? await finish(key,entry) : 'ready'};

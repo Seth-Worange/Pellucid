@@ -334,20 +334,22 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
 }
 .title-account canvas { width: 100%; height: 100%; display: block; border-radius: inherit; }
 .titlebar-end button.title-account[data-plan='free']:not(:hover) { background: transparent; box-shadow: none; }
-.title-account[data-plan='plus'] > span, .title-account[data-plan='pro'] > span {
-  position: relative; overflow: visible; isolation: isolate;
+.title-account:is([data-plan='plus'],[data-plan='pro']) > span {
   width: calc(var(--account-size) - 6px);
 }
-.title-account:is([data-plan='plus'],[data-plan='pro']) > span::before {
+:is([data-plan='plus'],[data-plan='pro']) > .portrait-ring {
+  position: relative; overflow: visible; isolation: isolate;
+}
+:is([data-plan='plus'],[data-plan='pro']) > .portrait-ring::before {
   content: ""; position: absolute; inset: -3px; border-radius: inherit; pointer-events: none;
   background: conic-gradient(from 28deg,#f0ffff,#64b7c4 18%,#b2e7e9 36%,#fff 46%,#5f96c3 72%,#8be2e1,#f0ffff);
   padding: 2px; mask: linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0); mask-composite: exclude;
 }
-.title-account[data-plan='pro'] > span::before {
+[data-plan='pro'] > .portrait-ring::before {
   background: conic-gradient(from 22deg,#fffdf5,#ddae68 12%,#fff1c8 17%,#9c7445 27%,#fee6a8 40%,#fff 43%,#b5d4e2 57%,#8576a2 68%,#fae4c4 80%,#ebaa5a 91%,#fffdf5);
   padding: 3px;
 }
-.title-account[data-plan='pro'] > span::after {
+[data-plan='pro'] > .portrait-ring::after {
   content: ""; position: absolute; inset: -2px; border-radius: inherit; pointer-events: none;
   box-shadow: inset 0 1px 1px #fff, inset 0 -1px 1px #fffc, 0 0 0 .5px #7c562d61;
   border: 1px solid #fff7; border-inline-color: #fff1;
@@ -1351,8 +1353,9 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   border-radius: inherit; overflow: hidden;
   background: color-mix(in srgb, var(--sky) 8%, var(--bg));
 }
-.account-portrait canvas { display: block; width: 100%; height: 100%; }
+.account-portrait canvas { display: block; width: 100%; height: 100%; border-radius: inherit; }
 .account-camera {
+  border-radius: inherit;
   position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; color: white; background: #10172285;
 }
 .account-avatar:is(:hover,:focus-visible):enabled .account-camera { opacity: 1; }

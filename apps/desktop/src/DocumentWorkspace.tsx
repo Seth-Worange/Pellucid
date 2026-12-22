@@ -48,9 +48,9 @@ import { Presence } from '../../../shared/motion.tsx';
 import { lastSavedPageVersion, WebLiveViewer, type LivePageSnapshot, type WebLiveViewerHandle } from './WebLiveViewer.tsx';
 import { RegionCaptureOverlay, type CaptureViewportRect } from './RegionCaptureOverlay.tsx';
 import { blobToUploadableDataUrl, remoteUrlToDataUrl, uploadImageAsset, type DraggedImagePayload } from './imageUtils.ts';
+import { LiveNoteEditor } from './workspace-views.tsx';
 import { L, t, type Locale } from './i18n.ts';
 
-const LiveNoteEditor = lazy(() => import('./LiveNoteEditor.tsx'));
 const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
@@ -88,7 +88,8 @@ function extractHeadings(markdown: string) {
   return items;
 }
 
-export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+  created?: Reading;
   onReviewNote: (id:string) => void;
   guideId?: number;
   endGuide: () => void;
@@ -111,11 +112,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
 }) {
   const ai = hubStatus.aiEnabled;
   const noteDestination = hubStatus.noteDestination ?? (hubStatus.notionEnabled ? 'notion' : 'local');
-  const [reading, setReading] = useState<Reading | null>(null);
+  const [reading, setReading] = useState<Reading | null>(created ?? null);
+  const skipInitialRead = useRef(!!created);
   const [loadError, setLoadError] = useState('');
   const [markdown, setMarkdown] = useState('');
   const [editBody, setEditBody] = useState('');
-  const [archiveVersion, setArchiveVersion] = useState<string>();
+  const [archiveVersion, setArchiveVersion] = useState(created?.source.versionId);
   const [readerMode, setReaderMode] = useState<'read' | 'source'>('read');
   const [showOutline, setShowOutline] = useState(false);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem('pellucid-font-size')) || 15);
@@ -329,7 +331,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
   const standalone = isStandaloneNote(reading?.source);
   const centerNote = standalone || noteTab;
   const note = noteView.body;
-  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',
+  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
     onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
     visible:!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note')});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
@@ -403,7 +405,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
   }[noteDestination];
 
   useEffect(() => noteEditor.activate(), [noteEditor]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (reading) noteEditor.load({ body: reading.note ?? '', revision: reading.noteRevision });
   }, [noteEditor, reading?.note, reading?.noteRevision]);
 
@@ -450,7 +452,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
   }, [load]);
 
   useEffect(() => {
-    openReading();
+    if (skipInitialRead.current) skipInitialRead.current=false;
+    else openReading();
     return () => { pendingStream.current?.abort(); };
   }, [openReading]);
 
@@ -473,7 +476,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
   }, [noteTab, openReading, reading, archiveVersion]);
 
   useEffect(() => {
-    if (!reading) return;
+    // The creation response has no materials. Later reads may include citations.
+    if (!reading || reading===created) return;
     const controller = new AbortController();
     const { signal } = controller;
     void readHub<ReadingOrganizer>(`${path}/organizer/basis`, token, signal).then(value => {
@@ -1548,7 +1552,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
                     onCite={openCitationSource} />
                 </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
-                <Suspense fallback={<div aria-busy="true" />}>
                   <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
                     toggleSource={() => setNoteSource(v => !v)} starting={noteAccess.starting}
                     begin={noteReady && !adoptingProposal ? noteAccess.begin : undefined}
@@ -1560,7 +1563,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
                       if (noteEditor.getSnapshot().conflict) throw Error(L(locale, '请先解决笔记冲突', 'Resolve the conflict first'));
                       return uploadImageAsset(await blobToUploadableDataUrl(file), token);
                     }} openLink={openExternalHref} />
-                </Suspense>
                 {!noteView.conflict && <NoteSources citations={organizer?.citations} en={locale === 'en'} onCite={openCitationSource} />}
                 {noteView.conflict && <div className="stack organizer-draft-conflict">
                   <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>

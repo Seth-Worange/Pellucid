@@ -7,6 +7,26 @@ const session = id => ({authSession:id, profileSession:id, email:'reader@example
 const avatar = Buffer.alloc(avatarSize * avatarSize * 4, 128).toString('base64');
 const profile = {revision:1, displayName:'林', avatar, bio:''};
 
+test('a startup thumbnail grants no access, revalidates and never crosses sessions',t=>{
+  t.after(()=>rememberStatus('hub'));
+  const portrait={pixels:avatar,plan:'pro'};
+  rememberStatus('hub',{restoring:true,portrait});
+  assert.equal(titleAccount().pixels,avatar);
+  assert.equal(titleAccount().session,undefined);
+  assert.equal(cachedStatus('hub'),undefined);
+  rememberStatus('hub',{...session('one'),portrait,plan:'plus'});
+  assert.equal(titleAccount().plan,'plus');
+  assert.equal(titleAccount().revision,undefined);
+  assert.equal(titleAccount().pixels,avatar);
+  updateTitlePortrait('one',{...profile,avatar:null});
+  assert.equal(titleAccount().pixels,null);
+  rememberStatus('hub',session('two'));
+  assert.equal(titleAccount().pixels,undefined);
+  rememberStatus('hub',{restoring:true,portrait});
+  rememberStatus('hub',{restoring:false});
+  assert.equal(titleAccount(),undefined);
+});
+
 test('immediate account preview stays within the same Hub and live session',t=>{
   t.after(()=>rememberStatus('hub'));
   const status={...session('one'),devices:[{id:'one'}]};

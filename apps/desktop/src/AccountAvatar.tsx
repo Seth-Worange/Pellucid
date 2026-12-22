@@ -13,7 +13,7 @@ export function AccountAvatar({pixels,name,plan,changeImage,disabled,pick}:{
   const label=disabled ? names[plan] : names[plan]+' · '+changeImage;
   return <button type="button" className="account-avatar" data-plan={plan} disabled={disabled}
     aria-label={label} title={label} onClick={pick}>
-    <span className="account-portrait" aria-hidden="true">
+    <span className="account-portrait portrait-ring" aria-hidden="true">
       <Portrait name={name} pixels={pixels}/>
       <span className="account-camera"><Camera size={18}/></span>
     </span>

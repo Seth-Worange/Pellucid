@@ -129,6 +129,27 @@ test('a stale synced note cannot enter editing over a conflicting local draft',a
   assert.equal(rows.get(key)?.body.note,'cloud');
 });
 
+test('a fresh draft queues its first autosave behind session restore and the editing lease',async t=>{
+  const {store}=library(t),login=Promise.withResolvers<void>(),grant=Promise.withResolvers<void>();
+  let auth:string|undefined;
+  const key=store.createNote('First').id,client=randomUUID();
+  const leases=noteLeases(store,{managed:()=>true,session:()=>auth,loginReady:login.promise,
+    transfer:async()=>{},rpc:async()=>{await grant.promise;return {state:'editing',rev:0};}});
+  const start=leases.command(key,{action:'start',client});
+  const save=leases.change(key,()=>store.saveNote(key,'first keystrokes',0),client);
+  await Promise.resolve();
+  assert.equal(store.noteVersion(key).revision,0);
+  auth=randomUUID();
+  login.resolve();
+  await Promise.resolve();
+  assert.equal(store.noteVersion(key).revision,0);
+  grant.resolve();
+  assert.equal((await start).state,'editing');
+  assert.equal((await save).saved,true);
+  assert.equal(store.noteVersion(key).body,'first keystrokes');
+  await assert.rejects(leases.change(key,()=>assert.fail('another client'),randomUUID()),{status:423});
+});
+
 test('an expired or replaced editor cannot write and server failures never authorize offline editing',async t=>{
   const {store}=library(t);
   const key=store.createNote('First').id;
@@ -1468,6 +1489,39 @@ test('proxy interruptions retry only account reads, keep the session, and distin
   mode='revoked';
   assert.equal((await devices()).statusCode,401);
   assert.equal((await hub.inject({url:'/v1/cloud/status',headers})).json().authSession,undefined);
+});
+
+test('startup can paint a protected thumbnail before login, never giving it session authority',async t=>{
+  const dir=directory(),id=randomUUID(),pixels=Buffer.alloc(96*96*4,128).toString('base64');
+  const portrait={owner:hash(authEnv.PELLUCID_SUPABASE_URL+':'+id),plan:'pro',pixels};
+  const login=Promise.withResolvers<void>(),devices=Promise.withResolvers<void>();
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:'private',
+    env:{...authEnv,PELLUCID_R2_WORKER_URL:'https://files.example.org'},
+    credentials:async (_key,value)=>value===undefined ? {token:'stored',portrait} : null,
+    cloudFetch:async url=>{
+      if (String(url).endsWith('grant_type=refresh_token')) {
+        await login.promise;
+        return Response.json({user:{id,email:'reader@example.org'},access_token:'test',refresh_token:'renewed',expires_in:3600});
+      }
+      await devices.promise;
+      return Response.json([]);
+    }});
+  t.after(async()=>{login.resolve();devices.resolve();await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const headers={host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':'private'};
+  const status=async (q='')=>(await hub.inject({url:'/v1/cloud/status'+q,headers})).json();
+  const preview=await status('?startup=local');
+  assert.equal(preview.restoring,true);
+  assert.equal(preview.authSession,undefined);
+  assert.equal(preview.portrait.pixels,pixels);
+  assert.equal(preview.portrait.owner,undefined);
+  assert.equal((await status()).portrait,undefined);
+  login.resolve();
+  const restored=await status('?startup=login');
+  assert.ok(restored.authSession);
+  assert.equal(restored.plan,'free');
+  assert.equal(restored.portrait.pixels,pixels);
+  assert.equal(restored.restoring,false);
+  devices.resolve();
 });
 
 test('a device refresh clears a startup outage without enabling sync or discarding saved credentials',async t=>{
