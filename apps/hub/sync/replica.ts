@@ -415,6 +415,20 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     let cursor = Number(state().cursor);
     let received = false, fileFailure = false, quotaFailure = false;
     let rejectedBytes=Infinity, storageDenials=0;
+    async function readFields(keys:string[]) {
+      if (!rpc.readDelta || legacyDelta) return null;
+      const options=state();
+      const batch=await pullDelta(rpc.readDelta,keys,wire=>{
+        const local=web.localKey(wire);
+        if (web.remoteKey(local)!==wire || store.library.isZotero(local)) return;
+        const {hashes}=base(local);
+        if (!hashes.meta) return;
+        try { return {parts:snapshot(store,local),hashes}; }
+        catch { return; } // No local proof. Request the complete fields.
+      },!!options.include_chats,!!options.include_web);
+      if (batch===null) legacyDelta=true;
+      return batch;
+    }
     const receive = async (key:string,remote:Remote) => {
       if (store.library.isZotero(key)) return;
       reconcile(key,remote);
@@ -429,11 +443,17 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     if (focus) {
       const {key,rev}=focus;
       db.prepare('DELETE FROM sync_deferred WHERE key=?').run(key);
-      if (rev && Number(known.get(key)?.rev ?? 0)<rev) {
-        const wire=web.remoteKey(key);
-        const remote=remoteDoc.parse(await rpc('read',{key:wire}));
-        if (remote.rev<rev) throw Error('invalid note revision');
-        await receive(wire,remote);
+      if (rev!==undefined) {
+        if (Number(known.get(key)?.rev ?? 0)<rev) {
+          const wire=web.remoteKey(key);
+          const batch=await readFields([wire]);
+          const remote=batch?.[0] ?? remoteDoc.parse(await rpc('read',{key:wire}));
+          if (remote.rev<rev) throw Error('invalid note revision');
+          await receive(wire,remote);
+        }
+        // Acquisition only needs a current, reconciled draft. Uploads stay
+        // queued for regular sync or the explicit hand-off on finish.
+        return {received,fileFailure,quotaFailure};
       }
     }
     while (!focus) {
@@ -449,18 +469,8 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
           let oversized=false;
           if (rpc.readDelta && !legacyDelta && !bodies.length &&
               needed.some((item,i)=>i>=index && item.key!=='collections' && !item.key.startsWith('page:'))) {
-            const options=state();
-            const keys=needed.slice(index).map(item=>item.key);
-            const batch=await pullDelta(rpc.readDelta,keys,wire=>{
-              const local=web.localKey(wire);
-              if (web.remoteKey(local)!==wire || store.library.isZotero(local)) return;
-              const {hashes}=base(local);
-              if (!hashes.meta) return;
-              try { return {parts:snapshot(store,local),hashes}; }
-              catch { return; } // No local proof. Request the complete fields.
-            },!!options.include_chats,!!options.include_web);
-            if (batch===null) legacyDelta=true;
-            else { bodies=batch; oversized=!batch.length; }
+            const batch=await readFields(needed.slice(index).map(item=>item.key));
+            if (batch) { bodies=batch; oversized=!batch.length; }
           }
           if (!oversized && !legacyReads && !bodies.length && needed.length-index>1) {
             const keys = needed.slice(index).map(item=>item.key);

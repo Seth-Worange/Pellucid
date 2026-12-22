@@ -608,7 +608,8 @@ export function SettingsModal({
                 <section className="settings-card settings-stack">
                   <strong><Keyboard size={17}/>{L(locale,'常用快捷键','Keyboard shortcuts')}</strong>
                   {[[L(locale, '切换左侧栏', 'Toggle left pane'), 'B'], [L(locale, '切换右侧栏', 'Toggle right pane'), '\\'],
-                    [L(locale, '文档内查找', 'Find in document'), 'F']].map(([label, key]) =>
+                    [L(locale, '文档内查找', 'Find in document'), 'F'],
+                    [L(locale, '切换笔记 Markdown 源码', 'Toggle Markdown source in notes'), '/']].map(([label, key]) =>
                     <div className="section-head" key={key}>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + {key}</kbd></div>)}
                 </section>
                 <UpdateSettings locale={locale} />

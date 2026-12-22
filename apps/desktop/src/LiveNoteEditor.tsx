@@ -21,6 +21,9 @@ import './live-note.css';
 type Props = {
   hideTools?:boolean;
   sourceMode: boolean;
+  toggleSource: () => void;
+  begin?: () => void;
+  starting: boolean;
   value: string; locale: Locale; token: string; disabled: boolean; autoFocus: boolean;
   hint: string; host: RefObject<HTMLDivElement | null>;
   onChange: (value: string) => void; onSave: () => void; onError: (error: string) => void;
@@ -360,14 +363,17 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
     atoms.push(Decoration.replace({ widget: new Preview(m[0], 'math', settings, state.readOnly),
       block: m[0].startsWith('$$') }).range(a, b));
   }
-  return { decorations: Decoration.set([...ranges, ...atoms], true), atoms: Decoration.set(atoms, true), headings, snippets, hasDollar };
+  const hasWidgets = atoms.some(r => r.value.spec.widget) || ranges.some(r => r.value.spec.widget);
+  return { decorations: Decoration.set([...ranges, ...atoms], true), atoms: Decoration.set(atoms, true), headings, snippets, hasDollar, hasWidgets };
 }
 
 function liveMarkdown(settings: Settings, inline = false) {
   const field = StateField.define<ReturnType<typeof layout>>({
     create: state => layout(state, settings, inline),
     update(value, tr) {
-      if (!tr.docChanged && !tr.reconfigured && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
+      // Switching edit permissions only affects interactive widgets.
+      if (!tr.docChanged && (!value.hasWidgets || tr.startState.readOnly === tr.state.readOnly)
+        && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
       // In prose-only notes just inspect the inserted ranges. As soon as
       // math is possible scan the full text, including multiline delimiters.
       let math=value.hasDollar;
@@ -503,6 +509,7 @@ const inlineKeys = [
 export default function LiveNoteEditor(props: Props) {
   const { host, locale, token, hint, disabled, autoFocus, value, sourceMode } = props;
   const current = useRef(props);
+  const starting = useRef(false);
   const editor = useRef<EditorView | null>(null);
   const renderedBody = useRef(value);
   const picker = useRef<HTMLInputElement>(null);
@@ -532,6 +539,17 @@ export default function LiveNoteEditor(props: Props) {
         markdown({ extensions: GFM }), presentation.of(display.extensions),
         EditorView.lineWrapping, history(), pendingImage, pendingMark, applyMark, editable.of(writable(!current.current.disabled)),
         EditorView.domEventHandlers({
+          click(e, view) {
+            const { begin } = current.current;
+            if (!begin || !view.state.readOnly || e.button || e.detail > 1 || e.ctrlKey || e.metaKey ||
+                e.altKey || e.shiftKey || !window.getSelection()?.isCollapsed ||
+                !(e.target instanceof Element) || !e.target.closest('.cm-content') ||
+                e.target.closest('button, input, textarea, a, [data-note-object], .live-block')) return false;
+            const anchor = view.posAtCoords(e, false);
+            view.dispatch({ selection: { anchor } });
+            begin();
+            return true;
+          },
           mousedown(e) {
             if (!(e.ctrlKey || e.metaKey) || e.button !== 0 || !(e.target instanceof Element)) return false;
             const url = e.target.closest<HTMLElement>('[data-note-link]')?.dataset.noteLink;
@@ -549,6 +567,11 @@ export default function LiveNoteEditor(props: Props) {
         }),
         keymap.of([
           ...inlineKeys,
+          { key: 'Mod-/', run: view => {
+            if (view.state.readOnly || view.composing) return false;
+            current.current.toggleSource();
+            return true;
+          } },
           { key: 'Mod-s', run: () => { current.current.onSave(); return true; }, stopPropagation: true },
           ...historyKeymap, ...defaultKeymap,
         ]),
@@ -568,6 +591,9 @@ export default function LiveNoteEditor(props: Props) {
   // Keep selection, scroll position and undo history when display settings change.
   useLayoutEffect(() => {
     const view = editor.current!;
+    const old = renderedBody.current;
+    const effects: StateEffect<unknown>[] = [];
+    if (view.state.readOnly !== disabled) effects.push(editable.reconfigure(writable(!disabled)));
     if (presentation.get(view.state) !== display.extensions) {
       // Wrapping and block heights change. Anchor a visible caret, or keep the
       // reading position if the user has scrolled away from their selection.
@@ -579,20 +605,22 @@ export default function LiveNoteEditor(props: Props) {
           y: 'start', yMargin: Math.max(0, Math.min(caret.top - box.top, box.height - 1.5 * view.defaultLineHeight)),
         })
         : view.scrollSnapshot();
-      view.dispatch({ effects: [presentation.reconfigure(display.extensions), arm.of(''), scroll] });
+      effects.push(presentation.reconfigure(display.extensions), arm.of(''));
+      if (value === old) effects.push(scroll);
       if (!display.field) setHeadings([]);
     }
-  }, [display]);
-  useLayoutEffect(() => {
-    const view = editor.current!;
-    if (view.state.readOnly !== disabled) view.dispatch({ effects: editable.reconfigure(writable(!disabled)) });
-    const old = renderedBody.current;
-    if (value === old) return;
-    const append = value.startsWith(old);
-    view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
-      annotations: Transaction.addToHistory.of(false), effects: external.of(null) });
-    renderedBody.current = editorText(view.state);
-  }, [value, disabled]);
+    if (value !== old) {
+      const append = value.startsWith(old);
+      view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
+        annotations: Transaction.addToHistory.of(false), effects: [...effects, external.of(null)] });
+      renderedBody.current = editorText(view.state);
+    } else if (effects.length) view.dispatch({ effects });
+    if (starting.current && !disabled && view.dom.getClientRects().length) {
+      const focus = document.activeElement;
+      if (focus === document.body || focus === view.dom.closest('.organizer-draft')?.querySelector('.note-access')) view.focus();
+    }
+    starting.current = props.starting;
+  }, [display, value, disabled, props.starting]);
   useLayoutEffect(() => {
     if (autoFocus && !disabled && !current.current.value) editor.current?.focus();
   }, [autoFocus, disabled]);
@@ -633,7 +661,7 @@ export default function LiveNoteEditor(props: Props) {
       e.target.value = '';
     }}/>
     <div className="live-note-stage">
-      <div ref={host} className="live-note"
+      <div ref={host} className="live-note" aria-busy={props.starting}
         onPasteCapture={e => {
           const file = Array.from(e.clipboardData.files).find(f => f.type.startsWith('image/'));
           if (file) { e.preventDefault(); e.stopPropagation(); void addImages(e.clipboardData.files); }

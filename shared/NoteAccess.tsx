@@ -9,7 +9,7 @@ type Options={
   onReview?:()=>void;
   api:<T>(path:string,token:string,body:NoteLeaseCommand)=>Promise<T>;
 };
-type State=NoteAccess|'checking'|'finishing';
+type State=NoteAccess|'checking'|'starting'|'finishing';
 const writing=(s:State)=>s==='editing' || s==='offline';
 
 // One active controller per visible editor. Merely reading a synced note does
@@ -38,7 +38,7 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview}:Option
     async function check(op:'status'|'start'|'renew') {
       if (!active || working || closing) return;
       working=true;
-      if (!held) display('checking');
+      if (!held) display(op==='start' ? 'starting' : 'checking');
       const resuming=held;
       const id=++sequence;
       try {
@@ -127,13 +127,16 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview}:Option
   };
   const message=messages[state];
   const editing=writing(state);
-  const waiting=state==='checking'||state==='finishing';
+  const waiting=state==='checking'||state==='starting'||state==='finishing';
   const review=state==='conflict' && onReview;
   const Icon=review ? Columns2 : waiting ? RefreshCw : state==='offline' ? CloudOff : editing ? Check : message ? LockKeyhole : Pencil;
-  const text=review ? label('核对版本','Review versions') : waiting ? label('请稍候','Wait') : editing ? label('完成','Done') :
+  const text=review ? label('核对版本','Review versions') : state==='finishing' ? label('正在保存','Saving') :
+    state==='starting' ? label('正在连接','Connecting') : editing ? label('完成','Done') :
     state==='busy' ? label('只读','Read only') : message ? label('重试','Retry') : label('编辑','Edit');
-  const control=state!=='local' && visible && <button type="button" className="tool-btn note-access"
-    aria-pressed={editing} disabled={waiting} title={message ?? text} aria-label={message ? text+' · '+message : text}
-    onClick={review || (()=>action.current())}><Icon size={14} aria-hidden="true"/>{text}</button>;
-  return {control,message:visible?message:undefined,readOnly:visible && state!=='local' && !editing};
+  const run=()=>action.current();
+  const control=state!=='local' && state!=='checking' && visible && <button type="button" className="tool-btn note-access"
+    aria-pressed={editing} aria-busy={waiting} disabled={waiting} title={message ?? text} aria-label={message ? text+' · '+message : text}
+    onClick={review || run}><Icon className={waiting?'spin':undefined} size={14} aria-hidden="true"/>{text}</button>;
+  return {control,message:visible?message:undefined,readOnly:visible && state!=='local' && !editing,
+    begin:visible && state==='ready' ? run : undefined, starting:visible && state==='starting'};
 }

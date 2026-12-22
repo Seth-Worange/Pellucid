@@ -70,6 +70,65 @@ test('a locked note waits without blocking unrelated work or advancing the pull 
   assert.equal(sync.state().cursor,cursor);
 });
 
+test('opening a synced note reuses text and leaves pending uploads for hand-off', async t => {
+  const a=library(t), b=library(t), {rpc,rows}=service();
+  const key=a.store.createNote('Hand-off').id, note='paragraph '.repeat(4000);
+  a.store.saveNote(key,note,0);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  b.store.updateSource(key,{pinned:true});
+  a.store.updateSource(key,{title:'Remote title'});
+  await a.sync.sync(rpc);
+  const {rev,body}=rows.get(key)!;
+  const cursor=b.sync.state().cursor;
+  const acquire:Rpc=async()=>assert.fail('unexpected full read or push');
+  acquire.readDelta=async ([request])=>{
+    assert.equal(request.key,key);
+    assert.match(request.have.note,/^[a-f0-9]{64}$/);
+    const patch={...body};
+    delete patch.note;
+    return [{key,rev,body:patch,same:['note'],hidden:[],total:Object.keys(body).length}];
+  };
+  await b.sync.sync(acquire,{receive:async()=>{},prepare:async()=>assert.fail('upload during acquisition')},{key,rev});
+  assert.equal(b.store.source(key).title,'Remote title');
+  assert.equal(b.store.noteVersion(key).body,note);
+  assert.equal(b.sync.state().cursor,cursor);
+  assert.equal(b.sync.pending(),1);
+  await b.sync.sync(rpc,undefined,{key});
+  assert.equal(rows.get(key)?.body.pinned,'1');
+  assert.equal(b.sync.pending(),0);
+});
+
+test('a stale synced note cannot enter editing over a conflicting local draft',async t=>{
+  const a=library(t), b=library(t), {rpc,rows}=service();
+  const key=a.store.createNote('Conflict').id;
+  a.store.saveNote(key,'original',0);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  a.store.saveNote(key,'cloud',1);
+  b.store.saveNote(key,'local',1);
+  await a.sync.sync(rpc);
+  let released=false;
+  const leases=noteLeases(b.store,{
+    managed:()=>true,session:()=>'one',
+    rpc:async (_op,args)=>{
+      if (args.action==='finish') released=true;
+      return {state:'editing',rev:rows.get(key)!.rev};
+    },
+    transfer:async (key,_auth,rev)=>{await b.sync.sync(rpc,undefined,{key,rev});},
+  });
+  const result=await leases.command(key,{action:'start',client:randomUUID()});
+  assert.equal(result.state,'conflict');
+  assert.ok(released);
+  assert.equal(leases.editing(key),false);
+  assert.equal(b.store.noteVersion(key).body,'local');
+  assert.equal(rows.get(key)?.body.note,'cloud');
+});
+
 test('an expired or replaced editor cannot write and server failures never authorize offline editing',async t=>{
   const {store}=library(t);
   const key=store.createNote('First').id;

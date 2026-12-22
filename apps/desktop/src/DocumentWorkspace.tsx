@@ -218,7 +218,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
   const draftEditor = useRef<HTMLDivElement>(null);
   const [adoptingProposal, setAdoptingProposal] = useState(false);
   const [wideDraft, setWideDraft] = useState(false);
-  const [noteSource, setNoteSource] = useState(false);
   const [purpose, setPurpose] = useState('');
   function saveNotePreferences(patch: { autoPrepare: boolean }) {
     void perform(async () => setOrganizer(await api<ReadingOrganizer>(path + '/organizer/preferences', token, patch, 'PUT')));
@@ -335,6 +334,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
     visible:!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note')});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
+  const [noteSource, setNoteSource] = useState(false);
+  useEffect(() => {
+    if (noteAccess.readOnly) setNoteSource(false);
+  }, [noteAccess.readOnly]);
   const canPublishDraft = !busy && noteReady && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
   useLayoutEffect(() => {
@@ -1479,15 +1482,19 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
                 </div>}
                 <div className="actions">
                   {noteAccess.control}
-                  {!visibleProposal && <button type="button" className="icon-btn sm" aria-pressed={noteSource}
-                    aria-label={L(locale, 'Markdown 源码', 'Markdown source')}
-                    title={noteSource ? L(locale, '返回实时预览', 'Back to live preview') : L(locale, '切换到 Markdown 源码', 'Switch to Markdown source')}
+                  {!visibleProposal && canEditNote && <div className="seg-group note-modes" role="group"
+                    aria-label={L(locale, '编辑模式', 'Editing mode')}
                     onMouseDown={e => {
                       // Preserve the editor caret, but let embedded inputs commit on blur.
                       if (document.activeElement === draftEditor.current?.querySelector('.cm-content')) e.preventDefault();
-                    }}
-                    onClick={() => setNoteSource(v => !v)}>
-                    <Code2 size={16} strokeWidth={1.8} /></button>}
+                    }}>
+                    <button type="button" className="seg-btn" aria-pressed={!noteSource}
+                      aria-label={L(locale, '直接编辑', 'Live preview')} title={L(locale, '直接编辑', 'Live preview')}
+                      onClick={() => setNoteSource(false)}><PenLine size={15} /></button>
+                    <button type="button" className="seg-btn" aria-pressed={noteSource}
+                      aria-label={L(locale, 'Markdown 源码', 'Markdown source')} title={L(locale, 'Markdown 源码', 'Markdown source')}
+                      onClick={() => setNoteSource(true)}><Code2 size={16} /></button>
+                  </div>}
                   {!standalone && <button type="button" className="icon-btn sm"
                     aria-label={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
                     title={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
@@ -1542,7 +1549,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ guideId, endG
                 </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
                 <Suspense fallback={<div aria-busy="true" />}>
-                  <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note} sourceMode={noteSource}
+                  <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
+                    toggleSource={() => setNoteSource(v => !v)} starting={noteAccess.starting}
+                    begin={noteReady && !adoptingProposal ? noteAccess.begin : undefined}
                     disabled={!canEditNote || adoptingProposal} autoFocus={active && centerNote && showReader}
                     hideTools={noteAccess.readOnly}
                     hint={standalone ? L(locale, '开始写作…', 'Start writing…') : L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')}
