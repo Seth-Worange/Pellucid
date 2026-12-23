@@ -1,7 +1,7 @@
 import { isStandaloneNote, type ChatProject, type SourceSummary } from '../../../shared/protocol.ts';
 import type { Locale } from './i18n.ts';
 
-export type CatalogView = 'all' | 'pinned' | 'active' | 'unfiled';
+export type CatalogView = 'all' | 'pinned' | 'unfiled';
 export type SourceSort = 'recent' | 'activity' | 'title';
 
 // Refreshing one conversation should not invalidate every mounted document.
@@ -21,14 +21,12 @@ export function reconcileChatProjects(previous: ChatProject[] | undefined, next:
   return result.length === previous.length && result.every((item, i) => item === previous[i]) ? previous : result;
 }
 
-const active = (item:SourceSummary) => item.annotationCount>0 || (item.turnCount ?? 0)>0;
 const score = (item:SourceSummary) => 2*(item.annotationCount+(item.turnCount ?? 0))+item.insightCount;
 
 export function catalogCounts(items:SourceSummary[]) {
-  const counts = {all:items.length, pinned:0, active:0, unfiled:0};
+  const counts = {all:items.length, pinned:0, unfiled:0};
   for (const item of items) {
     if (item.pinned) counts.pinned++;
-    if (active(item)) counts.active++;
     if (!item.collection?.trim()) counts.unfiled++;
   }
   return counts;
@@ -38,7 +36,6 @@ export function matchesView(item:SourceSummary, view:CatalogView|'notes'|'trash'
   switch (view) {
     case 'notes': return !!item.noteTitle || isStandaloneNote(item);
     case 'pinned': return !!item.pinned;
-    case 'active': return active(item);
     case 'unfiled': return !item.collection?.trim();
     case 'trash': return false;
     default: return true;

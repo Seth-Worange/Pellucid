@@ -61,6 +61,9 @@ let tray = null;
 let hubProcess = null;
 let startingHub;
 let quitting = false;
+let quitOnClose = false;
+let closeInEnglish = false;
+let savingFile = false;
 let updates;
 let updating = false;
 let pendingPair;
@@ -675,10 +678,23 @@ function createWindow() {
   mainWindow.webContents.on('did-finish-load', () => syncDisplayScale(true));
   mainWindow.on('close', event => {
     if (migrating) { event.preventDefault(); return; }
-    if (!quitting && !updating && tray) {
+    if (quitting || updating) return;
+    if (quitOnClose && savingFile) { event.preventDefault(); return; }
+    if (!quitOnClose && tray) {
       event.preventDefault();
       mainWindow?.hide();
     }
+  });
+  mainWindow.webContents.on('will-prevent-unload', event => {
+    // Electron overrides the renderer's veto when this event is prevented.
+    if (quitting || updating || !quitOnClose) { event.preventDefault(); return; }
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning', defaultId: 0, cancelId: 0,
+      buttons: closeInEnglish ? ['Cancel', 'Quit anyway'] : ['取消', '仍然退出'],
+      message: closeInEnglish ? 'Quit Pellucid?' : '退出 Pellucid？',
+      detail: closeInEnglish ? 'Unsaved changes may be lost and running tasks will stop.' : '尚未保存的更改可能丢失，进行中的任务将中断。',
+    });
+    if (choice === 1) event.preventDefault();
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-frame-navigate', event => {
@@ -738,7 +754,6 @@ if (!singleLock) {
     if (!updates || !['state', 'check', 'enable', 'disable', 'download', 'install'].includes(command)) return null;
     return updates.run(command);
   });
-  let savingFile = false;
   handle('save-note-file', async (format, title, markdown, english) => {
     if (!['md', 'pdf'].includes(format) || typeof title !== 'string' ||
         typeof markdown !== 'string' || !markdown.trim() || markdown.length > 60000) throw Error('Invalid note');
@@ -893,6 +908,10 @@ if (!singleLock) {
     void shell.openExternal(url);
     return true;
   });
+  handle('set-quit-on-close', (enabled, english) => {
+    quitOnClose = !preview && enabled === true;
+    closeInEnglish = english === true;
+  });
   handle('set-theme', mode => {
     if (mode === 'system' || mode === 'light' || mode === 'dark') {
       nativeTheme.themeSource = mode;
@@ -925,7 +944,7 @@ if (!singleLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (preview || !isMac) app.quit();
+    if (preview || quitOnClose || !isMac) app.quit();
   });
 
   app.whenReady().then(async () => {

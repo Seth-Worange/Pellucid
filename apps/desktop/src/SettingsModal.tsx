@@ -38,6 +38,8 @@ export const PALETTE_OPTIONS: Array<{ id: ColorPalette; label: string; labelEn: 
 interface Props {
   autoSourceTitle: boolean;
   translateSelection: boolean;
+  quitOnClose?: boolean;
+  setQuitOnClose: (value: boolean) => void;
   setTranslateSelection: (value: boolean) => void;
   setAutoSourceTitle: (automatic: boolean) => void;
   token: string;
@@ -64,6 +66,8 @@ interface Props {
   fontEn: string;
   setFontEn: (v: string) => void;
   fontZh: string;
+  noteFont: string;
+  setNoteFont: (value: string) => void;
   setFontZh: (v: string) => void;
   uiFontSize: number;
   setUiFontSize: (v: number) => void;
@@ -227,6 +231,7 @@ function AnimatedSegment<T extends string>({
 
 export function SettingsModal({
   autoSourceTitle, setAutoSourceTitle, translateSelection, setTranslateSelection,
+  quitOnClose, setQuitOnClose, noteFont, setNoteFont,
   token, tokenInput, setTokenInput, authError, status,
   locale, setLocale, theme, setTheme, palette, setPalette,
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
@@ -649,6 +654,13 @@ export function SettingsModal({
                         />
                       </div>
                     </div>
+                    {quitOnClose !== undefined && <div className="setting-row">
+                      <span className="field-title-row">
+                        <label className="field-title" htmlFor="quit-on-close">{L(locale, '关闭窗口时完全退出', 'Quit when closing the window')}</label>
+                        <InfoTip text={L(locale, '关闭此选项时，Pellucid 会在系统托盘中继续运行。', 'When off, Pellucid keeps running in the system tray.')} />
+                      </span>
+                      <button id="quit-on-close" type="button" role="switch" className="toggle-switch" aria-checked={quitOnClose} onClick={() => setQuitOnClose(!quitOnClose)}><span className="toggle-knob" /></button>
+                    </div>}
                     <div className="setting-row">
                       <span className="field-title-row">
                         <label className="field-title" htmlFor="translate-selection">{L(locale, '划词翻译 · 中英互译', 'Selection translation · EN ↔ ZH')}</label>
@@ -773,6 +785,20 @@ export function SettingsModal({
                         />
                       </label>
                     </div>
+                    <label className="field-block">
+                      <span>{L(locale, '笔记字体', 'Note font')}</span>
+                      <CustomSelect
+                        ariaLabel={L(locale, '笔记字体', 'Note font')}
+                        value={noteFont}
+                        options={[
+                          { value: 'system', label: L(locale, '跟随系统', 'System default') },
+                          { value: 'sans', label: L(locale, '黑体 + Inter', 'Sans · Inter + CJK Sans') },
+                          { value: 'serif', label: L(locale, '宋体 + Georgia', 'Serif · Georgia + Song') },
+                          { value: 'kai', label: L(locale, '楷体 + Palatino', 'Kai · Palatino + Kai') },
+                        ]}
+                        onChange={setNoteFont}
+                      />
+                    </label>
                     <div className="setting-slider">
                       <div className="section-head">
                         <div className="field-title">{L(locale, '界面字号', 'UI Font Size')}</div>
@@ -792,7 +818,7 @@ export function SettingsModal({
                     </div>
                     <div className="font-preview-box">
                       <span className="font-preview-line">{L(locale, '全部资料 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Draft')}</span>
-                      <span className="font-preview-sub">Pellucid Reading Desk · 中文与英文混排 2026</span>
+                      <span className="font-preview-sub" style={{ fontFamily: 'var(--note-font)' }}>阅读笔记 · Reading notes 2026</span>
                     </div>
                   </div>
 

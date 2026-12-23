@@ -778,11 +778,13 @@ Rereading a paragraph makes it feel familiar. Close the page and try explaining 
 
 1. Highlight one sentence that matters to you.
 2. In Chat, ask for an example from your own field.
-3. In Note, write the idea in your own words. Come back tomorrow and see what you can explain.
+3. Open **Note** and write the idea in your own words. Your note saves automatically.
+
+Use the pen for live preview or the angle brackets for Markdown source. Choose a separate **Note font** in **Settings → Appearance**.
 
 ## Keep reading
 
-Use **+** to open a PDF, Markdown file or web page. Drag another document into the reader to compare the two.
+Use **+** to open a PDF, Markdown file or web page. Drag another source to the edge of the reader to compare them. To close a pane, drag its dotted handle to the red button at the bottom. Your sources stay in the library.
 
 ## Ask about a figure
 
@@ -803,11 +805,13 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
 
 1. 划出一句你想记住的话，选个颜色。
 2. 在「问答」里追问，试着让模型用你熟悉的例子解释它。
-3. 在「笔记」里用自己的话写下理解。明天再读，看看自己能讲清多少。
+3. 打开「笔记」，用自己的话写下理解。内容会自动保存。
+
+默认直接编辑。点笔记右上角的代码图标查看 Markdown 源码，点铅笔切回。可在 **设置 → 外观 → 笔记字体** 单独调整字体。
 
 ## 继续阅读
 
-用左上角的 **＋** 打开 PDF、Markdown 或网页。把第二份资料拖进阅读区，就能对照阅读。
+用左上角的 **＋** 打开 PDF、Markdown 或网页。把第二份资料拖到阅读区边缘，就能对照阅读。把栏标题旁的点阵手柄拖到底部红色按钮上可关闭该栏，资料仍会保留。
 
 ## 用论文里的图提问
 

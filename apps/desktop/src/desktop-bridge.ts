@@ -12,6 +12,7 @@ interface DesktopBridge {
   pickFile: () => Promise<string | null>;
   pickDirectory: (title?: string) => Promise<string | null>;
   setTheme: (mode: ThemeMode) => Promise<void>;
+  setQuitOnClose?: (enabled: boolean, english: boolean) => Promise<void>;
 }
 
 export const desktopBridge = (window as unknown as { pellucidDesktop?: DesktopBridge }).pellucidDesktop;

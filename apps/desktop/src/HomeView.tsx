@@ -413,7 +413,6 @@ export function HomeView({
               {([
                 ['all', t(locale, 'filter.all'), counts.all],
                 ['pinned', t(locale, 'filter.pinned'), counts.pinned],
-                ['active', t(locale, 'filter.active'), counts.active],
                 ['unfiled', t(locale, 'filter.unfiled'), counts.unfiled],
               ] as const).map(([key, label, count]) => (
                 <button

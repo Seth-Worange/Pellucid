@@ -8,7 +8,7 @@
 .live-note .cm-editor.cm-focused { outline: none; }
 .live-note[aria-busy=true] .cm-editor .cm-content { cursor: progress; }
 .live-note .cm-editor .cm-scroller {
-  font-family: inherit; line-height: 1.8; overflow: auto; overscroll-behavior: contain;
+  font-family: var(--note-font, system-ui); line-height: 1.8; overflow: auto; overscroll-behavior: contain;
 }
 .live-note .cm-editor.is-source .cm-scroller {
   font-family: var(--ui-font-mono); font-size: .95em; line-height: 1.65;

@@ -13,7 +13,7 @@ import type { ChangeEvent, CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowUpDown, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, Columns3, FileText,
-  Folder, FolderPlus, Globe, Highlighter, History, Inbox, LayoutPanelLeft, Link2, Maximize2, PanelLeft, PanelRight,
+  Folder, FolderPlus, Globe, History, Inbox, LayoutPanelLeft, Link2, Maximize2, PanelLeft, PanelRight,
   Ellipsis, FolderOpen, Pencil, PenLine, Plus, RotateCcw, Search, Settings2, Star, Trash2, Upload,
   X,
 } from 'lucide-react';
@@ -24,7 +24,7 @@ import { CollectionPicker } from './CollectionPicker.tsx';
 import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
-import { UpdateButton, useUpdateGuard } from './Updates.tsx';
+import { canRestart, UpdateButton, useUpdateGuard } from './Updates.tsx';
 import { maintainAttachments } from './attachment-cleanup.ts';
 import { filterTitles, matchesView, reconcileChatProjects, sourceOrder, type CatalogView, type SourceSort } from './catalog.ts';
 import { useCatalog } from './useCatalog.ts';
@@ -140,6 +140,7 @@ function App() {
 
   const [autoSourceTitle, setAutoSourceTitle] = useState(() => localStorage.getItem('pellucid-auto-pdf-title') !== '0');
   const [translateSelection, setTranslateSelection] = useState(() => localStorage.getItem('pellucid-translate-selection') === '1');
+  const [quitOnClose, setQuitOnClose] = useState(() => localStorage.getItem('pellucid-quit-on-close') === '1');
   const [showSettings, setShowSettings] = useState(false);
   const [showSignIn,setShowSignIn]=useState(false);
   const [guide, setGuide] = useState<{ id: string; seq: number }>();
@@ -188,6 +189,7 @@ function App() {
   };
   const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
   const [fontZh, setFontZh] = useState(() => localStorage.getItem('pellucid-font-zh') || 'yahei');
+  const [noteFont, setNoteFont] = useState(() => localStorage.getItem('pellucid-note-font') || 'system');
   const [uiFontSize, setUiFontSize] = useState(() => Number(localStorage.getItem('pellucid-ui-font-size')) || 14);
 
   const [query, setQuery] = useState('');
@@ -368,7 +370,17 @@ function App() {
     localStorage.setItem('pellucid-palette', palette);
   }, [palette]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!desktopBridge?.setQuitOnClose || import.meta.env.MODE === 'preview') return;
+    localStorage.setItem('pellucid-quit-on-close', quitOnClose ? '1' : '0');
+    void desktopBridge.setQuitOnClose(quitOnClose, locale === 'en');
+    if (!quitOnClose) return;
+    const guard = (event: BeforeUnloadEvent) => { if (!canRestart()) event.preventDefault(); };
+    window.addEventListener('beforeunload', guard);
+    return () => window.removeEventListener('beforeunload', guard);
+  }, [quitOnClose, locale]);
+
+  useLayoutEffect(() => {
     const enMap: Record<string, string> = {
       system: "'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
       inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
@@ -389,13 +401,23 @@ function App() {
       kaiti: "'LXGW WenKai', 'KaiTi', 'STKaiti', 'Kaiti SC', serif",
       fangsong: "'FangSong', 'STFangsong', 'Noto Serif SC', serif",
     };
+    const noteFonts: Record<string, string> = {
+      system: 'system-ui, sans-serif',
+      sans: enMap.inter + ', ' + zhMap.yahei,
+      serif: enMap.georgia + ', ' + zhMap.serif,
+      kai: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, " + zhMap.kaiti,
+    };
+    const family = Object.hasOwn(noteFonts, noteFont) ? noteFonts[noteFont]! : noteFonts.system!;
+    document.documentElement.style.setProperty('--note-font', family);
+    localStorage.setItem('pellucid-note-font', noteFont);
     document.documentElement.style.setProperty('--ui-font-en', enMap[fontEn] || enMap.system!);
     document.documentElement.style.setProperty('--ui-font-zh', zhMap[fontZh] || zhMap.yahei!);
     document.documentElement.style.setProperty('--ui-font-size', `${uiFontSize}px`);
     localStorage.setItem('pellucid-font-en', fontEn);
     localStorage.setItem('pellucid-font-zh', fontZh);
     localStorage.setItem('pellucid-ui-font-size', String(uiFontSize));
-  }, [fontEn, fontZh, uiFontSize]);
+    window.dispatchEvent(new Event('pellucid-typography'));
+  }, [fontEn, fontZh, noteFont, uiFontSize]);
 
   useEffect(() => {
     if (selectedId) {
@@ -1339,15 +1361,6 @@ function App() {
               </button>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'active' ? ' active' : ''}`}
-                aria-current={collectionFilter === 'all' && kindFilter === 'active' ? 'true' : undefined}
-                onClick={() => selectLibraryView('active')}
-              >
-                <Highlighter size={14} strokeWidth={1.7} />
-                <span className="lib-nav-label">{t(locale, 'filter.active')}</span>
-              </button>
-              <button
-                type="button"
                 className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}`}
                 aria-current={collectionFilter === 'all' && kindFilter === 'unfiled' ? 'true' : undefined}
                 onClick={() => selectLibraryView('unfiled')}
@@ -1901,6 +1914,8 @@ function App() {
         onSignIn={()=>setShowSignIn(true)}
         onGuide={() => void startGuide()}
         translateSelection={translateSelection}
+        quitOnClose={desktopBridge?.setQuitOnClose && import.meta.env.MODE !== 'preview' ? quitOnClose : undefined}
+        setQuitOnClose={setQuitOnClose}
         setTranslateSelection={value => {
           setTranslateSelection(value);
           localStorage.setItem('pellucid-translate-selection', value ? '1' : '0');
@@ -1935,6 +1950,8 @@ function App() {
         setFontEn={setFontEn}
         fontZh={fontZh}
         setFontZh={setFontZh}
+        noteFont={noteFont}
+        setNoteFont={setNoteFont}
         uiFontSize={uiFontSize}
         setUiFontSize={setUiFontSize}
         onResetFontSize={() => setUiFontSize(14)}

@@ -1,15 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, BookOpen, Check, Highlighter, MessageSquare, PenLine, Plus, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Check, Code2, Highlighter, MessageSquare, PenLine, Plus, X } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 import './reading-guide.css';
 
 type Section = 'annotations' | 'questions' | 'note';
-const icons = [BookOpen, Highlighter, MessageSquare, PenLine, Plus];
+const icons = [BookOpen, Highlighter, MessageSquare, PenLine, Code2, Plus];
+const lastStep = icons.length - 1;
 
-export default function ReadingGuide({ locale, sourceId, section, selecting, count, ai, open, finish }: {
+export default function ReadingGuide({ locale, sourceId, section, selecting, count, ai, canEditNote, open, finish }: {
   locale: Locale; sourceId: string; section: Section; selecting: boolean; count: number; ai: boolean;
-  open: (section: Section) => void; finish: () => void;
+  canEditNote: boolean; open: (section: Section) => void; finish: () => void;
 }) {
   const [step, setStep] = useState(0);
   const initialCount = useRef(count);
@@ -24,11 +25,15 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
       : [tr('划出一句话', 'Select a sentence'), tr('按住鼠标拖过框内的文字，松开后选择颜色。', 'Drag across the outlined passage, then pick a highlight color.'), tr('跳过划词', 'Skip highlighting')],
     [tr('围绕原文提问', 'Ask about this page'), ai ? tr('打开「问答」，试着问“怎样判断自己真的读懂了？”', 'Open Chat and ask how you can test your understanding.')
       : tr('已启动本地模型？在「设置 → 本机服务」扫描接入。也可以先跳过问答。', 'Running a local model? Scan for it in Settings → Local AI. You can also skip Chat.'), tr('打开问答', 'Open Chat')],
-    [tr('写下自己的理解', 'Capture your thoughts'), tr('打开「笔记」就能直接写。AI 整理的修改由你决定是否采纳。', 'Open Note to write. You choose which AI suggestions to accept.'), tr('打开笔记', 'Open Note')],
+    [tr('写下自己的理解', 'Capture your thoughts'), tr('打开「笔记」，用一句话复述刚才的重点。内容会自动保存。', 'Open Note and summarize the highlighted passage in one sentence. Changes save automatically.'), tr('打开笔记', 'Open Note')],
+    [tr('切换编辑方式', 'Switch editing modes'), canEditNote
+      ? tr('点「</>」查看 Markdown 源码，点铅笔切回直接编辑。在「设置 → 外观」可单独选择笔记字体。', 'Select </> for Markdown source or the pen for live preview. Choose a note font in Settings → Appearance.')
+      : tr('点击正文开始编辑。若另一台设备正在编辑，请先在那台设备上关闭笔记。', 'Click the note to start editing. If another device is editing it, close the note there first.'), tr('下一步', 'Next')],
     [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开 PDF，框选图表后点星芒就能带图提问。更多操作见「设置 → 帮助」。', 'Open a PDF with +, snip a figure and click the sparkle to ask about it. Find more in Settings → Help.'), tr('完成', 'Done')],
   ][step]!;
   useEffect(() => {
     if (section === 'note' && step < 4) setStep(4);
+    else if (step === 4 && section !== 'note') setStep(lastStep);
     else if (section === 'questions' && step < 3) setStep(3);
     else if (count > initialCount.current && step < 2) setStep(2);
     else if (selecting && step === 0) setStep(1);
@@ -45,7 +50,8 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
     if (!root || !tip || !mark) return;
     const article = root.querySelector<HTMLElement>('article.prose');
     const target = coloring ? document.querySelector<HTMLElement>('.glass-toolbar .glass-swatches')
-      : step === 4 ? document.querySelector<HTMLElement>('.add-trigger')
+      : step === lastStep ? document.querySelector<HTMLElement>('.add-trigger')
+      : step === 4 ? root.querySelector<HTMLElement>('.note-modes') ?? root.querySelector<HTMLElement>('.organizer-header')
       : root.querySelector<HTMLElement>(['article.prose h1', 'article.prose p', '.studio-header .tabs button:nth-of-type(2)', '.studio-header .tabs button:nth-of-type(3)'][step]!);
     const anchor = target ?? article ?? root.querySelector<HTMLElement>('.reader-pane');
     if (!anchor) return;
@@ -65,7 +71,10 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
       let x = fitX(pin.left + (pin.width - w) / 2), y = pin.bottom + 18;
       const passage = coloring ? article?.getBoundingClientRect() : undefined;
       const right = passage?.right ?? pin.right;
-      if (step <= 1 && right + w + 32 < innerWidth) {
+      if (step === 4 && pin.left > w + 32) {
+        x = pin.left - w - 18;
+        y = pin.top;
+      } else if (step <= 1 && right + w + 32 < innerWidth) {
         x = right + 18;
         y = pin.top;
       } else if (coloring && pin.right + w + 32 < innerWidth) {
@@ -91,9 +100,9 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
       window.removeEventListener('resize', schedule);
       window.removeEventListener('scroll', schedule, true);
     };
-  }, [step, coloring, sourceId, locale]);
+  }, [step, coloring, sourceId, locale, canEditNote]);
   function next() {
-    if (step === 4) { finish(); return; }
+    if (step === lastStep) { finish(); return; }
     if (step === 2) open('questions');
     if (step === 3) open('note');
     setStep(step + 1);
@@ -112,7 +121,7 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
           <div className="guide-progress" role="progressbar" aria-label={tr('引导进度', 'Guide progress')} aria-valuenow={step+1} aria-valuemax={icons.length}>
             {icons.map((_, i) => <i key={i} data-current={i === step} data-complete={i < step}/>)}
           </div>
-          <button type="button" className={step === 1 ? 'ghost' : 'primary'} onClick={next}>{action}{step === 4 ? <Check size={14}/> : <ArrowRight size={14}/>}</button>
+          <button type="button" className={step === 1 ? 'ghost' : 'primary'} onClick={next}>{action}{step === lastStep ? <Check size={14}/> : <ArrowRight size={14}/>}</button>
         </footer>
       </div>
     </div>

@@ -1818,7 +1818,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     </main>
 
     {guideId && readingArticle && <Suspense fallback={null}>
-      <ReadingGuide key={guideId} locale={locale} sourceId={sourceId} section={section}
+      <ReadingGuide key={guideId} locale={locale} sourceId={sourceId} section={section} canEditNote={canEditNote}
         selecting={toolbar?.mode === 'create'} count={reading.annotations.length} ai={!!ai}
         open={setSection} finish={endGuide} />
     </Suspense>}

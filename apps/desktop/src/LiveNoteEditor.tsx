@@ -586,7 +586,12 @@ export default function LiveNoteEditor(props: Props) {
     editor.current = view;
     if (display.field) setHeadings(view.state.field(display.field).headings);
     const unbind=lineHandle(view);
-    return () => { unbind(); editor.current = null; view.destroy(); };
+    const measure = () => view.requestMeasure();
+    window.addEventListener('pellucid-typography', measure);
+    return () => {
+      window.removeEventListener('pellucid-typography', measure);
+      unbind(); editor.current = null; view.destroy();
+    };
   }, [host]);
   // Keep selection, scroll position and undo history when display settings change.
   useLayoutEffect(() => {

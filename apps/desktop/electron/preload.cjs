@@ -27,4 +27,5 @@ contextBridge.exposeInMainWorld('pellucidDesktop', {
   cache: (action,value) => ipcRenderer.invoke('pellucid:cache',action,value),
   changeStorage: english => ipcRenderer.invoke('pellucid:storage-change', english === true),
   setTheme: (mode) => ipcRenderer.invoke('pellucid:set-theme', mode),
+  setQuitOnClose: (enabled, english) => ipcRenderer.invoke('pellucid:set-quit-on-close', enabled, english),
 });

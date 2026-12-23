@@ -2470,6 +2470,7 @@ button.chat-delete-confirm:hover:not(:disabled) { border-color: var(--negative);
 .organizer-draft-switch .study-subtab-btn { padding: 0 8px; }
 .organizer-draft-switch .study-subtab-btn[aria-pressed='true'] { background: var(--track); box-shadow: none; }
 .organizer-paper.prose {
+  font-family: var(--note-font, system-ui);
   display: block;
   width: 100%; max-width: 68ch; min-width: 0; margin: 0 auto;
   padding: 22px 24px 40px; overflow-wrap: anywhere;
@@ -3837,24 +3838,25 @@ select:focus-visible {
 .library-trash-drop[data-visible=true] {
   pointer-events: auto; visibility: visible; opacity: 1; transition-delay: 0s;
 }
-.library-trash-drop::before {
+.library-trash-drop::before, .pane-close-zone::before {
   content: ''; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(to bottom, var(--sidebar-bg), color-mix(in srgb, var(--negative) 22%, var(--sidebar-bg)));
   backdrop-filter: blur(9px); mask-image: linear-gradient(transparent, black 44%);
 }
-.library-trash-drop > span {
-  position: relative; pointer-events: none; display: inline-flex; align-items: center;
+.library-trash-drop > span, .pane-close-zone > div {
+  position: relative; display: inline-flex; align-items: center;
   gap: 7px; padding: 7px 14px; border-radius: 999px; font-size: .9rem; font-weight: 600;
   color: var(--negative); background: var(--card-bg);
   box-shadow: 0 0 0 1px var(--negative-soft), 0 3px 10px var(--negative-soft);
-  transform: translateY(6px); transition: transform .18s ease-out, background .14s, color .14s;
+  transition: transform .18s ease-out, background .14s, color .14s;
 }
+.library-trash-drop > span { pointer-events: none; transform: translateY(6px); }
 .library-trash-drop[data-visible=true] > span { transform: none; }
 .library-trash-drop[data-source-over] > span {
   color: white; background: #c73145; transform: translateY(-2px) scale(1.05);
 }
 @media (prefers-reduced-motion: reduce) {
-  .library-trash-drop, .library-trash-drop > span { transition: none; transform: none !important; }
+  .library-trash-drop, .library-trash-drop > span, .pane-close-zone > div { transition: none; transform: none !important; }
 }
 
 .source-list { gap: 2px; padding: 6px; }
@@ -4350,7 +4352,7 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 .center-note .organizer-header .actions { flex: none; }
 .center-note .organizer-draft-scroll .organizer-paper.prose {
   margin: 0 auto; width: 100%; max-width: 820px; padding: clamp(16px, 3vw, 46px);
-  font-size: 1.1rem; line-height: 1.85; font-family: inherit; box-shadow: none;
+  font-size: 1.1rem; line-height: 1.85; box-shadow: none;
 }
 .organizer-header button.note-name:disabled { opacity: 1; cursor: default; }
 .note-name {
@@ -4574,20 +4576,14 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
   position: fixed; pointer-events: none; inset: auto 0 0; height: 108px; z-index: 3000;
   display: grid; place-items: center;
 }
-.pane-close-zone::before {
-  content: ''; position: absolute; inset: 0;
-  backdrop-filter: var(--chrome-overlay-filter); background: var(--chrome-overlay);
-  mask-image: linear-gradient(transparent, black 80%);
-}
 .pane-close-zone > div {
-  display: flex; align-items: center; justify-content: center; gap: 8px;
-  position: relative; pointer-events: auto; padding: 0 34px; height: 52px; border-radius: 26px;
-  background: var(--card-bg); color: var(--ink-secondary); border: 1px dashed var(--ink-muted);
-  font-weight: 550; transition: background .14s, color .14s, border-color .14s;
+  pointer-events: auto; justify-content: center; padding: 0 26px; min-height: 46px;
+  color: white; background: #c73145;
+  box-shadow: 0 4px 14px #a3183030, inset 0 1px 0 #ffffff30;
 }
 .pane-close-zone > div > svg { pointer-events: none; }
 .pane-close-zone > div[data-over=true] {
-  color: var(--ink); border-color: var(--sky); background: color-mix(in srgb, var(--sky) 16%, var(--card-bg));
+  background: #ac2036; transform: translateY(-2px) scale(1.05);
 }
 
 .studio-header .tabs.note-in-center { grid-template-columns: repeat(2, minmax(0, 1fr)); }

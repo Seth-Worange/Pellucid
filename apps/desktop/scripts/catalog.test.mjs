@@ -20,7 +20,7 @@ test('title filtering accepts literal punctuation, URL and manual note titles',(
 
 test('library filters agree with home counts and keep notes, activity and pin ordering distinct',()=>{
   const counts=catalogCounts(rows);
-  assert.deepEqual(counts,{all:3,pinned:1,unfiled:2,active:2});
+  assert.deepEqual(counts,{all:3,pinned:1,unfiled:2});
   for (const [view,n] of Object.entries(counts)) assert.equal(rows.filter(row=>matchesView(row,view)).length,n);
   assert.deepEqual(ids(rows.filter(row=>matchesView(row,'notes'))),['a','c']);
   assert.deepEqual(ids(rows.toSorted(sourceOrder('recent','en'))),['c','a','b']);

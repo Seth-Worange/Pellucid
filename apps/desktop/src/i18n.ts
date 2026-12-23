@@ -22,7 +22,6 @@ const DICT: Record<string, { zh: string; en: string }> = {
   'sidebar.search': { zh: '搜索资料', en: 'Search library' },
   'filter.all': { zh: '全部资料', en: 'All Items' },
   'filter.pinned': { zh: '置顶收藏', en: 'Pinned' },
-  'filter.active': { zh: '正在精读', en: 'Active' },
   'filter.unfiled': { zh: '未整理', en: 'Unfiled' },
   'filter.trash': { zh: '回收站', en: 'Trash' },
   'sidebar.empty': { zh: '暂无资料', en: 'No sources yet' },
