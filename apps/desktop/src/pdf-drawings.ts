@@ -25,7 +25,7 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
     const legacy = storedList<PageDrawing>(legacyKey);
     return {
       legacyKey, pendingKey, legacy, base: legacy,
-      pending: storedList<PdfDrawingEdit>(pendingKey), loaded: false, saving: false, active: false,
+      pending: storedList<PdfDrawingEdit>(pendingKey), loaded: false, needsReload:false, saving: false, active: false,
     };
   }, [sourceId, token]);
   const [drawings, setDrawings] = useState(() => project(session.base, session.pending));
@@ -88,9 +88,18 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
         publish();
       }
     } catch (error) {
+      if (session.needsReload) {
+        session.needsReload=false;
+        session.loaded=false;
+      }
       if (session.active) errorHandler.current(`PDF 绘图未同步，重新打开资料或继续编辑时会重试${error instanceof Error ? `（${error.message}）` : ''}`);
     } finally {
       session.saving = false;
+      if (session.active && session.needsReload) {
+        session.needsReload=false;
+        session.loaded=false;
+        void sync();
+      }
     }
   }, [persistPending, publish, session, sourceId, token]);
 
@@ -100,7 +109,7 @@ export function usePdfDrawings(sourceId: string, token: string, onError: (messag
     void sync();
     const reconnect = () => { void sync(); };
     const reload = () => {
-      if (session.saving || session.pending.length) return;
+      if (session.saving) { session.needsReload=true; return; }
       session.loaded = false;
       void sync();
     };

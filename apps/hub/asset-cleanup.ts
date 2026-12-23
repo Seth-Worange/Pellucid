@@ -68,10 +68,10 @@ export function openAssetCleanup(db:DatabaseSync, dir:string, scanArchive:(hash:
     }
   }
 
-  function excludeReferences(candidates:Set<string>, includeSync=true) {
+  function excludeReferences(candidates:Set<string>) {
     const preserve = (name:string) => candidates.delete(name);
     scanStoredAssets(preserve);
-    if (candidates.size) scanStoredAssets(preserve,undefined,includeSync ? synced : {sync_conflicts:synced.sync_conflicts});
+    if (candidates.size) scanStoredAssets(preserve,undefined,synced);
     if (!candidates.size) return true;
     for (const row of db.prepare('SELECT DISTINCT hash FROM versions').iterate()) {
       if (!scanArchive(String(row.hash),preserve)) return false;
@@ -88,6 +88,7 @@ export function openAssetCleanup(db:DatabaseSync, dir:string, scanArchive:(hash:
   }
 
   function remove(name:string, expected?:string) {
+    if (!expected && db.prepare("SELECT 1 FROM asset_orphans WHERE name=? AND identity='' AND since>?").get(name,Date.now()-staging)) return false;
     const info=fileInfo(name);
     if (!info || (expected && info.identity!==expected)) return false;
     const path=join(dir,name);

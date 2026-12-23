@@ -52,6 +52,11 @@ function isInjectableUrl(url?: string): boolean {
 }
 
 export default defineBackground(() => {
+  // The isolated overlay requests a one-use ticket for its own tab. Session
+  // storage survives worker suspension and is inaccessible to page scripts.
+  const checking = new Set<number>();
+  const ticketKey = (tabId:number) => 'panel-ticket:' + tabId;
+  browser.tabs.onRemoved.addListener(id=>{ void browser.storage.session.remove(ticketKey(id)); });
   const translatingTabs = new Map<number, AbortController>();
   const privateStorage = browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   let cachedPanelMode: PanelMode = 'floating';
@@ -67,7 +72,11 @@ export default defineBackground(() => {
       cachedAppearance = normalizeAppearance(res.appearance);
     })
     .catch(() => {})
-    .finally(() => { settingsLoaded = true; });
+    .finally(() => { settingsLoaded = true; syncPanelBehavior(); });
+
+  function syncPanelBehavior() {
+    void browser.sidePanel.setPanelBehavior({openPanelOnActionClick:cachedPanelMode === 'docked'}).catch(()=>{});
+  }
 
   async function loadAppearance() {
     await privateStorage;
@@ -89,6 +98,7 @@ export default defineBackground(() => {
   }
 
   async function ensureOverlayAndSend(tabId: number, action: 'open' | 'toggle'): Promise<boolean> {
+    await settingsReady;
     const { theme, opacity, blur } = cachedAppearance;
     const msg: OverlayTabMessage = {
       type: action === 'open' ? 'overlay:open' : 'overlay:toggle',
@@ -107,6 +117,7 @@ export default defineBackground(() => {
     if (area !== 'local') return;
     if (changes[PANEL_MODE_KEY]) {
       cachedPanelMode = normalizePanelMode(changes[PANEL_MODE_KEY].newValue);
+      syncPanelBehavior();
     }
     if (changes[OVERLAY_WIDTH_KEY]) {
       cachedOverlayWidth = clampOverlayWidth(changes[OVERLAY_WIDTH_KEY].newValue);
@@ -126,7 +137,6 @@ export default defineBackground(() => {
   });
 
   // Open through the action event so Chrome grants activeTab for the current page.
-  void browser.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   browser.action.onClicked.addListener(tab => {
     void browser.storage.session.set({ [`invoked:${tab.windowId}`]: Date.now() });
     // Call sidePanel.open() synchronously while the user gesture is active!
@@ -258,16 +268,38 @@ export default defineBackground(() => {
     return { queued: false, sourceId };
   }
 
-  browser.runtime.onMessage.addListener((message: BackgroundRequest | PanelModeMessage | OverlayWidthMessage, sender, sendResponse) => {
+  browser.runtime.onMessage.addListener((message: BackgroundRequest | PanelModeMessage | OverlayWidthMessage | {type:'overlay:ticket'} | {type:'panel:authorize';ticket:string;tabId:number}, sender, sendResponse) => {
     if (sender.id !== browser.runtime.id) return;
+    if (message.type === 'overlay:ticket') {
+      const id=sender.tab?.id;
+      if (sender.frameId!==0 || id===undefined || !isInjectableUrl(sender.url)) return;
+      const ticket=crypto.randomUUID();
+      void browser.storage.session.set({[ticketKey(id)]:{ticket,expires:Date.now()+30_000}})
+        .then(()=>sendResponse({ticket,tabId:id}),()=>sendResponse(null));
+      return true;
+    }
     if (message.type === 'overlay:save-width') {
       if (sender.frameId !== 0 || sender.tab?.id === undefined || !isInjectableUrl(sender.url) || !Number.isFinite(message.width)) return;
       const width = clampOverlayWidth(message.width);
       return respond(privateStorage.then(() => browser.storage.local.set({ [OVERLAY_WIDTH_KEY]: width })), sendResponse);
     }
     const panelPrefix = browser.runtime.getURL('/sidepanel.html');
-    const fromPanel = Boolean(sender.url && sender.url.startsWith(panelPrefix));
+    const fromPanel = Boolean(sender.url && sender.url.split(/[?#]/,1)[0] === panelPrefix);
 
+    if (message.type === 'panel:authorize') {
+      const id=sender.tab?.id;
+      if (!fromPanel || !sender.frameId || id===undefined || message.tabId!==id || checking.has(id)) return;
+      checking.add(id);
+      const key=ticketKey(id);
+      void browser.storage.session.get(key).then(async session=>{
+        const grant=session[key];
+        if (!grant || typeof grant!=='object' || !('expires' in grant) || typeof grant.expires!=='number'
+          || grant.expires<Date.now() || !('ticket' in grant) || grant.ticket!==message.ticket) return false;
+        await browser.storage.session.remove(key);
+        return true;
+      }).then(sendResponse,()=>sendResponse(false)).finally(()=>checking.delete(id));
+      return true;
+    }
     if (message.type === 'panel:sync') {
       if (!fromPanel) return;
       return respond(handle(message), sendResponse);

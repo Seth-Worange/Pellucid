@@ -217,7 +217,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     while (
       i < lines.length
       && lines[i]!.trim()
-      && !/^(#{1,4}\s+|`{3,}|~{3,}|\$\$|>\s|>$|[-*+]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
+      && !/^(#{1,6}\s+|`{3,}|~{3,}|\$\$|>\s|>$|[-*+]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
       && !(lines[i]!.trim().includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!))
       && !/^!?\[[^\]]*\]\([^)\s]+/.test(lines[i]!.trim())
     ) {
@@ -627,7 +627,7 @@ export function buildNoteDocumentSlots(currentNote: string, changes: NoteChange[
         placedHeadings.add(add.heading);
       }
     }
-    const matched = byHeading.get(sec.heading);
+    const matched = !placedHeadings.has(sec.heading) && byHeading.get(sec.heading);
     if (matched) {
       slots.push({ kind: 'change', key: `chg:${matched.heading}`, change: matched });
       placedHeadings.add(matched.heading);

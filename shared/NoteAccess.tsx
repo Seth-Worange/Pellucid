@@ -162,6 +162,8 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh}:
   const control=!editing && state!=='local' && state!=='checking' && visible && <button type="button" className="tool-btn note-access"
     aria-busy={waiting} disabled={waiting} title={message ?? text} aria-label={message ? text+' · '+message : text}
     onClick={review || run}><Icon className={waiting?'spin':undefined} size={14} aria-hidden="true"/>{text}</button>;
-  return {control,message:visible?message:undefined,readOnly:visible && state!=='local' && !editing,
+  // Hidden panes can only append to a clean note through a Hub-checked one-shot write.
+  const readOnly = visible ? state!=='local' && !editing : editor.getSnapshot().status!=='saved';
+  return {control,message:visible?message:undefined,readOnly,
     begin:visible && state==='ready' ? run : undefined, starting:visible && state==='starting'};
 }

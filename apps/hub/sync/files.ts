@@ -57,12 +57,15 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
     if (store.library.isZotero(id) || !stillLocal()) throw Error('local attachment changed');
     if (present===undefined) {
       const head=await request(key,'HEAD');
+      void head.body?.cancel().catch(()=>{});
       if (!head.ok && head.status!==404) throw Error('file check failed');
       present=head.ok;
     }
     if (!present) {
       if (store.library.isZotero(id) || !stillLocal()) throw Error('local attachment changed');
-      if (!(await request(key,'PUT',bytes)).ok) throw Error('upload failed');
+      const put=await request(key,'PUT',bytes);
+      void put.body?.cancel().catch(()=>{});
+      if (!put.ok) throw Error('upload failed');
     }
     db.prepare("INSERT OR IGNORE INTO sync_files VALUES(?,'uploaded')").run(key);
     return key;
@@ -73,6 +76,7 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
     if (keys.length>1 && !legacyChecks) {
       if (!stillLocal()) throw Error('local attachment changed');
       const response=await request(keys[0],'POST',Buffer.from(JSON.stringify(keys)));
+      if (!response.ok) void response.body?.cancel().catch(()=>{});
       if (response.status===405) legacyChecks=true;
       else {
         if (!response.ok) throw Error('batch check failed');
@@ -89,7 +93,10 @@ export function syncFiles(store: Store, dir: string, request: FileRequest) {
   }
   async function download(key: string, limit: number) {
     const response = await request(digest.parse(key),'GET');
-    if (!response.ok || !response.body) throw Error('download failed');
+    if (!response.ok || !response.body) {
+      void response.body?.cancel().catch(()=>{});
+      throw Error('download failed');
+    }
     const chunks: Uint8Array[] = [];
     let n = 0;
     for await (const chunk of response.body) {

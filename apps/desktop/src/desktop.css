@@ -4408,6 +4408,18 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
   position-try-fallbacks: flip-block, flip-inline; margin: 3px 0;
 }
 .note-export-menu { width: 208px; }
+.note-export-menu.note-options { max-height: calc(100vh - 16px); overflow-y: auto; }
+.note-menu-end { margin-inline-start: auto; }
+.note-options button[aria-pressed=true] { color: var(--sky); }
+/* SimSun and STSong can jump directly from regular to bold. */
+[data-note-sample="serif"],
+:root[data-note-font="serif"] .live-note .cm-editor:not(.is-source) .cm-line:not(.live-heading, .live-pre),
+:root[data-note-font="serif"] .organizer-paper.prose :is(p, li, blockquote, td) {
+  -webkit-text-stroke-width: .014em;
+}
+:root[data-note-font="serif"] :is(.live-note, .organizer-paper.prose) :is(.live-InlineCode, .live-StrongEmphasis, strong, b, .note-math, .katex, code, pre, button, textarea, .live-heading, .live-pre) {
+  -webkit-text-stroke-width: 0;
+}
 :is(.quick-add, .source-action-menu, .note-export-menu) > button {
   display: flex; width: 100%; min-height: 35px; gap: 10px; align-items: center; justify-content: flex-start;
   padding: 0 10px; border: 0; background: transparent; border-radius: 10px; box-shadow: none;

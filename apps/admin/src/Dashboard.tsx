@@ -24,7 +24,7 @@ function textUsage(budget:Overview['textBudget']){
 function Warnings({data}:{data:Overview}){
   const {usage}=data.metrics;
   const alerts=[...counters.map(k=>({label:labels[k],value:usage[k],max:usage.limits[k]})),...textUsage(data.textBudget)]
-    .filter(({value,max})=>value>=.7*max);
+    .filter(({value,max})=>max>0&&value>=.7*max);
   return <>
     {(!data.rules.files||!usage.enabled)&&<div className="alert"><PauseCircle/>{usage.enabled?t('已暂停所有用户的文件同步','File transfers are paused'):t('运维已暂停文件服务','Operator hold on file transfers')}</div>}
     {alerts.map(({label,value,max})=><div key={label} className="alert"><TriangleAlert/>{label} · {Math.floor(value*100/max)}% {t('已用','used')}</div>)}
@@ -82,7 +82,7 @@ export function Dashboard({data,go}:{data:Overview;go:(section:'members'|'usage'
 const scope=t('仅统计此 Worker 的文件请求。失败与重传也可能占用预扣，完整账单请在 Cloudflare 核对。','This Worker only. Failed or repeated uploads can count. Check Cloudflare for account-wide billing.');
 export function Resources({data,review}:{data:Overview;review:(next:Rules)=>void}){
   const {metrics,rules,textBudget}=data;
-  const max=metrics.usage.limits.ownerBytes/1e6;
+  const max=Math.min(800,Math.floor(metrics.usage.limits.ownerBytes/1e6));
   const [next,setNext]=useState(rules);
   const valid=tiers.every(k=>Number.isInteger(next[k])&&next[k]>0&&next[k]<=max)&&next.free<=next.plus&&next.plus<=next.pro;
   const {rejections:r}=metrics;

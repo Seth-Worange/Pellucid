@@ -10,7 +10,7 @@ import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { ReaderFind } from './ReaderFind.tsx';
 import { createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
 import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../shared/chat-passage.tsx';
-import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions } from '../../../shared/note-sections.ts';
+import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions, hasNoteSelection } from '../../../shared/note-sections.ts';
 import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
@@ -28,7 +28,7 @@ import {
   insightMarkdown, isCliProtocol, reasoningProfile,
 } from '../../../shared/protocol.ts';
 import { createAnnotationEdits } from '../../../shared/annotation-edits.ts';
-import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../shared/note-editor.ts';
+import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../../shared/note-editor.ts';
 import { useNoteAccess } from '../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview,
@@ -331,9 +331,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const standalone = isStandaloneNote(reading?.source);
   const centerNote = standalone || noteTab;
   const note = noteView.body;
+  const noteVisible=!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note');
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
     onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
-    visible:!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note')});
+    visible:noteVisible});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
   const [noteSource, setNoteSource] = useState(false);
@@ -685,15 +686,18 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     } else setSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
   }
 
-  function insertImage(anchor: Anchor, comment?: string) {
-    if (!anchor.imageAsset) return;
-    const asset = anchor.imageAsset;
-    const caption = anchor.page ? L(locale, `第 ${anchor.page} 页截图`, `Page ${anchor.page} snapshot`) : L(locale, '阅读截图', 'Reading snapshot');
+  function insertAnnotation(anchor: Anchor, comment: string) {
+    if (busyCountRef.current) return;
     void perform(async () => {
-      await insertNoteImage(noteEditor, asset, caption, comment);
+      if (noteView.conflict) throw Error(L(locale,'请先在笔记中核对两个版本，再插入批注。','Review the conflicting note versions before inserting.'));
+      if (!noteReady) throw Error(L(locale,'笔记尚未加载完成，请稍后重试。','The note is not ready. Try again shortly.'));
+      // A saved note in the reader can use the Hub's one-shot write lease.
+      if (!canEditNote && !(noteAccess.begin && noteView.status === 'saved'))
+        throw Error(noteAccess.message || L(locale,'笔记暂不可编辑，请稍后重试。','The note is not editable yet. Try again shortly.'));
+      await insertNoteAnnotation(noteEditor, anchor, comment, locale === 'en');
       setReviewingProposal(false);
-      setSection('note');
-      setNotice(L(locale, '图片已插入笔记', 'Image inserted into note'));
+      if (!centerNote) setSection('note');
+      setNotice(L(locale, '已插入笔记', 'Inserted into note'));
     });
   }
 
@@ -948,6 +952,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     return false;
   }
 
+  const advanceQueue=useRef(false);
+  useEffect(() => {
+    if (streaming || !advanceQueue.current || pendingStream.current) return;
+    advanceQueue.current=false;
+    const next=queuedRef.current.find(entry=>!entry.retry);
+    if (next) startQueuedQuestion(next);
+  }, [streaming,queuedQuestions]);
+
   async function sendQuestionNow(item: QueuedQuestion) {
     if (pendingStream.current) return;
     let effectiveInput = item.input;
@@ -1000,10 +1012,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       setPendingSelection(undefined);
       chatPreview.finish(!ok && !controller.signal.aborted);
     }
-    if (ok) {
-      const next = queuedRef.current.find(entry => !entry.retry);
-      if (next) startQueuedQuestion(next);
-    }
+    advanceQueue.current=ok;
   }
 
   function saveChatComposer(): ChatComposerDraft {
@@ -1581,7 +1590,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                       setReviewingProposal(false);
                     });
                   }}><Trash2 size={15} /></button>
-                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || visibleProposal.changes?.every(c => c.isTitle || omittedSections.has(c.heading))}
+                <button type="button" className="primary" disabled={busy || buildingCandidate || !canEditNote || !hasNoteSelection(visibleProposal.changes,omittedSections)}
                   onClick={() => adoptProposal(visibleProposal)}>{L(locale, '采用所选更新', 'Apply selected changes')}</button>
               </footer> : <footer className="organizer-draft-footer">
                 <div className="organizer-save">
@@ -1907,7 +1916,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 </p>
               )}
               {reading.annotations.map(item => <AnnotationCard key={item.id} edits={annotationEdits} locale={locale} annotation={item} token={token} busy={busy}
-                insertImage={canEditNote && !noteView.conflict ? () => insertImage(item.anchor, item.comment) : undefined}
+                insertNote={comment => insertAnnotation(item.anchor, comment)}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
                 askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
@@ -1924,7 +1933,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                   if (change.comment !== undefined) setNotice(L(locale, '批注已保存', 'Note saved'));
                 }))}
                 remove={() => void runAnnotationAction(async () => {
-                  if (item.anchor.chat && !confirmChatAnnotationRemoval(item, locale === 'en')) return;
+                  if (item.anchor.chat && !await confirmChatAnnotationRemoval(item, locale === 'en')) return;
                   const { annotations } = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
                   annotationEdits.discard(item.id);
                   setReading(cur => cur && { ...cur, annotations });

@@ -18,6 +18,7 @@ import { setOutlineSide, useOutlineSide } from './note-outline-side.ts';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
 import { BookOpenCheck, CircleHelp, CircleUserRound, Cloud, HardDrive, Keyboard } from 'lucide-react';
 import { CloudSettings } from './CloudSettings.tsx';
+import { hubUnavailable } from './hub-client.ts';
 import { hasStorage, StorageSettings } from './StorageSettings.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, t, type Locale } from './i18n.ts';
@@ -66,8 +67,6 @@ interface Props {
   fontEn: string;
   setFontEn: (v: string) => void;
   fontZh: string;
-  noteFont: string;
-  setNoteFont: (value: string) => void;
   setFontZh: (v: string) => void;
   uiFontSize: number;
   setUiFontSize: (v: number) => void;
@@ -83,7 +82,7 @@ interface Props {
   onReconnect: (value: string) => Promise<void>;
   onStatusChange: (status: HubStatus) => void;
   onClose: () => void;
-  apiFetch: <T>(path: string, token: string, body?: unknown, method?: string) => Promise<T>;
+  apiFetch: <T>(path: string, token: string, body?: unknown, method?: string, signal?: AbortSignal) => Promise<T>;
 }
 
 const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: typeof Palette }> = [
@@ -231,7 +230,7 @@ function AnimatedSegment<T extends string>({
 
 export function SettingsModal({
   autoSourceTitle, setAutoSourceTitle, translateSelection, setTranslateSelection,
-  quitOnClose, setQuitOnClose, noteFont, setNoteFont,
+  quitOnClose, setQuitOnClose,
   token, tokenInput, setTokenInput, authError, status,
   locale, setLocale, theme, setTheme, palette, setPalette,
   glassAlpha, setGlassAlpha, glassBlur, setGlassBlur, onResetGlass,
@@ -243,6 +242,12 @@ export function SettingsModal({
   const outlineSide = useOutlineSide();
   const settingsFormId = useId();
   const [settingsReady, setSettingsReady] = useState(false);
+  const needsSettings = tab === 'general' || tab === 'model' || tab === 'local' || tab === 'export';
+  const loadingSettings = needsSettings && !settingsReady;
+  const [loadError, setLoadError] = useState<Error>();
+  const [slowRead, setSlowRead] = useState(false);
+  const [reload, setReload] = useState(0);
+  const showLoadStatus = loadingSettings && (slowRead || !!loadError);
 
   const [saving, setSaving] = useState(false);
   useUpdateGuard(() => saving);
@@ -360,12 +365,34 @@ export function SettingsModal({
   }, []);
 
   useEffect(() => {
+    if (!loadingSettings) return;
     let active = true;
-    void apiFetch<{ settings: HubSettingsView }>('/v1/settings', token)
-      .then(({ settings }) => { if (active) { applyView(settings); setSettingsReady(true); } })
-      .catch(err => { if (active) setErrMsg(err instanceof Error ? err.message : L(locale, '读取设置失败', 'Failed to load settings')); });
-    return () => { active = false; };
-  }, [apiFetch, applyView, token]);
+    let timer: number | undefined;
+    let delay = 2000;
+    // Avoid shifting the controls down and back up on a fast local read.
+    setSlowRead(false);
+    const controller = new AbortController();
+    const hint = window.setTimeout(() => setSlowRead(true), 250);
+    async function load() {
+      try {
+        const { settings } = await apiFetch<{ settings: HubSettingsView }>('/v1/settings', token, undefined, 'GET', controller.signal);
+        if (!active) return;
+        applyView(settings);
+        setLoadError(undefined);
+        setSettingsReady(true);
+      } catch (err) {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err : new Error());
+        if (hubUnavailable(err)) {
+          timer = window.setTimeout(load, delay);
+          delay = Math.min(delay * 2, 30_000);
+        }
+      }
+    }
+    setLoadError(undefined);
+    void load();
+    return () => { active = false; controller.abort(); window.clearTimeout(timer); window.clearTimeout(hint); };
+  }, [apiFetch, applyView, token, loadingSettings, reload]);
 
   const scanLocal = useCallback(async () => {
     if (!hasDesktopBridge) return;
@@ -579,15 +606,23 @@ export function SettingsModal({
             </button>
           </header>
 
-          {(errMsg || savedMsg) && (
+          {(errMsg || savedMsg || showLoadStatus) && (
             <div className="settings-banners">
+              {showLoadStatus && (loadError ? <div className="section-head">
+                <span role="alert">{hubUnavailable(loadError)
+                  ? L(locale, '本地服务暂未响应，正在重试…', 'Local service unavailable. Retrying…')
+                  : loadError.message || L(locale, '读取设置失败', 'Could not load settings')}</span>
+                <button type="button" className="tool-btn" onClick={() => setReload(n => n + 1)}>
+                  <RefreshIcon/>{L(locale, '重试', 'Retry')}
+                </button>
+              </div> : <span className="field-hint" role="status">{L(locale, '正在读取设置…', 'Loading settings…')}</span>)}
               {errMsg && <p className="error" role="alert"><AlertCircle size={14} /> {errMsg}</p>}
               {savedMsg && <p className="notice" role="status"><Check size={14} /> {savedMsg}</p>}
             </div>
           )}
 
           <div className="settings-scroll" key={tab}>
-            <div className="settings-pane" aria-busy={!settingsReady && !errMsg}
+            <div className="settings-pane" aria-busy={loadingSettings}
               inert={!settingsReady && hasDesktopBridge && (tab === 'model' || tab === 'local' || tab === 'export')}>
               {tab === 'storage' && <div className="settings-stack">
                 {hasStorage && cloudAvailable && <div className="seg-group storage-pages" role="group" aria-label={L(locale,'存储位置','Storage location')}>
@@ -696,14 +731,14 @@ export function SettingsModal({
                     </div>
                   </div>
 
-                  {hasDesktopBridge && settingsReady && <>
-                    <form className="settings-card settings-stack" onSubmit={e => {
+                  {hasDesktopBridge && <>
+                    <form className="settings-card settings-stack" inert={!settingsReady} onSubmit={e => {
                       e.preventDefault();
                       void savePatch({ translator: provider, ...(translatorKey ? { translatorKey } : {}), microsoftRegion, tencentId });
                     }}>
                       <label className="field-block">{L(locale, '翻译服务商', 'Translation provider')}
-                        <CustomSelect ariaLabel={L(locale, '翻译服务商', 'Translation provider')} value={provider}
-                          options={[...WEB_TRANSLATORS.map(value => ({ value, label: WEB_TRANSLATOR_NAMES[value][locale === 'en' ? 1 : 0] })),
+                        <CustomSelect ariaLabel={L(locale, '翻译服务商', 'Translation provider')} value={settingsReady ? provider : ''}
+                          options={!settingsReady ? [{value:'',label:'—'}] : [...WEB_TRANSLATORS.map(value => ({ value, label: WEB_TRANSLATOR_NAMES[value][locale === 'en' ? 1 : 0] })),
                             {value:'mymemory', label:'MyMemory'}, {value:'microsoft', label:'Microsoft Azure Translator'}, {value:'deepl',label:'DeepL API'}, {value:'google',label:'Google Cloud Translation'}, {value:'tencent',label:L(locale,'腾讯云机器翻译','Tencent Cloud Translation')}]}
                           onChange={value => { setProvider(value as TranslatorProvider); setTranslatorKey(''); }} />
                       </label>
@@ -712,7 +747,7 @@ export function SettingsModal({
                       {provider === 'microsoft' && <label className="field-block">{L(locale,'资源区域（如 eastasia）','Resource region (e.g. eastasia)')}<input value={microsoftRegion} onChange={e=>setMicrosoftRegion(e.target.value)} /></label>}
                       <div><button className="primary" disabled={saving}>{L(locale,'保存服务商','Save provider')}</button></div>
                     </form>
-                    <form className="settings-card settings-stack" onSubmit={e=>{ e.preventDefault(); void savePatch({ zoteroDirectory: zoteroDir }); }}>
+                    <form className="settings-card settings-stack" inert={!settingsReady} onSubmit={e=>{ e.preventDefault(); void savePatch({ zoteroDirectory: zoteroDir }); }}>
                       <label className="field-block">{L(locale,'Zotero 数据目录','Zotero data directory')}<input value={zoteroDir} onChange={e=>setZoteroDir(e.target.value)} required /></label>
                       <div className="subbar-group">
                         {onPickDirectory && <button type="button" onClick={async()=>{ const path=await onPickDirectory(L(locale, '选择 Zotero 数据目录', 'Select Zotero Data Directory')); if (path) setZoteroDir(path); }}>{L(locale,'选择目录','Browse')}</button>}
@@ -785,20 +820,6 @@ export function SettingsModal({
                         />
                       </label>
                     </div>
-                    <label className="field-block">
-                      <span>{L(locale, '笔记字体', 'Note font')}</span>
-                      <CustomSelect
-                        ariaLabel={L(locale, '笔记字体', 'Note font')}
-                        value={noteFont}
-                        options={[
-                          { value: 'system', label: L(locale, '跟随系统', 'System default') },
-                          { value: 'sans', label: L(locale, '黑体 + Inter', 'Sans · Inter + CJK Sans') },
-                          { value: 'serif', label: L(locale, '宋体 + Georgia', 'Serif · Georgia + Song') },
-                          { value: 'kai', label: L(locale, '楷体 + Palatino', 'Kai · Palatino + Kai') },
-                        ]}
-                        onChange={setNoteFont}
-                      />
-                    </label>
                     <div className="setting-slider">
                       <div className="section-head">
                         <div className="field-title">{L(locale, '界面字号', 'UI Font Size')}</div>
@@ -818,7 +839,7 @@ export function SettingsModal({
                     </div>
                     <div className="font-preview-box">
                       <span className="font-preview-line">{L(locale, '全部资料 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Draft')}</span>
-                      <span className="font-preview-sub" style={{ fontFamily: 'var(--note-font)' }}>阅读笔记 · Reading notes 2026</span>
+                      <span className="font-preview-sub">Pellucid Reading Desk · 中文与英文混排 2026</span>
                     </div>
                   </div>
 

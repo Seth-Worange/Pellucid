@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { ArrowDown, Check, Download, RotateCw } from 'lucide-react';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -18,11 +18,17 @@ const bridge = (window as unknown as { pellucidDesktop?: Partial<Bridge> }).pell
 const beforeInstall = 'pellucid-before-install';
 export const canRestart = () => window.dispatchEvent(new Event(beforeInstall, { cancelable: true }));
 
+export const TabGuard = createContext<string | null>(null);
+export const canCloseTab = (id:string) => window.dispatchEvent(new CustomEvent(beforeInstall, {cancelable:true,detail:id}));
+
 // Every mounted tab gets a vote, including hidden workspaces with pending edits.
 export function useUpdateGuard(busy: () => boolean) {
-  const guard = useEffectEvent((event: Event) => { if (busy()) event.preventDefault(); });
+  const scope=useContext(TabGuard);
+  const guard = useEffectEvent((event: Event) => {
+    if (event instanceof CustomEvent && event.detail !== scope) return;
+    if (busy()) event.preventDefault();
+  });
   useEffect(() => {
-    if (!bridge?.update) return;
     window.addEventListener(beforeInstall, guard);
     return () => window.removeEventListener(beforeInstall, guard);
   }, []);

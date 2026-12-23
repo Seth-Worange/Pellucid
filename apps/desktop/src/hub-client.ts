@@ -1,5 +1,9 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 
+export function hubUnavailable(error: unknown) {
+  return error instanceof Error && error.cause === 'hubUnavailable';
+}
+
 export async function hubRequest(path: string, token: string, init: RequestInit = {}, acceptConflict = false) {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -7,18 +11,40 @@ export async function hubRequest(path: string, token: string, init: RequestInit 
   const res = await fetch(path, { ...init, headers });
   if (!res.ok && !(acceptConflict && res.status === 409)) {
     const err = await res.json().catch(() => null);
+    if (res.status === 502 && err?.hubUnavailable === true) {
+      throw new Error(err.message, { cause: 'hubUnavailable' });
+    }
     throw new Error(err?.message || `服务返回 HTTP ${res.status}`, {cause:err?.signInError ?? err?.profileError ?? (err?.attachmentBusy ? 'attachmentBusy' : undefined)});
   }
   return res;
 }
 
 export async function readHub<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
-  return (await hubRequest(path, token, { signal })).json();
+  // Only these local snapshots are safe to repeat. A login restore can wait for
+  // the network, and mutations must never be replayed after a lost response.
+  const snapshot = path === '/v1/status' || path === '/v1/settings' ||
+    path === '/v1/cloud/status' || path === '/v1/cloud/status?startup=local';
+  if (!snapshot) return (await hubRequest(path, token, { signal })).json();
+  for (let attempt = 0; ; attempt++) {
+    const timeout = AbortSignal.timeout(12_000);
+    try {
+      const res = await hubRequest(path, token, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      return await res.json();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof TypeError && !timeout.aborted) {
+        if (!attempt) continue;
+        throw new Error('本地核心连接已断开，请重试', { cause: 'hubUnavailable' });
+      }
+      if (!timeout.aborted && !hubUnavailable(error)) throw error;
+      if (attempt) throw timeout.aborted ? new Error('本地核心响应超时，请重试', { cause: 'hubUnavailable' }) : error;
+    }
+  }
 }
 
-export async function api<T>(path: string, token: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): Promise<T> {
-  if (method === 'GET' && body === undefined) return readHub(path, token);
-  const res = await hubRequest(path, token, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+export async function api<T>(path: string, token: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', signal?: AbortSignal): Promise<T> {
+  if (method === 'GET' && body === undefined) return readHub(path, token, signal);
+  const res = await hubRequest(path, token, { method, signal, body: body === undefined ? undefined : JSON.stringify(body) });
   return res.json();
 }
 

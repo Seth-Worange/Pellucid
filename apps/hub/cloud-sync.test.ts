@@ -11,7 +11,7 @@ import { replica,type Rpc } from './sync/replica.ts';
 import { noteLeases } from './sync/note-leases.ts';
 import { syncSchedule } from './sync/schedule.ts';
 import { fileBudget, fileLimits, syncFiles } from './sync/files.ts';
-import { cloudSession } from './sync/session.ts';
+import { cloudSession, CloudOffline } from './sync/session.ts';
 import { adminConsoleUrl, fileWorkerOrigin, validNewPassword } from '../../shared/cloud-sync.ts';
 import { HUB_URL,MAX_NOTE_CHARS,WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Parts } from './sync/document.ts';
@@ -452,6 +452,65 @@ test('two devices merge independent highlights, sessions and cards, isolate conc
   assert.equal(b.store.db.prepare('SELECT 1 FROM sources WHERE id=?').get(id),undefined);
   assert.equal(b.store.noteVersion(id).body,'');
   assert.equal(b.sync.pending(),0);
+});
+
+test('resolving a trash conflict preserves an independently created note on both replicas',async t=>{
+  for (const choice of ['local','cloud'] as const) {
+    const a=library(t), b=library(t), {rpc}=service();
+    const {id}=a.store.capture({url:'https://example.org/'+choice,title:'Paper',markdown:'hello'});
+    a.sync.enable('one',false,true,true); b.sync.enable('one',false,true,true);
+    await a.sync.sync(rpc); await b.sync.sync(rpc);
+    a.store.trashSource(id);
+    b.store.saveNote(id,'keep this note',0);
+    await a.sync.sync(rpc); await b.sync.sync(rpc);
+    const conflict=b.store.db.prepare('SELECT rev FROM sync_conflicts WHERE key=?').get(id)!;
+    b.sync.resolve(id,Number(conflict.rev),1,choice);
+    await b.sync.sync(rpc); await a.sync.sync(rpc);
+    for (const {store} of [a,b]) {
+      assert.equal(store.noteVersion(id).body,'keep this note');
+      assert.equal(store.listTrash().some(s=>s.id===id),choice==='cloud');
+      assert.equal(store.db.prepare('SELECT * FROM sync_conflicts').get(),undefined);
+    }
+  }
+});
+
+test('an offline editing session cannot survive account replacement or a rejected reconnect',async t=>{
+  const {store}=library(t),client=randomUUID(),key=store.createNote('Draft').id;
+  let auth:string|undefined='first', restores=true, attempts=0;
+  const leases=noteLeases(store,{managed:()=>true,session:()=>auth,restoringOffline:()=>restores,
+    rpc:async()=>{if (++attempts===1) throw new CloudOffline(); return {state:'busy'};},transfer:async()=>{}});
+  const start=()=>leases.command(key,{action:'start',client});
+  const write=()=>leases.change(key,()=>1,client);
+  assert.equal((await start()).state,'offline');
+  assert.equal(await write(),1);
+  assert.equal(attempts,1);
+  auth='other';
+  await assert.rejects(write(),{status:423});
+  auth=undefined;
+  assert.equal((await start()).state,'offline');
+  restores=false;
+  await assert.rejects(write(),{status:423});
+  restores=true;
+  assert.equal((await start()).state,'offline');
+  auth='first';
+  await assert.rejects(write(),{status:423});
+  assert.equal(leases.editing(key),false);
+});
+
+test('offline restore keeps one editor and reacquires a lease before an online write',async t=>{
+  const {store}=library(t),client=randomUUID(),key=store.createNote('Draft').id;
+  let auth:string|undefined;
+  const calls:string[]=[];
+  const leases=noteLeases(store,{managed:()=>true,session:()=>auth,restoringOffline:()=>!auth,
+    rpc:async(_,args)=>{calls.push(String(args.action));return {state:'editing',rev:0};},transfer:async()=>{}});
+  assert.equal((await leases.command(key,{action:'start',client})).state,'offline');
+  assert.equal(leases.editing(key),true);
+  assert.equal((await leases.command(key,{action:'start',client:randomUUID()})).state,'busy');
+  await leases.change(key,()=>1,client);
+  auth='one';
+  await leases.change(key,()=>assert.deepEqual(calls,['start']),client);
+  await leases.releaseAll();
+  assert.deepEqual(calls,['start','finish']);
 });
 
 test('remote purge waits for offline edits and explicit review, even with private chat sync disabled',async t=>{

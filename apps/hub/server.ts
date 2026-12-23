@@ -547,7 +547,10 @@ export function createHub(options: HubOptions) {
         return await translate(text, AbortSignal.any([controller.signal, timeout]), config);
       } finally { reply.raw.off('close', disconnect); }
     });
-    api.get('/settings', () => ({ settings: runtime.view() }));
+    api.get('/settings', request => {
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      return { settings: runtime.view() };
+    });
     api.put('/settings', request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       const previous = runtime.zoteroDirectory;
@@ -745,8 +748,16 @@ export function createHub(options: HubOptions) {
       const input = z.object({ english: z.boolean(), firstRun: z.boolean() }).parse(request.body);
       return { source: store.openWelcome(input.english, input.firstRun) };
     });
-    api.post('/local/markdown', request => ({ source: store.importMarkdown(localMarkdown.parse(request.body)) }));
-    api.post('/local/pdf', request => ({ source: store.importPdf(localPdf.parse(request.body)) }));
+    api.post('/local/markdown', request => {
+      const input = localMarkdown.parse(request.body);
+      if (input.path) requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      return { source: store.importMarkdown(input) };
+    });
+    api.post('/local/pdf', request => {
+      const input = localPdf.parse(request.body);
+      if (input.path) requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      return { source: store.importPdf(input) };
+    });
     api.post('/assets', request => {
       const { dataUrl } = z.object({ dataUrl: z.string().min(1).max(8 * 1024 * 1024) }).parse(request.body);
       return { asset: store.saveAsset(dataUrl) };
@@ -869,7 +880,10 @@ export function createHub(options: HubOptions) {
         store.trashSource(sourceId);
         return { deleted: true, trashed: true };
       });
-      api.post('/reload', request => ({ source: store.reloadLocal(id(request)) }));
+      api.post('/reload', request => {
+        requireSettingsToken(request.headers['x-pellucid-settings-token']);
+        return { source: store.reloadLocal(id(request)) };
+      });
       api.get('/archive', request => {
         const { version } = z.object({ version: uuid.optional() }).parse(request.query);
         const source = store.source(id(request));
@@ -890,6 +904,7 @@ export function createHub(options: HubOptions) {
         return { markdown: preview.join('').trimEnd() };
       });
       api.put('/archive', request => {
+        requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const { markdown, baseVersion } = z.object({
           markdown: z.string().trim().min(1).max(MAX_ARCHIVE_CHARS), baseVersion: uuid.optional(),
         }).parse(request.body);
@@ -1047,7 +1062,7 @@ export function createHub(options: HubOptions) {
         if (!result.saved) return reply.code(409).send({ ...result, message: '笔记已在另一个窗口更新' });
         return result;
       });
-      api.post('/parse', async request => {
+      api.post('/parse', async (request,reply) => {
         const parserUrl = runtime.parserUrl;
         if (!parserUrl) throw new HttpError(503, '请先在设置中配置外部深度解析服务（如 MinerU / Docling HTTP 接口）');
         const sourceId = id(request);
@@ -1057,19 +1072,23 @@ export function createHub(options: HubOptions) {
         const pdf = store.readPdfBinary(sourceId);
         store.setParseStatus(sourceId, 'parsing');
         parsing.add(sourceId);
+        const {signal,cleanup}=requestAbortSignal(reply,180_000);
         try {
           const fetcher = options.parserFetch ?? fetch;
           const res = await fetcher(parserUrl, {
             method: 'POST',
             redirect: 'error',
-            signal: AbortSignal.timeout(180_000),
+            signal,
             headers: {
               'Content-Type': 'application/pdf',
               'X-Filename': encodeURIComponent(`${current.title}.pdf`),
             },
             body: new Uint8Array(pdf),
           });
-          if (!res.ok) throw new HttpError(502, `外部解析服务返回 HTTP ${res.status}`);
+          if (!res.ok) {
+            void res.body?.cancel().catch(()=>{});
+            throw new HttpError(502, '外部解析服务返回 HTTP '+res.status);
+          }
           const ctype = res.headers.get('content-type') || '';
           const json = /^application\/json(?:;|$)/i.test(ctype);
           if (!json && !/^text\/(?:markdown|plain)(?:;|$)/i.test(ctype)) {
@@ -1088,6 +1107,7 @@ export function createHub(options: HubOptions) {
           if (error instanceof HttpError) throw error;
           throw new HttpError(502, '外部解析服务连接失败，请检查设置中的解析地址');
         } finally {
+          cleanup();
           parsing.delete(sourceId);
         }
       });
@@ -1289,7 +1309,7 @@ export function createHub(options: HubOptions) {
               const saved=await cloud.notes.change(sourceId,()=>store.saveTurn(sourceId,turn,livePage,{markdown:addition,citations:allCitations}));
               return {type:'done',turn:saved,deliveryKey,note:store.noteVersion(sourceId)};
             } catch (error) {
-              if (!(error instanceof HttpError && [412,423].includes(error.status))) throw error;
+              if (!(error instanceof HttpError && [400,409,412,423].includes(error.status))) throw error;
               // Preserve the answer. Do not silently append it later.
               return {type:'done',turn:store.saveTurn(sourceId,turn,livePage),deliveryKey,noteWriteDeferred:true};
             }

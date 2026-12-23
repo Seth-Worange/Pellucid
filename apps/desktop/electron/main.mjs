@@ -118,7 +118,7 @@ async function connectHub(signal, settingsToken) {
       req.once('socket', socket => {
         // Keep credentials on the connection that proved possession of the pairing token.
         if (requireVerified && socket !== verifiedSocket) {
-          req.destroy(new Error('本地核心连接已断开'));
+          req.destroy(Object.assign(new Error('本地核心连接已断开'), { code: 'ECONNRESET' }));
           return;
         }
         verifiedSocket = socket;
@@ -418,7 +418,9 @@ async function serveWorkbench(incoming) {
       if (startingHub) await startingHub;
       const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
         || (incoming.method === 'POST' && url.pathname === '/v1/storage/attachments')
-        || (incoming.method === 'PUT' && url.pathname === '/v1/settings')
+        || url.pathname === '/v1/settings'
+        || (incoming.method === 'POST' && /^\/v1\/(?:local\/(?:markdown|pdf)|sources\/[^/]+\/reload)$/.test(url.pathname))
+        || (incoming.method === 'PUT' && /^\/v1\/sources\/[^/]+\/archive$/.test(url.pathname))
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
         || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
       const settingsTokenPath = join(dataDir, 'settings-token');
@@ -473,7 +475,7 @@ async function serveWorkbench(incoming) {
       const message = unavailable ? '本地核心连接已断开，请重试'
         : timedOut ? '本地核心响应超时，请重试'
         : hub ? '读取本地核心响应失败，请重试' : error.message;
-      return Response.json({ message }, { status: 502 });
+      return Response.json({ message, hubUnavailable: timedOut || unavailable }, { status: 502 });
     }
   }
   const asset = /^\/assets\/([a-z\d_-][a-z\d._-]*\.[a-z\d]+)$/i.exec(url.pathname);
@@ -635,7 +637,7 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    if (typeof params.src !== 'string' || !/^https?:\/\//i.test(params.src)) {
+    if (params.partition !== 'persist:pellucid-web' || typeof params.src !== 'string' || !/^https?:\/\//i.test(params.src)) {
       event.preventDefault();
       return;
     }
@@ -687,7 +689,7 @@ function createWindow() {
   });
   mainWindow.webContents.on('will-prevent-unload', event => {
     // Electron overrides the renderer's veto when this event is prevented.
-    if (quitting || updating || !quitOnClose) { event.preventDefault(); return; }
+    if (updating || (!quitting && !quitOnClose)) { event.preventDefault(); return; }
     const choice = dialog.showMessageBoxSync(mainWindow, {
       type: 'warning', defaultId: 0, cancelId: 0,
       buttons: closeInEnglish ? ['Cancel', 'Quit anyway'] : ['取消', '仍然退出'],
@@ -695,14 +697,14 @@ function createWindow() {
       detail: closeInEnglish ? 'Unsaved changes may be lost and running tasks will stop.' : '尚未保存的更改可能丢失，进行中的任务将中断。',
     });
     if (choice === 1) event.preventDefault();
+    else quitting = false;
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-frame-navigate', event => {
     if (event.isMainFrame || event.url !== LAB_FRAME) event.preventDefault();
   });
   mainWindow.webContents.on('will-redirect', event => { event.preventDefault(); });
-  mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  mainWindow.webContents.session.setPermissionCheckHandler(() => false);
+
   return mainWindow.loadURL(WORKBENCH);
 }
 
@@ -717,30 +719,35 @@ async function copyPairingToken() {
   }
 }
 
+function showMainWindow() {
+  if (quitting || updating) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else if (app.isReady() && tray) {
+    void createWindow().catch(error => dialog.showErrorBox('Pellucid', error.message));
+  }
+}
+
 function createTray() {
   tray = new Tray(trayIcon());
   tray.setToolTip('Pellucid · 本地阅读与知识提炼工作台');
   const menu = Menu.buildFromTemplate([
-    { label: '打开 Pellucid', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+    { label: '打开 Pellucid', click: showMainWindow },
     { label: '复制配对令牌', click: copyPairingToken },
     { type: 'separator' },
     { label: '退出 Pellucid', click: () => { quitting = true; app.quit(); } },
   ]);
   tray.setContextMenu(menu);
-  tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus(); });
+  tray.on('double-click', showMainWindow);
 }
 
 const singleLock = app.requestSingleInstanceLock();
 if (!singleLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
+  app.on('second-instance', showMainWindow);
 
   function handle(channel, action) {
     ipcMain.handle(`pellucid:${channel}`, (event, ...args) => {
@@ -928,20 +935,17 @@ if (!singleLock) {
       if (/^https?:\/\//i.test(url)) void contents.loadURL(url).catch(() => { /* handled by did-fail-load */ });
       return { action: 'deny' };
     });
-    contents.on('will-navigate', (event, url) => {
-      if (!/^https?:\/\//i.test(url)) event.preventDefault();
-    });
+    const limitNavigation = (event, url) => {
+      const target = event.url ?? url;
+      if (event.isMainFrame === false && /^(?:about:(?:blank|srcdoc)|blob:https?:\/\/)/i.test(target)) return;
+      if (!/^https?:\/\//i.test(target)) event.preventDefault();
+    };
+    contents.on('will-navigate', limitNavigation);
+    contents.on('will-redirect', limitNavigation);
+    contents.on('will-frame-navigate', limitNavigation);
   });
 
-  app.on('activate', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    } else if (app.isReady()) {
-      void createWindow();
-    }
-  });
+  app.on('activate', showMainWindow);
 
   app.on('window-all-closed', () => {
     if (preview || quitOnClose || !isMac) app.quit();
@@ -950,6 +954,11 @@ if (!singleLock) {
   app.whenReady().then(async () => {
     let history;
     try {
+      for (const partition of [session.defaultSession, session.fromPartition('persist:pellucid-web')]) {
+        partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+        partition.setPermissionCheckHandler(() => false);
+        partition.setDevicePermissionHandler(() => false);
+      }
       if (!fixedLocation) {
         const location = await startupLocation();
         if (!location) { app.quit(); return; }
@@ -1012,16 +1021,38 @@ if (!singleLock) {
   });
 
   app.on('before-quit', event => {
-    if (migrating) { quitting = false; event.preventDefault(); return; }
+    if (migrating || savingFile) { quitting = false; event.preventDefault(); return; }
     quitting = true;
+  });
+
+  // Keep the Hub alive through renderer unload. Only the child we spawned
+  // receives this message. Separately launched Hubs stay untouched.
+  let draining = false;
+  let drained = false;
+  app.on('will-quit', event => {
+    if (drained) return;
     updates?.dispose();
     if (displaySyncTimer) {
       clearTimeout(displaySyncTimer);
       displaySyncTimer = null;
     }
-    if (hubProcess) {
-      hubProcess.kill();
-      hubProcess = null;
-    }
+    if (updating) return;
+    event.preventDefault();
+    if (draining) return;
+    draining = true;
+    const child = hubProcess;
+    const closed = new Promise(resolve => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
+      const deadline = setTimeout(() => {
+        if (!child.killed) child.kill();
+      }, 10_000);
+      child.once('exit', () => { clearTimeout(deadline); resolve(); });
+      if (child.connected) child.send('quit', () => {});
+    });
+    // Read the queue after exit so we also wait for the last credential IPC.
+    void closed.then(() => credentialQueue).then(() => {
+      drained = true;
+      app.quit();
+    });
   });
 }

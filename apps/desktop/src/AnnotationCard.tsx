@@ -14,10 +14,10 @@ const COLOR_NAMES: Record<HighlightColor, [string, string]> = {
   rose: ['珊瑚红', 'Rose'],
 };
 
-export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertImage }: {
+export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertNote }: {
   edits: AnnotationEdits; locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
-  insertImage?: () => void;
+  insertNote: (comment: string) => void;
   locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
   const subscribe = useCallback((fn: () => void) => edits.subscribe(annotation.id, fn), [edits, annotation.id]);
@@ -74,9 +74,10 @@ export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnab
           aria-label={locale === 'en' ? COLOR_NAMES[color][1] : COLOR_NAMES[color][0]} aria-pressed={activeColor === color} disabled={busy} onClick={() => update({ color })} />)}
       </div>
       <div className="actions">
-        {annotation.anchor.imageAsset && <button type="button" className="tool-btn" disabled={busy || !insertImage} onClick={insertImage}>
+        <button type="button" className="tool-btn" disabled={busy} onClick={() => insertNote(comment)}
+          data-tooltip={busy ? L(locale,'请等待当前操作完成','Wait for the current action to finish') : undefined}>
           <PenLine size={14} />{L(locale, '插入笔记', 'Insert into note')}
-        </button>}
+        </button>
         {annotation.anchor.imageAsset && ocrEnabled && (
           <button type="button" className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')} aria-label={L(locale, '公式识别', 'Recognize formula')}
             onClick={() => {

@@ -41,6 +41,7 @@ export function InfoTip({text}:{text:string}){
   return <span tabIndex={0} className="tip" role="img" aria-label={text}><Info size={14}/><span>{text}</span></span>
 }
 export function Meter({value,max}:{value:number;max:number}){
+  if(max<=0)return null;
   return <progress className={value>=max*.9?'hot':value>=max*.7?'warm':''} aria-label={t('额度占用','Usage')} value={Math.min(max,value)} max={max}/>;
 }
 export function Modal({title,close,drawer,children}:{title:string;close?:()=>void;drawer?:boolean;children:ReactNode}){

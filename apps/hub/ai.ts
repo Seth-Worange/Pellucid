@@ -30,7 +30,7 @@ import { resetLiveProxy, resolveLiveProxyUrl } from './proxy.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
 import type { WebSearchResult } from './web-search.ts';
 
-export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit): Promise<Response> {
+export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestInit, pinnedAddress?: string): Promise<Response> {
   return new Promise((resolveRes, rejectRes) => {
     const signal = init?.signal;
     if (signal?.aborted) { rejectRes(signal.reason ?? new DOMException('Aborted', 'AbortError')); return; }
@@ -50,7 +50,12 @@ export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestI
       : undefined;
 
     const targetPort = Number(targetUrl.port) || (targetUrl.protocol === 'https:' ? 443 : 80);
-    const proxyPort = Number(proxyUrl.port) || 80;
+    const secureProxy = proxyUrl.protocol === 'https:';
+    const proxyPort = Number(proxyUrl.port) || (secureProxy ? 443 : 80);
+    const proxyRequest = secureProxy ? https.request : http.request;
+    const destination = new URL(targetUrl);
+    if (pinnedAddress) destination.hostname = pinnedAddress.includes(':') ? '[' + pinnedAddress + ']' : pinnedAddress;
+    destination.hash = '';
     const method = (init?.method || 'GET').toUpperCase();
 
     const finishResponse = (res: http.IncomingMessage, cleanupAbort?: () => void) => {
@@ -79,11 +84,11 @@ export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestI
         activeRes?.destroy(err);
       };
       const cleanupAbort = () => signal?.removeEventListener('abort', onAbort);
-      const req = http.request({
-        host: proxyUrl.hostname,
+      const req = proxyRequest({
+        host: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
         port: proxyPort,
         method,
-        path: targetUrl.href,
+        path: destination.href,
         headers: { ...headers, host: targetUrl.host, ...(proxyAuth ? { 'proxy-authorization': proxyAuth } : {}) },
       }, res => {
         settled = true;
@@ -108,13 +113,13 @@ export function fetchViaHttpProxy(targetUrl: URL, proxyUrl: URL, init?: RequestI
     }
 
     // HTTPS via HTTP CONNECT tunnel
-    const connectReq = http.request({
-      host: proxyUrl.hostname,
+    const connectReq = proxyRequest({
+      host: proxyUrl.hostname.replace(/^\[|\]$/g, ''),
       port: proxyPort,
       method: 'CONNECT',
-      path: `${targetUrl.hostname}:${targetPort}`,
+      path: `${destination.hostname}:${targetPort}`,
       headers: {
-        host: `${targetUrl.hostname}:${targetPort}`,
+        host: `${destination.hostname}:${targetPort}`,
         ...(proxyAuth ? { 'proxy-authorization': proxyAuth } : {}),
       },
     });

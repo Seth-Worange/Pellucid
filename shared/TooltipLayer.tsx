@@ -8,9 +8,7 @@ interface TooltipState {
 
 /**
  * Global unified rounded tooltip layer shared by desktop and browser extension.
- * Intercepts native HTML `title` attributes across the app, migrates them to
- * `data-tooltip`, and renders consistent rounded, high-contrast tooltips instead
- * of sharp rectangular OS/Chromium tooltips.
+ * Suppress the native tooltip only while its trigger is active.
  */
 export function TooltipLayer() {
   const [tip, setTip] = useState<TooltipState | null>(null);
@@ -32,24 +30,24 @@ export function TooltipLayer() {
       }
     };
 
-    const readTooltipText = (el: HTMLElement): string => {
-      const liveTitle = el.getAttribute('title');
-      if (liveTitle && liveTitle.trim()) {
-        const clean = liveTitle.trim();
-        el.setAttribute('data-tooltip', clean);
-        // Preserve accessible name for icon-only controls when stripping native `title`.
-        if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby') && !el.textContent?.trim()) {
-          el.setAttribute('aria-label', clean);
-        }
-        el.removeAttribute('title');
-        return clean;
-      }
-      if (liveTitle === '') el.removeAttribute('title');
-      return el.getAttribute('data-tooltip')?.trim() || '';
+    let originalTitle: string | null = null;
+    let temporaryLabel: string | null = null;
+    const observer = new MutationObserver(records => {
+      const el = activeElRef.current;
+      if (!el) return;
+      if (records.some(record => record.attributeName === 'title')) originalTitle = null;
+      scheduleShow(el, true);
+    });
+    const releaseTrigger = () => {
+      observer.disconnect();
+      const el = activeElRef.current;
+      if (el && originalTitle && el.getAttribute('title') === '') el.title = originalTitle;
+      if (el && temporaryLabel && el.getAttribute('aria-label') === temporaryLabel) el.removeAttribute('aria-label');
+      originalTitle = temporaryLabel = null;
     };
-
     const hide = () => {
       clearTimer();
+      releaseTrigger();
       activeElRef.current = null;
       lastClosedRef.current = Date.now();
       setTip(null);
@@ -57,19 +55,25 @@ export function TooltipLayer() {
 
     const scheduleShow = (el: HTMLElement, immediate = false) => {
       clearTimer();
-      const text = readTooltipText(el);
-      if (!text) {
-        setTip(null);
-        return;
-      }
+      releaseTrigger();
       activeElRef.current = el;
+      const title = el.getAttribute('title');
+      const text = title?.trim() || el.getAttribute('data-tooltip')?.trim();
+      if (!text) { hide(); return; }
+      if (title?.trim()) {
+        originalTitle = title;
+        el.title = '';
+        if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby') && !el.textContent?.trim()) {
+          temporaryLabel = text;
+          el.setAttribute('aria-label', text);
+        }
+      }
+      observer.observe(el, { attributes: true, attributeFilter: ['title', 'data-tooltip'] });
       const warm = Date.now() - lastClosedRef.current < 280;
       const delay = immediate ? 80 : warm ? 40 : 220;
       timerRef.current = window.setTimeout(() => {
         if (activeElRef.current !== el || !el.isConnected) return;
-        const freshText = readTooltipText(el);
-        if (!freshText) return;
-        setTip({ text: freshText, rect: el.getBoundingClientRect() });
+        setTip({ text, rect: el.getBoundingClientRect() });
       }, delay);
     };
 
@@ -120,6 +124,7 @@ export function TooltipLayer() {
 
     return () => {
       clearTimer();
+      releaseTrigger();
       document.removeEventListener('pointerover', onPointerOver, true);
       document.removeEventListener('pointerout', onPointerOut, true);
       document.removeEventListener('pointerdown', onPointerDown, true);

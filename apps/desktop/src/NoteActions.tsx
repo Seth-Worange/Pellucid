@@ -1,6 +1,7 @@
-import { useId, useRef } from 'react';
-import { Download, Ellipsis, FileText, FileType, Trash2 } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Download, Ellipsis, FileText, FileType, Trash2, Type } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
+import { currentNoteFont, noteFonts, setNoteFont } from './typography.ts';
 
 export function NoteActions({ locale, disabled, saveFile, destination, publish, children, remove, title: noteTitle }: {
   locale: Locale; disabled: boolean; saveFile: (format: 'md' | 'pdf') => void;
@@ -12,26 +13,43 @@ export function NoteActions({ locale, disabled, saveFile, destination, publish, 
   const confirm = useRef(remove);
   const id = useId();
   const title = L(locale, '笔记选项与导出', 'Note options and export');
+  const [choosingFont, setChoosingFont] = useState(false);
+  const [selectedFont,selectFont]=useState(currentNoteFont);
+  const selected = choosingFont && selectedFont;
+  const label = L(locale, '笔记字体', 'Note font');
   return <>
     <button type="button" className="icon-btn sm" aria-label={title} title={title} ref={trigger} popoverTarget={id}>
       <Ellipsis size={18}/>
     </button>
-    <div className="note-export-menu" data-liquid-glass="popover" id={id} popover="auto" role="group" aria-label={title}
+    <div className="note-export-menu note-options" data-liquid-glass="popover" id={id} popover="auto" role="group" aria-label={choosingFont ? label : title}
       onBeforeToggle={e => {
+        if (e.newState === 'closed') setChoosingFont(false);
         if (e.newState !== 'open' || !trigger.current) return;
         const box = trigger.current.getBoundingClientRect();
-        e.currentTarget.style.top = Math.max(8, Math.min(box.bottom + 6, innerHeight - 260)) + 'px';
+        e.currentTarget.style.top = Math.max(8, Math.min(box.bottom + 6, innerHeight - 312)) + 'px';
         e.currentTarget.style.left = Math.max(8, Math.min(box.right - 208, innerWidth - 216)) + 'px';
       }}
       onClick={e => { if ((e.target as Element).closest('button')) e.currentTarget.hidePopover(); }}>
+      <button type="button" aria-label={choosingFont ? L(locale,'返回笔记选项','Back to note options') : label}
+        onClick={e => { e.stopPropagation(); selectFont(currentNoteFont()); setChoosingFont(v => !v); }}>
+        {choosingFont ? <ChevronLeft size={15}/> : <Type size={15}/>}{label}
+        {!choosingFont && <ChevronRight size={14} className="note-menu-end"/>}
+      </button>
+      <hr/>
+      {selected ? noteFonts.map(font => <button type="button" key={font.id} aria-pressed={font === selected}
+        onClick={event => { event.stopPropagation(); setNoteFont(font); selectFont(font); }}>
+        <span style={{fontFamily:font.family}} data-note-sample={font.id}>{L(locale,font.zh,font.en)}</span>
+        {font === selected && <Check className="note-menu-end" size={15}/>}
+      </button>) : <>
       {children}
-      <button disabled={disabled} onClick={() => saveFile('md')}><FileText size={15}/>{L(locale, '导出 Markdown', 'Export Markdown')}</button>
-      <button disabled={disabled} onClick={() => saveFile('pdf')}><FileType size={15}/>{L(locale, '导出 PDF', 'Export PDF')}</button>
-      {destination && <><hr/><button disabled={disabled} onClick={publish}><Download size={15}/>{destination}</button></>}
-      {remove && <><hr/><button className="danger" disabled={disabled} onClick={() => {
+      <button type="button" disabled={disabled} onClick={() => saveFile('md')}><FileText size={15}/>{L(locale, '导出 Markdown', 'Export Markdown')}</button>
+      <button type="button" disabled={disabled} onClick={() => saveFile('pdf')}><FileType size={15}/>{L(locale, '导出 PDF', 'Export PDF')}</button>
+      {destination && <><hr/><button type="button" disabled={disabled} onClick={publish}><Download size={15}/>{destination}</button></>}
+      {remove && <><hr/><button type="button" className="danger" disabled={disabled} onClick={() => {
         confirm.current = remove;
         dialog.current?.showModal();
       }}><Trash2 size={15}/>{L(locale,'删除阅读笔记','Delete reading note')}</button></>}
+      </>}
     </div>
     {remove && <dialog ref={dialog} data-liquid-glass="modal" className="modal-card chat-delete-dialog"
       aria-labelledby={id + '-title'} aria-describedby={id + '-body'} onCancel={e => e.stopPropagation()}>

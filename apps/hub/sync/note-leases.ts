@@ -9,7 +9,7 @@ const reply=z.discriminatedUnion('state',[
   z.object({state:z.literal('editing'),rev:z.int().nonnegative()}),
   z.object({state:z.enum(['busy','lost','limit'])}),
 ]);
-type Entry={client:string;lease:string;session:string;until:number;offline:boolean};
+type Entry={client:string;lease:string;session:string | undefined;until:number;offline:boolean};
 type Options={
   managed:(key:string)=>boolean;
   session:()=>string|undefined;
@@ -37,7 +37,9 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
   }
   function current(key:string) {
     const entry=leases.get(key);
-    if (entry && entry.session===session() && now()<entry.until) return entry;
+    const auth=session();
+    if (entry && now()<entry.until && (entry.session ? entry.session===auth
+      : entry.offline && (auth || restoringOffline?.()))) return entry;
     leases.delete(key);
   }
   async function release(key:string,entry:Entry) {
@@ -48,7 +50,7 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
   }
   async function start(key:string,client:string,renew:boolean):Promise<NoteAccess> {
     const auth=session();
-    if (!auth) return restoringOffline?.() ? 'offline' : 'unavailable';
+    if (!auth && !restoringOffline?.()) return 'unavailable';
     if (conflicted.get(key)) return 'conflict';
     for (const [id,item] of leases) if (item.until<=now()) leases.delete(id);
     const previous=current(key);
@@ -56,6 +58,11 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
     if (renew && !previous) return 'lost';
     const entry=previous ?? {client,lease:randomUUID(),session:auth,until:0,offline:false};
     const until=now()+80_000;
+    if (!auth) {
+      leases.set(key,{...entry,offline:true,until});
+      return 'offline';
+    }
+    entry.session=auth;
     const acquiring=!previous || previous.offline;
     let acquired=false;
     try {
@@ -100,7 +107,7 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
   }
   async function finish(key:string,entry:Entry):Promise<NoteAccess> {
     try {
-      if (entry.offline) return pending.get(key) ? 'pending':'ready';
+      if (entry.offline || !entry.session) return pending.get(key) ? 'pending':'ready';
       if (pending.get(key)) await transfer(key,entry.session);
       return pending.get(key) ? 'pending' : 'ready';
     } catch { return 'pending'; }
@@ -120,7 +127,6 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
         return {state:entry?.client===client ? await finish(key,entry) : 'ready'};
       }
       const state=await start(key,client,action==='renew');
-      if (state==='offline' && restoringOffline?.()) return {state,validFor:60_000};
       if (state!=='editing' && state!=='offline') return {state};
       const entry=current(key);
       if (!entry) return {state:'lost'};
@@ -136,10 +142,17 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
   function change<T>(key:string,write:()=>T,client?:string):Promise<T> {
     return serial(key,async ()=>{
       if (!managed(key)) return write();
+      if (!session() && loginReady) await loginReady;
+      if (!managed(key)) return write();
       if (conflicted.get(key)) throw denied('conflict');
-      if (restoringOffline?.()) return write();
       const active=current(key);
-      if (active && (!client || active.client===client)) return write();
+      if (active && (!client || active.client===client)) {
+        if (active.offline && !active.session && session()) {
+          const state=await start(key,active.client,true);
+          if (state!=='editing' && state!=='offline') throw denied(state);
+        }
+        return write();
+      }
       if (client) throw denied(active?'busy':'lost');
       const before=store.noteVersion(key).revision;
       const state=await start(key,randomUUID(),false);
@@ -151,5 +164,8 @@ export function noteLeases(store:Store,{managed,session,loginReady,restoringOffl
       } finally { await finish(key,entry); }
     });
   }
-  return {command,change,editing:(key:string)=>!!current(key),clear:()=>leases.clear()};
+  async function releaseAll() {
+    await Promise.allSettled([...leases].map(([key,entry])=>release(key,entry)));
+  }
+  return {command,change,releaseAll,editing:(key:string)=>!!current(key),clear:()=>leases.clear()};
 }

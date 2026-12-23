@@ -288,7 +288,9 @@ function readLocalMarkdownFile(rawPath: string) {
   const resolved = resolve(rawPath.trim());
   const ext = extname(resolved).toLowerCase();
   if (!['.md', '.markdown', '.txt'].includes(ext)) throw new HttpError(400, '仅支持导入 .md、.markdown 或 .txt 文件');
-  if (!existsSync(resolved) || !lstatSync(resolved).isFile()) throw new HttpError(404, '找不到该本地文件');
+  const info = lstatSync(resolved, {throwIfNoEntry:false});
+  if (!info?.isFile()) throw new HttpError(404, '找不到该本地文件');
+  if (info.size > MAX_ARCHIVE_CHARS * 4) throw new HttpError(413, '本地文本文件过大，请拆分后导入');
   const bytes = readFileSync(resolved);
   const decoded = bytes.toString('utf8');
   const content = decoded.trim();
@@ -780,7 +782,7 @@ Rereading a paragraph makes it feel familiar. Close the page and try explaining 
 2. In Chat, ask for an example from your own field.
 3. Open **Note** and write the idea in your own words. Your note saves automatically.
 
-Use the pen for live preview or the angle brackets for Markdown source. Choose a separate **Note font** in **Settings → Appearance**.
+Use the pen for live preview or the angle brackets for Markdown source. Open **⋯ → Note font** in the note header to choose a font.
 
 ## Keep reading
 
@@ -807,7 +809,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
 2. 在「问答」里追问，试着让模型用你熟悉的例子解释它。
 3. 打开「笔记」，用自己的话写下理解。内容会自动保存。
 
-默认直接编辑。点笔记右上角的代码图标查看 Markdown 源码，点铅笔切回。可在 **设置 → 外观 → 笔记字体** 单独调整字体。
+默认直接编辑。点笔记右上角的代码图标查看 Markdown 源码，点铅笔切回。点 **⋯ → 笔记字体** 调整字体。
 
 ## 继续阅读
 
@@ -1173,7 +1175,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     }
     if (!assets.size) return;
     // One pass per purge batch, not a full library scan per image.
-    if (!attachments.excludeReferences(assets,false)) return;
+    if (!attachments.excludeReferences(assets)) return;
     for (const name of assets) {
       try { attachments.remove(name); } catch { /* best effort */ }
     }

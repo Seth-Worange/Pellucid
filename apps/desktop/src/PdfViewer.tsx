@@ -27,10 +27,17 @@ import { L, t, type Locale } from './i18n.ts';
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 const retirePage = createPageRetirementQueue();
 
+// Text indexing shares PDF.js page objects with the viewer. A mounted page
+// is retired by the raster queue, not by a background search.
+const displayedPages = new WeakSet<PDFPageProxy>();
 async function pdfPageText(doc: PDFDocumentProxy, pageNumber: number) {
   const page = await doc.getPage(pageNumber);
-  const content = await page.getTextContent();
-  return content.items.map(item => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ').trim();
+  try {
+    const content = await page.getTextContent();
+    return content.items.map(item => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ').trim();
+  } finally {
+    if (!displayedPages.has(page)) page.cleanup();
+  }
 }
 
 async function readPdfTitle(doc: PDFDocumentProxy) {
@@ -1622,6 +1629,11 @@ const PdfPageView = memo(function PdfPageView({
   const scrolledCiteSeqRef = useRef(0);
   const erasingRef = useRef(false);
   const [pdfPage, setPdfPage] = useState<PDFPageProxy | null>(null);
+  useLayoutEffect(() => {
+    if (!pdfPage) return;
+    displayedPages.add(pdfPage);
+    return () => { displayedPages.delete(pdfPage); };
+  }, [pdfPage]);
   // Keep the measured page box even when offscreen rendering resources are released.
   const [baseViewport, setBaseViewport] = useState<ReturnType<PDFPageProxy['getViewport']>>();
   const [visible, setVisible] = useState(false);

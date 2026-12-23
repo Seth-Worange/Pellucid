@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, Cloud, CloudCheck, FileText, Globe, LogOut, MessagesSquare } from 'lucide-react';
 import { AccountSecurity } from './AccountSecurity.tsx';
+import { hubUnavailable } from './hub-client.ts';
 import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } from '../../../shared/cloud-sync.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -10,7 +11,7 @@ import { AccountCard, formatCloudBytes } from './AccountCard.tsx';
 import { AccountIdentities, AccountLogin, AccountPassword, LoginWindow } from './AccountAuth.tsx';
 import type { Plan } from '../../../shared/account.ts';
 
-type Api = <T>(path:string,token:string,body?:unknown) => Promise<T>;
+type Api = <T>(path:string,token:string,body?:unknown,method?:string,signal?:AbortSignal) => Promise<T>;
 type Connection = {locale:Locale;token:string;api:Api};
 type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
@@ -48,7 +49,8 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const [deleted,setDeleted]=useState(false);
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
-  const [readError,setReadError] = useState('');
+  const [readError,setReadError] = useState<Error>();
+  const [retry,setRetry] = useState(0);
   const [confirm,setConfirm] = useState<{message:string; action:Command;title?:string;label?:string;scope?:string}>();
   const [compare,setCompare] = useState<CloudStatus['conflicts'][number] & Versions>();
   const lifetime=useRef(0);
@@ -78,7 +80,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     }
     setStatus(next);
   },[token]);
-  const read = useCallback(() => api<CloudStatus>('/v1/cloud/status',token),[api,token]);
+  const read = useCallback((signal?:AbortSignal) => api<CloudStatus>('/v1/cloud/status',token,undefined,'GET',signal),[api,token]);
   const cancelMail=useCallback((attempt:string)=>api('/v1/cloud/action',token,{op:'cancelEmail',attempt}),[api,token]);
   const onPlan=useCallback((session:string,plan:Plan)=>{
     const current=currentStatus.current;
@@ -90,7 +92,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     }).catch(()=>{}); // The regular local status poll will retry.
   },[applyStatus,read]);
   useLayoutEffect(()=>{
-    setBusy('');setError('');setReadError('');
+    setBusy('');setError('');setReadError(undefined);
     return ()=>{
       lifetime.current++;
       readSequence.current++;
@@ -101,26 +103,32 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   },[applyStatus,read]);
   const awaitingMail=status?.mail?.state==='waiting';
   useLayoutEffect(() => {
+    if (busy) return;
     let open = true;
-    let loading=false;
+    let timer: number | undefined;
+    const controller=new AbortController();
+    let backoff = 2000;
     async function reload() {
-      if (!open || loading || operating.current) return;
-      loading=true;
+      if (!open || operating.current) return;
+      let delay = awaitingMail ? 1200 : 5000;
       const id=++readSequence.current;
       try {
-        const next=await read();
-        if (open && id===readSequence.current) {applyStatus(next);setReadError('');}
+        const next=await read(controller.signal);
+        if (open && id===readSequence.current) {applyStatus(next);setReadError(undefined);backoff=2000;}
       } catch (e) {
         if (open && id===readSequence.current) {
-          applyStatus(undefined);
-          setReadError(e instanceof Error ? e.message : String(e));
+          // Preserve login attempts and form drafts across transient failures.
+          if (!hubUnavailable(e)) applyStatus(undefined);
+          setReadError(e instanceof Error ? e : new Error(String(e)));
+          delay=backoff;
+          backoff=Math.min(backoff*2,30_000);
         }
-      } finally {loading=false;}
+      }
+      if (open) timer=window.setTimeout(reload,delay);
     }
-    if (!busy) reload();
-    const timer = !busy && window.setInterval(reload,awaitingMail ? 1200 : 5000);
-    return () => {open=false; if (timer) window.clearInterval(timer);};
-  },[read,busy,applyStatus,awaitingMail]);
+    void reload();
+    return () => {open=false; controller.abort(); window.clearTimeout(timer);};
+  },[read,busy,applyStatus,awaitingMail,retry]);
   const runAuth=(action:Command)=>run(action,true);
   async function run(action:Command,auth=false) {
     if (operating.current || !status || !currentStatus.current || !sameAccount(status,currentStatus.current)) return;
@@ -129,7 +137,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     readSequence.current++;
     compareSequence.current++;
     setError('');
-    setReadError('');
+    setReadError(undefined);
     setBusy(action.op);
     setConfirm(undefined);
     setCompare(undefined);
@@ -185,7 +193,15 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   useLayoutEffect(()=>{
     reviewedRow.current?.scrollIntoView({block:'center'});
   },[compare]);
-  const waiting = !!busy || !!status?.syncing;
+  const waiting = !!busy || !!status?.syncing || !!readError;
+  const retryRead = readError && <div className="section-head">
+    {!error && <span role="status">{hubUnavailable(readError)
+      ? l('本地服务暂未响应，正在重试…','Local service unavailable. Retrying…')
+      : l('暂时无法读取账户，正在重试…','Account unavailable. Retrying…')}</span>}
+    <button type="button" className="tool-btn" onClick={()=>setRetry(n=>n+1)}>
+      <RefreshIcon/>{l('重试','Retry')}
+    </button>
+  </div>;
   const syncing = busy==='sync' || busy==='enable' || busy==='resolve' || (status?.syncing && !status.oauthPending);
   const cancelOAuth=()=>api('/v1/cloud/action',token,{op:'cancelOAuth'});
   const linkAfterLogin=!!(linkTarget && status?.email && status.authSession && !status.error &&
@@ -202,8 +218,8 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     const browser=busy==='oauth' || busy==='linkOAuth' || !!status?.oauthPending;
     return <LoginWindow locale={locale} close={props.close} cancel={browser ? cancelOAuth : undefined}
       locked={!!busy && !browser && busy!=='send'}>
-      {readError ? <p className="error" role="alert">{l('暂时无法读取账户，正在重试…','Account unavailable. Retrying…')}</p> :
-       !status || (status.email && !linkAfterLogin) ? <span role="status">{l('正在读取账户…','Loading account…')}</span> :
+      {retryRead}
+      {!status || (status.email && !linkAfterLogin) ? !readError && <span role="status">{l('正在读取账户…','Loading account…')}</span> :
        <AccountLogin key={status.authSession ?? 'login'} linkTarget={linkTarget} setLinkTarget={setLinkTarget}
          account={linkAfterLogin && status.authSession && status.email ? {session:status.authSession,email:status.email} : undefined}
          locale={locale} busy={busy} waiting={waiting} retryAt={status.retryAt} run={runAuth}
@@ -264,8 +280,9 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const upToDate=status?.enabled && status.lastSync && !status.pending && !status.blocked && !status.conflicts.length && !failure && !syncing;
   return <div className="settings-stack cloud-settings" aria-busy={waiting}>
     {deleted && !status?.email && <p role="status">{l('账户已删除。本机资料已保留，云端文件将自动清理。','Account deleted. Local data was kept. Cloud files are scheduled for removal.')}</p>}
-    {(error || readError || failure) && <p className="error" role="alert">{error || readError || failure}</p>}
-    {!status ? <span role="status">{l('正在读取账号…','Loading account…')}</span> :
+    {(error || failure) && <p className="error" role="alert">{error || failure}</p>}
+    {retryRead}
+    {!status ? !readError && !error && <span role="status">{l('正在读取账户…','Loading account…')}</span> :
       !status.email ? <section className="settings-card section-head account-signed-out">
         <strong><img src="/assets/pellucid-mark.svg" alt=""/>{syncView ? l('云端同步','Cloud sync') : l('Pellucid 账户','Pellucid account')}</strong>
         <button className="primary" type="button" aria-haspopup="dialog" onClick={props.onSignIn}>{l('登录或注册','Sign in or sign up')}</button>

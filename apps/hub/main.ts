@@ -79,8 +79,8 @@ if (process.send) {
   const close = () => { void app.close(); };
   process.once('disconnect', close);
   process.on('message', message => {
-    if (message !== 'shutdown') return;
-    if (active) { process.send?.('busy'); return; }
+    if (message !== 'shutdown' && message !== 'quit') return;
+    if (active && message === 'shutdown') { process.send?.('busy'); return; }
     process.off('disconnect', close);
     void app.close().then(() => { if (process.connected) process.disconnect(); });
   });

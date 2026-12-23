@@ -108,7 +108,8 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       while (running) await running.catch(()=>{});
       if (auth!==noteSession()) throw new HttpError(409,'同步状态已改变');
       await exclusive(async()=>{
-        const result=await local.sync(session.rpc,local.state().files ? files : undefined,{key,rev});
+        const result=await local.sync(session.rpc,local.state().files ? files : undefined,{key,rev})
+          .catch(async reason=>{ await handleFailure(reason); throw reason; });
         if (result.received) received++;
         if (result.quotaFailure || result.fileFailure) {
           schedule.fail(Date.now(),0,result.quotaFailure ? 900_000 : 30_000);
@@ -173,18 +174,19 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
 
   async function attempt(fn:()=>Promise<void>) {
     try { await fn(); }
-    catch (e) {
-      if (stopped) return;
-      schedule.fail(Date.now(),session.syncRetryAt);
-      if (e instanceof HttpError && (e.status===401 || e.status===400)) {
-        error='login';
-        await clearLogin();
-      } else if (e instanceof HttpError && e.status===423) {
-        error='paused';
-        pause();
-      } else if (e instanceof HttpError && e.status===429) error='rateLimit';
-      else error = e instanceof HttpError && e.status === 502 ? 'configuration' : 'network';
-    }
+    catch (e) { await handleFailure(e); }
+  }
+  async function handleFailure(e:unknown) {
+    if (stopped) return;
+    schedule.fail(Date.now(),session.syncRetryAt);
+    if (e instanceof HttpError && (e.status===401 || e.status===400)) {
+      error='login';
+      await clearLogin();
+    } else if (e instanceof HttpError && e.status===423) {
+      error='paused';
+      pause();
+    } else if (e instanceof HttpError && e.status===429) error='rateLimit';
+    else error = e instanceof HttpError && e.status === 502 ? 'configuration' : 'network';
   }
 
   // A signed-in device can be logged out remotely even with sync paused.
@@ -410,9 +412,10 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
       if (enabled() && local.state().files && session.filesAvailable) await files.ensurePdf(key);
     },
     async close() {
-      stopped=true;
-      notes.clear();
       clearInterval(timer);
+      const releasing=notes.releaseAll();
+      stopped=true;
+      await Promise.race([releasing,new Promise<void>(resolve=>setTimeout(resolve,1500).unref())]);
       session.close();
       await running?.catch(() => {});
     },

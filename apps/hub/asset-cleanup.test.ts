@@ -81,6 +81,19 @@ test('cleaning rejects stale lists and preserves trash, historical archives and 
   for (const name of [trash,archive,conflict,pending]) assert.ok(store.hasAsset(name));
 });
 
+test('permanent deletion respects a re-staged screenshot and sync references',t=>{
+  const {store,id}=fixture(t);
+  const staged=store.saveAsset(image('staged'));
+  const synced=store.saveAsset(image('synced'));
+  store.saveNote(id,'![](assets/'+staged+')\n![](assets/'+synced+')',0);
+  store.saveAsset(image('staged'));
+  store.db.prepare('INSERT INTO sync_base(key,rev,hashes) VALUES(?,1,?)').run('other',JSON.stringify({['image:'+synced]:'1'}));
+  store.trashSource(id);
+  store.purgeSource(id);
+  assert.ok(store.hasAsset(staged));
+  assert.ok(store.hasAsset(synced));
+});
+
 test('unreadable archives stop collection, and unrelated, linked or modified files cannot be removed',t=>{
   const {store,dir,check,maintain,now}=fixture(t);
   const name=store.saveAsset(image('image'));

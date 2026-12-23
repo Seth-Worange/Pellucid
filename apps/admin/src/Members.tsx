@@ -82,7 +82,7 @@ export function Detail({user:u,list,devices,review,close}:{user:User;list:AdminL
             aria-pressed={days?until===endDate(days):!until} onClick={()=>setUntil(days?endDate(days):null)}>
             {days?days+t(' 天','d'):t('长期','No expiry')}</button>)}</div>
         </div>
-        <input id="plan-end" type="date" value={until??''} min={today} max="9999-12-31" onChange={e=>setUntil(e.target.value||null)}/>
+        <input id="plan-end" type="date" value={until??''} min={plan===u.plan&&until===u.until ? undefined : today} max="9999-12-31" onChange={e=>setUntil(e.target.value||null)}/>
       </div>}
       {devices&&<label className="switch">{t('允许云同步','Allow cloud sync')}<input type="checkbox" role="switch" checked={!paused} onChange={e=>setPaused(!e.target.checked)}/></label>}
       <button className="primary" disabled={!dirty}>{t('检查更改','Review changes')}<ArrowRight/></button>

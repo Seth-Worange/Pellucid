@@ -1,3 +1,4 @@
+import { confirmPanel } from './confirm-panel.ts';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnnotationToolbar, type ToolbarBounds } from './annotation-toolbar.tsx';
 import { chatVersion, type Anchor, type Annotation, type ChatLocation, type HighlightColor, type Turn } from './protocol.ts';
@@ -20,9 +21,11 @@ export function saveChatAnnotation(api: <T>(path: string, token: string, body?: 
 }
 
 export function confirmChatAnnotationRemoval(annotation: Annotation, en = false) {
-  return window.confirm(annotation.comment.trim()
+  const message = annotation.comment.trim()
     ? (en ? 'Delete this chat highlight and its written comment?' : '删除这段聊天高亮和写下的批注？')
-    : (en ? 'Delete this chat highlight?' : '删除这段聊天高亮？'));
+    : (en ? 'Delete this chat highlight?' : '删除这段聊天高亮？');
+  return window.top === window && !location.protocol.startsWith('chrome-extension')
+    ? Promise.resolve(window.confirm(message)) : confirmPanel(message,en ? 'Delete' : '删除',true,en);
 }
 
 export const ChatPassages = createContext<{
@@ -169,8 +172,8 @@ export function ChatPassage({ turn, part, children, className }: {
         if (marked) context.open(marked.id);
         else context.change?.({ action: 'create', id: crypto.randomUUID(), anchor: menu.anchor, color: 'amber', openComment: true });
       }))}
-      onDelete={context.change && marked && (() => {
-        if (confirmChatAnnotationRemoval(marked, en)) finish(() => context.change?.({ action: 'delete', id: marked.id }));
+      onDelete={context.change && marked && (async () => {
+        if (await confirmChatAnnotationRemoval(marked, en)) finish(() => context.change?.({ action: 'delete', id: marked.id }));
       })}
       onAsk={context.ask && (() => finish(() => context.ask?.(menu.anchor)))}
       onInsert={context.insert && menu.text ? () => finish(() => context.insert?.(menu.text, part)) : undefined}

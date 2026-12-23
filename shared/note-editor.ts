@@ -1,4 +1,4 @@
-import { MAX_NOTE_CHARS, type NoteSaveResult, type NoteVersion } from './protocol.ts';
+import { MAX_NOTE_CHARS, type Anchor, type NoteSaveResult, type NoteVersion } from './protocol.ts';
 
 export interface NoteView {
   body: string;
@@ -203,15 +203,43 @@ export function createNoteEditor(
   return {
     load, edit, save,
     async append(text:string) {
+      while (pendingWrite) await pendingWrite;
       if (!saved || view.conflict) throw new Error('请先完成笔记加载或处理编辑冲突');
+      if (!client && view.status !== 'saved') throw new Error('请先保存当前笔记，再插入内容');
       const body=view.body+(view.body?'\n\n':'')+text;
       if (body.length>MAX_NOTE_CHARS) throw new Error(`笔记最多支持 ${MAX_NOTE_CHARS} 字符`);
-      if (!client && view.status==='saved') {
-        // A shortcut outside the editor can be denied by the other device.
-        // Do not put the excerpt in the recovery buffer until accepted.
-        const result=await write({body,baseRevision:saved.revision});
-        load(result.note);
-        if (!result.saved && result.note.body!==body) throw new Error('笔记已更新，请重新插入');
+      if (!client) {
+        // Serialize shortcuts with saves. Do not put a rejected excerpt in
+        // recovery. Edits typed during the request still belong to the user.
+        const before = saved;
+        pendingWrite = write({body,baseRevision:before.revision}).then(result => {
+          if (!result.saved && result.note.body !== body) {
+            load(result.note);
+            throw new Error('笔记已更新，请重新插入');
+          }
+          saved = result.note;
+          if (view.body === before.body) {
+            clearRecovery();
+            update({body:saved.body,status:'saved'});
+          } else {
+            const combined = view.body + (view.body ? '\n\n' : '') + text;
+            if (combined.length > MAX_NOTE_CHARS) {
+              update({body:view.body,status:'conflict',conflict:saved});
+            } else {
+              update({body:combined,status:'editing'});
+            }
+            retain(saved.revision);
+          }
+        });
+        try { await pendingWrite; }
+        finally {
+          pendingWrite = undefined;
+          const remote = deferred;
+          deferred = undefined;
+          if (remote) load(remote);
+          if (view.status === 'saving') update({body:view.body,status:'editing'});
+          queueSave();
+        }
         return;
       }
       edit(body);
@@ -251,9 +279,16 @@ export function createNoteEditor(
   };
 }
 
-export async function insertNoteImage(editor: ReturnType<typeof createNoteEditor>, asset: string, caption: string, comment?: string) {
-  const image = '![' + caption + '](assets/' + asset + ')';
-  return appendNoteText(editor, image + (comment ? '\n\n' + comment : ''));
+export async function insertNoteAnnotation(editor: ReturnType<typeof createNoteEditor>, anchor: Pick<Anchor,'imageAsset'|'exact'|'page'>, comment: string, en = false) {
+  const {imageAsset, page} = anchor;
+  const caption = page ? (en ? 'Page ' + page + ' snapshot' : '第 ' + page + ' 页截图') : (en ? 'Reading snapshot' : '阅读截图');
+  // Preserve selected prose as a quote, not executable Markdown links or embeds.
+  const quote = imageAsset ? '![' + caption + '](assets/' + imageAsset + ')' :
+    anchor.exact.trim() && '> ' + (page ? 'p.' + page + ' · ' : '') +
+      anchor.exact.trim().replace(/[\\`*_\[\]<>~$|]/g, '\\$&').replace(/\r\n?|\n/g, '\n> ');
+  const text = [quote, comment.trim()].filter(Boolean).join('\n\n');
+  if (!text) throw new Error(en ? 'This annotation is empty.' : '没有可插入的批注内容');
+  return editor.append(text);
 }
 
 export async function appendNoteText(editor: ReturnType<typeof createNoteEditor>, text: string) {

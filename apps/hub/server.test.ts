@@ -43,7 +43,8 @@ test('preview and production Hubs reject each other’s host and origin', async 
 test('600-page PDF indexing resumes, migrates a bounded archive and grounds questions in late chapters', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-index-'));
   const token = 'pdf-index-fixture';
-  const hub = createHub({ dataDir: dir, token, answer: async function* (_input, context, _signal, _images, tools) {
+  const settingsToken = randomUUID();
+  const hub = createHub({ dataDir: dir, token, settingsToken, answer: async function* (_input, context, _signal, _images, tools) {
     assert.ok(context.citations.some(c => c.anchor?.page === 600 && c.text.includes('TAILPROBE')));
     const outline = await tools?.getOutline?.();
     assert.equal(outline?.totalPages, 600);
@@ -57,7 +58,7 @@ test('600-page PDF indexing resumes, migrates a bounded archive and grounds ques
   } });
   t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
   const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) =>
-    hub.inject({ method, url, payload, headers: { host: new URL(HUB_URL).host, authorization: `Bearer ${token}` } });
+    hub.inject({ method, url, payload, headers: { host: new URL(HUB_URL).host, authorization: `Bearer ${token}`, 'x-pellucid-settings-token':settingsToken } });
   const bytes = Buffer.from('%PDF-1.4\n%%EOF');
   const uploaded = await call('POST', '/v1/local/pdf', { base64: bytes.toString('base64') });
   assert.equal(uploaded.statusCode, 200, uploaded.body);
@@ -416,14 +417,14 @@ const selection = { exact: '中国茶叶与气候', prefix: '', suffix: '', star
 async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-test-'));
   const token = randomUUID();
-  const hub = createHub({ dataDir, token, answer, vault: dataDir, maxContextChars: 10_000 });
+  const hub = createHub({ dataDir, token, settingsToken:'desktop-settings', answer, vault: dataDir, maxContextChars: 10_000 });
   t.after(async () => {
     await hub.close();
     await rm(dataDir, { recursive: true, force: true });
   });
   const auth = { host: new URL(HUB_URL).host, authorization: `Bearer ${token}` };
   async function call(path: string, payload?: Record<string, unknown>, method = payload ? 'POST' : 'GET') {
-    return hub.inject({ method, url: path, payload, headers: auth });
+    return hub.inject({ method, url: path, payload, headers: { ...auth, 'x-pellucid-settings-token':'desktop-settings' } });
   }
   async function capture(markdown: string, annotation?: Record<string, unknown>) {
     const result = await call('/v1/captures', { url: article + '#section', title: '研究随笔', markdown, annotation });
@@ -976,6 +977,18 @@ test('keeps existing handwritten notes when adding versioned saves', async t => 
   }
 });
 
+test('paired clients cannot access disk imports, reloads, archive writes or private settings', async t => {
+  const { hub, auth, capture } = await fixture(t);
+  const { id } = await capture('article');
+  for (const [method,url] of [
+    ['GET','/v1/settings'], ['POST','/v1/local/markdown'], ['POST','/v1/local/pdf'],
+    ['POST','/v1/sources/'+id+'/reload'], ['PUT','/v1/sources/'+id+'/archive'],
+  ] as const) {
+    const res = await hub.inject({method,url,headers:auth,...(method!=='GET' && {payload:{path:'example.md'}})});
+    assert.equal(res.statusCode, 403, url);
+  }
+});
+
 test('imports, annotates, edits, reloads, and deletes local markdown files', async t => {
   const { call } = await fixture(t);
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-md-'));
@@ -1029,6 +1042,7 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-pdf-'));
   let seenImages: string[] = [];
   const hub = createHub({
+    settingsToken: 'pdf-settings',
     token: 't'.repeat(48),
     dataDir: dir,
     async *answer(_input, _context, _signal, images) {
@@ -1038,7 +1052,7 @@ test('local PDF import, binary read, text indexing, area asset, and multimodal Q
   });
   t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
   const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
-    method, url, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${'t'.repeat(48)}` }, payload,
+    method, url, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${'t'.repeat(48)}`, 'x-pellucid-settings-token':'pdf-settings' }, payload,
   });
 
   const fakePdf = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n', 'ascii');

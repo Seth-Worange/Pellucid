@@ -116,6 +116,10 @@ export default defineContentScript({
       .drawer.is-resizing {
         transition: none !important;
       }
+      .drawer.is-resizing .panel-glass {
+        backdrop-filter: none;
+        background: var(--panel-paper);
+      }
       .drawer.is-resizing .panel-frame {
         pointer-events: none;
       }
@@ -182,6 +186,7 @@ export default defineContentScript({
         opacity: 0;
         transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
+      .resize-handle:focus-visible { outline: 2px solid Highlight; outline-offset:-2px; }
       .resize-handle:hover::after,
       .drawer.is-resizing .resize-handle::after {
         opacity: 1;
@@ -303,16 +308,19 @@ export default defineContentScript({
     handle.addEventListener('pointerleave', hideTip);
     handle.addEventListener('pointerdown', hideTip);
 
-    const ensureFrame = (tabId: number) => {
-      if (loadedTabId === tabId && iframe.src) return;
+    const ensureFrame = async (tabId: number) => {
+      if (loadedTabId === tabId) return;
       loadedTabId = tabId;
-      iframe.src = browser.runtime.getURL(`/sidepanel.html?mode=floating&tabId=${tabId}`);
+      const data = await browser.runtime.sendMessage({type:'overlay:ticket'}).catch(()=>null);
+      if (loadedTabId !== tabId) return;
+      if (data?.tabId !== tabId || !data.ticket) { loadedTabId = null; return; }
+      iframe.src = browser.runtime.getURL(`/sidepanel.html?mode=floating&tabId=${tabId}#${data.ticket}`);
     };
 
     const setOpen = (next: boolean, tabId?: number, theme?: ThemeMode, savedWidth?: number) => {
       if (theme !== undefined) applyTheme(theme);
       if (next && !open && savedWidth !== undefined) applyWidth(savedWidth);
-      if (next && tabId !== undefined) ensureFrame(tabId);
+      if (next && tabId !== undefined) void ensureFrame(tabId);
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
@@ -336,6 +344,7 @@ export default defineContentScript({
     });
 
     handle.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault();
       const startX = event.clientX;
       const startW = width;
@@ -349,11 +358,13 @@ export default defineContentScript({
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onUp);
         handle.removeEventListener('pointercancel', onUp);
+        handle.removeEventListener('lostpointercapture', onUp);
         if (width !== startW) persistWidth();
       };
       handle.addEventListener('pointermove', onMove);
       handle.addEventListener('pointerup', onUp);
       handle.addEventListener('pointercancel', onUp);
+      handle.addEventListener('lostpointercapture', onUp);
     });
 
 

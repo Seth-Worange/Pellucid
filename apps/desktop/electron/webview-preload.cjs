@@ -435,6 +435,7 @@ let mouseUpTimer = null;
 let hasActiveSelection = false;
 
 window.addEventListener('mouseup', event => {
+  if (!event.isTrusted) return;
   if (event.button !== 0) return;
   if (mouseUpTimer) clearTimeout(mouseUpTimer);
   mouseUpTimer = setTimeout(() => {
@@ -579,13 +580,15 @@ function tryImageToDataUrl(img) {
 }
 
 window.addEventListener('dragstart', event => {
+  if (!event.isTrusted) return;
   const img = findDraggedImage(event.target);
   const src = img?.currentSrc || img?.src || '';
   const image = src ? { src, alt: img?.alt || '', referer: location.href } : null;
   ipcRenderer.sendToHost('pellucid:drag-state', { active: true, image });
 }, true);
 
-window.addEventListener('dragend', () => {
+window.addEventListener('dragend', event => {
+  if (!event.isTrusted) return;
   ipcRenderer.sendToHost('pellucid:drag-state', { active: false, image: null });
 }, true);
 
@@ -635,6 +638,7 @@ function ensureImgHoverBtn() {
     e.stopPropagation();
   });
   btn.addEventListener('click', e => {
+    if (!e.isTrusted) return;
     e.preventDefault();
     e.stopPropagation();
     const img = imgHoverTarget;
@@ -650,7 +654,11 @@ function ensureImgHoverBtn() {
     });
     hideImgBtn();
   });
-  (document.body || document.documentElement).appendChild(btn);
+  const host = document.createElement('div');
+  host.dataset.pellucidUi = '1';
+  host.style.cssText = 'all:initial!important;display:contents!important';
+  host.attachShadow({ mode: 'closed' }).append(btn);
+  (document.body || document.documentElement).appendChild(host);
   imgHoverBtn = btn;
   return btn;
 }
@@ -680,6 +688,7 @@ function showImgBtnFor(img) {
 }
 
 document.addEventListener('mouseover', event => {
+  if (!event.isTrusted) return;
   const target = event.target;
   if (target === imgHoverBtn) return;
   if (target && target.tagName === 'IMG') {
@@ -688,6 +697,7 @@ document.addEventListener('mouseover', event => {
 }, true);
 
 document.addEventListener('mouseout', event => {
+  if (!event.isTrusted) return;
   const target = event.target;
   if (target && target === imgHoverTarget) {
     const related = event.relatedTarget;

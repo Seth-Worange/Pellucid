@@ -27,7 +27,7 @@ async function project(){
 
 function auth(p:Project,path:string,payload:unknown,jwt?:string){
   return checked(p.project+'/auth/v1/'+path,{
-    method:'POST',signal:AbortSignal.timeout(20000),
+    method:'POST',keepalive:path==='logout?scope=local',signal:AbortSignal.timeout(20000),
     headers:{apikey:p.key,'Content-Type':'application/json',...(jwt?{Authorization:'Bearer '+jwt}:{})},
     body:JSON.stringify(payload),
   });

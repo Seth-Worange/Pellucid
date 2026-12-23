@@ -150,7 +150,7 @@ async function fetchPublicPage(url: URL, init: RequestInit): Promise<Response> {
         ...init,
         method: 'GET',
         headers: { ...Object.fromEntries(new Headers(init.headers)), 'accept-encoding': 'identity' },
-      });
+      }, target.address);
     } catch (err) {
       if (init.signal?.aborted) throw err;
       // Fall through to direct pinned-IP fetch if local proxy transiently fails

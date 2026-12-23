@@ -453,6 +453,15 @@ svg { flex-shrink: 0; }
 
 /* Shared Containers & Banners */
 .stack { display: grid; gap: 10px; min-width: 0; }
+.panel-confirm {
+  width: min(320px, calc(100vw - 24px)); box-sizing: border-box; padding: 18px;
+  color: var(--ink); background: var(--card-bg); border: 1px solid var(--divider);
+  border-radius: 16px; box-shadow: 0 16px 52px #0003; overflow-wrap: anywhere;
+}
+.panel-confirm::backdrop { background: #10141c66; }
+.panel-confirm p { margin: 0 0 18px; }
+.panel-confirm .actions { justify-content: end; }
+.panel-confirm button.danger { color: var(--negative); background: var(--negative-soft); }
 .actions, .section-head, .card-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .section-head, .card-footer { justify-content: space-between; }
 
@@ -1275,7 +1284,7 @@ button.reference:hover:not(:disabled) {
 }
 .markdown .math-block { margin: 8px 0; overflow-x: auto; overflow-y: visible; padding-block: 4px; text-align: center; }
 .markdown .math-inline { display: inline-block; max-width: 100%; vertical-align: baseline; }
-.markdown .asset-thumb, .nd-doc .asset-thumb {
+.markdown .asset-thumb, .nd-document .asset-thumb {
   display: block;
   max-width: 100%;
   height: auto;

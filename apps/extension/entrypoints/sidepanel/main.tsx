@@ -9,8 +9,9 @@ import { renderAnswerFigures } from '../../../../shared/AnswerFigures.tsx';
 import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
 import { parseChatComparison } from '../../../../shared/chat-comparison.ts';
 import { ChatComparisonView } from '../../../../shared/ChatComparisonView.tsx';
-import { ChatPassage, ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
-import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions } from '../../../../shared/note-sections.ts';
+import { confirmPanel } from '../../../../shared/confirm-panel.ts';
+import { ChatPassage, ChatPassages, saveChatAnnotation } from '../../../../shared/chat-passage.tsx';
+import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions, hasNoteSelection } from '../../../../shared/note-sections.ts';
 import { NoteSources } from '../../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../../shared/NoteUpdateView.tsx';
 import '../../../../shared/note-diff.css';
@@ -30,7 +31,7 @@ import { RefreshIcon } from '../../../../shared/RefreshIcon.tsx';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
-import { appendNoteText, createNoteEditor, insertNoteImage } from '../../../../shared/note-editor.ts';
+import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../../../shared/note-editor.ts';
 import { useNoteAccess } from '../../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
@@ -207,7 +208,7 @@ function Panel() {
     if (!IS_FLOATING) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog:modal')) return;
       const active = document.activeElement;
       if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
         (active as HTMLElement).blur();
@@ -528,8 +529,8 @@ function Panel() {
           )}
         </div>
         <div className="setting-row">
-          <label>主题模式</label>
-          <div className="seg-control seg-3" role="group" aria-label="主题模式">
+          <span id="theme-label">主题模式</span>
+          <div className="seg-control seg-3" role="group" aria-labelledby="theme-label">
             <button
               type="button"
               className="seg-btn"
@@ -1070,22 +1071,28 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
     sendQuestion();
   }
 
-  useEffect(() => {
-    let current = true;
+  useEffect(()=>{
     setUpdate(undefined);
     setReviewingUpdate(false);
+  },[noteSourceId,token]);
+  useEffect(() => {
+    let current = true;
     if (noteSourceId) void Promise.all([api<ReadingOrganizer>(path + '/organizer/basis', token),
       api<{ noteDestination: NoteDestination }>('/v1/status', token)]).then(([value, status]) => {
       if (current) {
         setBasis(value);
         setDestination(status.noteDestination ?? 'local');
         setUpdate(value.proposal);
-        setSkipped(defaultOmissions(value.proposal?.changes));
+
       }
     }).catch(err => { if (current) setError(errorMessage(err)); });
     return () => { current = false; };
   }, [noteSourceId, path, token, reading?.annotations, reading?.insights, reading?.noteRevision]);
 
+  useEffect(() => {
+    setSkipped(defaultOmissions(update?.changes));
+    if (!update) setReviewingUpdate(false);
+  }, [update?.id]);
   async function applyUpdate(proposal: NonNullable<ReadingOrganizer['proposal']>, selected?: string[]) {
     await noteEditor.save();
     const saved = await acceptNoteUpdate(path, token, proposal, api, selected);
@@ -1308,10 +1315,13 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                         setSection('questions');
                         requestAnimationFrame(() => chatInputRef.current?.focus());
                       }}
-                      insertImage={item.anchor.imageAsset && canInsertNote ? () => void perform(async () => {
-                        await insertNoteImage(noteEditor, item.anchor.imageAsset!, item.anchor.page ? '第 ' + item.anchor.page + ' 页截图' : '阅读截图', item.comment);
+                      insertNote={comment => void perform(async () => {
+                        if (!canInsertNote) throw Error(noteAccess.message || (noteView.conflict ? '请先核对笔记冲突' : '笔记暂不可编辑，请稍后重试'));
+                        await insertNoteAnnotation(noteEditor, item.anchor, comment);
+                        setReviewingUpdate(false);
+                        setNotice('已插入笔记');
                         setSection('note');
-                      }) : undefined}
+                      })}
                       canLocate={matchesActiveTab || !!item.anchor.chat}
                       locate={() => locate(item.anchor)}
                       update={patch => void runAnnotationAction(() => annotationEdits.save(item.id, patch, async change => {
@@ -1323,7 +1333,8 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                         if (change.comment !== undefined) setNotice('批注已保存');
                       }))}
                       remove={() => void runAnnotationAction(async () => {
-                        if (item.anchor.chat && !confirmChatAnnotationRemoval(item)) return;
+                        const comment=annotationEdits.draft(item.id) ?? item.comment;
+                        if (!await confirmPanel(comment.trim() || item.comment.trim() ? '删除高亮和写下的批注？' : '删除这条高亮？','删除',true)) return;
                         const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, undefined, 'DELETE');
                         setReading(current => current && { ...current, annotations: value.annotations });
                         syncTabHighlights();
@@ -1738,21 +1749,19 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                         disabled={busy}
                         title="忽略更新"
                         aria-label="忽略更新"
-                        onClick={() => {
-                          if (!window.confirm('忽略这次建议的更新？')) return;
-                          void perform(async () => {
+                        onClick={() => void perform(async () => {
+                            if (!await confirmPanel('忽略这次建议的更新？','忽略',true)) return;
                             await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
                             setUpdate(undefined);
                             setReviewingUpdate(false);
-                          });
-                        }}
+                          })}
                       >
                         <Trash2 size={14} />
                       </button>
                       <button
                         type="button"
                         className="primary"
-                        disabled={busy || !canEditNote || !!noteView.conflict || update.changes?.every(c => c.isTitle || skipped.has(c.heading))}
+                        disabled={busy || !canEditNote || !!noteView.conflict || !hasNoteSelection(update.changes,skipped)}
                         onClick={() => void perform(() =>
                           applyUpdate(update, update.changes?.filter(c => !skipped.has(c.heading)).map(c => c.heading)))}
                       >
@@ -1810,7 +1819,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                             }
                             if (destination === 'notion') {
                               const { target } = await api<{ target: NotionExportTarget }>(path + '/export/notion/target?revision=' + revision, token);
-                              if (!window.confirm('将《' + target.noteTitle + '》同步到 ' + target.destinationTitle + '？')) return;
+                              if (!await confirmPanel('将《' + target.noteTitle + '》同步到 ' + target.destinationTitle + '？','同步')) return;
                               await api(path + '/export/notion', token, { revision, confirmation: target.confirmation });
                               setNotice('已同步到 Notion');
                             } else {
@@ -1880,7 +1889,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
 }
 
 const AnnotationCard = memo(function AnnotationCard({
-  edits, annotation, busy, autoFocus, canLocate, canAsk, onAsk, update, remove, locate, insertImage,
+  edits, annotation, busy, autoFocus, canLocate, canAsk, onAsk, update, remove, locate, insertNote,
 }: {
   edits: AnnotationEdits;
   annotation: Annotation;
@@ -1889,7 +1898,7 @@ const AnnotationCard = memo(function AnnotationCard({
   canLocate: boolean;
   canAsk: boolean;
   onAsk: () => void;
-  insertImage?: () => void;
+  insertNote: (comment: string) => void;
   update: (patch: { comment?: string; color?: HighlightColor }) => void;
   remove: () => void;
   locate: () => void;
@@ -1926,11 +1935,6 @@ const AnnotationCard = memo(function AnnotationCard({
         }
       }}
     />
-    {annotation.anchor.imageAsset && insertImage && (
-      <button type="button" className="tool-btn" disabled={busy} onClick={insertImage}>
-        <ListPlus size={13} /> 插入笔记
-      </button>
-    )}
     <div className="card-footer">
       <div className="swatches" role="group" aria-label="切换高亮颜色">
         {HIGHLIGHT_COLORS.map(color => (
@@ -1946,6 +1950,9 @@ const AnnotationCard = memo(function AnnotationCard({
         ))}
       </div>
       <div className="actions">
+        <button type="button" className="tool-btn" disabled={busy} onClick={() => insertNote(comment)}>
+          <ListPlus size={13} /> 插入笔记
+        </button>
         {canAsk && (
           <button type="button" className="icon-btn xs" disabled={busy} title="围绕此段问 AI" aria-label="围绕此段问 AI" onClick={onAsk}>
             <Sparkles size={13} strokeWidth={1.8} />
@@ -2345,9 +2352,9 @@ function renderPanelMarkdown(text: string, citations: Citation[], cite: (item: C
           }
           const mathLines: string[] = [trimmed.slice(2)];
           let closed = false;
-          while (lineIdx + 1 < lines.length) {
-            lineIdx++;
-            const cur = lines[lineIdx]!;
+          let end = lineIdx;
+          while (end + 1 < lines.length) {
+            const cur = lines[++end]!;
             const closeIdx = cur.indexOf('$$');
             if (closeIdx >= 0) {
               mathLines.push(cur.slice(0, closeIdx));
@@ -2358,6 +2365,7 @@ function renderPanelMarkdown(text: string, citations: Citation[], cite: (item: C
           }
           const expr = mathLines.join('\n').trim();
           if (closed && expr) {
+            lineIdx=end;
             out.push(<MathSpan key={`math-${key}`} expr={expr} display />);
             continue;
           }
@@ -2445,4 +2453,13 @@ function renderPanelMarkdown(text: string, citations: Citation[], cite: (item: C
     return out;
 }
 
-createRoot(document.getElementById('root')!).render(<Panel />);
+async function mountPanel() {
+  if (window.top !== window) {
+    if (!IS_FLOATING || BOUND_TAB_ID === undefined || !location.hash) return;
+    const valid=await browser.runtime.sendMessage({type:'panel:authorize',tabId:BOUND_TAB_ID,ticket:location.hash.slice(1)});
+    if (valid!==true) return;
+    history.replaceState(null,'',location.pathname+location.search);
+  } else if (IS_FLOATING || BOUND_TAB_ID!==undefined) return;
+  createRoot(document.getElementById('root')!).render(<Panel />);
+}
+void mountPanel().catch(()=>{});

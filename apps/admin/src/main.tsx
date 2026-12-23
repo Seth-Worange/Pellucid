@@ -143,7 +143,7 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
       if(e instanceof RequestError&&[401,403].includes(e.status)){exit(e);return}
       setError(e instanceof RequestError&&e.status===422&&review?.change.action==='invite'
         ?t('该邮箱已注册或已获邀请。','This email is already registered or invited.'):failure(e));
-      show(undefined);setReview(undefined);setView(undefined);
+      show(undefined);setReview(undefined);
     }finally{lock.current=false;setBusy(false)}
   }
   async function read(next:Page,q:Query=initial,cursors:number[]=[]){
@@ -233,7 +233,7 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
     </main>
     {passwordDialog&&<PasswordDialog session={session} close={ok=>{showPassword(false);setSaved(ok)}} exit={exit}/>}
     {view?.page==='members'&&detail&&<Detail {...detail} list={view.list} review={setReview} close={()=>show(undefined)}/>}
-    {issued&&<IssuedCode value={issued} close={()=>setIssued(undefined)}/>}
+    {issued&&<IssuedCode value={issued} close={()=>{setIssued(undefined);void run(reload)}}/>}
     {review&&<Modal title={t('确认更改','Confirm changes')} close={busy?undefined:()=>setReview(undefined)}>
       <strong className="wrap">{review.title}</strong>
       <div className="diff"><span>{review.before}</span><ArrowRight/><b>{review.after}</b></div>
@@ -243,7 +243,7 @@ function Console({session,exit}:{session:Session;exit:(e?:unknown)=>void}){
           if(review.change.action==='createCode')setIssued(await session.request(review.change));
           else await session.request(review.change);
           setReview(undefined);show(undefined);setSaved(true);
-          await reload();
+          if(review.change.action!=='createCode')await reload();
         })}>{busy?<LoaderCircle className="spin"/>:null}{t('确认更改','Confirm changes')}</button></footer>
     </Modal>}
   </div>

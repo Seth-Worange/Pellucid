@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendNoteText, createNoteEditor } from '../../shared/note-editor.ts';
+import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../shared/note-editor.ts';
 import type { NoteSaveResult } from '../../shared/protocol.ts';
+import { hasNoteSelection, noteSections } from '../../shared/note-sections.ts';
+
+test('title-only proposals are selectable but cannot override omitted body changes', () => {
+  const title = { heading: 'Title', before: 'old', after: 'new', isTitle: true };
+  const body = { heading: 'Intro', before: '', after: 'text' };
+  assert.ok(hasNoteSelection([title], new Set()));
+  assert.ok(hasNoteSelection([title, body], new Set()));
+  assert.equal(hasNoteSelection([title, body], new Set(['Intro'])), false);
+  assert.deepEqual(noteSections(['## A', '```inline```', '## B', '~~~', '## code', '~~~'].join('\n')).map(s=>s.heading), ['A','B']);
+});
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -13,6 +23,41 @@ function memoryStorage() {
     removeItem: (key: string) => { values.delete(key); },
   };
 }
+
+test('annotation shortcuts append quoted text or a local image with the current comment', async () => {
+  const editor = createNoteEditor('paper', memoryStorage(), async draft => ({
+    saved: true, note: { revision: draft.baseRevision + 1, body: draft.body },
+  }));
+  editor.load({body:'intro',revision:1});
+  await insertNoteAnnotation(editor, {page:2,exact:'one\r\ntwo'}, 'draft');
+  assert.equal(editor.getSnapshot().body, 'intro\n\n> p.2 · one\n> two\n\ndraft');
+  await insertNoteAnnotation(editor, {page:3,imageAsset:'fig.png',exact:'caption'}, 'notes', true);
+  assert.ok(editor.getSnapshot().body.endsWith('![Page 3 snapshot](assets/fig.png)\n\nnotes'));
+  await insertNoteAnnotation(editor, {exact:'![img](https://example.org)'}, '');
+  assert.ok(!editor.getSnapshot().body.includes('![img]'));
+  await assert.rejects(insertNoteAnnotation(editor,{exact:'  '},''),/没有可插入/);
+});
+
+test('shortcuts serialize and do not overwrite typing or pollute an unsaved recovery draft', async () => {
+  const storage=memoryStorage();
+  const requests:number[]=[];
+  const editor=createNoteEditor('paper',storage,async draft=>{
+    requests.push(draft.baseRevision);
+    return {saved:true,note:{body:draft.body,revision:draft.baseRevision+1}};
+  });
+  editor.load({body:'a',revision:1});
+  await Promise.all([editor.append('b'),editor.append('c')]);
+  assert.deepEqual(requests,[1,2]);
+  assert.equal(editor.getSnapshot().body,'a\n\nb\n\nc');
+  const adding=editor.append('d');
+  editor.edit('modified');
+  await adding;
+  assert.equal(editor.getSnapshot().body,'modified\n\nd');
+  await assert.rejects(editor.append('rejected'),/保存/);
+  assert.equal(editor.getSnapshot().body,'modified\n\nd');
+  await editor.save();
+  assert.deepEqual(requests,[1,2,3,4]);
+});
 
 test('a rejected shortcut leaves neither a phantom excerpt nor a recovery draft', async () => {
   const storage=memoryStorage();

@@ -83,7 +83,7 @@ export function noteSections(body: string) {
   for (const line of body.matchAll(/^.*$/gm)) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
     if (marker) {
-      if (!fence) fence = marker[1]!;
+      if (!fence && !(marker[1]!.startsWith('`') && marker[2]!.includes('`'))) fence = marker[1]!;
       else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = '';
     } else if (!fence && /^#{1,2}\s+/.test(line[0])) {
       starts.push({ heading: line[0].replace(/^#+\s+/, '').trim(), start: line.index });
@@ -118,6 +118,13 @@ export function noteChanges(body: string, generated: string, owned: string[], co
 }
 
 // Replacing personal text and removing a section always require individual approval.
+// A title can stand alone only when the proposal has no body changes.
+export function hasNoteSelection(changes: NoteChange[] | undefined, skipped: Set<string>) {
+  if (!changes) return true;
+  const body=changes.filter(change=>!change.isTitle);
+  return body.length ? body.some(change=>!skipped.has(change.heading)) : changes.length>0;
+}
+
 export function defaultOmissions(changes: NoteChange[] = []) {
   return new Set(changes.filter(c => !c.isTitle && (c.protected || !c.after)).map(c => c.heading));
 }

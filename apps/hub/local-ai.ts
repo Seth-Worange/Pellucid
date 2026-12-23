@@ -841,7 +841,9 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
           yield delta;
         }
       }
-      const code = await exited;
+      signal.throwIfAborted();
+      // stdout can close while the CLI is still running. Bound only the exit wait.
+      const code = await Promise.race([exited, new Promise<null>(resolve => setTimeout(resolve, 3000, null).unref())]);
       signal.throwIfAborted();
       if (startupError || code !== 0 || failed || !final.trim()) {
         if (harness) {
@@ -862,7 +864,7 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
       signal.removeEventListener('abort', stop);
       if (child.exitCode === null) {
         stop();
-        await exited;
+        await Promise.race([exited, new Promise<void>(resolve => setTimeout(resolve, 1500).unref())]);
       }
     }
   } finally {

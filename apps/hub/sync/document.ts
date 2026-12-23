@@ -300,9 +300,18 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
     if (!local.position || !remote.position) return remote;
     return JSON.parse(local.position).changed > JSON.parse(remote.position).changed ? local : remote;
   }
-  if (key !== 'collections' && (!!local.meta !== !!remote.meta || !!local.trash !== !!remote.trash)) return null;
+  if (key !== 'collections' && (!!local.meta !== !!remote.meta || (!prefer && !!local.trash !== !!remote.trash))) return null;
   const result = { ...local };
+  // Resolve trash membership independently. Moving a document to the trash
+  // should retain a new note or annotation created on another device.
+  const decideTrash = prefer && !!local.trash !== !!remote.trash;
+  if (decideTrash) {
+    const chosen = prefer === 'cloud' ? remote : local;
+    if (chosen.trash) result.trash = chosen.trash;
+    else delete result.trash;
+  }
   for (const k of Object.keys({ ...base, ...left, ...right })) {
+    if (decideTrash && k === 'trash') continue;
     if (right[k] === base[k] || right[k] === left[k]) continue;
     if (left[k] !== base[k]) {
       if (!prefer) return null;

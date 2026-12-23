@@ -27,7 +27,7 @@ export default function ReadingGuide({ locale, sourceId, section, selecting, cou
       : tr('已启动本地模型？在「设置 → 本机服务」扫描接入。也可以先跳过问答。', 'Running a local model? Scan for it in Settings → Local AI. You can also skip Chat.'), tr('打开问答', 'Open Chat')],
     [tr('写下自己的理解', 'Capture your thoughts'), tr('打开「笔记」，用一句话复述刚才的重点。内容会自动保存。', 'Open Note and summarize the highlighted passage in one sentence. Changes save automatically.'), tr('打开笔记', 'Open Note')],
     [tr('切换编辑方式', 'Switch editing modes'), canEditNote
-      ? tr('点「</>」查看 Markdown 源码，点铅笔切回直接编辑。在「设置 → 外观」可单独选择笔记字体。', 'Select </> for Markdown source or the pen for live preview. Choose a note font in Settings → Appearance.')
+      ? tr('点「</>」查看 Markdown 源码，点铅笔切回直接编辑。点「⋯ → 笔记字体」更换字体。', 'Select </> for Markdown source or the pen for live preview. Choose a font under ⋯ → Note font.')
       : tr('点击正文开始编辑。若另一台设备正在编辑，请先在那台设备上关闭笔记。', 'Click the note to start editing. If another device is editing it, close the note there first.'), tr('下一步', 'Next')],
     [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开 PDF，框选图表后点星芒就能带图提问。更多操作见「设置 → 帮助」。', 'Open a PDF with +, snip a figure and click the sparkle to ask about it. Find more in Settings → Help.'), tr('完成', 'Done')],
   ][step]!;

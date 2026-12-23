@@ -39,13 +39,14 @@ function queryMacProxy(): Promise<string> {
   });
 }
 
-function normalizeProxyStr(raw: string): string {
+export function normalizeProxyStr(raw: string): string {
   const cleaned = raw.trim();
-  if (!cleaned) return '';
-  if (/^https?:\/\//i.test(cleaned)) return cleaned;
-  const httpsPart = /(?:^|;)https=([^;]+)/i.exec(cleaned)?.[1] || /(?:^|;)http=([^;]+)/i.exec(cleaned)?.[1];
-  const hostPort = (httpsPart || cleaned).replace(/^(?:https?|socks5?):\/\//i, '').trim();
-  return hostPort ? `http://${hostPort}` : '';
+  const value = (/(?:^|;)\s*https=([^;]+)/i.exec(cleaned)?.[1] ??
+    /(?:^|;)\s*http=([^;]+)/i.exec(cleaned)?.[1] ?? cleaned).trim();
+  if (!value || /[;\s]/.test(value) || /^\w+=/.test(value)) return '';
+  const url = URL.parse(value.includes('://') ? value : 'http://' + value);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.search || url.hash) return '';
+  return url.href;
 }
 
 function envProxy(): string {

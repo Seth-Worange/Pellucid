@@ -377,6 +377,7 @@ export default defineContentScript({
     let requestNumber = 0;
     let busy = false;
     let redrawTimer: number | undefined;
+    let retryDelay = 600;
     let statusTimer: number | undefined;
     let locateTimer: number | undefined;
     let scrollFrame = 0;
@@ -511,6 +512,7 @@ export default defineContentScript({
     }
 
     async function refresh() {
+      retryDelay = 600;
       const number = ++requestNumber;
       const url = sourceUrl(location.href);
       if (url !== page) {
@@ -534,8 +536,7 @@ export default defineContentScript({
         toolbar.hidden = true;
         return;
       }
-      clearTimeout(statusTimer);
-      status.textContent = '';
+      if (refreshGlass) { clearTimeout(statusTimer); status.textContent = ''; }
       toolbar.hidden = false;
       const width = toolbar.offsetWidth || 184;
       const left = Math.max(8, Math.min(rect.left + rect.width / 2 - width / 2, innerWidth - width - 8));
@@ -565,6 +566,7 @@ export default defineContentScript({
     ctx.addEventListener(window, 'pointerdown', event => {
       if (!(event instanceof PointerEvent) || event.button !== 0 || event.composedPath().includes(element)) return;
       selectingWithPointer = true;
+      if (!busy) toolbar.hidden = true;
       updateTranslation('');
     }, true);
     const finishSelection = () => {
@@ -576,7 +578,7 @@ export default defineContentScript({
     ctx.addEventListener(window, 'pointercancel', finishSelection, true);
     ctx.addEventListener(window, 'blur', () => { selectingWithPointer = false; });
     function showSelection() {
-      if (busy) return;
+      if (busy || selectingWithPointer) return;
       const selection = window.getSelection();
       const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
       if (!range || !range.toString().trim()) {
@@ -728,7 +730,12 @@ export default defineContentScript({
       if (!missingOrDetached) return;
       const relevant = mutations.some(m => m.target !== element && !element.contains(m.target));
       if (!relevant) return;
-      redrawTimer = window.setTimeout(() => { redrawTimer = undefined; redraw(); }, 600);
+      redrawTimer = window.setTimeout(() => {
+        redrawTimer = undefined;
+        const previous = rendered.length;
+        redraw();
+        retryDelay = rendered.length > previous ? 600 : Math.min(30000,retryDelay*2);
+      }, retryDelay);
     });
     observer.observe(document.body, { childList: true, subtree: true });
 

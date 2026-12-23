@@ -3,6 +3,7 @@ import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge, type ThemeMode } from './desktop-bridge.ts';
 import { api, readHub } from './hub-client.ts';
+import { applyTypography } from './typography.ts';
 import { PaneGrip, usePaneLayout } from './PaneLayout.tsx';
 import { LIBRARY_SOURCE, useLibraryDrop } from './library-drop.ts';
 import { useReadingSplit } from './ReadingSplit.tsx';
@@ -24,7 +25,7 @@ import { CollectionPicker } from './CollectionPicker.tsx';
 import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
-import { canRestart, UpdateButton, useUpdateGuard } from './Updates.tsx';
+import { canRestart, TabGuard, canCloseTab, UpdateButton, useUpdateGuard } from './Updates.tsx';
 import { maintainAttachments } from './attachment-cleanup.ts';
 import { filterTitles, matchesView, reconcileChatProjects, sourceOrder, type CatalogView, type SourceSort } from './catalog.ts';
 import { useCatalog } from './useCatalog.ts';
@@ -189,7 +190,6 @@ function App() {
   };
   const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
   const [fontZh, setFontZh] = useState(() => localStorage.getItem('pellucid-font-zh') || 'yahei');
-  const [noteFont, setNoteFont] = useState(() => localStorage.getItem('pellucid-note-font') || 'system');
   const [uiFontSize, setUiFontSize] = useState(() => Number(localStorage.getItem('pellucid-ui-font-size')) || 14);
 
   const [query, setQuery] = useState('');
@@ -374,50 +374,12 @@ function App() {
     if (!desktopBridge?.setQuitOnClose || import.meta.env.MODE === 'preview') return;
     localStorage.setItem('pellucid-quit-on-close', quitOnClose ? '1' : '0');
     void desktopBridge.setQuitOnClose(quitOnClose, locale === 'en');
-    if (!quitOnClose) return;
     const guard = (event: BeforeUnloadEvent) => { if (!canRestart()) event.preventDefault(); };
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
   }, [quitOnClose, locale]);
 
-  useLayoutEffect(() => {
-    const enMap: Record<string, string> = {
-      system: "'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
-      inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
-      google: "'Google Sans', 'Roboto', 'Segoe UI'",
-      sf: "'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial",
-      arial: "Arial, 'Helvetica Neue', sans-serif",
-      verdana: "Verdana, 'DejaVu Sans', sans-serif",
-      georgia: "Georgia, 'Times New Roman'",
-      mono: "'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', Consolas",
-    };
-    const zhMap: Record<string, string> = {
-      yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif",
-      dengxian: "'DengXian', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif",
-      heiti: "'SimHei', 'Heiti SC', 'STHeiti', 'Microsoft YaHei', sans-serif",
-      pingfang: "'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'DengXian', 'Microsoft YaHei UI', sans-serif",
-      noto: "'Noto Sans SC', 'Source Han Sans SC', 'DengXian', 'Microsoft YaHei UI', sans-serif",
-      serif: "'Noto Serif SC', 'Source Han Serif SC', 'STSong', 'SimSun', 'NSimSun', serif",
-      kaiti: "'LXGW WenKai', 'KaiTi', 'STKaiti', 'Kaiti SC', serif",
-      fangsong: "'FangSong', 'STFangsong', 'Noto Serif SC', serif",
-    };
-    const noteFonts: Record<string, string> = {
-      system: 'system-ui, sans-serif',
-      sans: enMap.inter + ', ' + zhMap.yahei,
-      serif: enMap.georgia + ', ' + zhMap.serif,
-      kai: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, " + zhMap.kaiti,
-    };
-    const family = Object.hasOwn(noteFonts, noteFont) ? noteFonts[noteFont]! : noteFonts.system!;
-    document.documentElement.style.setProperty('--note-font', family);
-    localStorage.setItem('pellucid-note-font', noteFont);
-    document.documentElement.style.setProperty('--ui-font-en', enMap[fontEn] || enMap.system!);
-    document.documentElement.style.setProperty('--ui-font-zh', zhMap[fontZh] || zhMap.yahei!);
-    document.documentElement.style.setProperty('--ui-font-size', `${uiFontSize}px`);
-    localStorage.setItem('pellucid-font-en', fontEn);
-    localStorage.setItem('pellucid-font-zh', fontZh);
-    localStorage.setItem('pellucid-ui-font-size', String(uiFontSize));
-    window.dispatchEvent(new Event('pellucid-typography'));
-  }, [fontEn, fontZh, noteFont, uiFontSize]);
+  useLayoutEffect(() => applyTypography(fontEn, fontZh, uiFontSize), [fontEn, fontZh, uiFontSize]);
 
   useEffect(() => {
     if (selectedId) {
@@ -786,8 +748,9 @@ function App() {
     setLibraryError('');
     try {
       const target = sourcesById.get(id);
+      if (!confirmCloseTab(id)) return;
       await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
-      closeTab(id);
+      closeTab(id,true);
       await loadSources();
       if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
       if (!showUndo) {
@@ -827,9 +790,14 @@ function App() {
     await loadSources();
   }
 
-  function closeTab(id: string) {
+  function confirmCloseTab(id:string) {
+    return canCloseTab(id) || window.confirm(L(locale,
+      '关闭此标签会中断正在进行的任务，未保存的更改可能丢失。仍要关闭吗？',
+      'Closing this tab will stop running tasks and may discard unsaved changes. Close anyway?'));
+  }
+  function closeTab(id: string, confirmed=false) {
     const index = tabIds.indexOf(id);
-    if (index < 0) return;
+    if (index < 0 || (!confirmed && !confirmCloseTab(id))) return;
     const neighbor = split.ids?.find(item => item !== id) ?? tabIds[index + 1] ?? tabIds[index - 1] ?? null;
     if (tabsRef.current?.contains(document.activeElement)) {
       const target = selectedId && selectedId !== id ? selectedId : neighbor;
@@ -870,9 +838,10 @@ function App() {
     if (!cloudAvailable || !connected || !desktopBridge) return;
     let closed = false;
     let startup=true;
+    let restoring=false;
     let sequence=0;
     const check = async (event?:Event) => {
-      if (document.hidden) return;
+      if (document.hidden || restoring) return;
       const request=++sequence;
       const wake=!startup && (event?.type==='focus' || event?.type==='online');
       const initial=startupAccount.current;
@@ -882,8 +851,12 @@ function App() {
       if (!state || closed || request!==sequence) return;
       if (state.restoring) {
         rememberStatus(token,state);
-        state=await api<CloudStatus>('/v1/cloud/status?startup=login',token).catch(()=>null);
-        if (!state || closed || request!==sequence) return;
+        restoring=true;
+        try {
+          state=await readHub<CloudStatus>('/v1/cloud/status?startup=login',token,AbortSignal.timeout(30_000)).catch(()=>null);
+        } finally { restoring=false; }
+        if (closed || request!==sequence) return;
+        if (!state) { rememberStatus(token); return; }
       }
       startup=false;
       rememberStatus(token,state);
@@ -900,6 +873,7 @@ function App() {
     };
     void check();
     const timer = window.setInterval(check,15000);
+    document.addEventListener('visibilitychange',check);
     window.addEventListener('focus',check);
     window.addEventListener('online',check);
     window.addEventListener('pellucid-cloud-check',check);
@@ -907,6 +881,7 @@ function App() {
       closed = true;
       rememberStatus(token);
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',check);
       window.removeEventListener('focus',check);
       window.removeEventListener('online',check);
       window.removeEventListener('pellucid-cloud-check',check);
@@ -1752,6 +1727,7 @@ function App() {
       {tabIds.map(id => (id === selectedId || visited.has(id) || split.ids?.includes(id)) && (
         <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
+        <TabGuard.Provider value={id}>
         <DocumentWorkspace
           created={createdNote?.source.id===id ? createdNote : undefined}
           guideId={guide?.id === id && !showSettings && !showSignIn && !showImport ? guide.seq : undefined}
@@ -1791,6 +1767,7 @@ function App() {
           onStatusChange={setHubStatus}
           onChanged={loadSources}
         />
+        </TabGuard.Provider>
         </div>
       ))}
       {!selectedId && (
@@ -1909,7 +1886,7 @@ function App() {
       setSelectedId(source.id);
     }}/>}
     <Presence show={showSettings}>{showSettings && (
-      <Suspense fallback={null}><SettingsModal
+      <Suspense fallback={null}><SettingsModal key={token}
         signingIn={showSignIn}
         onSignIn={()=>setShowSignIn(true)}
         onGuide={() => void startGuide()}
@@ -1950,8 +1927,6 @@ function App() {
         setFontEn={setFontEn}
         fontZh={fontZh}
         setFontZh={setFontZh}
-        noteFont={noteFont}
-        setNoteFont={setNoteFont}
         uiFontSize={uiFontSize}
         setUiFontSize={setUiFontSize}
         onResetFontSize={() => setUiFontSize(14)}
