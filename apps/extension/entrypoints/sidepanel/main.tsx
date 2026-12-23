@@ -1322,7 +1322,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
                         setNotice('已插入笔记');
                         setSection('note');
                       })}
-                      canLocate={matchesActiveTab || !!item.anchor.chat}
+                      canLocate={!item.anchor.note && (matchesActiveTab || !!item.anchor.chat)}
                       locate={() => locate(item.anchor)}
                       update={patch => void runAnnotationAction(() => annotationEdits.save(item.id, patch, async change => {
                         const value = await api<{ annotations: Annotation[] }>(`${path}/annotations/${item.id}`, token, change, 'PUT');

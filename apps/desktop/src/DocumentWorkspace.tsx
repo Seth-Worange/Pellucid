@@ -1,3 +1,6 @@
+import { AiDraft } from './AiDraft.tsx';
+import { useCliUsageEnabled } from './CliUsage.tsx';
+import type { CliUsage } from '../../../shared/protocol.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api, readHub, hubRequest, consumeSSE } from './hub-client.ts';
@@ -126,7 +129,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
   const [activeSection, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
-  const section = isStandaloneNote(reading?.source) || (noteTab && activeSection === 'note') ? 'questions' : activeSection;
+  const section = (isStandaloneNote(reading?.source) || noteTab) && activeSection === 'note' ? 'questions' : activeSection;
   // Delay rendering the conversation history until first use, then preserve its scroll and draft.
   const [chatOpened, setChatOpened] = useState(section === 'questions');
   const setSection = useCallback((next: Section) => {
@@ -187,6 +190,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
   const excerptRequest = useRef<AbortController | null>(null);
   useEffect(() => () => excerptRequest.current?.abort(), [sourceId]);
+  const [noteTarget, setNoteTarget] = useState<Anchor>();
+  const [imagePrompt, setImagePrompt] = useState(false);
+  const usageEnabled = useCliUsageEnabled() && hubStatus.aiProtocol === 'codex-cli';
+  const [cliUsage, setCliUsage] = useState<CliUsage>();
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const openAnnotation = useCallback((id: string) => {
     setToolbar(null);
@@ -330,6 +337,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   });
   const standalone = isStandaloneNote(reading?.source);
   const centerNote = standalone || noteTab;
+  const noteAnnotations = useMemo(() => reading?.annotations.filter(a => a.anchor.note) ?? [], [reading?.annotations]);
+  const documentAnnotations = useMemo(() => reading?.annotations.filter(a => !a.anchor.note) ?? [], [reading?.annotations]);
+  useEffect(() => { if (standalone && !openSectionHint) setSection('questions'); }, [standalone, setSection, openSectionHint]);
+  useEffect(() => { setCliUsage(undefined); }, [usageEnabled, activeModel, chatSessionId, sourceId]);
   const note = noteView.body;
   const noteVisible=!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note');
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
@@ -351,7 +362,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   useEffect(() => {
     if (centerNote) {
       setWideDraft(false);
-      if (standalone || activeSection === 'note') setSection('questions');
+      if (activeSection === 'note') setSection('questions');
     }
   }, [centerNote, standalone, activeSection, setSection]);
 
@@ -498,6 +509,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   useEffect(() => {
     if (!active) {
+      setNoteTarget(undefined);
       setToolbar(null);
       setMdCaptureMode(false);
     }
@@ -550,7 +562,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     }
     const locate = createReaderLocator(root);
     for (const ann of reading.annotations) {
-      if (ann.anchor.chat) continue;
+      if (ann.anchor.chat || ann.anchor.note) continue;
       const range = locate(ann.anchor);
       if (range) sets.get(ann.color || 'amber')?.add(range);
     }
@@ -603,7 +615,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       const root = articleRef.current;
       const locate = createReaderLocator(root);
       for (const ann of reading.annotations) {
-        if (ann.anchor.chat) continue;
+        if (ann.anchor.chat || ann.anchor.note) continue;
         const located = locate(ann.anchor);
         if (!located) continue;
         const hit = Array.from(located.getClientRects()).some(
@@ -653,9 +665,21 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     });
   }
 
+  // A sidebar note shares its pane with chat and clippings. Keep the
+  // selected passage visible when the destination takes over that pane.
+  function revealNoteSelection(anchor: Anchor) {
+    if (!anchor.note) return;
+    setWideDraft(false);
+    if (!centerNote) {
+      onToggleNote(sourceId, true);
+      setNoteTarget({ ...anchor });
+    }
+  }
+
   function handleToolbarComment() {
     if (!toolbar) return;
     onOpenRight();
+    revealNoteSelection(toolbar.mode === 'edit' ? toolbar.annotation.anchor : toolbar.anchor);
     if (toolbar.mode === 'edit') {
       openAnnotation(toolbar.annotation.id);
       setToolbar(null);
@@ -680,7 +704,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     onOpenRight();
     const draft = toolbar;
     setToolbar(null);
+    revealNoteSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
     setSection('questions');
+    setFocusComposerSeq(n => n + 1);
     if (draft.mode === 'create' && draft.resolveImage) {
       void runAnnotationAction(async () => setSelection(await draft.resolveImage!()));
     } else setSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
@@ -745,6 +771,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   function locateAnchor(anchor: Anchor) {
+    if (anchor.note) {
+      setReviewingProposal(false);
+      if (!centerNote) { onOpenRight(); setSection('note'); }
+      setNoteTarget({ ...anchor });
+      return;
+    }
     const chat = anchor.chat;
     if (chat) {
       const turn = reading?.turns.find(t => t.id === chat.turnId);
@@ -796,7 +828,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   function locateCitation(citation: Citation) {
     if (citation.sourceId && citation.sourceId !== sourceId) return;
-    if (citation.anchor?.chat) { locateAnchor(citation.anchor); return; }
+    if (citation.anchor?.chat || citation.anchor?.note) { locateAnchor(citation.anchor); return; }
     if (citation.kind === 'web') return;
     if (!showReader) onOpenSource(sourceId);
     if (noteTab && !standalone) onToggleNote(sourceId, false);
@@ -851,11 +883,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   async function runAskStream(input: Question, signal: AbortSignal) {
     setStreamStatus('');
     setStreamSteps([]);
+    setCliUsage(undefined);
     let deliveryKey: string | undefined;
     let showingStatus = false;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
-      method: 'POST', signal, body: JSON.stringify(input),
+      method: 'POST', signal, headers: usageEnabled ? { 'X-Pellucid-Cli-Usage': '1' } : undefined,
+      body: JSON.stringify(usageEnabled ? { ...input, cliUsage: true } : input),
     });
     await consumeSSE<AnswerEvent>(res, event => {
       signal.throwIfAborted();
@@ -866,6 +900,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         if (event.text && event.text !== '正在结合检索结果生成回答…') {
           setStreamSteps(prev => (prev.at(-1) === event.text ? prev : [...prev, event.text].slice(-8)));
         }
+      }
+      if (event.type === 'usage' && usageEnabled) {
+        setCliUsage(previous => ({ ...previous, ...event.usage }));
       }
       if (event.type === 'thinking' || event.type === 'delta') {
         if (showingStatus) { showingStatus = false; setStreamStatus(''); }
@@ -930,13 +967,22 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     if (!input.ephemeral) {
       void onChatProjectsChanged();
       if (deliveryKey && !input.replaceTurnId
+        && !signal.aborted
         && !reading?.turns.some(turn => turn.sessionId === input.sessionId)) {
         const { id, sessionId, model } = input;
         const metadata = { sessionId, model, automaticFor: id, deliveryKey };
         const kinds = reading?.turns.length ? ['conversation'] : ['conversation', 'project'];
-        for (const kind of kinds) {
-          void api(`${path}/chat-title`, token, { ...metadata, kind }).then(() => onChatProjectsChanged()).catch(() => {});
-        }
+        const title = (kind: string) => api(`${path}/chat-title`, token, { ...metadata, kind })
+          .then(() => onChatProjectsChanged()).catch(() => {});
+        if (activeProtocol === 'codex-cli') {
+          // Keep automatic titles out of the foreground and avoid spinning up two CLIs together.
+          void (async () => {
+            for (const kind of kinds) {
+              if (signal.aborted) break;
+              await title(kind);
+            }
+          })();
+        } else kinds.forEach(title);
       }
     }
   }
@@ -983,7 +1029,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
           .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
       }
-      if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage) {
+      if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
         const snap = await webLiveRef.current.extractPage();
         if (snap && snap.text.trim().length > 0) {
           effectiveInput = {
@@ -1107,6 +1153,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     ?? (activeModel === hubStatus.aiModel ? hubStatus.aiModelCapabilities?.reasoningEfforts : undefined)
     ?? reasoningProfile(activeProtocol, activeModel)?.levels;
   const requestEffort = requestEfforts?.includes(reasoningEffort) ? reasoningEffort : 'auto';
+
+  const aiOptions = ai ? { path, token, locale, model: requestModel || undefined, reasoningEffort: requestEffort } : undefined;
+  const canGenerate = !!ai && activeProtocol === 'codex-cli';
 
   function submitQuestion(text: string) {
     const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
@@ -1561,7 +1610,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                     onCite={openCitationSource} />
                 </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
-                  <LiveNoteEditor host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
+                  <LiveNoteEditor aiOptions={aiOptions} canGenerate={canGenerate} annotations={noteAnnotations}
+                    target={noteReady ? noteTarget : undefined} onTargetHandled={() => setNoteTarget(undefined)} onToolbar={setToolbar} host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
                     toggleSource={() => setNoteSource(v => !v)} starting={noteAccess.starting}
                     begin={noteReady && !adoptingProposal ? noteAccess.begin : undefined}
                     disabled={!canEditNote || adoptingProposal} autoFocus={active && centerNote && showReader}
@@ -1650,7 +1700,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           locale={locale}
           sourceId={sourceId}
           token={token}
-          annotations={reading.annotations}
+          annotations={documentAnnotations}
           activeAnnotationId={toolbar?.mode === 'edit' ? toolbar.annotation.id : undefined}
           toolbarOpen={Boolean(toolbar)}
           citeFlash={pdfCiteFlash}
@@ -1671,7 +1721,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           locale={locale}
           initialUrl={webLiveUrl || reading.source.url}
           rootUrl={reading.source.url}
-          annotations={reading.annotations}
+          annotations={documentAnnotations}
           hasOfflineArchive={!isLinkOnlyWeb}
           savingSnapshot={savingSnapshot}
           onToolbar={setToolbar}
@@ -1831,6 +1881,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         selecting={toolbar?.mode === 'create'} count={reading.annotations.length} ai={!!ai}
         open={setSection} finish={endGuide} />
     </Suspense>}
+    {imagePrompt && aiOptions && canGenerate && <AiDraft {...aiOptions} image attach text="" onClose={() => setImagePrompt(false)}
+      accept={asset => {
+        setSelection(imageAttachmentAnchor(asset, L(locale, '生成的图片', 'Generated image')));
+        setFocusComposerSeq(n => n + 1);
+      }} />}
     <FloatingToolbar
       onOpenExternal={openExternalHref}
       translationToken={translateSelection && active ? token : undefined}
@@ -1865,7 +1920,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         inert={!showRight}
       >
       <aside className="inspector" data-standalone={standalone || undefined} style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
-        {!standalone && <header className="studio-header">
+        <header className="studio-header">
           <PaneGrip pane="studio" title={L(locale, '拖动工作台', 'Move studio pane')} />
           <nav data-liquid-glass="navigation" className={centerNote ? 'tabs note-in-center' : 'tabs'} aria-label={L(locale, '精读工作台', 'Reading Studio')}>
             <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
@@ -1882,7 +1937,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               <span>{L(locale, '笔记', 'Note')}</span>
             </button>}
           </nav>
-        </header>}
+        </header>
 
         <div className="inspector-body">
           {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
@@ -1919,7 +1974,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 insertNote={comment => insertAnnotation(item.anchor, comment)}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
-                askAbout={() => { setSelection(item.anchor); setSection('questions'); }}
+                askAbout={() => { setSelection(item.anchor); setSection('questions'); setFocusComposerSeq(n => n + 1); }}
                 ocrAsset={async asset => {
                   const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
                   return res.text;
@@ -1998,6 +2053,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             >
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
+              usage={usageEnabled ? cliUsage : undefined}
+              onGenerateImage={canGenerate && !selection ? () => setImagePrompt(true) : undefined}
               key={chatSessionId ?? 'original'}
               targetTurnId={chatTarget?.chat?.turnId}
               active={active && showRight && section === 'questions'}

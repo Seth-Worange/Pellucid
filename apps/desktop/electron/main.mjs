@@ -419,6 +419,8 @@ async function serveWorkbench(incoming) {
       const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
         || (incoming.method === 'POST' && url.pathname === '/v1/storage/attachments')
         || url.pathname === '/v1/settings'
+        || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/ask$/.test(url.pathname) && incoming.headers.has('x-pellucid-cli-usage'))
+        || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/note\/(?:image|rewrite)$/.test(url.pathname))
         || (incoming.method === 'POST' && /^\/v1\/(?:local\/(?:markdown|pdf)|sources\/[^/]+\/reload)$/.test(url.pathname))
         || (incoming.method === 'PUT' && /^\/v1\/sources\/[^/]+\/archive$/.test(url.pathname))
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')

@@ -13,9 +13,9 @@ import { ASSET_NAME } from './asset-cleanup.ts';
 import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
-import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
-import { scanLocalAiProviders } from './local-ai.ts';
+import { openCodex, scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, draftReadingNote, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { writeWholePdfNote } from './pdf-note.ts';
@@ -88,6 +88,7 @@ const questionFields = z.object({
   includeNotes: z.boolean().optional(),
   includeLibrary: z.boolean().optional(),
   webSearch: z.boolean().optional(),
+  cliUsage: z.boolean().optional(),
   mode: z.enum(['qa', 'synthesize', 'distill']).optional(),
   presentation: z.literal('scene').optional(),
   interactiveVisuals: z.boolean().optional(),
@@ -289,7 +290,7 @@ export function createHub(options: HubOptions) {
   const cloud = createCloud(store,options,id=>hasActiveAiTask(id) || parsing.has(id) || notionExports.has(id));
   const workbenchDir = options.workbenchDir ? resolve(options.workbenchDir) : undefined;
 
-  function aiContext(reading: Reading, input: Question) {
+  function aiContext(reading: Reading, input: Question, document?: SourceSnapshot) {
     if (input.sessionId) store.requireChatSession(reading.source.id, input.sessionId);
     const pdf = input.organizer?.wholePdf && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
     if (input.organizer?.wholePdf && (!input.organizer.readingNote || input.mode !== 'synthesize'
@@ -306,7 +307,7 @@ export function createHub(options: HubOptions) {
       window && window<=16_384 ? Math.max(4000,Math.floor(window/2)) : 12_000) : runtime.maxContextChars;
     const context = input.mode === 'synthesize' && input.organizer
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
-      : prepareContext(store, reading, input, initialBudget);
+      : prepareContext(store, reading, input, initialBudget, undefined, document);
     const { key, ...delivery } = runtime.delivery;
     const livePageKey = input.includeDocument !== false && reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
@@ -350,7 +351,7 @@ export function createHub(options: HubOptions) {
   }
 
   function hasActiveAiTask(sourceId: string) {
-    return running.has(sourceId) || running.has(`${sourceId}:reading-note`) || running.has(`${sourceId}:note-excerpt`);
+    return running.has(sourceId) || running.has(`${sourceId}:reading-note`) || running.has(`${sourceId}:note-excerpt`) || running.has(sourceId+':note-ai');
   }
 
   function requestAbortSignal(reply: FastifyReply, timeoutMs?: number) {
@@ -425,6 +426,10 @@ export function createHub(options: HubOptions) {
           signal.throwIfAborted();
           clearTimeout(timer);
           timer = setTimeout(expire, STREAM_IDLE_MS);
+          if (typeof rawChunk !== 'string' && rawChunk.kind === 'usage') {
+            yield sse({ type: 'usage', usage: rawChunk.usage });
+            continue;
+          }
           if (typeof rawChunk !== 'string' && rawChunk.kind === 'status') {
             if (rawChunk.text) yield sse({ type: 'status', text: rawChunk.text });
             continue;
@@ -1156,6 +1161,7 @@ export function createHub(options: HubOptions) {
         const answer = runtime.answer;
         if (!answer) throw new HttpError(503, '请先在设置中配置模型');
         const parsed = askRequest.parse(request.body);
+        if (parsed.cliUsage) requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
         const input = resolveQuestion(restoreTurnSelection(parsed, reading));
@@ -1167,7 +1173,13 @@ export function createHub(options: HubOptions) {
         if (input.replaceTurnId && !input.ephemeral && !sessionTurns.some(turn => turn.id === input.replaceTurnId)) {
           throw new HttpError(404, '找不到要更新的问答记录');
         }
-        const context = aiContext(reading, input);
+        // Share the current immutable version between evidence selection and agent metadata.
+        let archive: string | undefined;
+        const document = {
+          archive: () => archive ??= store.archive(sourceId, reading.source.versionId),
+          index: input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
+        };
+        const context = aiContext(reading, input, document);
         if (input.contextHash && context.hash !== input.contextHash) throw new HttpError(409, '资料已更新，请重新发送');
         const images = context.imageAssets.map(name => {
           const image = store.readAssetDataUrl(name);
@@ -1177,12 +1189,12 @@ export function createHub(options: HubOptions) {
         const livePage = input.includeDocument !== false && reading.source.kind === 'web' ? input.livePage : undefined;
         const livePageUrl = livePage?.text.trim() ? livePage.url : undefined;
         const scope = context.toolScope;
-        const pdfIndex = scope?.document && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
+        const pdfIndex = scope?.document ? document.index : undefined;
         const activeMarkdown = scope?.document && !pdfIndex?.digest
-          ? (livePageUrl ? input.livePage!.text.trim() : store.archive(sourceId, reading.source.versionId))
+          ? (livePageUrl ? input.livePage!.text.trim() : document.archive())
           : '';
         let maxPage=0;
-        for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
+        if (activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
@@ -1219,8 +1231,8 @@ export function createHub(options: HubOptions) {
             const pages = store.pdfSamples(reading.source.versionId,samples);
             return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
           },
-          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage),
-          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage),
+          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive),
+          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive),
           getNotesAndAnnotations: async () => {
             const latest = store.noteSummary(sourceId);
             return {
@@ -1316,6 +1328,45 @@ export function createHub(options: HubOptions) {
           }
           return { type: 'done', turn: input.ephemeral ? turn : store.saveTurn(sourceId,turn,livePage), deliveryKey };
         }, true);
+      });
+      // Generate a preview only. The editor applies it through the usual
+      // versioned save after the user accepts the exact replacement.
+      api.post('/note/rewrite', (request, reply) => {
+        requireSettingsToken(request.headers['x-pellucid-settings-token']);
+        const {text,instruction,model,reasoningEffort}=z.strictObject({
+          text:z.string().min(1).max(MAX_QUOTE_CHARS),
+          instruction:z.string().trim().min(1).max(1000),
+          model:questionFields.shape.model, reasoningEffort:questionFields.shape.reasoningEffort,
+        }).parse(request.body);
+        const source=store.source(id(request)), answer=runtime.answer;
+        if (!answer) throw new HttpError(503,'请先配置模型');
+        const input:Question={id:randomUUID(),question:instruction,model,reasoningEffort,
+          selection:{exact:text,start:0,prefix:'',suffix:'',pageHash:'0000000000000000',note:true}};
+        return streamAI(reply,source.id+':note-ai',signal=>answer(input,{
+          sourceId:source.id,versionId:source.versionId,title:'',hash:'',history:[],citations:[],imageAssets:[],
+        },signal,undefined,undefined,'rewrite'),full=>({type:'done',note:full.trim()}),false);
+      });
+      api.post('/note/image', async (request,reply)=>{
+        requireSettingsToken(request.headers['x-pellucid-settings-token']);
+        const {prompt,model}=z.strictObject({prompt:z.string().trim().min(1).max(4000),model:questionFields.shape.model}).parse(request.body);
+        const key=store.source(id(request)).id+':note-ai';
+        if (!runtime.answer || runtime.protocol!=='codex-cli') throw new HttpError(400,'请先连接支持生成图片的 Codex CLI');
+        if (running.has(key)) throw new HttpError(409,'请等待上一次生成结束');
+        running.add(key);
+        const {signal,cleanup}=requestAbortSignal(reply,300_000);
+        try {
+          const session=await openCodex(model || runtime.configuredModel,signal,undefined,undefined,false,true);
+          if (!session) throw new HttpError(400,'Codex 生图不可用');
+          try {
+            let image='';
+            for await (const part of session.run('Generate one PNG image with the image generation tool. Prompt: '+JSON.stringify(prompt))) {
+              if (part.kind==='text') image=part.text;
+            }
+            signal.throwIfAborted();
+            if (!image) throw new HttpError(502,'Codex 没有返回图片');
+            return {asset:store.saveAsset(image)};
+          } finally { session.close(); }
+        } finally { cleanup(); running.delete(key); }
       });
       api.post('/note/excerpt', (request, reply) => {
         const { text, locale } = z.object({ text: z.string().trim().min(1).max(MAX_QUOTE_CHARS), locale: z.enum(['zh', 'en']) }).parse(request.body);

@@ -438,6 +438,34 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
+test('note edits are scoped, preview-only and desktop-authorized, including image and quota requests', async t => {
+  const { hub, call, capture, reading, auth } = await fixture(t, async function* (input, context, _signal, images, tools, task) {
+    assert.equal(task, 'rewrite');
+    assert.equal(input.selection?.exact, 'my passage');
+    assert.deepEqual(context.citations, []);
+    assert.deepEqual(context.history, []);
+    assert.equal(images, undefined);
+    assert.equal(tools, undefined);
+    yield 'new passage';
+  });
+  const source = await capture('Unselected private material');
+  const path = '/v1/sources/' + source.id;
+  const payload = { text: 'my passage', instruction: 'shorten' };
+  for (const url of ['/note/image', '/note/rewrite', '/ask']) {
+    const result = await hub.inject({ method: 'POST', url: path + url, headers: auth,
+      payload: url === '/ask' ? {id: randomUUID(), question:'test', cliUsage:true} : payload });
+    assert.equal(result.statusCode, 403, result.body);
+  }
+  const before = await reading();
+  const res = await call(path + '/note/rewrite', payload);
+  assert.equal(res.statusCode, 200, res.body);
+  assert.match(res.body, /"note":"new passage"/);
+  assert.deepEqual(await reading(), before);
+  const ann = await call(path + '/annotations', { id: randomUUID(), anchor: { ...selection, note: true } });
+  assert.equal(ann.json().annotations[0].anchor.note, true);
+  assert.equal((await reading()).annotations[0].anchor.note, true);
+});
+
 test('catalog reuses unchanged summaries and immediately reflects captures, edits and trash', async t => {
   const {call,capture,hub,auth}=await fixture(t);
   const read=async (revision='',q='')=>{

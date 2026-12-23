@@ -64,6 +64,15 @@
     box-shadow 150ms ease,
     transform 160ms var(--spring, cubic-bezier(0.22, 1.28, 0.36, 1));
 }
+.glass-action.rewrite {
+  width: auto; border-radius: 99px; padding: 0 10px; gap: 5px;
+  background: color-mix(in srgb, var(--sky, #2b88eb) 13%, transparent);
+  font-size: 12px; font-weight: 550; white-space: nowrap;
+}
+.glass-action.rewrite:hover:not(:disabled) {
+  transform: scale(1.03);
+  background: color-mix(in srgb, var(--sky, #2b88eb) 22%, transparent);
+}
 .glass-action:hover:not(:disabled) {
   transform: scale(1.1);
   background: rgba(15, 23, 42, 0.08);

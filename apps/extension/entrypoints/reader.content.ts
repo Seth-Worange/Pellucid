@@ -499,7 +499,7 @@ export default defineContentScript({
       if (!entries.length) return;
       const locate = locator(textIndex());
       for (const entry of entries) {
-        if (entry.anchor.chat) continue;
+        if (entry.anchor.chat || entry.anchor.note) continue;
         const range = locate(entry.anchor);
         if (!range) continue;
         highlightSets.get(entry.color || 'amber')?.add(range);
@@ -724,7 +724,7 @@ export default defineContentScript({
       }
       if (!entries.length || redrawTimer !== undefined) return;
       // Avoid rescanning the full DOM on live timers/streams when all existing highlight ranges are still connected
-      const pageEntriesCount = entries.filter(e => !e.anchor.chat).length;
+      const pageEntriesCount = entries.filter(e => !e.anchor.chat && !e.anchor.note).length;
       const missingOrDetached = rendered.length < pageEntriesCount
         || rendered.some(r => !r.range.startContainer.isConnected || !r.range.endContainer.isConnected);
       if (!missingOrDetached) return;

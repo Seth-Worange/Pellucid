@@ -12,7 +12,10 @@ import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirr
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
-import { MAX_NOTE_CHARS } from '../../../shared/protocol.ts';
+import { AiDraft, type DraftOptions } from './AiDraft.tsx';
+import type { FloatingToolbarState } from './FloatingToolbar.tsx';
+import { locateNoteMark, noteAnchor } from '../../../shared/note-anchor.ts';
+import { MAX_NOTE_CHARS, MAX_QUOTE_CHARS, anchorPageHash, type Anchor, type Annotation } from '../../../shared/protocol.ts';
 import { DocumentMarkdown } from './MarkdownView.tsx';
 import { NoteImage, NoteMath, NoteTable, localImage } from './note-blocks.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -20,6 +23,12 @@ import './live-note.css';
 
 type Props = {
   hideTools?:boolean;
+  aiOptions?: DraftOptions;
+  canGenerate: boolean;
+  annotations: Annotation[];
+  target?: Anchor;
+  onTargetHandled: () => void;
+  onToolbar: (state: FloatingToolbarState | null) => void;
   sourceMode: boolean;
   toggleSource: () => void;
   begin?: () => void;
@@ -32,6 +41,27 @@ type Props = {
 type Settings = Pick<Props, 'token' | 'locale' | 'openLink'>;
 const external = StateEffect.define<null>();
 const editable = new Compartment();
+type NoteTask = { image: boolean; from: number; to: number; doc: EditorState['doc']; text: string };
+const replaceMarks = StateEffect.define<typeof Decoration.none>();
+const noteMarks = StateField.define<typeof Decoration.none>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const effect of tr.effects) if (effect.is(replaceMarks)) return effect.value;
+    return value.map(tr.changes);
+  },
+  provide: field => EditorView.decorations.from(field),
+});
+
+function noteDecorations(body: string, annotations: Annotation[]) {
+  if (!annotations.length) return Decoration.none;
+  const hash = anchorPageHash(body);
+  return Decoration.set(annotations.flatMap(a => {
+    const range = locateNoteMark(body, a.anchor, hash);
+    return range ? [Decoration.mark({ class: 'cm-note-mark', attributes: {
+      'data-tone': a.color, 'data-note-mark': a.id,
+    }}).range(range.from, range.to)] : [];
+  }), true);
+}
 const presentation = new Compartment();
 const writable = (enabled: boolean) => [EditorState.readOnly.of(!enabled), EditorView.editable.of(enabled)];
 const previews = new WeakMap<HTMLElement, { render: (widget: Preview) => void; destroy: () => void }>();
@@ -514,10 +544,55 @@ export default function LiveNoteEditor(props: Props) {
   const renderedBody = useRef(value);
   const picker = useRef<HTMLInputElement>(null);
   const imageAt = useRef<number|undefined>(undefined);
+  const [task, setTask] = useState<NoteTask>();
   const [uploading, setUploading] = useState(false);
   const [headings, setHeadings] = useState<NoteHeading[]>([]);
   useUpdateGuard(() => uploading);
   useLayoutEffect(() => { current.current = props; });
+  function showSelection(view: EditorView, target?: EventTarget | null) {
+    requestAnimationFrame(() => {
+      if (editor.current !== view || view.composing) return;
+      const { from, to, head, empty } = view.state.selection.main;
+      const { onToolbar, annotations, onError, locale, aiOptions } = current.current;
+      if (empty) {
+        const mark = target instanceof Element && target.closest<HTMLElement>('[data-note-mark]');
+        const annotation = mark && annotations.find(a => a.id === mark.dataset.noteMark);
+        if (mark && annotation) onToolbar({ mode: 'edit', rect: mark.getBoundingClientRect(), annotation });
+        else onToolbar(null);
+        return;
+      }
+      const rect = view.coordsAtPos(head);
+      const doc = view.state.doc;
+      const anchor = rect && noteAnchor(editorText(view.state), from, to);
+      if (!anchor || !rect) {
+        if (to-from > MAX_QUOTE_CHARS) onError(L(locale,'选文过长，请缩短到 3000 字内','Select up to 3,000 characters'));
+        onToolbar(null);
+        return;
+      }
+      onToolbar({ mode: 'create', rect, anchor, rewrite: !aiOptions || view.state.readOnly ? undefined : () => {
+        onToolbar(null);
+        setTask({ image: false, doc, from: anchor.start, to: anchor.start + anchor.exact.length, text: anchor.exact });
+      }});
+    });
+  }
+  function generateImage() {
+    const view = editor.current;
+    if (!view || view.state.readOnly) return;
+    const { from, to } = view.state.selection.main;
+    setTask({ image: true, doc: view.state.doc, from: to, to, text: to - from <= 4000 ? view.state.sliceDoc(from, to) : '' });
+  }
+  function accept(result: string) {
+    const view = editor.current;
+    if (!task || !view || disabled || view.state.readOnly || view.state.doc !== task.doc)
+      throw Error(L(locale,'笔记已变更或暂不可编辑，请重新选择。','Note changed or locked. Select the passage again.'));
+    const { from, to } = task;
+    const insert = task.image ? '\n\n![' + L(locale,'图片','Image') + '](assets/' + result + ')\n\n' : result.replace(/\r\n?/g, '\n');
+    if (task.doc.length + insert.length - (to-from) > MAX_NOTE_CHARS)
+      throw Error(L(locale,'笔记已超过字数上限','Note length limit exceeded'));
+    view.dispatch({ changes: { from, to, insert }, annotations: isolateHistory.of('full'), userEvent: 'input.ai',
+      selection: { anchor: from + insert.length }, scrollIntoView: true });
+    requestAnimationFrame(() => { if (view === editor.current) view.focus(); });
+  }
   const display = useMemo(() => {
     const label = sourceMode ? L(locale, 'Markdown 源码', 'Markdown source') : L(locale, '编辑笔记', 'Edit note');
     const base = [placeholder(hint), EditorView.contentAttributes.of({ 'aria-label': label, 'aria-multiline': 'true' })];
@@ -537,9 +612,12 @@ export default function LiveNoteEditor(props: Props) {
       parent: host.current!, doc: renderedBody.current,
       extensions: [
         markdown({ extensions: GFM }), presentation.of(display.extensions),
-        EditorView.lineWrapping, history(), pendingImage, pendingMark, applyMark, editable.of(writable(!current.current.disabled)),
+        EditorView.lineWrapping, history(), noteMarks, pendingImage, pendingMark, applyMark, editable.of(writable(!current.current.disabled)),
         EditorView.domEventHandlers({
+          mouseup(e, view) { if (e.button === 0) showSelection(view, e.target); },
+          keyup(e, view) { if (e.shiftKey || e.key === 'Shift') showSelection(view); },
           click(e, view) {
+            if (e.target instanceof Element && e.target.closest('[data-note-mark]')) return false;
             const { begin } = current.current;
             if (!begin || !view.state.readOnly || e.button || e.detail > 1 || e.ctrlKey || e.metaKey ||
                 e.altKey || e.shiftKey || !window.getSelection()?.isCollapsed ||
@@ -576,6 +654,7 @@ export default function LiveNoteEditor(props: Props) {
           ...historyKeymap, ...defaultKeymap,
         ]),
         EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.startState.selection.main.empty) current.current.onToolbar(null);
           if (update.docChanged && !update.transactions.some(t => t.effects.some(e => e.is(external)))) {
             renderedBody.current = editorText(update.state);
             current.current.onChange(renderedBody.current);
@@ -615,6 +694,7 @@ export default function LiveNoteEditor(props: Props) {
       if (!display.field) setHeadings([]);
     }
     if (value !== old) {
+      effects.push(replaceMarks.of(noteDecorations(value, current.current.annotations)));
       const append = value.startsWith(old);
       view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
         annotations: Transaction.addToHistory.of(false), effects: [...effects, external.of(null)] });
@@ -658,9 +738,24 @@ export default function LiveNoteEditor(props: Props) {
       setUploading(false);
     }
   }
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view || (!props.annotations.length && !view.state.field(noteMarks).size)) return;
+    view.dispatch({ effects: replaceMarks.of(noteDecorations(editorText(view.state), props.annotations)) });
+  }, [props.annotations, host]);
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view || !props.target) return;
+    current.current.onTargetHandled();
+    const range = locateNoteMark(editorText(view.state), props.target);
+    if (!range) return current.current.onError(L(locale, '原文已变更，选文仍保留在批注中', 'Text changed. The excerpt is saved in annotations.'));
+    view.dispatch({ selection: { anchor: range.from, head: range.to }, effects: EditorView.scrollIntoView(range.from, { y: 'center' }) });
+    view.focus();
+  }, [props.target, host]);
   return <>
+    {task && props.aiOptions && <AiDraft {...props.aiOptions} image={task.image} text={task.text} accept={accept} onClose={() => setTask(undefined)} />}
     {!props.hideTools && <NoteTools editor={editor} disabled={disabled} locale={locale} uploading={uploading} format={format}
-      chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />}
+      generateImage={props.canGenerate ? generateImage : undefined} chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />}
     <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
       if (e.target.files) void addImages(e.target.files,imageAt.current);
       e.target.value = '';

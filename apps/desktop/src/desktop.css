@@ -3672,6 +3672,13 @@ select:focus-visible {
 .chat-ai-body { gap: 10px; }
 .chat-ai-body .markdown { line-height: 1.8; }
 .chat-ai-body .markdown p + p { margin-top: 2px; }
+/* Keep the full answer searchable. Defer offscreen formula layout when a
+   long streamed reply becomes a saved turn, retaining measured heights. */
+.chat-stream .markdown[data-long-answer] > p:not(:has(img, button)) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3lh;
+  overflow-clip-margin: 6px;
+}
 .chat-ai-body .markdown blockquote {
   padding: 6px 12px; border-radius: 0 8px 8px 0;
   background: var(--track); border-left: 3px solid color-mix(in srgb, var(--sky) 50%, var(--divider));

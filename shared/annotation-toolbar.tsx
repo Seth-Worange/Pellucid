@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ListPlus, MessageSquareText, NotebookPen, Sparkle, Trash2, type LucideIcon } from 'lucide-react';
+import { ListPlus, MessageSquareText, NotebookPen, PenLine, Sparkle, Trash2, type LucideIcon } from 'lucide-react';
 import { HIGHLIGHT_COLORS, SHAPE_COLORS, type HighlightColor } from './protocol.ts';
 import './annotation-toolbar.css';
 
@@ -20,6 +20,7 @@ interface Props {
   onAsk?: () => void;
   onCollect?: () => void;
   onInsert?: () => void;
+  onRewrite?: () => void;
   insertLabel?: string;
   onDelete?: () => void;
   onClose: () => void;
@@ -27,7 +28,7 @@ interface Props {
 }
 
 export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHighlight, onComment, commentLabel,
-  onAsk, onCollect, onInsert, insertLabel, onDelete, onClose, dismissOnScroll, translation }: Props) {
+  onAsk, onCollect, onInsert, onRewrite, insertLabel, onDelete, onClose, dismissOnScroll, translation }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: -9999, top: -9999 });
   useLayoutEffect(() => {
@@ -63,9 +64,9 @@ export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHigh
     };
   }, [onClose, closing, dismissOnScroll]);
 
-  function action(label: string, Icon: LucideIcon, click: (() => void) | undefined, style = '') {
+  function action(label: string, Icon: LucideIcon, click: (() => void) | undefined, style = '', caption?: string) {
     return click && <button type="button" className={'glass-action ' + style} disabled={busy || closing}
-      title={label} aria-label={label} onClick={click}><Icon size={16} strokeWidth={1.8} /></button>;
+      title={label} aria-label={label} onClick={click}><Icon size={16} strokeWidth={1.8} />{caption}</button>;
   }
   return createPortal(<div ref={ref} data-liquid-glass="toolbar" className={'glass-toolbar' + (translation ? ' has-translation' : '')} role="toolbar" aria-label={en ? 'Highlight and annotation toolbar' : '高亮与批注工具栏'}
     data-state={closing ? 'closed' : 'open'} style={pos}
@@ -80,6 +81,7 @@ export function AnnotationToolbar({ rect, en, busy, closing, activeColor, onHigh
     {action(en ? 'Add to materials' : '加入整理', ListPlus, onCollect)}
     {action(commentLabel ?? (activeColor ? (en ? 'Edit note' : '编辑批注') : (en ? 'Add note' : '添加批注')), MessageSquareText, onComment, 'comment')}
     {action(en ? 'Ask AI' : '向 AI 提问', Sparkle, onAsk, 'ai')}
+    {action(en ? 'Edit selection with AI' : 'AI 修改选文', PenLine, onRewrite, 'rewrite', en ? 'Edit with AI' : 'AI 修改')}
     {action(insertLabel ?? (en ? 'Add to note' : '加入笔记'), NotebookPen, onInsert)}
     {action(en ? 'Delete annotation' : '删除标注', Trash2, onDelete, 'danger')}
     {translation && <div className="selection-translation" role="status">{translation}</div>}

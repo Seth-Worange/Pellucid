@@ -528,5 +528,5 @@ export const RichText = memo(function RichText({ text, citations, onCite, locale
     const options = { locale, citations, onCite: (c: Citation) => onCiteRef.current(c), copyableCode: true };
     return renderAnswerFigures(text, md => renderBlocks(md, options), value => renderInline(value, options), locale === 'en', streaming);
   }, [text, citations, locale, streaming]);
-  return <div className="markdown">{rendered}</div>;
+  return <div className="markdown" data-long-answer={text.length >= 6000 || undefined}>{rendered}</div>;
 });

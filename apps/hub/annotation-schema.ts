@@ -7,6 +7,7 @@ const pdfRect = z.object({
   w: z.number().min(0).max(1), h: z.number().min(0).max(1),
 });
 export const anchor = z.object({
+  note: z.literal(true).optional(),
   chat: z.object({ turnId: uuid, part: z.enum(['question', 'answer']), version: z.string().regex(/^[a-f0-9]{1,8}-\d+$/) }).optional(),
   exact: z.string().min(1).max(MAX_QUOTE_CHARS), prefix: z.string().max(64), suffix: z.string().max(64),
   start: z.number().int().nonnegative(), pageHash: z.string().regex(/^[a-f0-9]{16}$/),

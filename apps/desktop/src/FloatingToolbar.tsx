@@ -7,7 +7,7 @@ import { L, type Locale } from './i18n.ts';
 import { usePresence } from '../../../shared/motion.tsx';
 
 export type FloatingToolbarState =
-  | { mode: 'create'; rect: { left: number; right: number; top: number; bottom: number }; anchor: Anchor; resolveImage?: () => Promise<Anchor> }
+  | { mode: 'create'; rect: { left: number; right: number; top: number; bottom: number }; anchor: Anchor; rewrite?: () => void; resolveImage?: () => Promise<Anchor> }
   | { mode: 'edit'; rect: { left: number; right: number; top: number; bottom: number }; annotation: Annotation; removeDrawing?: () => void };
 
 interface Props {
@@ -68,5 +68,6 @@ export function FloatingToolbar({ locale, state: liveState, translationToken, on
     translation={translationContent()}
     activeColor={state.mode === 'edit' ? state.annotation.color : undefined} onHighlight={snapshot ? undefined : onHighlight}
     onComment={onComment} commentLabel={snapshot ? L(locale, '保存为图片批注', 'Save image annotation') : undefined}
+    onRewrite={state.mode === 'create' ? state.rewrite : undefined} dismissOnScroll={state.mode === 'create' ? state.anchor.note : state.annotation.anchor.note}
     onAsk={onAskAI} onCollect={snapshot ? undefined : onCollect} onDelete={state.mode === 'edit' ? onDelete : undefined} onClose={onClose} />;
 }

@@ -29,7 +29,10 @@ export function createChatPreview() {
       const first = kind === 'delta' ? !current.text : !current.thinking;
       current = kind === 'delta' ? { ...current, seconds, text: current.text + token }
         : { ...current, seconds, thinking: current.thinking + token };
-      const delay = 60 - (now - lastPaint);
+      // Background tabs don't have a live subscriber. Avoid scheduling work for them.
+      if (!listeners.size) { published = current; return; }
+      const size = current.text.length + current.thinking.length;
+      const delay = (size > 16000 ? 150 : size > 5000 ? 96 : 60) - (now - lastPaint);
       if (first || delay <= 0) publish();
       else timer ??= setTimeout(publish, delay);
     },

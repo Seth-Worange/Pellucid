@@ -1,3 +1,4 @@
+import { CliUsageSetting } from './CliUsage.tsx';
 import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -1403,6 +1404,7 @@ export function SettingsModal({
                     </button>
                   </div>
 
+                  <CliUsageSetting locale={locale} />
                   <div className="local-provider-list">
                     {localProviders.map(provider => {
                       const isCurrent = status.aiEnabled && (provider.id === 'opencode'

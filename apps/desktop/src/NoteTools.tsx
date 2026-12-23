@@ -1,5 +1,5 @@
 import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {Bold, Braces, ChevronDown, Code2, Heading, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
 import {EditorView} from '@codemirror/view';
 import type {Text} from '@codemirror/state';
 import {syntaxTree} from '@codemirror/language';
@@ -10,7 +10,7 @@ import {L, type Locale} from './i18n.ts';
 type Kind='headings'|'insert'|'table'|'formula';
 type Menu={kind:Kind; box:DOMRect; doc:Text; at?:number};
 type Props={
-  editor:RefObject<EditorView|null>; disabled:boolean; uploading:boolean; locale:Locale;
+  editor:RefObject<EditorView|null>; disabled:boolean; uploading:boolean; generateImage?:()=>void; locale:Locale;
   chooseImages:(at?:number)=>void;
   format:(view:EditorView,prefix:string,suffix?:string)=>boolean;
 };
@@ -113,7 +113,7 @@ function insertBlockAtCaret(view: EditorView,value:string,separate=true,at?:numb
   view.focus();
 }
 
-export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}:Props) {
+export function NoteTools({editor,locale,disabled,uploading,chooseImages,generateImage,format}:Props) {
   const tr=(zh:string,en:string)=>L(locale,zh,en);
   const popup=useRef<HTMLDivElement>(null);
   const [menu,show]=useState<Menu|null>(null);
@@ -185,6 +185,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,format}
       {icon(Code2,tr('行内代码','Inline code'),()=>apply('\x60','\x60'))}
       {icon(Braces,tr('代码块','Code block'),()=>{const v=editor.current;if(v)insertCodeBlock(v)})}
       {icon(ImagePlus,images,()=>chooseImages())}
+      {generateImage && icon(WandSparkles,tr('生成图片','Generate image'),generateImage)}
       {icon(Table2,table,b=>open('table',b),'table')}
       {icon(Sigma,equation,b=>open('formula',b),'formula')}
       {icon(Minus,divider,()=>{const v=editor.current;if(v)insertBlockAtCaret(v,'---')})}

@@ -90,6 +90,7 @@ export const chatVersion = (content: string) => textChecksum(content) + '-' + co
 export const anchorPageHash = (text: string) => textChecksum(text).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
 
 export interface Anchor {
+  note?: true;
   chat?: ChatLocation;
   exact: string;
   prefix: string;
@@ -389,7 +390,13 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
   auto: '模型默认', off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
 };
 
+export interface CliUsage {
+  context?: { used: number; limit: number };
+  windows?: Array<{ remaining: number; minutes?: number; resetsAt?: number }>;
+}
+
 export interface Question {
+  cliUsage?: boolean;
   id: string;
   sessionId?: string;
   organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; wholePdf?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
@@ -655,6 +662,7 @@ export interface ContextPreview {
 }
 
 export type AnswerEvent =
+  | { type: 'usage'; usage: CliUsage }
   | { type: 'status'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'delta'; text: string }

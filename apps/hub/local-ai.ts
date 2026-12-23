@@ -1,3 +1,4 @@
+import { codexSession } from './codex-session.ts';
 import { execFile, spawn } from 'node:child_process';
 import desktop from '../desktop/package.json' with { type: 'json' };
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -506,6 +507,51 @@ function extractCodexText(item: Record<string, unknown>): string {
   return '';
 }
 
+let legacyCodex: { bin: string; until: number } | undefined;
+
+// Only an initialization failure may select the legacy exec path. Never
+// resubmit a turn after any model input has crossed the process boundary.
+export async function openCodex(model:string | undefined, signal:AbortSignal,
+  images?:string[], effort?:ReasoningEffort, usage=false, image=false) {
+  const clean=model?.trim();
+  if (clean && !SAFE_MODEL_RE.test(clean)) throw new HttpError(400,'Codex 模型名称格式无效');
+  const [bin,env]=await Promise.all([findCliBinary('codex'),cliEnv()]);
+  if (!bin) throw new HttpError(502,'未找到本机 Codex CLI');
+  signal.throwIfAborted();
+  if (!image && legacyCodex?.bin === bin && Date.now() < legacyCodex.until) return;
+  const cwd=mkdtempSync(join(tmpdir(),'pellucid-turn-'));
+  const cleanup=()=>{try { rmSync(cwd,{recursive:true,force:true}); } catch { /* process still exiting */ }};
+  let session:ReturnType<typeof codexSession>|undefined;
+  try {
+    const files=writeTempImages(cwd,images);
+    const args=['app-server','--disable','shell_tool','--disable','hooks','--disable','multi_agent',
+      '--disable','apps','--disable','plugins','-c','features.view_image=false',
+      '-c','features.goals=false','-c','features.memories=false',image?'--enable':'--disable','image_generation',
+      '-c','mcp_servers={}','-c',"web_search='disabled'",'-c',"model_provider='openai'",
+      '-c',"sandbox_mode='read-only'",'-c',"approval_policy='never'"];
+    const child=spawnCli(bin,args,{cwd,env});
+    const catalog = recentCodexCatalog(bin);
+    const options = catalog?.models.find(m => m.id === (clean || catalog.defaultModel));
+    const levels = options?.capabilities?.reasoningEfforts;
+    const supported = effort && (levels ? levels.includes(effort) : effort !== 'off');
+    session=codexSession(child,{model:clean,effort:supported ? effort : undefined,files,cwd,home:env.CODEX_HOME || join(homedir(),'.codex'),
+      usage,image,version:desktop.version},signal,()=>stopCli(child));
+    if (await session.start()) {
+      legacyCodex = undefined;
+      const ready=session;
+      return {run:ready.run,close:()=>{ready.close();cleanup();}};
+    }
+  } catch(error) {
+    if (error instanceof HttpError || signal.aborted) {
+      session?.close(); cleanup(); throw error;
+    }
+  }
+  session?.close(); cleanup();
+  signal.throwIfAborted();
+  if (image) throw new HttpError(400,'当前 Codex CLI 无法使用生图，请检查版本与模型支持');
+  legacyCodex = { bin, until: Date.now() + 60_000 };
+}
+
 export async function* runCodexCli(
   prompt: string,
   model: string | undefined,
@@ -524,7 +570,7 @@ export async function* runCodexCli(
   try {
     const files = writeTempImages(workDir, images);
     const args = ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--sandbox', 'read-only',
-      '--disable', 'shell_tool', '--disable', 'hooks', '-c', "web_search='disabled'", '-C', workDir];
+      '--disable', 'shell_tool', '--disable', 'hooks', '-c', 'features.image_generation=false', '-c', 'features.view_image=false', '-c', "web_search='disabled'", '-C', workDir];
     if (cleanModel) args.push('-m', cleanModel);
     const catalog = reasoningEffort && reasoningEffort !== 'auto'
       ? recentCodexCatalog(bin) ?? await codexCatalog(bin, signal).catch(() => undefined) : undefined;

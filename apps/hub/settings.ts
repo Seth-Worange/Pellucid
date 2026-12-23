@@ -413,6 +413,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     },
     get zoteroDirectory() { return stored.zoteroDirectory; },
     get answer() { return active.answer; },
+    get protocol() { return active.aiProtocol; },
+    get configuredModel() { return stored.aiModel; },
     get ocr() { return active.ocr; },
     get notion() { return active.notion; },
     get vault() { return active.vault; },

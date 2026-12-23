@@ -1,3 +1,5 @@
+import { UsageBar } from './CliUsage.tsx';
+import type { CliUsage } from '../../../shared/protocol.ts';
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
 import { ChatTurnSlot, createTurnObserver } from './ChatTurnSlot.tsx';
 import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
@@ -9,7 +11,7 @@ import { writeClipboardText } from '../../../shared/clipboard.ts';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
-  History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
+  History, WandSparkles, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
 } from 'lucide-react';
 import type {
   AiProtocol, Anchor, CardEvidence, CardProvenance, Citation, HubStatus, Insight,
@@ -282,6 +284,8 @@ export interface QueuedQuestion {
 }
 
 interface ChatPanelProps {
+  usage?: CliUsage;
+  onGenerateImage?: () => void;
   targetTurnId?: string;
   locale: Locale;
   sourceKind: SourceKind;
@@ -349,6 +353,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
+  usage, onGenerateImage,
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
@@ -911,6 +916,7 @@ export function ChatPanel({
             </div>
           )}
 
+          {usage && <UsageBar usage={usage} locale={locale} />}
           <div data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
             {imageDropActive && (
               <div className="composer-drop-hint" aria-hidden="true">
@@ -1065,6 +1071,9 @@ export function ChatPanel({
               </div>
 
               <div className="composer-right-btns">
+                {onGenerateImage && !streaming && <button type="button" className="icon-btn sm"
+                  aria-label={L(locale, '生成图片', 'Generate image')} title={L(locale, '生成图片', 'Generate image')}
+                  onClick={onGenerateImage}><WandSparkles size={16}/></button>}
                 {streaming && canSendInput && (
                   <button
                     type="button"

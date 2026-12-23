@@ -38,6 +38,7 @@ export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnab
     {annotation.anchor.imageAsset && <button className="annotation-jump" onClick={locate} aria-label={L(locale, '定位框选区域', 'Locate marked region')}><AssetImage asset={annotation.anchor.imageAsset} token={token} locale={locale} /></button>}
     <blockquote className={`quote-${activeColor}`}>
       <button className="annotation-jump" type="button" onClick={locate} title={L(locale, '定位来源', 'Locate source')}>
+      {annotation.anchor.note && <span className="muted">{L(locale, '笔记', 'Note')} · </span>}
       {annotation.anchor.chat && <span className="muted">{L(locale, '对话', 'Chat')} · </span>}
       {annotation.anchor.page && <span className="mono muted">p.{annotation.anchor.page} · </span>}
       {annotation.anchor.pageUrl && (
