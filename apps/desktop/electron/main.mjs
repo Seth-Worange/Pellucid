@@ -419,7 +419,7 @@ async function serveWorkbench(incoming) {
       const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
         || (incoming.method === 'POST' && url.pathname === '/v1/storage/attachments')
         || url.pathname === '/v1/settings'
-        || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/ask$/.test(url.pathname) && incoming.headers.has('x-pellucid-cli-usage'))
+        || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/ask$/.test(url.pathname) && (incoming.headers.has('x-pellucid-cli-usage') || incoming.headers.has('x-pellucid-note-draft') || incoming.headers.has('x-pellucid-generate-image')))
         || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/note\/(?:image|rewrite)$/.test(url.pathname))
         || (incoming.method === 'POST' && /^\/v1\/(?:local\/(?:markdown|pdf)|sources\/[^/]+\/reload)$/.test(url.pathname))
         || (incoming.method === 'PUT' && /^\/v1\/sources\/[^/]+\/archive$/.test(url.pathname))
@@ -932,7 +932,30 @@ if (!singleLock) {
   });
 
   app.on('web-contents-created', (_event, contents) => {
-    if (contents.getType() !== 'webview') return;
+    const guest = contents.getType()==='webview';
+    contents.on('context-menu', (event, params) => {
+      if (contents.isDestroyed() || (!guest && contents!==mainWindow?.webContents)) return;
+      const items=[];
+      if (guest && params.mediaType==='image' && params.hasImageContents) {
+        items.push({label:app.getLocale().startsWith('zh')?'复制图片':'Copy image',
+          click:()=>{ if (!contents.isDestroyed()) contents.copyImageAt(params.x,params.y); }});
+      }
+      const flags=params.editFlags;
+      if (params.isEditable) {
+        if (flags.canUndo) items.push({role:'undo'});
+        if (flags.canRedo) items.push({role:'redo'});
+        if (flags.canCut) items.push({role:'cut'});
+      }
+      if (flags.canCopy && params.selectionText) items.push({role:'copy'});
+      if (params.isEditable) {
+        if (flags.canPaste) items.push({role:'paste'});
+        if (flags.canSelectAll) items.push({role:'selectAll'});
+      }
+      if (!items.length) return;
+      event.preventDefault();
+      Menu.buildFromTemplate(items).popup({window:mainWindow});
+    });
+    if (!guest) return;
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//i.test(url)) void contents.loadURL(url).catch(() => { /* handled by did-fail-load */ });
       return { action: 'deny' };

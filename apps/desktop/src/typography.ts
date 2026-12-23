@@ -20,11 +20,22 @@ const zhMap: Record<string, string> = {
 };
 
 export const noteFonts = [
-  { id: 'system', zh: '跟随系统', en: 'System default', family: 'system-ui, sans-serif' },
+  { id: 'system', zh: '跟随系统', en: 'System default', family: 'var(--ui-font)' },
   { id: 'sans', zh: '黑体 + Inter', en: 'Inter + Hei', family: enMap.inter + ', ' + zhMap.yahei },
   { id: 'serif', zh: '宋体 + Georgia', en: 'Georgia + Song', family: enMap.georgia + ', ' + zhMap.serif },
   { id: 'kai', zh: '楷体 + Palatino', en: 'Palatino + Kai', family: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, " + zhMap.kaiti },
 ] as const;
+
+const noteScaleKey = 'pellucid-note-scale';
+export function currentNoteScale() {
+  const value = Number(localStorage.getItem(noteScaleKey));
+  return Number.isInteger(value) && value >= 85 && value <= 120 ? value : 100;
+}
+export function setNoteScale(value: number) {
+  localStorage.setItem(noteScaleKey, String(value));
+  document.documentElement.style.setProperty('--note-scale', String(currentNoteScale() / 100));
+  window.dispatchEvent(new Event('pellucid-typography'));
+}
 
 const noteFontKey = 'pellucid-note-font';
 export function currentNoteFont() {
@@ -45,6 +56,7 @@ export function setNoteFont(font: typeof noteFonts[number]) {
 
 export function applyTypography(fontEn: string, fontZh: string, uiFontSize: number) {
   applyNoteFont(currentNoteFont());
+  document.documentElement.style.setProperty('--note-scale', String(currentNoteScale() / 100));
   document.documentElement.style.setProperty('--ui-font-en', enMap[fontEn] || enMap.system!);
   document.documentElement.style.setProperty('--ui-font-zh', zhMap[fontZh] || zhMap.yahei!);
   document.documentElement.style.setProperty('--ui-font-size', `${uiFontSize}px`);

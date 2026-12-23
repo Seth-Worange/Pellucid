@@ -396,6 +396,8 @@ export interface CliUsage {
 }
 
 export interface Question {
+  generateImage?: true;
+  noteDraft?: { mode:import('./note-assist.ts').DraftMode; revision:number };
   cliUsage?: boolean;
   id: string;
   sessionId?: string;

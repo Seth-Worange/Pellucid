@@ -6,7 +6,7 @@ import type { NoteAccess, NoteLeaseCommand, NoteLeaseReply } from './note-lease.
 type Options={
   editor:ReturnType<typeof createNoteEditor>;
   path:string; token:string; visible:boolean; en?:boolean;
-  fresh?:boolean;
+  fresh?:boolean; resume?:boolean;
   onReview?:()=>void;
   api:<T>(path:string,token:string,body:NoteLeaseCommand)=>Promise<T>;
 };
@@ -15,13 +15,14 @@ const writing=(s:State)=>s==='editing' || s==='offline';
 
 // One active controller per visible editor. Merely reading a synced note does
 // not reserve it. The browser talks to the paired Hub, never to Supabase.
-export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh}:Options) {
+export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,resume}:Options) {
   // Only the create response can start a draft. Empty existing notes still need a lease.
   const created=useRef(fresh);
+  const resumeAfterBlur=useRef(false);
   const [state,setState]=useState<State>(fresh?'draft':'checking');
   const action=useRef<()=>void>(()=>{});
   useLayoutEffect(()=>{
-    if (!visible) return;
+    if (!visible) { resumeAfterBlur.current=false; return; }
     const client=crypto.randomUUID();
     const draft=created.current;
     created.current=false;
@@ -103,7 +104,10 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh}:
     function leave() {
       clearTimeout(away);
       away=setTimeout(()=>{
-        if (held && !closing && (document.hidden || !document.hasFocus())) void finish();
+        if (held && !closing && (document.hidden || !document.hasFocus())) {
+          resumeAfterBlur.current=true;
+          void finish();
+        }
       },10000);
     }
     function visibility() { if (document.hidden) leave(); else wake(); }
@@ -139,6 +143,19 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh}:
     };
   },[editor,path,token,visible,api]);
 
+  useLayoutEffect(()=>{
+    if (!resume || state!=='ready' || !visible) return;
+    function restore() {
+      if (!resumeAfterBlur.current || !document.hasFocus() || document.hidden) return;
+      resumeAfterBlur.current=false;
+      action.current();
+    }
+    restore();
+    window.addEventListener('focus',restore);
+    document.addEventListener('visibilitychange',restore);
+    return ()=>{window.removeEventListener('focus',restore);document.removeEventListener('visibilitychange',restore);};
+  },[visible,state,resume]);
+
   const label=(zh:string,english:string)=>en?english:zh;
   const messages:Partial<Record<State,string>>={
     busy:label('另一端正在编辑，点击「只读」重试','Editing elsewhere. Click Read only to retry.'),
@@ -161,6 +178,7 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh}:
   const run=()=>action.current();
   const control=!editing && state!=='local' && state!=='checking' && visible && <button type="button" className="tool-btn note-access"
     aria-busy={waiting} disabled={waiting} title={message ?? text} aria-label={message ? text+' · '+message : text}
+    onPointerDown={e=>{ if (state==='ready' && e.button===0 && e.pointerType==='mouse') run(); }}
     onClick={review || run}><Icon className={waiting?'spin':undefined} size={14} aria-hidden="true"/>{text}</button>;
   // Hidden panes can only append to a clean note through a Hub-checked one-shot write.
   const readOnly = visible ? state!=='local' && !editing : editor.getSnapshot().status!=='saved';

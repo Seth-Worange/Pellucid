@@ -2235,7 +2235,7 @@ function renderInline(line: string, citations: Citation[], onCite: (item: Citati
     }
     const imgMatch = part.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
-      const assetMatch = imgMatch[2]!.replace(/ "width=\d{1,3}%"$/, '').match(/^assets\/([a-f0-9]{64}\.(?:png|jpe?g|webp))$/i);
+      const assetMatch = imgMatch[2]!.replace(/ "(?:width=\d{1,3}%)?(?: ?align=(?:left|center|right))?"$/, '').match(/^assets\/([a-f0-9]{64}\.(?:png|jpe?g|webp))$/i);
       if (assetMatch) return <PanelAssetImage key={index} asset={assetMatch[1]!} token={token} alt={imgMatch[1]} />;
       return <span key={index} className="muted">[{imgMatch[1] || '图片'}]</span>;
     }

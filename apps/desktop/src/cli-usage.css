@@ -1,23 +1,22 @@
-.cli-usage-setting, .cli-usage, .cli-meter {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:8px;
+.cli-usage-setting, .cli-row {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
 }
-.cli-usage {
-  flex-wrap:wrap;
-  gap:4px 14px;
-  padding:6px 12px;
-  margin:0 auto;
-  width:fit-content;
-  max-width:100%;
-  border-radius:16px;
-  background:color-mix(in srgb,var(--card-bg) 80%,transparent);
-  border:1px solid var(--divider);
-  box-shadow:inset 0 1px #ffffff27, 0 2px 8px #16233b08;
-  backdrop-filter:blur(14px) saturate(125%);
+.cli-trigger.icon-btn { color:var(--ink-secondary); border-radius:50%; }
+.cli-trigger[data-level=normal], .composer-image[aria-pressed=true] { color:var(--sky); }
+.cli-trigger[data-level=high], .cli-detail b[data-low=true] .cli-ring { color:#da7c37; }
+.cli-detail {
+  --panel-size:min(21rem,calc(100dvw - 16px));
+  position:fixed; inset:auto; margin:0; padding:0; border:0; border-radius:18px;
+  box-sizing:border-box; width:var(--panel-size); max-height:70dvh; overflow:auto; visibility:hidden;
+  background:var(--card-bg); color:var(--ink);
+  font-size:.9rem; font-variant-numeric:tabular-nums; line-height:1.45;
 }
-.cli-meter {font-size:11px; color:var(--ink-muted); gap:6px; font-variant-numeric:tabular-nums; cursor:help}
-.cli-meter b {font-weight:550; color:var(--ink)}
-.cli-scale {display:block;width:29px;height:4px;background:var(--track);border-radius:10px; overflow:hidden}
-.cli-scale i {display:block;height:100%;background:var(--sky);border-radius:inherit}
+.cli-detail:popover-open[data-positioned] { visibility:visible; animation:subtlePopIn var(--dur-base) var(--spring); }
+.cli-detail section { display:grid; gap:8px; padding:14px 16px; }
+.cli-detail section + section { border-top:1px solid var(--divider); }
+.cli-detail header, .cli-detail span, .cli-detail small { color:var(--ink-muted); }
+.cli-detail strong, .cli-detail b { font-weight:550; overflow-wrap:anywhere; }
+.cli-detail b { display:flex; align-items:center; gap:7px; }
+.cli-detail b .cli-ring { color:#399465; width:14px; height:14px; }
+.cli-scale { height:5px; background:var(--track); border-radius:9px; overflow:hidden; }
+.cli-scale i { display:block; height:100%; background:var(--sky); border-radius:inherit; }

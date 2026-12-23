@@ -1,3 +1,4 @@
+import type { NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hasTableLayout } from '../../../shared/note-table.ts';
@@ -24,7 +25,9 @@ import './live-note.css';
 type Props = {
   hideTools?:boolean;
   aiOptions?: DraftOptions;
-  canGenerate: boolean;
+  generateImage?: (description:string)=>void;
+  applySuggestion?: RefObject<((item:NoteSuggestion)=>boolean) | null>;
+  askImage: (asset:string,alt:string)=>void;
   annotations: Annotation[];
   target?: Anchor;
   onTargetHandled: () => void;
@@ -38,10 +41,10 @@ type Props = {
   onChange: (value: string) => void; onSave: () => void; onError: (error: string) => void;
   upload: (file: File) => Promise<string>; openLink: (url: string) => void;
 };
-type Settings = Pick<Props, 'token' | 'locale' | 'openLink'>;
+type Settings = Pick<Props, 'token' | 'locale' | 'openLink' | 'askImage'>;
 const external = StateEffect.define<null>();
 const editable = new Compartment();
-type NoteTask = { image: boolean; from: number; to: number; doc: EditorState['doc']; text: string };
+type NoteTask = { from: number; to: number; doc: EditorState['doc']; text: string };
 const replaceMarks = StateEffect.define<typeof Decoration.none>();
 const noteMarks = StateField.define<typeof Decoration.none>({
   create: () => Decoration.none,
@@ -252,7 +255,7 @@ class Preview extends WidgetType {
       const props = { text, token, locale, disabled, replace };
       const key = disabled ? -1 : revision;
       root.render(kind === 'table' ? <NoteTable key={key} {...props} mount={mount} focusEditor={() => view.focus()} />
-        : kind === 'image' ? <NoteImage key={key} {...props} />
+        : kind === 'image' ? <NoteImage key={key} {...props} askImage={widget.settings.askImage} />
         : kind === 'math' ? <NoteMath key={key} {...props} />
         : <DocumentMarkdown markdown={text} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openLink} />);
     }
@@ -571,7 +574,7 @@ export default function LiveNoteEditor(props: Props) {
       }
       onToolbar({ mode: 'create', rect, anchor, rewrite: !aiOptions || view.state.readOnly ? undefined : () => {
         onToolbar(null);
-        setTask({ image: false, doc, from: anchor.start, to: anchor.start + anchor.exact.length, text: anchor.exact });
+        setTask({ doc, from: anchor.start, to: anchor.start + anchor.exact.length, text: anchor.exact });
       }});
     });
   }
@@ -579,25 +582,37 @@ export default function LiveNoteEditor(props: Props) {
     const view = editor.current;
     if (!view || view.state.readOnly) return;
     const { from, to } = view.state.selection.main;
-    setTask({ image: true, doc: view.state.doc, from: to, to, text: to - from <= 4000 ? view.state.sliceDoc(from, to) : '' });
+    props.generateImage?.(to - from <= 4000 ? view.state.sliceDoc(from, to) : '');
   }
-  function accept(result: string) {
-    const view = editor.current;
-    if (!task || !view || disabled || view.state.readOnly || view.state.doc !== task.doc)
-      throw Error(L(locale,'笔记已变更或暂不可编辑，请重新选择。','Note changed or locked. Select the passage again.'));
-    const { from, to } = task;
-    const insert = task.image ? '\n\n![' + L(locale,'图片','Image') + '](assets/' + result + ')\n\n' : result.replace(/\r\n?/g, '\n');
-    if (task.doc.length + insert.length - (to-from) > MAX_NOTE_CHARS)
-      throw Error(L(locale,'笔记已超过字数上限','Note length limit exceeded'));
+  function applyEdit(view:EditorView, from:number, to:number, insert:string) {
+    if (view.composing || view.state.readOnly || view.state.doc.length + insert.length - (to-from) > MAX_NOTE_CHARS)
+      return false;
     view.dispatch({ changes: { from, to, insert }, annotations: isolateHistory.of('full'), userEvent: 'input.ai',
       selection: { anchor: from + insert.length }, scrollIntoView: true });
     requestAnimationFrame(() => { if (view === editor.current) view.focus(); });
+    return true;
   }
+  function accept(result: string) {
+    const view = editor.current;
+    if (!task || !view || disabled || view.composing || view.state.readOnly || view.state.doc !== task.doc)
+      throw Error(L(locale,'笔记已变更或暂不可编辑，请重新选择。','Note changed or locked. Select the passage again.'));
+    if (!applyEdit(view,task.from,task.to,result.replace(/\r\n?/g,'\n')))
+      throw Error(L(locale,'笔记已超过字数上限','Note length limit exceeded'));
+  }
+  useLayoutEffect(()=>{
+    const apply=props.applySuggestion;
+    if (!apply) return;
+    apply.current=({before,from,to,insert})=>{
+      const view=editor.current;
+      return !!view && editorText(view.state)===before && applyEdit(view,from,to,insert);
+    };
+    return ()=>{apply.current=null;};
+  },[props.applySuggestion]);
   const display = useMemo(() => {
     const label = sourceMode ? L(locale, 'Markdown 源码', 'Markdown source') : L(locale, '编辑笔记', 'Edit note');
     const base = [placeholder(hint), EditorView.contentAttributes.of({ 'aria-label': label, 'aria-multiline': 'true' })];
     if (sourceMode) return { extensions: [base, EditorView.editorAttributes.of({ class: 'is-source' })] };
-    const live = liveMarkdown({ token, locale, openLink: url => current.current.openLink(url) });
+    const live = liveMarkdown({ token, locale, askImage:(asset,alt)=>current.current.askImage(asset,alt), openLink: url => current.current.openLink(url) });
     return { field: live[0], extensions: [
       base, live,
       EditorView.updateListener.of(update => {
@@ -753,9 +768,9 @@ export default function LiveNoteEditor(props: Props) {
     view.focus();
   }, [props.target, host]);
   return <>
-    {task && props.aiOptions && <AiDraft {...props.aiOptions} image={task.image} text={task.text} accept={accept} onClose={() => setTask(undefined)} />}
+    {task && props.aiOptions && <AiDraft {...props.aiOptions} text={task.text} accept={accept} onClose={() => setTask(undefined)} />}
     {!props.hideTools && <NoteTools editor={editor} disabled={disabled} locale={locale} uploading={uploading} format={format}
-      generateImage={props.canGenerate ? generateImage : undefined} chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />}
+      generateImage={props.generateImage ? generateImage : undefined} chooseImages={at=>{ imageAt.current=at;picker.current?.click(); }} />}
     <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e => {
       if (e.target.files) void addImages(e.target.files,imageAt.current);
       e.target.value = '';

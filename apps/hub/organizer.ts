@@ -227,7 +227,7 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
     if (remaining <= 0) break;
     if (c.text.trim() === WEB_LIVE_ARCHIVE || c.text.trim() === PDF_PENDING_ARCHIVE) continue;
     const text = c.text.slice(0, remaining);
-    const asset = /!\[[^\]\n]*\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "width=\d{1,3}%")?\)/.exec(text)?.[1];
+    const asset = /!\[[^\]\n]*\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "(?:width=\d{1,3}%)?(?: ?align=(?:left|center|right))?")?\)/.exec(text)?.[1];
     add({ ...c, text, ...(asset && c.anchor && store.hasAsset(asset) ? { anchor: { ...c.anchor, imageAsset: asset } } : {}) });
     remaining -= text.length;
   }

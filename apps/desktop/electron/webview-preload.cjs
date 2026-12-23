@@ -706,3 +706,43 @@ document.addEventListener('mouseout', event => {
 }, true);
 
 window.addEventListener('scroll', hideImgBtn, { passive: true, capture: true });
+
+// Keep webpage images inside their original, sandboxed web contents.
+let selectedPicture;
+window.addEventListener('click', e=>{
+  if (!e.isTrusted) return;
+  selectedPicture=e.target instanceof HTMLImageElement && !e.target.closest('a,button,[contenteditable]') ? new WeakRef(e.target) : null;
+},true);
+window.addEventListener('keydown', e=>{
+  const picture=selectedPicture?.deref();
+  if (!e.isTrusted || !picture?.isConnected || !(e.ctrlKey || e.metaKey) ||
+      e.key.toLowerCase()!=='c' || e.shiftKey || e.altKey ||
+      e.target.closest?.('input,textarea,[contenteditable]') || !getSelection()?.isCollapsed) return;
+  const selection=getSelection();
+  const range=document.createRange();
+  range.selectNode(picture);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  setTimeout(()=>{if (selection.rangeCount && selection.getRangeAt(0)===range) selection.removeAllRanges();},0);
+},true);
+window.addEventListener('dblclick', e=>{
+  const image=e.target;
+  if (!e.isTrusted || !(image instanceof HTMLImageElement) || !image.currentSrc || image.closest('a,button,[contenteditable]')) return;
+  e.preventDefault();
+  const host=document.createElement('div');
+  host.dataset.pellucidUi='1';
+  const root=host.attachShadow({mode:'closed'});
+  const panel=document.createElement('dialog');
+  const large=document.createElement('img');
+  large.alt=image.alt;
+  large.referrerPolicy='no-referrer';
+  large.src=image.currentSrc;
+  panel.style.cssText='width:100vw;height:100vh;max-width:none;max-height:none;padding:0;inset:0;border:none;background:#101318d9;cursor:zoom-out';
+  large.style.cssText='display:block;width:100%;height:100%;object-fit:contain';
+  panel.append(large);
+  root.append(panel);
+  document.body.append(host);
+  panel.onclick=()=>panel.close();
+  panel.onclose=()=>{selectedPicture=null;host.remove();};
+  panel.showModal();
+},true);

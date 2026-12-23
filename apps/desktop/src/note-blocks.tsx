@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
+import { AlignLeft, AlignCenter, AlignRight, MessageSquare, Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
 import { changeGrid, limitSize, parseTable, scaleTableAxis, serializeTable, withTableSize, type TableAxis, type TableSize } from '../../../shared/note-table.ts';
 import { AssetImage } from './AssetImage.tsx';
 import { MathBlock, renderInline } from './MarkdownView.tsx';
@@ -9,25 +9,25 @@ type Block = {
   text: string; locale: Locale; token: string; disabled: boolean;
   replace: (next: string) => boolean;
 };
-export const localImage = /^!\[([^\]]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "width=(\d{1,3})%")?\)$/;
+export const localImage = /^!\[([^\]]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "(?:width=(\d{1,3})%)?(?: ?align=(left|center|right))?")?\)$/;
 
-export function NoteImage({ text, token, locale, disabled, replace }: Block) {
-  const [, alt, asset, saved] = text.match(localImage)!;
+export function NoteImage({ text, token, locale, disabled, replace, askImage }: Block & { askImage:(asset:string,alt:string)=>void }) {
+  const [, alt, asset, saved, align='center'] = text.match(localImage)!;
   const box = useRef<HTMLSpanElement>(null);
   const [draft, setDraft] = useState<number>();
   const start = useRef<{ x: number; width: number; available: number } | null>(null);
   const value = draft ?? (saved ? Number(saved) : undefined);
   const label = L(locale, '调整图片宽度', 'Resize image');
   const clamp = (n: number) => Math.max(15, Math.min(100, Math.round(n)));
-  function commit(width?: number) {
+  function commit(width?: number, alignment=align) {
     setDraft(undefined);
-    const suffix = width ? ' "width=' + clamp(width) + '%"' : '';
-    replace(text.replace(/(?: "width=\d+%")?\)$/, suffix + ')'));
+    const options=[width && 'width='+clamp(width)+'%', alignment!=='center' && 'align='+alignment].filter(Boolean).join(' ');
+    replace('!['+alt+'](assets/'+asset+(options ? ' "'+options+'"' : '')+')');
   }
   const column = () => box.current!.closest<HTMLElement>('.cm-line')?.clientWidth || box.current!.offsetParent?.clientWidth || 1;
   const measured = () => box.current!.clientWidth * 100 / column();
-  return <span className="note-image" data-note-object="" ref={box} style={{ width: value ? value + '%' : undefined }}
-    tabIndex={disabled ? -1 : 0} onClick={() => !disabled && box.current?.focus({preventScroll:true})}
+  return <span className="note-image md-img-wrap" data-align={align} data-note-object="" ref={box} style={{ width: value ? value + '%' : undefined }}
+    tabIndex={0} onClick={() => box.current?.focus({preventScroll:true})}
     onKeyDown={e => {
       if (disabled) return;
       if (e.key === 'Escape') box.current?.blur();
@@ -37,6 +37,9 @@ export function NoteImage({ text, token, locale, disabled, replace }: Block) {
       }
     }}>
     <AssetImage asset={asset} alt={alt} token={token} locale={locale}/>
+    <button type="button" className="md-img-ask-btn" onClick={e=>{e.stopPropagation(); askImage(asset!,alt ?? '');}}>
+      <MessageSquare size={12}/>{L(locale,'问 AI','Ask AI')}
+    </button>
     {!disabled && <>
       <span className="image-grip" role="slider" tabIndex={0} title={label} aria-label={label}
         aria-valuemin={15} aria-valuemax={100} aria-valuenow={value ?? 100}
@@ -63,6 +66,9 @@ export function NoteImage({ text, token, locale, disabled, replace }: Block) {
         }}
         onLostPointerCapture={() => { start.current = null; setDraft(undefined); }} />
       <span className="image-sizes" onMouseDown={e => e.preventDefault()}>
+        {([['left',AlignLeft,'左对齐'],['center',AlignCenter,'居中'],['right',AlignRight,'右对齐']] as const)
+          .map(([id,Icon,zh])=><button key={id} type="button" aria-pressed={align===id} title={L(locale,zh,'Align '+id)}
+            aria-label={L(locale,zh,'Align '+id)} onClick={()=>commit(value,id)}><Icon size={14}/></button>)}
         {[25, 50, 75, 100].map(n => <button key={n} type="button" aria-pressed={value === n} onClick={() => commit(n)}>{n}%</button>)}
         <button type="button" aria-label={L(locale, '恢复原尺寸', 'Reset size')} onClick={() => commit()}><RotateCcw size={13}/></button>
       </span>

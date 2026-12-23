@@ -22,6 +22,7 @@ import { isStandaloneNote, DEFAULT_APPEARANCE } from '../../../shared/protocol.t
 import type { ChatProject, HubStatus, Reading, Source, SourceSummary } from '../../../shared/protocol.ts';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
 import { CollectionPicker } from './CollectionPicker.tsx';
+import { ImageActions } from './ImageActions.tsx';
 import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
@@ -1220,6 +1221,7 @@ function App() {
         {cloudAvailable && desktopBridge && <TitleAccount locale={locale} api={api} token={token} warm={warmAccount} open={openAccount}/>}
       </div>
     </header>
+    <ImageActions locale={locale} />
 
     {panes.closeZone(pane => {
       if (pane === 'library') { setShowLeft(false); setReaderOpen(true); }

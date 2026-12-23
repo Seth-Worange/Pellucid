@@ -1,4 +1,6 @@
-import { UsageBar } from './CliUsage.tsx';
+import { useComposerPopover } from './useComposerPopover.ts';
+import { generatedAsset } from '../../../shared/note-assist.ts';
+import { CliUsageButton } from './CliUsage.tsx';
 import type { CliUsage } from '../../../shared/protocol.ts';
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
 import { ChatTurnSlot, createTurnObserver } from './ChatTurnSlot.tsx';
@@ -147,46 +149,10 @@ function ReasoningMenu({
   modelLabel: string;
   onChange: (v: ReasoningEffort) => void;
 }) {
-  const popoverId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const {popoverId,triggerRef,popoverRef,togglePopover}=useComposerPopover(38);
   const scaleRef = useRef<HTMLDivElement>(null);
   const keyboardOpen = useRef(false);
-  const [open, setOpen] = useState(false);
   const [previewStep, setPreviewStep] = useState<number | null>(null);
-  const placePopover = useCallback(() => {
-    const button = triggerRef.current;
-    const panel = popoverRef.current;
-    if (!button || !panel?.matches(':popover-open')) return;
-    const anchor = button.getBoundingClientRect();
-    const gap = 8;
-    const width = panel.offsetWidth;
-    const height = panel.offsetHeight;
-    const viewport = document.documentElement;
-    const center = anchor.left + anchor.width / 2;
-    const left = Math.max(gap, Math.min(center - width / 2, viewport.clientWidth - width - gap));
-    const above = anchor.top - height - gap;
-    const below = anchor.bottom + gap;
-    const useBelow = above < gap && below + height <= viewport.clientHeight - gap;
-    const top = Math.max(gap, Math.min(useBelow ? below : above, viewport.clientHeight - height - gap));
-    panel.style.left = `${left}px`;
-    panel.style.top = `${top}px`;
-    panel.style.transformOrigin = `${Math.max(0, Math.min(width, center - left))}px ${useBelow ? 'top' : 'bottom'}`;
-    panel.dataset.positioned = 'true';
-  }, []);
-  useEffect(() => {
-    if (!open || !triggerRef.current || !popoverRef.current) return;
-    const observer = new ResizeObserver(placePopover);
-    observer.observe(triggerRef.current);
-    observer.observe(popoverRef.current);
-    const chat = triggerRef.current.closest('.chat-shell');
-    if (chat) observer.observe(chat);
-    window.addEventListener('resize', placePopover);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', placePopover);
-    };
-  }, [open, placePopover]);
   const steps: ReasoningEffort[] = ['auto', ...levels.filter(l => l !== 'auto')];
   const current: ReasoningEffort = steps.includes(value) ? value : 'auto';
   const idx = steps.indexOf(current);
@@ -217,13 +183,9 @@ function ReasoningMenu({
         style={{ '--effort-steps': steps.length } as CSSProperties}
         role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}
         onToggle={e => {
-          const shown = e.currentTarget.matches(':popover-open');
-          setOpen(shown);
-          if (shown) {
-            placePopover();
+          if (togglePopover()) {
             if (keyboardOpen.current) e.currentTarget.querySelector('input')?.focus({ preventScroll: true });
           } else {
-            delete e.currentTarget.dataset.positioned;
             setPreviewStep(null);
           }
         }}>
@@ -284,7 +246,8 @@ export interface QueuedQuestion {
 }
 
 interface ChatPanelProps {
-  usage?: CliUsage;
+  usage?: CliUsage | null;
+  imageMode?: boolean;
   onGenerateImage?: () => void;
   targetTurnId?: string;
   locale: Locale;
@@ -353,7 +316,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  usage, onGenerateImage,
+  usage, imageMode, onGenerateImage,
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
@@ -493,8 +456,8 @@ export function ChatPanel({
     const isReplacing = replacement === turn.id;
     return (
       <ChatTurnSlot key={turn.id} observe={observeTurn} question={turn.question}
-        defer={turns.length > 24 && index < turns.length - 6 && !isReplacing && targetTurnId !== turn.id}>
-        <ChatTurnItem
+        defer={index < turns.length - 2 && !isReplacing && targetTurnId !== turn.id}>
+        <ChatTurnItem token={token}
           locale={locale}
           turn={turn}
           savedCount={savedCountByTurnId.get(turn.id) ?? 0}
@@ -523,7 +486,7 @@ export function ChatPanel({
         />
       </ChatTurnSlot>
     );
-  }), [turns, locale, savedCountByTurnId, busy, aiEnabled, ephemeralMode, canCollect, canOpenWebUrl,
+  }), [turns, token, locale, savedCountByTurnId, busy, aiEnabled, ephemeralMode, canCollect, canOpenWebUrl,
     canOpenLibrary, targetTurnId, observeTurn, replacement, replacementQuestion, replacementStatus,
     replacementSteps, replacementActive, preview, stableCite, stableLocate, stableOpenLibrary, stableOpenWebUrl,
     stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
@@ -916,7 +879,6 @@ export function ChatPanel({
             </div>
           )}
 
-          {usage && <UsageBar usage={usage} locale={locale} />}
           <div data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
             {imageDropActive && (
               <div className="composer-drop-hint" aria-hidden="true">
@@ -961,7 +923,7 @@ export function ChatPanel({
               className="composer-input"
               rows={1}
               placeholder={
-                streaming
+                imageMode ? L(locale,'描述要生成的图片…','Describe an image…') : streaming
                   ? t(locale, 'chat.placeholderQueue')
                   : selection
                     ? t(locale, 'chat.placeholderSel')
@@ -1071,9 +1033,11 @@ export function ChatPanel({
               </div>
 
               <div className="composer-right-btns">
-                {onGenerateImage && !streaming && <button type="button" className="icon-btn sm"
-                  aria-label={L(locale, '生成图片', 'Generate image')} title={L(locale, '生成图片', 'Generate image')}
+                {onGenerateImage && <button type="button" className="icon-btn sm composer-image"
+                  aria-pressed={imageMode} aria-label={L(locale, '生成图片', 'Generate image')}
+                  title={L(locale,'生成图片 · 使用模型额度','Generate image · Uses model quota')}
                   onClick={onGenerateImage}><WandSparkles size={16}/></button>}
+                {usage!==undefined && <CliUsageButton usage={usage} locale={locale} streaming={streaming} model={modelLabel}/>}
                 {streaming && canSendInput && (
                   <button
                     type="button"
@@ -1239,10 +1203,11 @@ function StreamingReplyBody({
 }
 
 const ChatTurnItem = memo(function ChatTurnItem({
-  locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
+  token, locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
   live, isReplacing, liveQuestion, streamStatus, streamSteps, preview,
   onCite, onLocate, onOpenLibrary, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
+  token: string;
   locale: Locale;
   turn: Turn;
   savedCount: number;
@@ -1277,6 +1242,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   const [showRefs, setShowRefs] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
+  const generated=generatedAsset(turn.answer);
   const [editDraft, setEditDraft] = useState(turn.question);
   const recoverScene = useMemo(() => canRecoverChatScene(turn.question, turn.answer), [turn.question, turn.answer]);
 
@@ -1411,7 +1377,8 @@ const ChatTurnItem = memo(function ChatTurnItem({
             {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
             {canRegenerate && recoverScene && <ChatRecoveryAction busy={busy} en={locale === 'en'} onClick={() => onRegenerate(turn, 'scene')} />}
             <div ref={answerRef}><ChatPassage turn={turn} part="answer">
-              <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />
+              {generated ? <AssetImage asset={generated} token={token} locale={locale} alt={L(locale,'生成的图片','Generated image')}/>
+                : <RichText locale={locale} text={turn.answer} citations={turn.citations} onCite={onCite} />}
             </ChatPassage></div>
 
             <div className="chat-ai-toolbar">

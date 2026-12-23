@@ -456,6 +456,9 @@ test('note edits are scoped, preview-only and desktop-authorized, including imag
       payload: url === '/ask' ? {id: randomUUID(), question:'test', cliUsage:true} : payload });
     assert.equal(result.statusCode, 403, result.body);
   }
+  const draw={id:randomUUID(),question:'a landscape',generateImage:true};
+  const untrusted=await hub.inject({method:'POST',url:path+'/ask',headers:auth,payload:draw});
+  assert.equal(untrusted.statusCode,403);
   const before = await reading();
   const res = await call(path + '/note/rewrite', payload);
   assert.equal(res.statusCode, 200, res.body);
@@ -593,6 +596,24 @@ test('paper explanations stay active during long reasoning and output, but time 
       assert.equal((await reading()).turns[0]?.answer, paragraph + '最后一段。');
     }
   }
+});
+
+test('scoped translation makes one OpenAI-compatible request without the document or tool catalog', async t => {
+  const calls:string[]=[];
+  const {call,capture}=await fixture(t, modelFromConfig({
+    baseUrl:'http://localhost:9000/v1',model:'gpt-5',
+    fetchImpl:async (_url,options)=>{
+      calls.push(String(options?.body));
+      return new Response('data: {"choices":[{"delta":{"content":"Tea and climate"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        {headers:{'content-type':'text/event-stream'}});
+    },
+  }));
+  const source=await capture(selection.exact+' PRIVATE_DOCUMENT_BODY');
+  const result=await call('/v1/sources/'+source.id+'/ask',{id:randomUUID(),question:'翻译成英文',selection});
+  assert.match(result.body,/"type":"done"/);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0]!.includes(selection.exact));
+  assert.doesNotMatch(calls[0]!,/PRIVATE_DOCUMENT_BODY|search_document|web_search|append_reading_note/);
 });
 
 test('OpenAI-compatible replies distinguish a completed stream, upstream length limit and unexpected EOF', async t => {
@@ -3055,4 +3076,28 @@ test('temporary questions use the chosen model, optional page and short history 
   assert.equal(calls, 2);
   assert.deepEqual((await call('/v1/sources')).json().sources, []);
   assert.deepEqual((await call('/v1/chat-projects')).json().projects, []);
+});
+
+test('chat drafts require desktop authorization, verify the note revision and never persist temporary text before confirmation', async t=>{
+  let calls=0;
+  const {call,hub,auth,capture,reading}=await fixture(t,async function* (_input,context,_signal,_images,tools){
+    calls++;
+    assert.equal(context.previousNote,'Original');
+    assert.equal(tools?.stageNote,undefined);
+    yield 'Replacement';
+  });
+  const source=await capture('Article');
+  const path='/v1/sources/'+source.id;
+  await call(path+'/note',{body:'Original',baseRevision:0},'PUT');
+  const {noteRevision}=await reading();
+  const payload={id:randomUUID(),ephemeral:true,question:'修改这篇笔记',includeDocument:false,noteDraft:{mode:'replace',revision:noteRevision}};
+  const denied=await hub.inject({method:'POST',headers:auth,url:path+'/ask',payload});
+  assert.equal(denied.statusCode,403);
+  assert.equal((await call(path+'/ask',{...payload,noteDraft:{mode:'replace',revision:noteRevision+1}})).statusCode,409);
+  assert.equal((await call(path+'/ask',{...payload,noteDraft:{mode:'selection',revision:noteRevision}})).statusCode,409);
+  const result=await call(path+'/ask',payload);
+  assert.match(result.body,/"type":"done"/);
+  assert.equal((await reading()).note,'Original');
+  assert.equal((await reading()).turns.length,0);
+  assert.equal(calls,1);
 });

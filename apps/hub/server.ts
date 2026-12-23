@@ -13,7 +13,8 @@ import { ASSET_NAME } from './asset-cleanup.ts';
 import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
-import { extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { selectionOnly } from '../../shared/note-assist.ts';
+import { sourceChunks, extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { openCodex, scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
@@ -139,7 +140,10 @@ async function readParserResponse(response: Response) {
     reader.releaseLock();
   }
 }
-const askRequest = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
+const askRequest = questionFields.extend({
+  generateImage:z.literal(true).optional(),
+  noteDraft:z.strictObject({mode:z.enum(['append','replace','selection']),revision:z.int().nonnegative()}).optional(),
+  contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
 function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T {
   if (!input.replaceTurnId || input.selection || input.ephemeral) return input;
   const turns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
@@ -399,6 +403,22 @@ export function createHub(options: HubOptions) {
     if (file === 'reading-lab.html') reply.header('Content-Security-Policy', "sandbox allow-scripts; frame-ancestors 'self'");
     return sendWorkbenchFile(reply, join('assets', file));
   });
+
+  async function* renderImage(prompt:string, model:string|undefined, signal:AbortSignal, usage?:Question['cliUsage']) {
+    if (!runtime.answer || runtime.protocol!=='codex-cli') throw new HttpError(400,'请先连接支持生成图片的 Codex CLI');
+    const session=await openCodex(model || runtime.configuredModel,signal,undefined,undefined,usage,true);
+    if (!session) throw new HttpError(400,'Codex 生图不可用');
+    try {
+      let image='';
+      for await (const part of session.run('Generate one PNG image with the image generation tool. Prompt: '+JSON.stringify(prompt))) {
+        if (part.kind==='text') image=part.text;
+        if (part.kind==='usage') yield part;
+      }
+      signal.throwIfAborted();
+      if (!image) throw new HttpError(502,'Codex 没有返回图片');
+      yield {kind:'text' as const,text:store.saveAsset(image)};
+    } finally { session.close(); }
+  }
 
   function streamAI(
     reply: FastifyReply, sourceId: string,
@@ -1161,7 +1181,7 @@ export function createHub(options: HubOptions) {
         const answer = runtime.answer;
         if (!answer) throw new HttpError(503, '请先在设置中配置模型');
         const parsed = askRequest.parse(request.body);
-        if (parsed.cliUsage) requireSettingsToken(request.headers['x-pellucid-settings-token']);
+        if (parsed.cliUsage || parsed.noteDraft || parsed.generateImage) requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const sourceId = id(request);
         const reading = store.reading(sourceId);
         const input = resolveQuestion(restoreTurnSelection(parsed, reading));
@@ -1173,13 +1193,40 @@ export function createHub(options: HubOptions) {
         if (input.replaceTurnId && !input.ephemeral && !sessionTurns.some(turn => turn.id === input.replaceTurnId)) {
           throw new HttpError(404, '找不到要更新的问答记录');
         }
+        if (input.generateImage) {
+          if (input.noteDraft || input.selection || input.presentation || (input.mode??'qa')!=='qa' ||
+              input.contextHash || input.excludeCitationIds?.length || input.question.length>4000)
+            throw new HttpError(400,'请仅使用 4000 字以内的图片描述');
+          // This route receives only the typed prompt. No library, tools, history or implicit attachment.
+          return streamAI(reply,sourceId,signal=>renderImage(input.question,input.model,signal,input.cliUsage),asset=>{
+            const result={question:input.question,answer:'![Pellucid](assets/'+asset+')',createdAt:new Date().toISOString(),
+              selection:null,citations:[]};
+            const turn={...result,id:input.replaceTurnId ?? input.id,sessionId:input.sessionId};
+            return {type:'done',turn:input.ephemeral ? turn : input.replaceTurnId ?
+              store.reviseTurn(sourceId,input.replaceTurnId,result) : store.saveTurn(sourceId,turn)};
+          });
+        }
         // Share the current immutable version between evidence selection and agent metadata.
         let archive: string | undefined;
         const document = {
+          chunks: sourceChunks(),
           archive: () => archive ??= store.archive(sourceId, reading.source.versionId),
-          index: input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
+          index: !selectionOnly(input) && input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
         };
+        const draft=input.noteDraft;
+        if (draft) {
+          if (input.replaceTurnId || input.includeNotes===false || input.excludeCitationIds?.length || (input.mode??'qa')!=='qa')
+            throw new HttpError(400,'当前范围不支持修改笔记');
+          if (reading.noteRevision!==draft.revision) throw new HttpError(409,'笔记已更改，请重新发送');
+          if (draft.mode==='selection' && (!input.selection?.note || !input.selection.exact ||
+            reading.note?.slice(input.selection.start,input.selection.start+input.selection.exact.length)!==input.selection.exact))
+            throw new HttpError(409,'选区已更改，请重新选择');
+          if (draft.mode==='replace' && (reading.note?.length ?? 0)>runtime.maxContextChars)
+            throw new HttpError(400,'笔记较长，请选中要修改的部分再发送');
+        }
         const context = aiContext(reading, input, document);
+        if (draft && draft.mode!=='selection') context.previousNote=draft.mode==='replace'
+          ? reading.note ?? '' : (reading.note ?? '').slice(-2500);
         if (input.contextHash && context.hash !== input.contextHash) throw new HttpError(409, '资料已更新，请重新发送');
         const images = context.imageAssets.map(name => {
           const image = store.readAssetDataUrl(name);
@@ -1198,7 +1245,7 @@ export function createHub(options: HubOptions) {
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
-          ...(!input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
+          ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
             stageNote(markdown: string) { noteAddition ??= markdown; },
           } : {}),
           ...(!input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length ? {
@@ -1223,7 +1270,7 @@ export function createHub(options: HubOptions) {
             ...(scope?.library ? { libraryCount: store.sourceCount() } : {}),
           },
           getOutline: async () => {
-            const index = pdfIndex?.digest ? store.pdfIndex(reading.source.versionId) : undefined;
+            const index = pdfIndex?.digest ? pdfIndex : undefined;
             if (!index) return extractDocumentOutline(activeMarkdown);
             const headings = index.headings.map(({ title, page, level }) => ({ text: title, page, level }));
             const samples = [...new Set(headings.length ? headings.map(item => item.page)
@@ -1231,8 +1278,8 @@ export function createHub(options: HubOptions) {
             const pages = store.pdfSamples(reading.source.versionId,samples);
             return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
           },
-          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive),
-          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive),
+          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive, document),
+          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive, document),
           getNotesAndAnnotations: async () => {
             const latest = store.noteSummary(sourceId);
             return {
@@ -1350,22 +1397,11 @@ export function createHub(options: HubOptions) {
         requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const {prompt,model}=z.strictObject({prompt:z.string().trim().min(1).max(4000),model:questionFields.shape.model}).parse(request.body);
         const key=store.source(id(request)).id+':note-ai';
-        if (!runtime.answer || runtime.protocol!=='codex-cli') throw new HttpError(400,'请先连接支持生成图片的 Codex CLI');
         if (running.has(key)) throw new HttpError(409,'请等待上一次生成结束');
         running.add(key);
         const {signal,cleanup}=requestAbortSignal(reply,300_000);
         try {
-          const session=await openCodex(model || runtime.configuredModel,signal,undefined,undefined,false,true);
-          if (!session) throw new HttpError(400,'Codex 生图不可用');
-          try {
-            let image='';
-            for await (const part of session.run('Generate one PNG image with the image generation tool. Prompt: '+JSON.stringify(prompt))) {
-              if (part.kind==='text') image=part.text;
-            }
-            signal.throwIfAborted();
-            if (!image) throw new HttpError(502,'Codex 没有返回图片');
-            return {asset:store.saveAsset(image)};
-          } finally { session.close(); }
+          for await (const part of renderImage(prompt,model,signal)) if (part.kind==='text') return {asset:part.text};
         } finally { cleanup(); running.delete(key); }
       });
       api.post('/note/excerpt', (request, reply) => {

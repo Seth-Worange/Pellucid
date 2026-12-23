@@ -220,44 +220,48 @@ export function rankPassagesByRelevance(
   const totalDocs = candidates.length;
   if (!totalDocs || (!terms.length && compactQuery.length < 2)) return [];
 
-  const loweredDocs = candidates.map(c => c.toLowerCase());
-  const dfMap = new Map<string, number>();
-  for (const term of terms) {
-    let df = 0;
-    for (const doc of loweredDocs) {
-      if (doc.includes(term)) df++;
+  // Count once per term/document. Keep the original BM25 weights, input
+  // order for ties and non-overlapping occurrence semantics.
+  const low = candidates.map(c => c.toLowerCase());
+  const scores = new Float64Array(totalDocs);
+  const matched = new Uint32Array(totalDocs);
+  const frequency = new Uint32Array(totalDocs);
+  if (compactQuery.length >= 2) {
+    for (let i=0; i<totalDocs; i++) {
+      const text=low[i]!;
+      if (text.length>=compactQuery.length && text.replace(/\s+/g,'').includes(compactQuery)) scores[i]=8;
     }
-    dfMap.set(term, df);
+  }
+  for (const term of terms) {
+    let df=0;
+    for (let i=0;i<totalDocs;i++) {
+      const tf=countOccurrences(low[i]!,term);
+      frequency[i]=tf;
+      if (tf) df++;
+    }
+    if (!df) continue;
+    const weight=Math.log(1+totalDocs/(1+df))+0.6;
+    for (let i=0;i<totalDocs;i++) {
+      const tf=frequency[i]!;
+      if (!tf) continue;
+      matched[i]=matched[i]!+1;
+      scores[i]=scores[i]! + weight*(0.6+tf/(tf+1.2));
+    }
   }
 
-  const scored = candidates.map((text, idx) => {
-    const low = loweredDocs[idx]!;
-    let score = 0;
-    if (compactQuery.length >= 2) {
-      const compactDoc = low.replace(/\s+/g, '');
-      if (compactDoc.includes(compactQuery)) score += 8;
-    }
-    let matchedTerms = 0;
-    for (const term of terms) {
-      const tf = countOccurrences(low, term);
-      if (tf > 0) {
-        matchedTerms++;
-        const idf = Math.log(1 + totalDocs / (1 + (dfMap.get(term) ?? 0)));
-        const bm25Tf = tf / (tf + 1.2);
-        score += (idf + 0.6) * (0.6 + bm25Tf);
-      }
-    }
-    if (matchedTerms > 0 && terms.length > 0) {
-      score += (matchedTerms / terms.length) * 3;
-    }
-    return { text, idx, score };
-  });
-
-  return scored
-    .filter(item => item.score > 0)
-    .sort((a, b) => b.score - a.score || a.idx - b.idx)
-    .slice(0, limit)
-    .map(item => item.text);
+  // Retrieval only needs a handful of winners, even for book-length input.
+  const best:number[]=[];
+  if (limit<=0) return [];
+  for (let i=0;i<totalDocs;i++) {
+    const score=scores[i]!+(matched[i] ? matched[i]!/terms.length*3 : 0);
+    if (!score || (best.length>=limit && scores[best[best.length-1]!]!>=score)) continue;
+    scores[i]=score;
+    let j=best.length;
+    while (j && scores[best[j-1]!]!<score) j--;
+    best.splice(j,0,i);
+    if (best.length>limit) best.pop();
+  }
+  return best.map(i=>candidates[i]!);
 }
 
 function inferMarkdownTitle(markdown: string, fallback: string, plain = false) {

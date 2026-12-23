@@ -1,4 +1,4 @@
-import { AiDraft } from './AiDraft.tsx';
+import { generatedAsset, imageIntent, selectionOnly, requestedDraft, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useCliUsageEnabled } from './CliUsage.tsx';
 import type { CliUsage } from '../../../shared/protocol.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
@@ -60,7 +60,7 @@ const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.P
 type Section = 'annotations' | 'questions' | 'note';
 export type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
 export type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
-type ChatComposerDraft = { question: string; selection?: Anchor; queue: QueuedQuestion[] };
+type ChatComposerDraft = { imageChoice?: boolean; question: string; selection?: Anchor; queue: QueuedQuestion[] };
 const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
 
 function tightRect(range: Range) {
@@ -130,8 +130,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   const [activeSection, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
   const section = (isStandaloneNote(reading?.source) || noteTab) && activeSection === 'note' ? 'questions' : activeSection;
-  // Delay rendering the conversation history until first use, then preserve its scroll and draft.
   const [chatOpened, setChatOpened] = useState(section === 'questions');
+  // Mount the composer during idle time. History stays virtualized while hidden.
+  useEffect(() => {
+    if (chatOpened || !reading || !active || !showRight) return;
+    const task = requestIdleCallback(() => setChatOpened(true), { timeout: 900 });
+    return () => cancelIdleCallback(task);
+  }, [active, showRight, chatOpened, !!reading]);
   const setSection = useCallback((next: Section) => {
     if (next === 'questions') setChatOpened(true);
     selectSection(next);
@@ -191,8 +196,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const excerptRequest = useRef<AbortController | null>(null);
   useEffect(() => () => excerptRequest.current?.abort(), [sourceId]);
   const [noteTarget, setNoteTarget] = useState<Anchor>();
-  const [imagePrompt, setImagePrompt] = useState(false);
-  const usageEnabled = useCliUsageEnabled() && hubStatus.aiProtocol === 'codex-cli';
+  const [imageChoice, setImageChoice] = useState<boolean>();
+  const usageChoice = useCliUsageEnabled();
+  const usageEnabled = isCliProtocol(hubStatus.aiProtocol) && usageChoice;
   const [cliUsage, setCliUsage] = useState<CliUsage>();
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const openAnnotation = useCallback((id: string) => {
@@ -340,18 +346,31 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const noteAnnotations = useMemo(() => reading?.annotations.filter(a => a.anchor.note) ?? [], [reading?.annotations]);
   const documentAnnotations = useMemo(() => reading?.annotations.filter(a => !a.anchor.note) ?? [], [reading?.annotations]);
   useEffect(() => { if (standalone && !openSectionHint) setSection('questions'); }, [standalone, setSection, openSectionHint]);
-  useEffect(() => { setCliUsage(undefined); }, [usageEnabled, activeModel, chatSessionId, sourceId]);
+  useEffect(() => { setCliUsage(undefined); }, [usageEnabled, hubStatus.aiProtocol, activeModel, chatSessionId, sourceId, ephemeralMode]);
   const note = noteView.body;
-  const noteVisible=!!reading && (centerNote ? showReader && (active || !!splitHeader) : active && showRight && section==='note');
+  const [suggestion,setSuggestion]=useState<NoteSuggestion>();
+  const applySuggestion=useRef<((item:NoteSuggestion)=>boolean)|null>(null);
+  const [acceptPending,setAcceptPending]=useState(false);
+  useEffect(()=>{ setSuggestion(undefined); setAcceptPending(false); },[ephemeralMode,chatSessionId,sourceId]);
+  const noteVisible=!!reading && (centerNote || (active && showRight && section==='note'));
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
     onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
-    visible:noteVisible});
+    visible:noteVisible, resume:active && centerNote && showReader});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
   const [noteSource, setNoteSource] = useState(false);
-  useEffect(() => {
-    if (noteAccess.readOnly) setNoteSource(false);
-  }, [noteAccess.readOnly]);
+  const staleSuggestion=!!suggestion && (noteEditor.revision()!==suggestion.revision || noteView.status!=='saved' || note!==suggestion.before);
+  useLayoutEffect(()=>{
+    if (!acceptPending || noteAccess.starting) return;
+    setAcceptPending(false);
+    if (!suggestion || staleSuggestion || !canEditNote || !active || !centerNote || adoptingProposal ||
+        !applySuggestion.current?.(suggestion)) {
+      setError(noteAccess.message ?? L(locale,'未写入，请检查笔记版本、长度和编辑权限。','Not applied. Check note version, size and edit access.'));
+      return;
+    }
+    setSuggestion(undefined);
+    void noteEditor.save().catch(err=>setError(String(err.message)));
+  },[acceptPending,noteAccess.starting,suggestion,staleSuggestion,canEditNote,active,centerNote,adoptingProposal,noteEditor,locale]);
   const canPublishDraft = !busy && noteReady && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
   useLayoutEffect(() => {
@@ -880,16 +899,17 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     }
   }
 
-  async function runAskStream(input: Question, signal: AbortSignal) {
-    setStreamStatus('');
+  async function runAskStream(input: Question, signal: AbortSignal, snapshot?:{body:string;revision:number}) {
+    setStreamStatus(input.generateImage ? L(locale,'正在生成图片…','Generating image…') : '');
     setStreamSteps([]);
     setCliUsage(undefined);
     let deliveryKey: string | undefined;
     let showingStatus = false;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
-      method: 'POST', signal, headers: usageEnabled ? { 'X-Pellucid-Cli-Usage': '1' } : undefined,
-      body: JSON.stringify(usageEnabled ? { ...input, cliUsage: true } : input),
+      method: 'POST', signal, headers: { ...(usageEnabled && { 'X-Pellucid-Cli-Usage': '1' }), ...(input.noteDraft && { 'X-Pellucid-Note-Draft': '1' }),
+        ...(input.generateImage && { 'X-Pellucid-Generate-Image': '1' }) },
+      body: JSON.stringify(usageEnabled ? { ...input, cliUsage: usageEnabled } : input),
     });
     await consumeSSE<AnswerEvent>(res, event => {
       signal.throwIfAborted();
@@ -905,10 +925,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         setCliUsage(previous => ({ ...previous, ...event.usage }));
       }
       if (event.type === 'thinking' || event.type === 'delta') {
+        if (input.generateImage) return;
         if (showingStatus) { showingStatus = false; setStreamStatus(''); }
         chatPreview.append(event.type, event.text);
       }
       if (event.type === 'done') {
+        if (usageEnabled) setCliUsage(previous=>previous ?? {});
         setStreamStatus('');
         setStreamSteps([]);
         deliveryKey = event.deliveryKey;
@@ -922,6 +944,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         const doneTurn = event.turn.createdAt
           ? event.turn
           : { ...event.turn, createdAt: new Date().toISOString() };
+        if (input.generateImage && snapshot && generatedAsset(doneTurn.answer)) {
+          setSuggestion(noteSuggestion('append',snapshot.revision,snapshot.body,doneTurn.answer));
+        }
+        if (input.noteDraft && snapshot) {
+          setSuggestion(noteSuggestion(input.noteDraft.mode,snapshot.revision,snapshot.body,doneTurn.answer,input.selection));
+        }
         if (input.replaceTurnId) {
           const targetId = input.replaceTurnId;
           if (input.ephemeral) {
@@ -974,7 +1002,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         const kinds = reading?.turns.length ? ['conversation'] : ['conversation', 'project'];
         const title = (kind: string) => api(`${path}/chat-title`, token, { ...metadata, kind })
           .then(() => onChatProjectsChanged()).catch(() => {});
-        if (activeProtocol === 'codex-cli') {
+        if (isCliProtocol(activeProtocol)) {
           // Keep automatic titles out of the foreground and avoid spinning up two CLIs together.
           void (async () => {
             for (const kind of kinds) {
@@ -991,6 +1019,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     if (!composerRef.current.question.trim() && !composerRef.current.selection) {
       composerRef.current = { question: item.input.question, selection: item.input.selection };
       setQuestion(item.input.question);
+      setImageChoice(!!item.input.generateImage);
       setSelection(item.input.selection);
       return true;
     }
@@ -1022,14 +1051,32 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setError('');
     let ok = false;
     try {
-      if (standalone) await noteEditor.save();
+      if (effectiveInput.generateImage) {
+        const saved=centerNote ? await noteEditor.save() : undefined;
+        controller.signal.throwIfAborted();
+        await runAskStream(effectiveInput,controller.signal,saved);
+        ok=true;
+        return;
+      }
+      const draftMode=desktopBridge && centerNote && !effectiveInput.replaceTurnId && !effectiveInput.presentation &&
+        !effectiveInput.selection?.imageAsset && !effectiveInput.excludeCitationIds?.length && effectiveInput.includeNotes!==false
+        ? requestedDraft(effectiveInput.question,effectiveInput.selection,!note.trim()) : undefined;
+      const saved=standalone || draftMode ? await noteEditor.save() : undefined;
+      setSuggestion(undefined);
+      if (saved && draftMode) {
+        // A draft is a single preview, including in temporary chats. Do not send
+        // an unrelated article or a second copy of the same note as evidence.
+        effectiveInput={...effectiveInput,noteDraft:{mode:draftMode,revision:saved.revision},
+          includeDocument:!standalone && /原文|文章|论文|这份资料|article|paper|document/i.test(effectiveInput.question),
+          includeNotes:true,includeLibrary:false,webSearch:false};
+      }
       if (effectiveInput.ephemeral) {
         const turns = temporaryTurns.current;
         const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
         effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
           .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
       }
-      if (inLiveWeb && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
+      if (inLiveWeb && !selectionOnly(effectiveInput) && effectiveInput.includeDocument!==false && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
         const snap = await webLiveRef.current.extractPage();
         if (snap && snap.text.trim().length > 0) {
           effectiveInput = {
@@ -1039,7 +1086,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         }
       }
       controller.signal.throwIfAborted();
-      await runAskStream(effectiveInput, controller.signal);
+      await runAskStream(effectiveInput, controller.signal, saved);
       ok = true;
     } catch (err) {
       const returnedToComposer = item.input.replaceTurnId ? false : restoreQuestion(item);
@@ -1057,17 +1104,18 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       setPendingQuestion(undefined);
       setPendingSelection(undefined);
       chatPreview.finish(!ok && !controller.signal.aborted);
+      advanceQueue.current=ok;
     }
-    advanceQueue.current=ok;
   }
 
   function saveChatComposer(): ChatComposerDraft {
     const draft = composerRef.current;
-    return { ...draft, queue: queuedRef.current };
+    return { ...draft, imageChoice, queue: queuedRef.current };
   }
 
   function loadChatComposer(next?: ChatComposerDraft) {
     composerRef.current = { question: next?.question ?? '', selection: next?.selection };
+    setImageChoice(next?.imageChoice);
     setQuestion(composerRef.current.question);
     setSelection(composerRef.current.selection);
     updateQueue(() => next?.queue ?? []);
@@ -1100,7 +1148,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       loadChatComposer(chatDrafts.current.get(chatSessionId));
     } else {
       chatDrafts.current.set(chatSessionId, saveChatComposer());
-      loadChatComposer(temporaryDraft.current);
+      const draft = temporaryDraft.current;
+      const current = composerRef.current;
+      loadChatComposer(draft?.question || draft?.selection || draft?.queue.length ? draft : { ...current, imageChoice, queue: [] });
     }
     setEphemeralMode(!ephemeralMode);
   }
@@ -1155,13 +1205,24 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const requestEffort = requestEfforts?.includes(reasoningEffort) ? reasoningEffort : 'auto';
 
   const aiOptions = ai ? { path, token, locale, model: requestModel || undefined, reasoningEffort: requestEffort } : undefined;
-  const canGenerate = !!ai && activeProtocol === 'codex-cli';
+  const canGenerate = !!desktopBridge && !!ai && activeProtocol === 'codex-cli';
+  const wantsImage=(text:string)=>canGenerate && !selection && (imageChoice ?? imageIntent(text));
+  useEffect(()=>{if (!canGenerate || selection) setImageChoice(undefined);},[canGenerate,selection]);
+  function startImage(description:string) {
+    if (selection) { setError(L(locale,'请先移除提问中的附件','Remove the current attachment first')); return; }
+    if (!question.trim() && description) setQuestion(description);
+    setImageChoice(true);
+    onOpenRight();
+    setSection('questions');
+    setFocusComposerSeq(n=>n+1);
+  }
 
   function submitQuestion(text: string) {
     const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
     if (!clean ||  (busy && !streaming)) return;
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
+      ...(wantsImage(clean) && {generateImage:true}),
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
       ...(requestModel ? { model: requestModel } : {}),
       reasoningEffort: requestEffort,
@@ -1170,6 +1231,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     const item = { input };
     composerRef.current = { question: '', selection: undefined };
     setQuestion('');
+    setImageChoice(undefined);
     setSelection(undefined);
     if (pendingStream.current) updateQueue(items => [...items, item]);
     else void sendQuestionNow(item);
@@ -1184,6 +1246,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       ...(requestModel ? { model: requestModel } : {}),
       reasoningEffort: requestEffort,
       ...(ephemeralMode ? { ephemeral: true } : {}),
+      ...(canGenerate && !turn.selection && (generatedAsset(turn.answer) && questionText===turn.question || imageIntent(questionText)) && {generateImage:true}),
       replaceTurnId: turn.id,
       selection: turn.selection ?? undefined,
     };
@@ -1197,7 +1260,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   async function regenerateTurn(turn: Turn, presentation?: Question['presentation']) {
     if (chatBusy || pendingStream.current) return;
-    void sendQuestionNow({ input: { ...buildAskInput(turn.question, turn), presentation,
+    void sendQuestionNow({ input: { ...buildAskInput(turn.question, turn), presentation, ...(presentation && {generateImage:undefined}),
       ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer, ephemeralMode) } : {}) } });
   }
 
@@ -1584,6 +1647,17 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               {centerNote && (materialsExpanded || buildingCandidate) && basisPanel}
               {(wideDraft || centerNote) && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
               {(wideDraft || centerNote && !showRight) && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
+              {centerNote && suggestion && <div className="note-suggestion" data-liquid-glass="navigation" role="status">
+                <span>{staleSuggestion ? L(locale,'笔记已改变，请重新生成','Note changed. Generate again.')
+                  : L(locale,'修改稿见问答','Review the draft in chat')}</span>
+                <button className="ghost" type="button" onClick={()=>{setAcceptPending(false);setSuggestion(undefined);}}>{L(locale,'取消','Cancel')}</button>
+                {!staleSuggestion && <button className="primary" type="button" disabled={acceptPending || adoptingProposal || streaming || (!canEditNote && !noteAccess.begin)}
+                  onClick={()=>{setReviewingProposal(false);setAcceptPending(true);if(!canEditNote) noteAccess.begin?.();}}>
+                  {suggestion.mode==='selection' ? L(locale,'替换选区','Replace selection') :
+                    suggestion.mode==='append' || !suggestion.before ? generatedAsset(suggestion.insert.trim()) ? L(locale,'插入图片','Insert image') : L(locale,'写入笔记','Add to note')
+                      : L(locale,'替换笔记全文','Replace entire note')}
+                </button>}
+              </div>}
               {visibleProposal ? <div key={visibleProposal.id} className="organizer-draft-scroll" tabIndex={0}
                 role="region" aria-label={L(locale, '更新预览', 'Proposal preview')}>
                 {visibleProposal?.changes ? <NoteUpdateView
@@ -1605,17 +1679,17 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                     onOpenLink: openExternalHref,
                   }}
                 /> : <div className="prose organizer-paper">
-                  <DocumentMarkdown citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
+                  <DocumentMarkdown onAskImage={handleDocumentAskImage} citations={organizer?.citations} onCite={locateCitation} markdown={cleanNoteReferences(visibleProposal?.body ?? note, new Set((visibleProposal?.citations ?? organizer?.citations ?? []).map(c => c.id)))} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openExternalHref} />
                   <NoteSources citations={visibleProposal?.citations ?? organizer?.citations} en={locale === 'en'}
                     onCite={openCitationSource} />
                 </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
-                  <LiveNoteEditor aiOptions={aiOptions} canGenerate={canGenerate} annotations={noteAnnotations}
+                  <LiveNoteEditor applySuggestion={applySuggestion} askImage={(asset,alt)=>handleDocumentAskImage({asset,alt})} aiOptions={aiOptions} generateImage={canGenerate ? startImage : undefined} annotations={noteAnnotations}
                     target={noteReady ? noteTarget : undefined} onTargetHandled={() => setNoteTarget(undefined)} onToolbar={setToolbar} host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
                     toggleSource={() => setNoteSource(v => !v)} starting={noteAccess.starting}
                     begin={noteReady && !adoptingProposal ? noteAccess.begin : undefined}
                     disabled={!canEditNote || adoptingProposal} autoFocus={active && centerNote && showReader}
-                    hideTools={noteAccess.readOnly}
+                    hideTools={noteAccess.readOnly && !noteAccess.starting}
                     hint={standalone ? L(locale, '开始写作…', 'Start writing…') : L(locale, '写下你的想法，或生成阅读笔记…', 'Write a thought or generate a reading note…')}
                     onChange={noteEditor.edit} onSave={() => void perform(() => noteEditor.save())} onError={setError}
                     upload={async file => {
@@ -1881,11 +1955,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         selecting={toolbar?.mode === 'create'} count={reading.annotations.length} ai={!!ai}
         open={setSection} finish={endGuide} />
     </Suspense>}
-    {imagePrompt && aiOptions && canGenerate && <AiDraft {...aiOptions} image attach text="" onClose={() => setImagePrompt(false)}
-      accept={asset => {
-        setSelection(imageAttachmentAnchor(asset, L(locale, '生成的图片', 'Generated image')));
-        setFocusComposerSeq(n => n + 1);
-      }} />}
     <FloatingToolbar
       onOpenExternal={openExternalHref}
       translationToken={translateSelection && active ? token : undefined}
@@ -2053,8 +2122,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             >
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
-              usage={usageEnabled ? cliUsage : undefined}
-              onGenerateImage={canGenerate && !selection ? () => setImagePrompt(true) : undefined}
+              usage={usageEnabled ? cliUsage ?? null : undefined}
+              imageMode={wantsImage(question)}
+              onGenerateImage={canGenerate && !selection ? () => {
+                setImageChoice(!wantsImage(question));setFocusComposerSeq(n=>n+1);
+              } : undefined}
               key={chatSessionId ?? 'original'}
               targetTurnId={chatTarget?.chat?.turnId}
               active={active && showRight && section === 'questions'}
@@ -2123,6 +2195,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 setChatError(null);
                 composerRef.current = { question: '', selection: undefined };
                 setQuestion('');
+                setImageChoice(undefined);
                 setSelection(undefined);
                 void sendQuestionNow(retry);
               } : undefined}

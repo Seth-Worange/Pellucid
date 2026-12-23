@@ -1,3 +1,5 @@
+import type { CliUsage } from '../../shared/protocol.ts';
+import { readCliUsage } from './cli-usage.ts';
 import { codexSession } from './codex-session.ts';
 import { execFile, spawn } from 'node:child_process';
 import desktop from '../desktop/package.json' with { type: 'json' };
@@ -6,7 +8,7 @@ import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { CLI_PROVIDER_LABELS, REASONING_EFFORTS, type LocalAiProvider, type ModelOption, type ReasoningEffort } from '../../shared/protocol.ts';
+import { CLI_PROVIDER_LABELS, REASONING_EFFORTS, type CliProtocol, type LocalAiProvider, type ModelOption, type ReasoningEffort } from '../../shared/protocol.ts';
 import { resolveLiveProxyUrl } from './proxy.ts';
 import { openCodeBase } from '../../shared/opencode.ts';
 import { HttpError } from './store.ts';
@@ -136,6 +138,16 @@ async function cliEnv() {
   if (proxy) for (const key of Object.keys(env)) if (/^https?_proxy$/i.test(key)) delete env[key];
   return proxy ? { ...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy } : env;
 }
+
+// Keep discovery and proxy resolution scoped to one user request. CLI calls
+// still get a fresh working directory and cannot inherit another chat's state.
+export async function resolveCliLaunch(protocol:CliProtocol) {
+  const path=protocol==='codex-cli' ? findCliBinary('codex')
+    : protocol==='claude-cli' ? findCliBinary('claude') : findWorkCli(protocol);
+  const [bin,env]=await Promise.all([path,cliEnv()]);
+  return {bin,env};
+}
+type CliLaunch=Awaited<ReturnType<typeof resolveCliLaunch>>;
 
 type CodexCatalog = { models: ModelOption[]; loggedIn: boolean; defaultModel?: string; modelError?: string };
 let lastCodexCatalog: { bin: string; value: CodexCatalog; time: number } | undefined;
@@ -512,10 +524,10 @@ let legacyCodex: { bin: string; until: number } | undefined;
 // Only an initialization failure may select the legacy exec path. Never
 // resubmit a turn after any model input has crossed the process boundary.
 export async function openCodex(model:string | undefined, signal:AbortSignal,
-  images?:string[], effort?:ReasoningEffort, usage=false, image=false) {
+  images?:string[], effort?:ReasoningEffort, usage=false, image=false, launch?:CliLaunch) {
   const clean=model?.trim();
   if (clean && !SAFE_MODEL_RE.test(clean)) throw new HttpError(400,'Codex 模型名称格式无效');
-  const [bin,env]=await Promise.all([findCliBinary('codex'),cliEnv()]);
+  const {bin,env}=launch ?? await resolveCliLaunch('codex-cli');
   if (!bin) throw new HttpError(502,'未找到本机 Codex CLI');
   signal.throwIfAborted();
   if (!image && legacyCodex?.bin === bin && Date.now() < legacyCodex.until) return;
@@ -557,14 +569,13 @@ export async function* runCodexCli(
   model: string | undefined,
   signal: AbortSignal,
   images?: string[],
-  reasoningEffort?: ReasoningEffort,
+  reasoningEffort?: ReasoningEffort, report?: CliUsage, launch?: CliLaunch,
 ): AsyncIterable<string | { kind: 'thinking' | 'text'; text: string }> {
-  const bin = await findCliBinary('codex');
+  const {bin,env}=launch ?? await resolveCliLaunch('codex-cli');
   if (!bin) throw new HttpError(502, '未找到本机 codex 命令，请先安装并运行 codex login');
   const cleanModel = model?.trim();
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, 'Codex 模型名称格式无效');
 
-  const env = await cliEnv();
   signal.throwIfAborted();
   const workDir = mkdtempSync(join(tmpdir(), 'pellucid-codex-'));
   try {
@@ -608,6 +619,7 @@ export async function* runCodexCli(
         let event: Record<string, unknown>;
         try { event = JSON.parse(line); } catch { continue; }
         if (!event || typeof event !== 'object') continue;
+        if (report) readCliUsage(event,report);
         if (event.type === 'error' && typeof event.message === 'string') lastError = event.message;
         if (event.type === 'turn.failed') {
           const error = event.error as { message?: unknown } | undefined;
@@ -654,19 +666,18 @@ export async function* runCodexCli(
 export async function* runClaudeCli(
   prompt: string,
   model: string | undefined,
-  signal: AbortSignal,
+  signal: AbortSignal, report?: CliUsage, launch?: CliLaunch,
 ): AsyncIterable<string> {
-  const bin = await findCliBinary('claude');
+  const {bin,env}=launch ?? await resolveCliLaunch('claude-cli');
   if (!bin) throw new HttpError(502, '未找到本机 claude 命令，请先安装并登录 Claude Code');
   const cleanModel = model?.trim();
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, 'Claude CLI 模型名称格式无效');
 
   const workDir = mkdtempSync(join(tmpdir(), 'pellucid-claude-'));
   try {
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--bare', '--no-session-persistence',
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--bare', '--no-session-persistence',
       '--tools', '', '--strict-mcp-config', '--disallowedTools', 'mcp__*'];
     if (cleanModel) args.push('--model', cleanModel);
-    const env = await cliEnv();
     signal.throwIfAborted();
     const child = spawnCli(bin, args, { cwd: workDir, env });
     child.stdout.setEncoding('utf8');
@@ -712,7 +723,16 @@ export async function* runClaudeCli(
       if (!line.startsWith('{')) return;
       let ev: Record<string, unknown>;
       try { ev = JSON.parse(line) as Record<string, unknown>; } catch { return; }
-      if (ev.type === 'assistant' && ev.message && typeof ev.message === 'object') {
+      if (!ev || typeof ev !== 'object') return;
+      if (report) readCliUsage(ev,report);
+      if (ev.type === 'stream_event') {
+        const event = ev.event as { type?:string; delta?:{ type?:string; text?:unknown } } | undefined;
+        const text=event?.delta?.text;
+        if (event?.type==='content_block_delta' && event.delta?.type==='text_delta' && typeof text==='string') {
+          emitted+=text;
+          push(text);
+        }
+      } else if (ev.type === 'assistant' && ev.message && typeof ev.message === 'object') {
         const content = (ev.message as { content?: unknown }).content;
         if (Array.isArray(content)) {
           const text = content
@@ -731,9 +751,9 @@ export async function* runClaudeCli(
       } else if (ev.type === 'result') {
         if (ev.is_error === true || typeof ev.subtype === 'string' && ev.subtype.startsWith('error')) {
           resultError = typeof ev.result === 'string' && ev.result.trim() ? ev.result : 'Claude CLI 未完成本轮对话';
-        } else if (typeof ev.result === 'string' && !emitted) {
+        } else if (typeof ev.result === 'string' && ev.result.startsWith(emitted)) {
+          push(ev.result.slice(emitted.length));
           emitted = ev.result;
-          push(ev.result);
         }
       }
     };
@@ -807,13 +827,13 @@ function prepareHarness(cwd: string, env: NodeJS.ProcessEnv) {
 }
 
 export async function* runWorkCli(protocol: WorkCli, prompt: string, model: string | undefined, signal: AbortSignal,
-  reasoningEffort?: ReasoningEffort): AsyncIterable<string> {
+  reasoningEffort?: ReasoningEffort, report?: CliUsage, launch?: CliLaunch): AsyncIterable<string> {
   const name = CLI_PROVIDER_LABELS[protocol];
-  const bin = await findWorkCli(protocol);
+  const {bin,env:baseEnv}=launch ?? await resolveCliLaunch(protocol);
+  const env={...baseEnv};
   if (!bin) throw new HttpError(502, `未找到本机 ${name}，请安装官方 CLI 后重新扫描`);
   const cleanModel = protocol === 'dsh-cli' ? undefined : model?.trim();
   if (cleanModel && !SAFE_MODEL_RE.test(cleanModel)) throw new HttpError(400, '本机模型名称格式无效');
-  const env = await cliEnv();
   signal.throwIfAborted();
   // On macOS the child sees /private/var even when TMPDIR starts with /var.
   const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), 'pellucid-work-cli-'));
@@ -859,6 +879,7 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
         signal.throwIfAborted();
         let event;
         try { event = JSON.parse(line); } catch { continue; }
+        if (report) readCliUsage(event,report);
         if (harness) {
           // dsh reports intermediate assistant/tool turns and possibly truncated text.
           // Only the terminal event contains the complete, authoritative answer.

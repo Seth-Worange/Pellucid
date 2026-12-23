@@ -9,7 +9,7 @@ import {
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
+import { CLI_PROVIDER_LABELS, HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from '../../../shared/CustomSelect.tsx';
@@ -229,6 +229,9 @@ function AnimatedSegment<T extends string>({
   );
 }
 
+// Keep discovery results in the paired renderer only. Simultaneous opens share one scan.
+let localDiscovery: { token: string; providers?: LocalAiProvider[]; scanned?: number;
+  pending?: Promise<{ providers:LocalAiProvider[] }> } | undefined;
 export function SettingsModal({
   autoSourceTitle, setAutoSourceTitle, translateSelection, setTranslateSelection,
   quitOnClose, setQuitOnClose,
@@ -297,7 +300,7 @@ export function SettingsModal({
   const [modelTarget, setModelTarget] = useState<'primary' | 'vision'>('primary');
   const [capHover, setCapHover] = useState<{ model: ModelOption; rect: DOMRect } | null>(null);
 
-  const [localProviders, setLocalProviders] = useState<LocalAiProvider[]>([]);
+  const [localProviders, setLocalProviders] = useState<LocalAiProvider[]>(() => localDiscovery?.token === token ? localDiscovery.providers ?? [] : []);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [scannedOnce, setScannedOnce] = useState(false);
 
@@ -395,12 +398,22 @@ export function SettingsModal({
     return () => { active = false; controller.abort(); window.clearTimeout(timer); window.clearTimeout(hint); };
   }, [apiFetch, applyView, token, loadingSettings, reload]);
 
-  const scanLocal = useCallback(async () => {
+  const scanLocal = useCallback(async (force=true) => {
     if (!hasDesktopBridge) return;
+    if (!localDiscovery || localDiscovery.token !== token) localDiscovery={token};
+    const cache=localDiscovery;
+    if (!force && cache.providers && Date.now()-(cache.scanned ?? 0)<300_000) {
+      setLocalProviders(cache.providers);
+      return;
+    }
     setScanningLocal(true);
     setErrMsg('');
     try {
-      const res = await apiFetch<{ providers: LocalAiProvider[] }>('/v1/ai/local-scan', token);
+      const res = await (cache.pending ??= apiFetch<{ providers: LocalAiProvider[] }>('/v1/ai/local-scan', token)
+        .finally(()=>{cache.pending=undefined;}));
+      if (localDiscovery !== cache) return;
+      cache.providers=res.providers;
+      cache.scanned=Date.now();
       setLocalProviders(res.providers);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : L(locale, '扫描本机 AI 失败', 'Failed to scan local AI'));
@@ -412,7 +425,7 @@ export function SettingsModal({
   useEffect(() => {
     if (tab === 'local' && !scannedOnce && settingsReady && hasDesktopBridge) {
       setScannedOnce(true);
-      void scanLocal();
+      void scanLocal(false);
     }
   }, [hasDesktopBridge, scanLocal, scannedOnce, settingsReady, tab]);
 
@@ -1406,6 +1419,14 @@ export function SettingsModal({
 
                   <CliUsageSetting locale={locale} />
                   <div className="local-provider-list">
+                    {localProviders.length===0 && status.aiEnabled && isCliProtocol(status.aiProtocol) && (
+                      <article className="local-provider-card ready">
+                        <div className="local-provider-title"><strong>{CLI_PROVIDER_LABELS[status.aiProtocol]}</strong>
+                          <span className="mono status-tag-ok">{L(locale,'当前使用中','Active')}</span>
+                        </div>
+                        {status.aiModel && <p className="field-hint">{status.aiModel}</p>}
+                      </article>
+                    )}
                     {localProviders.map(provider => {
                       const isCurrent = status.aiEnabled && (provider.id === 'opencode'
                         ? !isCliProtocol(status.aiProtocol) && !!openCodePlan(savedBaseUrl)

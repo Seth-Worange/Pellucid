@@ -247,6 +247,7 @@ export function createNoteEditor(
     },
     setEditClient(value?:string) { client=value; },
     getSnapshot: () => view,
+    revision: () => saved?.revision,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

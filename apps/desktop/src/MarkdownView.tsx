@@ -123,7 +123,7 @@ const CodeBlock = memo(function CodeBlock({ lang, code, locale = 'zh' }: { lang:
 });
 
 const ASSET_PATH = /^assets\/([a-f0-9]{64}\.(?:png|jpg|webp))$/;
-const imageWidth = (md: string) => / "width=((?:[1-9]\d?|100)%)"\)/.exec(md)?.[1];
+const imageWidth = (md: string) => / "width=((?:[1-9]\d?|100)%)(?: align=(?:left|right|center))?"\)/.exec(md)?.[1];
 
 export function renderInline(
   raw: string,
@@ -356,7 +356,7 @@ function renderBlocks(
       const assetMatch = src.match(ASSET_PATH);
       if (assetMatch && options.token) {
         blocks.push(
-          <figure key={`img-${i}`} className="md-figure">
+          <figure key={`img-${i}`} className="md-figure" style={{alignItems: trimmed.endsWith('align=left")') ? 'flex-start' : trimmed.endsWith('align=right")') ? 'flex-end' : undefined}}>
             <InteractiveImage payload={{ asset: assetMatch[1]!, alt }} locale={locale} onAskImage={options.onAskImage}>
               {wrapLink(<AssetImage asset={assetMatch[1]!} token={options.token} alt={alt} locale={locale} width={imageWidth(trimmed)} />)}
             </InteractiveImage>

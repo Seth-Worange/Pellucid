@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Download, Ellipsis, FileText, FileType, Trash2, Type } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
-import { currentNoteFont, noteFonts, setNoteFont } from './typography.ts';
+import { currentNoteFont, noteFonts, setNoteFont, currentNoteScale, setNoteScale } from './typography.ts';
 
 export function NoteActions({ locale, disabled, saveFile, destination, publish, children, remove, title: noteTitle }: {
   locale: Locale; disabled: boolean; saveFile: (format: 'md' | 'pdf') => void;
@@ -15,6 +15,7 @@ export function NoteActions({ locale, disabled, saveFile, destination, publish, 
   const title = L(locale, '笔记选项与导出', 'Note options and export');
   const [choosingFont, setChoosingFont] = useState(false);
   const [selectedFont,selectFont]=useState(currentNoteFont);
+  const [scale, selectScale] = useState(currentNoteScale);
   const selected = choosingFont && selectedFont;
   const label = L(locale, '笔记字体', 'Note font');
   return <>
@@ -31,16 +32,24 @@ export function NoteActions({ locale, disabled, saveFile, destination, publish, 
       }}
       onClick={e => { if ((e.target as Element).closest('button')) e.currentTarget.hidePopover(); }}>
       <button type="button" aria-label={choosingFont ? L(locale,'返回笔记选项','Back to note options') : label}
-        onClick={e => { e.stopPropagation(); selectFont(currentNoteFont()); setChoosingFont(v => !v); }}>
+        onClick={e => { e.stopPropagation(); selectFont(currentNoteFont()); selectScale(currentNoteScale()); setChoosingFont(v => !v); }}>
         {choosingFont ? <ChevronLeft size={15}/> : <Type size={15}/>}{label}
         {!choosingFont && <ChevronRight size={14} className="note-menu-end"/>}
       </button>
       <hr/>
-      {selected ? noteFonts.map(font => <button type="button" key={font.id} aria-pressed={font === selected}
+      {selected ? <>{noteFonts.map(font => <button type="button" key={font.id} aria-pressed={font === selected}
         onClick={event => { event.stopPropagation(); setNoteFont(font); selectFont(font); }}>
         <span style={{fontFamily:font.family}} data-note-sample={font.id}>{L(locale,font.zh,font.en)}</span>
         {font === selected && <Check className="note-menu-end" size={15}/>}
-      </button>) : <>
+      </button>)}
+      <hr/>
+      <div className="note-scale" onClick={e => e.stopPropagation()}>
+        <label htmlFor={id+'-size'}>{L(locale,'全部笔记字号','All note sizes')}</label>
+        <button type="button" title={L(locale,'恢复默认字号','Reset size')} onClick={()=>{setNoteScale(100);selectScale(100);}}>{scale}%</button>
+        <input type="range" min={85} max={120} step={5} id={id+'-size'} value={scale} aria-valuetext={scale+'%'}
+          onChange={e=>{const size=e.target.valueAsNumber;setNoteScale(size);selectScale(size);}}/>
+      </div>
+      </> : <>
       {children}
       <button type="button" disabled={disabled} onClick={() => saveFile('md')}><FileText size={15}/>{L(locale, '导出 Markdown', 'Export Markdown')}</button>
       <button type="button" disabled={disabled} onClick={() => saveFile('pdf')}><FileType size={15}/>{L(locale, '导出 PDF', 'Export PDF')}</button>
