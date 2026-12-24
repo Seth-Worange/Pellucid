@@ -1,0 +1,31 @@
+.account-dialog.reference-dialog {
+  width:min(458px,calc(100vw - 32px));
+  padding:16px;
+  max-height:min(600px,calc(100dvh - 40px));
+}
+.reference-dialog[open] { display:flex; flex-direction:column; gap:12px; }
+.reference-dialog header, .reference-dialog label, .reference-option, .reference-new {
+  display:flex; align-items:center; gap:10px;
+}
+.reference-dialog header { padding-inline:4px 0; }
+.reference-dialog header h3 { margin:0 auto 0 0; font-size:1.08rem; }
+.reference-dialog label { padding:0 12px; border:1px solid var(--divider); border-radius:10px; color:var(--ink-secondary); background:var(--hover); }
+.reference-dialog label:focus-within { border-color:var(--sky); }
+.reference-dialog label input { flex:1; border:none; box-shadow:none; background:none; outline:none; padding:10px 0; }
+.reference-list { overflow:auto; min-height:48px; scrollbar-gutter:stable; margin-right:-10px; }
+.reference-list > p { margin:12px; text-align:center; }
+.reference-list h4 { margin:5px 9px 6px; color:var(--ink-secondary); font-size:.87rem; font-weight:550; }
+.reference-list section+section { margin-top:10px; border-top:1px solid var(--divider); padding-top:10px; }
+.reference-row { display:flex; align-items:center; gap:5px; }
+.reference-row > .icon-btn { flex:none; margin-inline-end:2px; color:var(--ink-secondary); }
+.reference-option, .reference-new {
+  min-width:0;
+  width:100%; padding:10px; color:var(--ink); text-align:start; border:none; border-radius:10px; background:none; box-shadow:none;
+}
+.reference-option > span:first-of-type { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.reference-option small { display:block; overflow:hidden; text-overflow:ellipsis; color:var(--ink-secondary); margin-top:2px; }
+.reference-option svg { color:var(--ink-secondary); }
+.reference-option > span+span, .reference-new { color:var(--sky); font-size:.92rem; }
+.reference-new { background:var(--hover); justify-content:center; }
+.reference-option:enabled:hover, .reference-new:enabled:hover { background:color-mix(in srgb,var(--sky) 10%,transparent); }
+.note-copy-name { margin-top:12px; width:100%; }

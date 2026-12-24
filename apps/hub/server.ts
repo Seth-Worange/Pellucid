@@ -1,3 +1,5 @@
+import { collectionId, prepareResearch, researchRequest } from './collection-research.ts';
+import { collectionPathLimit, membershipLimit, validPath } from '../../shared/collections.ts';
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
 import { profileBodyLimit } from '../../shared/account.ts';
 import { stripTableLayouts } from '../../shared/note-table.ts';
@@ -628,12 +630,18 @@ export function createHub(options: HubOptions) {
     });
     api.get('/catalog', (request,reply): CatalogResult => {
       reply.header('Cache-Control','no-store');
-      const {q,revision:known} = z.object({q:z.string().max(200).default(''),revision:z.string().max(100).optional()}).parse(request.query);
+      const {q,revision:known,...filter} = z.object({
+        q:z.string().max(200).default(''),revision:z.string().max(100).optional(),
+        type:z.enum(['sources','notes']).optional(),scope:z.enum(['pinned','unfiled']).optional(),
+        collection:z.string().trim().min(1).max(collectionPathLimit).optional(),
+      }).parse(request.query);
       const revision = store.library.revision();
-      const hits = store.searchAll(q);
+      const hits = store.searchAll(q,filter);
       if (known===revision) return {revision,hits};
+      const nodes=store.library.nodes();
       return {revision,hits,snapshot:{
-        sources:store.listSources(undefined,undefined,true), collections:store.library.collections(),
+        sources:store.listSources(undefined,undefined,true),collections:nodes.map(n=>n.path),
+        collectionIds:Object.fromEntries(nodes.map(n=>[n.path,n.id])),
         trash:store.listTrash(), trashSummary:store.trashSummary(),
       }};
     });
@@ -641,21 +649,35 @@ export function createHub(options: HubOptions) {
       const { q, kind, full } = z.object({ q: z.string().max(200).optional(), kind: z.string().max(20).optional(), full: z.literal('1').optional() }).parse(request.query);
       return { sources: store.listSources(q, kind, full === '1'), ...(full && !q ? { collections: store.library.collections() } : {}) };
     });
-    const collectionName = z.string().trim().min(1).max(60);
+    const collectionName = z.string().trim().min(1).max(collectionPathLimit).refine(validPath);
+    const locations = z.array(collectionName).max(membershipLimit)
+      .refine(paths=>new Set(paths).size===paths.length);
     api.post('/collections', request => {
       store.library.addCollections(z.array(collectionName).max(10000).parse(request.body));
       return { ok: true };
     });
     api.put('/collections', request => {
-      const { name, next } = z.object({ name: collectionName, next: collectionName.nullable() }).parse(request.body);
-      const error=store.library.changeCollection(name, next);
+      const { name, next, id } = z.object({ name: collectionName, next: collectionName.nullable(), id:z.string().regex(/^[a-f0-9]{32}$/).optional() }).parse(request.body);
+      const error=store.library.changeCollection(name, next, id);
       if (error) throw new HttpError(409, '合集路径不可用，请刷新或更换名称');
       return { ok: true };
     });
+    api.post('/collections/research',async (request,reply)=>{
+      requireSettingsToken(request.headers['x-pellucid-settings-token']);
+      const answer=runtime.answer;
+      if (!answer) throw new HttpError(503,'请先配置模型');
+      const task=researchRequest.parse(request.body);
+      const {signal,cleanup}=requestAbortSignal(reply);
+      try {
+        const {input,context,evidence}=await prepareResearch(store,task,runtime.maxContextChars,signal);
+        return streamAI(reply,context.sourceId,signal=>answer(input,context,signal),
+          full=>({type:'done',note:full.trim(),evidence}),false);
+      } finally { cleanup(); }
+    });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
     api.put('/collections/sources', request => {
-      const { ids, collection } = z.object({ ids: z.array(uuid).min(1), collection: z.string().trim().min(1).max(60) }).parse(request.body);
-      store.moveToCollection([...new Set(ids)], collection);
+      const { ids, collection, add } = z.object({ ids: z.array(uuid).min(1), collection: collectionName, add:z.boolean().optional() }).parse(request.body);
+      store.moveToCollection([...new Set(ids)], collection, add);
       return { ok: true };
     });
     api.get('/trash', () => ({ sources: store.listTrash(), ...store.trashSummary() }));
@@ -752,8 +774,17 @@ export function createHub(options: HubOptions) {
       } finally { cleanup(); }
     });
     api.post('/notes', request => {
-      const { title, collection } = z.object({ title: z.string().trim().min(1).max(120), collection:collectionName.optional() }).parse(request.body);
-      const source=store.createNote(title, collection);
+      const {title,collection,initial}=z.object({
+        title:z.string().trim().min(1).max(120), collection:collectionName.optional(),
+        initial:z.strictObject({collectionId,body:z.string().trim().min(1).max(MAX_NOTE_CHARS)}).optional(),
+      }).parse(request.body);
+      if (initial) {
+        requireSettingsToken(request.headers['x-pellucid-settings-token']);
+        if (!collection || !store.library.nodes().some(n=>n.id===initial.collectionId && n.path===collection))
+          throw new HttpError(409,'合集已变更，请重新选择');
+        if (/[a-f0-9]{64}\.(?:png|jpg|webp)/i.test(initial.body)) throw new HttpError(400,'请移除生成内容中的本机附件引用');
+      }
+      const source=store.createNote(title,collection,initial?.body);
       return { source, reading:store.reading(source.id) };
     });
     // No source, archive, saved turns, or local tools are created for side-panel chats.
@@ -855,8 +886,9 @@ export function createHub(options: HubOptions) {
           noteTitle: z.string().trim().min(1).max(400).regex(/^[^\r\n]+$/).optional(),
           url: url.optional(),
           pinned: z.boolean().optional(),
-          collection: z.string().max(60).optional(),
-        }).parse(request.body);
+          collection: z.union([z.literal(''),collectionName]).optional(),
+          memberships: z.object({before:locations,after:locations}).optional(),
+        }).refine(p=>!p.memberships || p.collection===undefined).parse(request.body);
         const key=id(request);
         const save=()=>({source:store.updateSource(key,patch)});
         return patch.noteTitle || (patch.title && store.source(key).url.startsWith('local://note/'))
@@ -900,17 +932,41 @@ export function createHub(options: HubOptions) {
         const sourceId = id(request);
         return { drawings: store.editPdfDrawings(sourceId, drawingEdit.parse(request.body)), annotations: store.annotations(sourceId) };
       });
-      api.delete('/', request => {
-        const sourceId = id(request);
+      function checkCanTrash(sourceId:string) {
         if (hasActiveAiTask(sourceId)) throw new HttpError(409, '请等待当前 AI 生成完成');
         if (notionExports.has(sourceId)) throw new HttpError(409, '请等待 Notion 同步完成');
         if (parsing.has(sourceId)) throw new HttpError(409, '请等待 PDF 深度解析完成');
-        const { permanent } = z.object({ permanent: z.string().optional() }).parse(request.query);
+      }
+      api.post('/note/copy', request=>{
+        const sourceId=id(request);
+        const {revision,trash,title}=z.strictObject({revision:z.int().positive(),trash:z.boolean(),title:z.string().trim().min(1).max(400).regex(/^[^\r\n]+$/).optional()}).parse(request.body);
+        const copy=()=>{
+          if (trash) checkCanTrash(sourceId);
+          const source=store.copyReadingNote(sourceId,revision,trash,title);
+          return {source,reading:store.reading(source.id)};
+        };
+        return trash ? cloud.notes.change(sourceId,copy) : copy();
+      });
+      api.get('/note/links', request=>({ids:store.noteLinks(id(request))}));
+      api.post('/note/reference', request=>{
+        const sourceId=id(request);
+        const input=z.strictObject({noteId:uuid.optional(),revision:z.int().nonnegative(),annotationId:uuid.optional(),
+          comment:z.string().max(8000).optional(),english:z.boolean().optional()}).parse(request.body);
+        const append=()=>{
+          const result=store.citeSource(sourceId,input);
+          return input.noteId ? result : {...result,reading:store.reading(result.source.id)};
+        };
+        return input.noteId ? cloud.notes.change(input.noteId,append) : append();
+      });
+      api.delete('/', request => {
+        const sourceId = id(request);
+        checkCanTrash(sourceId);
+        const { permanent, noteRevision } = z.object({ permanent: z.string().optional(), noteRevision:z.coerce.number().int().nonnegative().optional() }).parse(request.query);
         if (permanent === '1' || permanent === 'true') {
           store.purgeSource(sourceId);
           return { deleted: true, trashed: false };
         }
-        store.trashSource(sourceId);
+        store.trashSource(sourceId,noteRevision);
         return { deleted: true, trashed: true };
       });
       api.post('/reload', request => {

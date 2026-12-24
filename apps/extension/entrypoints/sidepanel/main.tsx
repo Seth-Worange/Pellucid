@@ -26,12 +26,14 @@ import {
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
+import { LibraryTypes } from '../../../../shared/LibraryTypes.tsx';
+import { libraryRows, type LibraryType } from '../../../../shared/library-view.ts';
 import { EXTENSION_ID } from '../../../../shared/extension-identity.ts';
 import { RefreshIcon } from '../../../../shared/RefreshIcon.tsx';
 import { DEFAULT_APPEARANCE, HIGHLIGHT_COLORS, HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, chatVersion, normalizeMathDelimiters, sourceUrl } from '../../../../shared/protocol.ts';
 import { splitMarkdownTableRow } from '../../../../shared/markdown-utils.ts';
 import { createAnnotationEdits, type AnnotationEdits } from '../../../../shared/annotation-edits.ts';
-import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../../../shared/note-editor.ts';
+import { appendNoteText, hasNoteRecovery, createNoteEditor, insertNoteAnnotation } from '../../../../shared/note-editor.ts';
 import { useNoteAccess } from '../../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, AppearanceSettings, Capture, Citation,
@@ -162,7 +164,8 @@ function Panel() {
     return () => { controller.abort(); window.removeEventListener('focus', refresh); };
   }, [connected, token]);
   const [view, setView] = useState<'page' | 'library' | 'settings'>('page');
-  const [pinnedSourceId, setPinnedSourceId] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<{id:string; note:boolean} | null>(null);
+  const [libraryType,setLibraryType] = useState<LibraryType>('all');
   const [error, setError] = useState('');
   const [modeNotice, setModeNotice] = useState('');
   const [page, setPage] = useState<ActivePage | null>(null);
@@ -172,7 +175,7 @@ function Panel() {
     const selected: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
       if (area !== 'session' || !changes['selection:' + page.id]?.newValue && !changes['focus:' + page.id]?.newValue) return;
       setView('page');
-      setPinnedSourceId(null);
+      setPinned(null);
     };
     browser.storage.onChanged.addListener(selected);
     return () => browser.storage.onChanged.removeListener(selected);
@@ -395,7 +398,7 @@ function Panel() {
       </div>
       <div data-liquid-glass="navigation" className="masthead-actions">
         {connected && <button type="button" className="icon-btn" title="临时聊天" aria-label="临时聊天"
-          onClick={() => { setPinnedSourceId(null); setView('page'); setQuickRequest(v => v + 1); }}>
+          onClick={() => { setPinned(null); setView('page'); setQuickRequest(v => v + 1); }}>
           <MessageSquare size={15} strokeWidth={1.8}/>
         </button>}
         {connected && (
@@ -591,19 +594,25 @@ function Panel() {
     </div>}
 
     {connected && view === 'library' && <div className="body fade-in">
-      <LibraryView token={token} onRemove={id => setPinnedSourceId(old => old === id ? null : old)} onSelect={id => { setPinnedSourceId(id); setView('page'); }} />
+      <LibraryView token={token} type={libraryType} onType={setLibraryType}
+        onRemove={id => setPinned(old => old?.id === id ? null : old)}
+        onSelect={(id,note) => { setPinned({id,note}); setView('page'); }} />
     </div>}
 
-    {connected && <div style={{ display: view === 'page' ? 'contents' : 'none' }}><ReadingPanel key={pinnedSourceId || (page ? `${page.id}:${page.url}` : 'quick')}
-      {...chatProps} visible={view === 'page'} onQuickOpen={() => setQuickRequest(0)} page={page} token={token} sourceId={pinnedSourceId ?? undefined}
-      interactiveVisuals={appearance.interactiveVisuals !== false} onBack={pinnedSourceId ? () => setPinnedSourceId(null) : undefined} /></div>}
+    {connected && <div style={{ display: view === 'page' ? 'contents' : 'none' }}><ReadingPanel key={pinned?.id || (page ? `${page.id}:${page.url}` : 'quick')}
+      {...chatProps} visible={view === 'page'} onQuickOpen={() => setQuickRequest(0)} page={page} token={token} pinned={pinned}
+      interactiveVisuals={appearance.interactiveVisuals !== false} onBack={pinned ? () => setPinned(null) : undefined} /></div>}
     <LiquidGlassFilters />
     <TooltipLayer />
   </div>;
 }
 
-function LibraryView({ token, onSelect, onRemove }: { token: string; onSelect: (id: string) => void; onRemove: (id: string) => void }) {
+function LibraryView({ token, type, onType, onSelect, onRemove }: {
+  token:string; type:LibraryType; onType:(type:LibraryType)=>void;
+  onSelect:(id:string,note:boolean)=>void; onRemove:(id:string)=>void;
+}) {
   const [confirm, setConfirm] = useState('');
+  const [keepNote,setKeepNote]=useState(false);
   const [removed, setRemoved] = useState('');
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -614,7 +623,12 @@ function LibraryView({ token, onSelect, onRemove }: { token: string; onSelect: (
     try {
       if (restore) await api('/v1/trash/' + id + '/restore', token, {});
       else {
-        await api('/v1/sources/' + id, token, undefined, 'DELETE');
+        const item=sources.find(row=>row.id===id);
+        if (hasNoteRecovery(id,localStorage)) throw Error('请先保存笔记，或打开笔记处理未保存的草稿。');
+        if (keepNote) {
+          if (!item?.noteRevision) throw Error('请刷新资料库并核对笔记。');
+          await api('/v1/sources/'+id+'/note/copy',token,{revision:item.noteRevision,trash:true});
+        } else await api('/v1/sources/' + id + (item?.noteRevision===undefined ? '' : '?noteRevision='+item.noteRevision), token, undefined, 'DELETE');
         onRemove(id);
         setSources(old => old.filter(item => item.id !== id));
       }
@@ -631,43 +645,47 @@ function LibraryView({ token, onSelect, onRemove }: { token: string; onSelect: (
 
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      setLoading(true);
-      setError('');
-      const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
-      void api<{ sources: SourceSummary[] }>(`/v1/sources${qs}`, token, undefined, 'GET', controller.signal)
-        .then(data => { if (!controller.signal.aborted) setSources(data.sources); }, failure => {
-          if (!controller.signal.aborted) setError(errorMessage(failure));
-        })
-        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    }, 150);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [query, token, refresh]);
+    setLoading(true);
+    setError('');
+    void api<{ sources: SourceSummary[] }>('/v1/sources?full=1', token, undefined, 'GET', controller.signal)
+      .then(data => { if (!controller.signal.aborted) setSources(data.sources); }, failure => {
+        if (!controller.signal.aborted) setError(errorMessage(failure));
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [token, refresh]);
+  const rows = useMemo(()=>libraryRows(sources, {scope:'all',collection:'all',type}, query),[sources,type,query]);
 
   return <section className="stack" aria-label="本地资料库">
     <div className="section-head">
       <h2>本地资料库</h2>
-      <span className="mono muted tabular">{sources.length} 篇</span>
+      <span className="mono muted tabular">{rows.length} 项</span>
     </div>
     <div className="search-field">
       <Search size={14} strokeWidth={1.8} aria-hidden />
-      <input type="search" aria-label="搜索本地资料库" placeholder="搜索标题或网址" value={query} onChange={event => setQuery(event.target.value)} />
+      <input type="search" maxLength={200} aria-label="搜索本地资料库" placeholder="搜索标题或网址" value={query} onChange={event => setQuery(event.target.value)} />
     </div>
+    <LibraryTypes value={type} onChange={next=>{setConfirm(''); onType(next);}}/>
     {error && <p className="error" role="alert">{error}</p>}
     {removed && <div className="section-head" role="status">已移至回收站<button className="ghost" type="button" disabled={saving} onClick={() => void trash(removed, true)}>撤销</button></div>}
     {loading && <p className="muted">正在读取…</p>}
-    {!loading && sources.length === 0 && <p className="muted">暂无归档记录</p>}
-    {sources.map(item => {
-      const host = (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })();
+    {!loading && !error && !rows.length && <p className="muted">没有匹配的内容</p>}
+    {rows.map(({item,note,label,linked}) => {
+      const kind = linked ? '阅读笔记' : note ? '笔记' : item.kind==='pdf' ? 'PDF' : item.kind==='web' ? '网页' : 'Markdown';
+      const host = item.kind==='web' && !linked ? (()=>{try{return new URL(item.url).hostname;}catch{return '';}})() : '';
+      const meta = [kind,linked ? item.title : host,item.collection,...item.extraCollections ?? []].filter(Boolean).join(' · ');
       return <div key={item.id} className="card library-entry">
-        <button type="button" className="library-item" onClick={() => onSelect(item.id)}>
-          <span className="library-title">{item.title}</span>
-          {item.kind === 'web' && <span className="library-meta">{host}</span>}
+        <button type="button" className="library-item" onClick={() => onSelect(item.id,note)}>
+          <span className="library-title">{label}</span>
+          <span className="library-meta" title={meta}>{meta}</span>
         </button>
-        <button type="button" className="icon-btn xs" disabled={saving} aria-label={'移至回收站 ' + item.title} title="移至回收站"
-          onClick={() => setConfirm(confirm === item.id ? '' : item.id)}><Trash2 size={14}/></button>
-        {confirm === item.id && <div className="library-confirm">
-          <span>将资料和关联笔记移至回收站？</span>
+        {!linked && <button type="button" className="icon-btn xs" disabled={saving} aria-label={'移至回收站 ' + label} title="移至回收站"
+          onClick={() => {setKeepNote(false);setConfirm(confirm === item.id ? '' : item.id);}}><Trash2 size={14}/></button>}
+        {!linked && confirm === item.id && <div className="library-confirm">
+          <span>{note ? '将笔记移至回收站？' : item.noteTitle ? '将原文和阅读笔记一起移至回收站？' : '将资料移至回收站？'}</span>
+          {!note && item.noteTitle && !!item.noteRevision && <label>
+            <input type="checkbox" checked={keepNote} disabled={saving} onChange={e=>setKeepNote(e.target.checked)}/>
+            另存一份独立笔记{item.zoteroLocal && '（副本可参与云同步）'}</label>}
           <button type="button" disabled={saving} onClick={() => setConfirm('')}>取消</button>
           <button type="button" className="danger" disabled={saving} onClick={() => void trash(item.id)}>移至回收站</button>
         </div>}
@@ -676,10 +694,11 @@ function LibraryView({ token, onSelect, onRemove }: { token: string; onSelect: (
   </section>;
 }
 
-function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, quickRequest, onQuickOpen, interactiveVisuals, onBack }: {
+function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, quickRequest, onQuickOpen, interactiveVisuals, onBack }: {
   visible: boolean; model: string; modelPicker: ReactNode; quickRequest: number; onQuickOpen: () => void;
-  page: ActivePage | null; sourceId?: string; token: string; ai: boolean; interactiveVisuals: boolean; onBack?: () => void;
+  page: ActivePage | null; pinned:{id:string;note:boolean}|null; token: string; ai: boolean; interactiveVisuals: boolean; onBack?: () => void;
 }) {
+  const sourceId = pinned?.id;
   const [reading, setReading] = useState<Reading | null>(null);
   const [loaded, setLoaded] = useState(!sourceId && !page);
   const [temporary, setTemporary] = useState(false);
@@ -687,7 +706,13 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
   const [usePage, setUsePage] = useState(!!page && !sourceId);
   const quick = temporary || !reading;
   const [enabled, setEnabled] = useState(false);
-  const [section, setSection] = useState<Section>('annotations');
+  const [section, setSection] = useState<Section>(pinned?.note ? 'note' : 'annotations');
+  useEffect(()=>{
+    if (pinned) {
+      setTemporary(false);
+      setSection(pinned.note ? 'note' : 'annotations');
+    }
+  },[pinned]);
   const excerptRequest = useRef<AbortController | null>(null);
   useEffect(() => () => excerptRequest.current?.abort(), [reading?.source.id]);
   const [chatTarget, setChatTarget] = useState<Anchor>();
@@ -736,7 +761,7 @@ function ReadingPanel({ page, sourceId, visible, token, ai, model, modelPicker, 
   }), [noteSourceId, path, token]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   const note = noteView.body;
-  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,visible:!!reading && visible && !temporary && section==='note'});
+  const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,releaseOnBlur:true,visible:!!reading && visible && !temporary && section==='note'});
   const noteReady=noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
   const streaming = Boolean(askStatus || pendingStream.current);

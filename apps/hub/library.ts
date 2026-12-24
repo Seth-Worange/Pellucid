@@ -1,4 +1,4 @@
-import { collectionPaths, planCollectionChange } from '../../shared/collections.ts';
+import { changeTree, collectionNodes, ensureCollections, migrateCollections } from './collection-tree.ts';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -17,7 +17,7 @@ export function transaction<T>(db: DatabaseSync, run: () => T): T {
 // Journal keys, never credentials or document contents. A transaction touching
 // many rows coalesces to one dirty key. Nothing is queued before opt-in.
 const tracked: Record<string, [string, string?]> = {
-  sources: ['$.id', 'title,url,collection,pinned,deleted_at,versionId,note_title_override,pdf_title_manual,chat_project_title,chat_project_auto_title,original_chat_title,original_chat_auto_title'],
+  sources: ['$.id', 'title,url,collection,extra_collections,pinned,deleted_at,versionId,note_title_override,pdf_title_manual,chat_project_title,chat_project_auto_title,original_chat_title,original_chat_auto_title'],
   notes: ['$.source_id'], annotations: ['$.source_id'], chat_sessions: ['$.source_id'],
   turns: ['$.source_id'], insights: ['(SELECT source_id FROM turns WHERE id=$.turnId)'],
   knowledge_cards: ['$.source_id'], reading_materials: ['$.source_id'],
@@ -77,13 +77,6 @@ export function openLibrary(db: DatabaseSync) {
       CREATE TEMP TRIGGER purge_local_zotero AFTER DELETE ON main.sources WHEN OLD.is_zotero=1 BEGIN
         DELETE FROM sync_outbox WHERE key IN (OLD.id,'page:' || OLD.id);
       END;
-      CREATE TRIGGER IF NOT EXISTS collect_insert AFTER INSERT ON sources WHEN NEW.collection <> '' BEGIN
-        INSERT INTO collections VALUES(NEW.collection) ON CONFLICT DO NOTHING;
-      END;
-      CREATE TRIGGER IF NOT EXISTS collect_update AFTER UPDATE OF collection ON sources
-      WHEN NEW.collection <> '' AND OLD.collection IS NOT NEW.collection BEGIN
-        INSERT INTO collections VALUES(NEW.collection) ON CONFLICT DO NOTHING;
-      END;
     `);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('sync_conflicts') WHERE name='omitted'").get()) {
       db.exec('ALTER TABLE sync_conflicts ADD COLUMN omitted TEXT');
@@ -101,8 +94,8 @@ export function openLibrary(db: DatabaseSync) {
     }
     if (!db.prepare('SELECT 1 FROM sync_state').get()) {
       db.prepare('INSERT INTO sync_state(singleton,device) VALUES (1,?)').run(randomUUID());
-      db.exec("INSERT OR IGNORE INTO collections SELECT DISTINCT collection FROM sources WHERE collection<>''");
     }
+    migrateCollections(db);
     // TEMP triggers are scoped to this Hub connection. Remote changes are applied
     // on the same synchronous connection with journaling suspended in-transaction.
     const triggers: string[] = [];
@@ -145,32 +138,12 @@ export function openLibrary(db: DatabaseSync) {
     },
     isZotero: (key: string) => !!zotero.get(key.startsWith('page:') ? key.slice(5) : key),
     collections: () => db.prepare('SELECT name FROM collections ORDER BY name').all().map(row => String(row.name)),
+    nodes: () => collectionNodes(db),
     addCollections(names: string[]) {
-      transaction(db, () => {
-        const add = db.prepare('INSERT INTO collections VALUES(?) ON CONFLICT DO NOTHING');
-        for (const name of names) add.run(name);
-      });
+      transaction(db, () => ensureCollections(db,names));
     },
-    changeCollection(name:string, next:string|null) {
-      return transaction(db,()=>{
-        const names=db.prepare("SELECT name FROM collections UNION SELECT collection AS name FROM sources WHERE collection<>''")
-          .all().map(row=>String(row.name));
-        const changes=planCollectionChange(collectionPaths(names),name,next);
-        if (typeof changes==='string') return changes;
-        const remove=db.prepare('DELETE FROM collections WHERE name=?');
-        const add=db.prepare('INSERT OR IGNORE INTO collections(name) VALUES(?)');
-        for (const [before,after] of changes) {
-          remove.run(before);
-          if (after) add.run(after);
-        }
-        // One scan of the library, independent of the number of subcollections.
-        // Include trashed items so restoring them can't recreate the old branch.
-        const update=db.prepare('UPDATE sources SET collection=? WHERE id=?');
-        for (const row of db.prepare("SELECT id,collection FROM sources WHERE collection<>''").all()) {
-          const target=changes.get(String(row.collection));
-          if (target!==undefined) update.run(target,row.id!);
-        }
-      });
+    changeCollection(name:string, next:string|null, expectedId?:string) {
+      return transaction(db,()=>changeTree(db,name,next,expectedId));
     },
     progress(id: string, digest: string) {
       return Number(db.prepare('SELECT page FROM reading_progress WHERE source_id=? AND digest=?').get(id, digest)?.page ?? 0);

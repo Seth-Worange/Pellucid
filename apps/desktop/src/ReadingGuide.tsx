@@ -24,7 +24,7 @@ export default function ReadingGuide({ locale, standalone, sourceId, section, se
   const [title, text, action] = (standalone ? [
     [tr('给笔记起个名字','Name your note'),tr('点上方标题即可改名。直接在正文里写，左下角会显示保存状态。','Click the title to rename this note. Start typing in the body and check the save status at the lower left.'),tr('下一步','Next')],
     [tr('从标题到流程图','From headings to diagrams'),tr('用工具栏设置标题，或插入图片、表格和 Mermaid 流程图。选中文字可以批注，也能围绕这段笔记提问。','Use the toolbar for headings, images, tables and Mermaid diagrams. Select text to annotate it or ask a question about the passage.'),tr('下一步','Next')],
-    [tr('调整笔记与导出','Customize and export'),tr('在「⋯」中调整字体、字号和目录位置，或将笔记导出为 Markdown 和 PDF。','Open ⋯ to adjust the font, size and outline position, or export to Markdown or PDF.'),tr('完成','Done')],
+    [tr('调整笔记与导出','Customize and export'),tr('点「⋯ → 引用资料」添加原文。这里也能调整字体、字号和目录位置，或导出 Markdown 和 PDF。','Choose ⋯ → Cite sources to link a source. The menu also includes font, size, outline and export options.'),tr('完成','Done')],
   ] : [
     [tr('从这页开始', 'Start on this page'), tr('这是你的第一份资料。试着划出重点，再把想法写进笔记。', 'Highlight a sentence here and turn it into a note of your own.'), tr('开始体验', 'Start')],
     coloring ? [tr('选一个颜色', 'Pick a color'), tr('点一下色点，选中的话会出现在「摘记」里。', 'Choose a swatch to save the selection to Clippings.'), tr('跳过划词', 'Skip highlighting')]
@@ -35,9 +35,9 @@ export default function ReadingGuide({ locale, standalone, sourceId, section, se
     [tr('切换编辑方式', 'Switch editing modes'), canEditNote
       ? tr('点「</>」查看 Markdown 源码，点铅笔切回直接编辑。点「⋯ → 笔记字体」更换字体。', 'Select </> for Markdown source or the pen for live preview. Choose a font under ⋯ → Note font.')
       : tr('点击正文开始编辑。若另一台设备正在编辑，请先在那台设备上关闭笔记。', 'Click the note to start editing. If another device is editing it, close the note there first.'), tr('下一步', 'Next')],
-    [tr('给笔记加一张图', 'Add a diagram'), tr('切回铅笔模式，点工具栏的流程图按钮。修改 Mermaid 示例，预览后点「插入」。行首的「＋」也能插入图片、表格和公式。', 'In pen mode, open the diagram tool. Edit the Mermaid example, preview it and select Insert. The + beside a line also inserts images, tables and formulas.'), tr('下一步', 'Next')],
+    [tr('给笔记加一张图', 'Add a diagram'), tr('切回铅笔模式，点工具栏或行首「＋」里的「插入流程图」。修改 Mermaid 示例，预览后点「插入」。拖动图右侧的手柄可调整宽度。', 'In pen mode, choose Insert flowchart from the toolbar or the + menu. Edit the Mermaid example, preview it and select Insert. Drag the right handle to resize.'), tr('下一步', 'Next')],
     [tr('整理长笔记', 'Navigate a long note'), tr('用标题划分章节，悬停在笔记侧边的短线上即可跳转。点「⋯」可调整目录位置、字体和字号。', 'Use headings for sections. Hover over the marks along the edge to jump to a heading. Open ⋯ to adjust the outline, font and size.'), tr('下一步', 'Next')],
-    [tr('新建独立笔记', 'Create a standalone note'), tr('点「全部笔记」旁的「＋」，新标签页会直接进入编辑。输入的内容自动保存。也可以右键合集，在里面新建笔记。', 'Click + beside Notes to start writing in a new tab. Changes save automatically. You can also right-click a collection to create a note inside it.'), tr('下一步', 'Next')],
+    [tr('新建独立笔记', 'Create a standalone note'), tr('点左侧「笔记」旁的「＋」直接开始写。选中合集后，新笔记会保存在该合集里。', 'Click + beside Notes to start writing. New notes are saved in the selected collection.'), tr('下一步', 'Next')],
     [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开 PDF，框选图表后点星芒就能带图提问。更多操作见「设置 → 帮助」。', 'Open a PDF with +, snip a figure and click the sparkle to ask about it. Find more in Settings → Help.'), tr('完成', 'Done')],
   ])[step]!;
   useEffect(() => {
@@ -62,7 +62,7 @@ export default function ReadingGuide({ locale, standalone, sourceId, section, se
     const target = standalone ? root.querySelector<HTMLElement>(['.note-name','.note-tools','.organizer-header button[popovertarget]'][step]!) ?? root.querySelector<HTMLElement>('.organizer-header')
       : coloring ? document.querySelector<HTMLElement>('.glass-toolbar .glass-swatches')
       : step === lastStep ? document.querySelector<HTMLElement>('.add-trigger')
-      : step === 7 ? document.querySelector<HTMLElement>('.library-notes-row .icon-btn')
+      : step === 7 ? document.querySelector<HTMLElement>('.library-new-note')
       : step === 6 ? root.querySelector<HTMLElement>('.organizer-header button[popovertarget]') ?? root.querySelector<HTMLElement>('.organizer-header')
       : step === 5 ? root.querySelector<HTMLElement>('.note-tools .lucide-workflow')?.parentElement ?? root.querySelector<HTMLElement>('.note-tools') ?? root.querySelector<HTMLElement>('.organizer-header')
       : step === 4 ? root.querySelector<HTMLElement>('.note-modes') ?? root.querySelector<HTMLElement>('.organizer-header')

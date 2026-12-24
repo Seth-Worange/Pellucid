@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlignLeft, AlignCenter, AlignRight, MessageSquare, Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
+import { AlignLeft, AlignCenter, AlignRight, CornerDownRight, MessageSquare, Minus, Plus, RotateCcw, Table2, Trash2 } from 'lucide-react';
 import { changeGrid, limitSize, parseTable, scaleTableAxis, serializeTable, withTableSize, type TableAxis, type TableSize } from '../../../shared/note-table.ts';
 import { AssetImage } from './AssetImage.tsx';
 import { MathBlock, renderInline } from './MarkdownView.tsx';
@@ -11,60 +11,66 @@ type Block = {
 };
 export const localImage = /^!\[([^\]]*)\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "(?:width=(\d{1,3})%)?(?: ?align=(left|center|right))?")?\)$/;
 
-export function NoteImage({ text, token, locale, disabled, replace, askImage }: Block & { askImage:(asset:string,alt:string)=>void }) {
-  const [, alt, asset, saved, align='center'] = text.match(localImage)!;
+const clampWidth=(n:number)=>Math.max(15, Math.min(100, Math.round(n)));
+
+// Dragging only changes the visual preview. Commit one undoable Markdown edit on release.
+export function useMediaWidth(saved:number|undefined, label:string, commit:(width:number)=>void, centered=true) {
   const box = useRef<HTMLSpanElement>(null);
   const [draft, setDraft] = useState<number>();
-  const start = useRef<{ x: number; width: number; available: number } | null>(null);
-  const value = draft ?? (saved ? Number(saved) : undefined);
-  const label = L(locale, '调整图片宽度', 'Resize image');
-  const clamp = (n: number) => Math.max(15, Math.min(100, Math.round(n)));
-  function commit(width?: number, alignment=align) {
-    setDraft(undefined);
-    const options=[width && 'width='+clamp(width)+'%', alignment!=='center' && 'align='+alignment].filter(Boolean).join(' ');
-    replace('!['+alt+'](assets/'+asset+(options ? ' "'+options+'"' : '')+')');
-  }
+  const start = useRef<{ id:number; x:number; width:number; scale:number } | null>(null);
+  const value=draft ?? saved;
   const column = () => box.current!.closest<HTMLElement>('.cm-line,.live-block')?.clientWidth || box.current!.offsetParent?.clientWidth || 1;
   const measured = () => box.current!.clientWidth * 100 / column();
+  const step = (delta:number) => commit(clampWidth((value ?? measured())+delta));
+  function key(e:React.KeyboardEvent<HTMLSpanElement>) {
+    if (e.key!=='ArrowLeft' && e.key!=='ArrowRight') return;
+    e.preventDefault(); e.stopPropagation();
+    step(e.key==='ArrowRight'?5:-5);
+  }
+  const grip=<span className="image-grip" role="slider" tabIndex={0} title={label} aria-label={label}
+    aria-valuemin={15} aria-valuemax={100} aria-valuenow={value ?? 100} onKeyDown={key}
+    onPointerDown={e=>{
+      if (e.button!==0 || start.current) return;
+      e.preventDefault(); e.stopPropagation();
+      box.current!.focus({preventScroll:true});
+      start.current={id:e.pointerId,x:e.clientX,width:measured(),scale:(centered?200:100)/column()};
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }}
+    onPointerMove={e=>{
+      const drag=start.current;
+      if (drag?.id===e.pointerId) setDraft(clampWidth(drag.width+(e.clientX-drag.x)*drag.scale));
+    }}
+    onPointerUp={e=>{
+      const drag=start.current;
+      if (drag?.id!==e.pointerId) return;
+      start.current=null;
+      setDraft(undefined);
+      if (e.clientX!==drag.x) commit(clampWidth(drag.width+(e.clientX-drag.x)*drag.scale));
+    }}
+    onLostPointerCapture={()=>{start.current=null;setDraft(undefined);}}/>;
+  return {box,value,grip,key,step};
+}
+
+export function NoteImage({ text, token, locale, disabled, replace, askImage }: Block & { askImage:(asset:string,alt:string)=>void }) {
+  const [, alt, asset, saved, align='center'] = text.match(localImage)!;
+  const {box,value,grip,key}=useMediaWidth(saved?Number(saved):undefined,L(locale,'调整图片宽度','Resize image'),commit,align==='center');
+  function commit(width?: number, alignment=align) {
+    const options=[width && 'width='+clampWidth(width)+'%', alignment!=='center' && 'align='+alignment].filter(Boolean).join(' ');
+    replace('!['+alt+'](assets/'+asset+(options ? ' "'+options+'"' : '')+')');
+  }
   return <span className="note-image md-img-wrap" data-align={align} data-note-object="" ref={box} style={{ width: value ? value + '%' : undefined }}
     tabIndex={0} onClick={() => box.current?.focus({preventScroll:true})}
     onKeyDown={e => {
       if (disabled) return;
       if (e.key === 'Escape') box.current?.blur();
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        e.preventDefault(); e.stopPropagation();
-        commit((value ?? measured()) + (e.key === 'ArrowRight' ? 5 : -5));
-      }
+      key(e);
     }}>
     <AssetImage asset={asset} alt={alt} token={token} locale={locale}/>
     <button type="button" className="md-img-ask-btn" onClick={e=>{e.stopPropagation(); askImage(asset!,alt ?? '');}}>
       <MessageSquare size={12}/>{L(locale,'问 AI','Ask AI')}
     </button>
     {!disabled && <>
-      <span className="image-grip" role="slider" tabIndex={0} title={label} aria-label={label}
-        aria-valuemin={15} aria-valuemax={100} aria-valuenow={value ?? 100}
-        onPointerDown={e => {
-          if (e.button !== 0) return;
-          e.preventDefault(); e.stopPropagation();
-          box.current!.focus({preventScroll:true});
-          const available = column();
-          if (!available) return;
-          start.current = { x: e.clientX, width: measured(), available };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={e => {
-          const drag = start.current;
-          if (drag && e.currentTarget.hasPointerCapture(e.pointerId)) {
-            setDraft(clamp(drag.width + (e.clientX - drag.x) * 100 / drag.available));
-          }
-        }}
-        onPointerUp={e => {
-          const drag = start.current;
-          start.current = null;
-          if (drag && e.clientX !== drag.x) commit(drag.width + (e.clientX - drag.x) * 100 / drag.available);
-          else setDraft(undefined);
-        }}
-        onLostPointerCapture={() => { start.current = null; setDraft(undefined); }} />
+      {grip}
       <span className="image-sizes" onMouseDown={e => e.preventDefault()}>
         {([['left',AlignLeft,'左对齐'],['center',AlignCenter,'居中'],['right',AlignRight,'右对齐']] as const)
           .map(([id,Icon,zh])=><button key={id} type="button" aria-pressed={align===id} title={L(locale,zh,'Align '+id)}
@@ -78,6 +84,7 @@ export function NoteImage({ text, token, locale, disabled, replace, askImage }: 
 
 export function NoteMath({ text, locale, disabled, replace }: Block) {
   const [editing, setEditing] = useState(false);
+  useLayoutEffect(()=>{ if(disabled) setEditing(false); },[disabled]);
   const display = text.startsWith('$$');
   const mark = display ? '$$' : '$';
   const expr = text.trimEnd().slice(mark.length, -mark.length);
@@ -170,7 +177,7 @@ function measureGrid(frame: HTMLElement, axis: GridPart, index: number, size: Ta
 type Drag = ReturnType<typeof measureGrid> & {
   id:number; frame:HTMLElement; x:number; y:number; dx:number; dy:number; raf:number;
 };
-export function NoteTable({ text, locale, token, disabled, replace, mount, focusEditor }: Block & { mount: CellEditor; focusEditor: () => void }) {
+export function NoteTable({ text, locale, token, disabled, replace, mount, focusEditor, continueBelow }: Block & { mount: CellEditor; focusEditor: () => void; continueBelow: () => void }) {
   const [active, activate] = useState<number | null>(null);
   const [part, pick] = useState<{axis: GridPart; index: number} | null>(null);
   const [confirm, ask] = useState<GridPart | null>(null);
@@ -284,6 +291,9 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
         onKeyDown={e=>{
           if (disabled || e.nativeEvent.isComposing) return;
           if (e.key==='Escape') { e.stopPropagation(); select(null); e.currentTarget.focus(); }
+          if (e.key==='Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault(); e.stopPropagation(); continueBelow(); return;
+          }
           if (e.key==='Enter' || (index===active && e.key==='Tab')) {
             const step=e.key==='Tab'?1:cols;
             const next=index!==active ? index : index+(e.shiftKey?-step:step);
@@ -328,6 +338,7 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
     </span>;
   }
   const tableLabel = tr('选中表格','Select table');
+  const below = tr('在表格下方输入正文','Write below table');
   const trashLabel = tr('删除表格','Delete table');
   return <div className="note-grid" ref={root} tabIndex={-1} data-removing={!!confirm || undefined}
     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))select(null)}}
@@ -357,6 +368,7 @@ export function NoteTable({ text, locale, token, disabled, replace, mount, focus
         {(!part || part.axis==='table') && <>
           {text.includes('<!--pellucid-table:') && <button type="button" title={tr('重置尺寸','Reset size')} aria-label={tr('重置尺寸','Reset size')}
             onClick={()=>replace(withTableSize(text,{widths:[],heights:[]}))}><RotateCcw size={13}/></button>}
+          <button type="button" aria-label={below} title={below+' (Ctrl / ⌘ + Enter)'} onClick={continueBelow}><CornerDownRight size={14}/></button>
           <button type="button" aria-label={trashLabel} title={trashLabel} onClick={()=>requestDelete('table')}><Trash2 size={13}/></button>
         </>}
       </>}

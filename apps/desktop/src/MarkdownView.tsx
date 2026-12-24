@@ -5,7 +5,7 @@ import { ChatFlowView } from '../../../shared/ChatFlowView.tsx';
 import { lazy, Suspense, memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink, MessageSquare, RefreshCw } from 'lucide-react';
 import { normalizeMathDelimiters, type Citation } from '../../../shared/protocol.ts';
-import { splitMarkdownTableRow } from '../../../shared/markdown-utils.ts';
+import { hasTablePipe, isTableSeparator, splitMarkdownTableRow } from '../../../shared/markdown-utils.ts';
 import { hasTableLayout, tableSize } from '../../../shared/note-table.ts';
 import { L, type Locale } from './i18n.ts';
 import { PELLUCID_IMAGE_MIME, setInternalDragActive, type DraggedImagePayload } from './imageUtils.ts';
@@ -249,12 +249,6 @@ export function renderInline(
   });
 }
 
-function isTableSeparator(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.includes('|')) return false;
-  return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed);
-}
-
 function renderBlocks(
   markdown: string,
   options: {
@@ -386,11 +380,11 @@ function renderBlocks(
     }
 
     // GFM Table
-    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
+    if (hasTablePipe(trimmed) && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
       const headers = splitMarkdownTableRow(line);
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && lines[i]!.trim().includes('|') && !/^\s*$/.test(lines[i]!)) {
+      while (i < lines.length && hasTablePipe(lines[i]!)) {
         rows.push(splitMarkdownTableRow(lines[i]!));
         i++;
       }
@@ -430,9 +424,9 @@ function renderBlocks(
     if (/^[-*_]{3,}\s*$/.test(trimmed)) { blocks.push(<hr key={`hr-${i}`} />); i++; continue; }
 
     // Blockquote
-    if (trimmed.startsWith('> ')) {
+    if (trimmed.startsWith('>')) {
       const quote: string[] = [];
-      while (i < lines.length && lines[i]!.trim().startsWith('> ')) { quote.push(lines[i]!.trim().slice(2)); i++; }
+      while (i < lines.length && lines[i]!.trim().startsWith('>')) { quote.push(lines[i]!.trim().slice(1).trimStart()); i++; }
       blocks.push(<blockquote key={`q-${i}`}>{renderInline(quote.join(' '), inlineOpts)}</blockquote>);
       continue;
     }
@@ -471,8 +465,8 @@ function renderBlocks(
     while (
       i < lines.length
       && lines[i]!.trim()
-      && !/^(#{1,6}\s+|`{3,}|~{3,}|\$\$|>\s+|[-*+]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
-      && !(lines[i]!.trim().includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]!))
+      && !/^(#{1,6}\s+|`{3,}|~{3,}|\$\$|>|[-*+]\s+|\d+\.\s+|[-*_]{3,}\s*$)/.test(lines[i]!.trim())
+      && !(hasTablePipe(lines[i]!) && i + 1 < lines.length && isTableSeparator(lines[i + 1]!))
     ) {
       para.push(lines[i]!.trim());
       i++;

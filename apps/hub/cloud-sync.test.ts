@@ -2194,11 +2194,52 @@ test('cloud endpoints need desktop credentials and cannot send data before conse
   assert.deepEqual(ops.slice(-2),['/auth/v1/verify','register']);
 });
 
+test('one note keeps multiple locations across devices, renames, trash and promotion', async t=>{
+  const a=library(t), b=library(t), {rpc}=service();
+  const {id}=a.store.createNote('Keep','A');
+  a.store.saveNote(id,'正文',0);
+  a.store.moveToCollection([id],'B › C',true);
+  a.store.moveToCollection([id],'B › C',true);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  assert.deepEqual(b.store.source(id).extraCollections,['B › C']);
+  assert.equal(b.store.listSources().length,1);
+  b.store.trashSource(id);
+  b.store.library.changeCollection('B','资料');
+  b.store.restoreSource(id);
+  await b.sync.sync(rpc); await a.sync.sync(rpc);
+  assert.deepEqual(a.store.source(id).extraCollections,['资料 › C']);
+  a.store.library.changeCollection('A',null);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.source(id).collection,'资料 › C');
+  assert.equal(b.store.source(id).extraCollections,undefined);
+  assert.equal(b.store.noteVersion(id).body,'正文');
+  assert.equal(a.sync.pending()+b.sync.pending(),0);
+});
+
+test('concurrent reassignment and adding a location require review without mixing the choices',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const {id}=a.store.createNote('Test','A');
+  for(const s of [a,b]) {
+    s.sync.enable('one',false);
+    await s.sync.sync(rpc);
+  }
+  a.store.moveToCollection([id],'B',true);
+  b.store.moveToCollection([id],'C');
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.source(id).collection,'C');
+  assert.equal(b.store.source(id).extraCollections,undefined);
+  const remote=b.store.db.prepare('SELECT remote FROM sync_conflicts WHERE key=?').get(id)?.remote;
+  assert.equal(JSON.parse(String(remote)).memberships,'["B"]');
+});
+
 test('nested collections round-trip through sync, including Mermaid, empty folders and restored notes',async t=>{
   const a=library(t), b=library(t), {rpc}=service();
   const first='AI/ML', child=first+' › Radar', dest='Research';
   const source=a.store.createNote('Sensor',child);
-  const diagram='\x60\x60\x60mermaid\nflowchart LR\n  A --> B\n\x60\x60\x60';
+  const diagram='\x60\x60\x60mermaid\n%% pellucid:width=65%\nflowchart LR\n  A --> B\n\x60\x60\x60';
   a.store.saveNote(source.id,diagram,0);
   const trash=a.store.createNote('Other',child);
   a.store.library.addCollections([first,dest,child+' › Empty']);
@@ -2225,14 +2266,14 @@ test('nested collections round-trip through sync, including Mermaid, empty folde
   assert.equal(a.sync.pending()+b.sync.pending(),0);
 });
 
-test('collection changes reject collisions, cycles and oversized descendants atomically',t=>{
+test('collection changes reject collisions, cycles and oversized names atomically',t=>{
   const {store}=library(t);
   const item=store.createNote('Note','A › B');
   store.library.addCollections(['A','B','Ab','AI/ML']);
   const before=store.library.collections();
   assert.equal(store.library.changeCollection('A',null),'duplicate');
   assert.equal(store.library.changeCollection('A','A › B › A'),'invalid');
-  assert.equal(store.library.changeCollection('A','x'.repeat(58)),'invalid');
+  assert.equal(store.library.changeCollection('A','x'.repeat(121)),'invalid');
   assert.equal(store.library.changeCollection('A','Ab'),'duplicate');
   assert.equal(store.library.changeCollection('A','Missing › A'),'missing');
   assert.deepEqual(store.library.collections(),before);
@@ -2254,4 +2295,275 @@ test('concurrent moves keep local and remote destinations for review',async t=>{
   const row=b.store.db.prepare('SELECT remote FROM sync_conflicts WHERE key=?').get(id);
   assert.equal(b.store.source(id).collection,'Right');
   assert.equal(JSON.parse(String(row?.remote)).collection,'Left');
+});
+
+test('deleting a parent promotes same-name children without losing sources or empty paths on either device',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const parent='AI › test',child=parent+' › test';
+  const direct=a.store.createNote('Direct',parent);
+  const nested=a.store.createNote('Nested',child);
+  a.store.saveNote(nested.id,'Keep this text',0);
+  a.store.library.addCollections(['AI',parent,child,child+' › Empty']);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  assert.equal(a.store.library.changeCollection(parent,null),undefined);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  for (const side of [a,b]) {
+    assert.deepEqual(side.store.library.collections(),['AI',parent,parent+' › Empty']);
+    assert.equal(side.store.source(direct.id).collection,'AI');
+    assert.equal(side.store.source(nested.id).collection,parent);
+    assert.equal(side.store.noteVersion(nested.id).body,'Keep this text');
+    assert.equal(side.sync.pending(),0);
+  }
+});
+
+test('promotion reuses paths independently of traversal order and rejects unrelated collisions',t=>{
+  const {store}=library(t);
+  store.library.addCollections(['A','A › A','A › A › B','A › B','B']);
+  assert.equal(store.library.changeCollection('A',null),'duplicate');
+  assert.deepEqual(store.library.collections(),['A','A › A','A › A › B','A › B','B']);
+  store.library.changeCollection('B',null);
+  assert.equal(store.library.changeCollection('A',null),undefined);
+  assert.deepEqual(store.library.collections(),['A','A › B','B']);
+});
+
+test('saving a reading note separately keeps note annotations, protects remote assets and never trashes on stale revision',async t=>{
+  const a=library(t), b=library(t), {rpc}=service();
+  const {store}=a;
+  const {id}=store.capture({title:'Document',url:'https://example.org/copied',markdown:'Original'});
+  store.updateSource(id,{collection:'Study',noteTitle:'My draft'});
+  const image='a'.repeat(64)+'.png';
+  const body='# Title\n\nQuote\n\n![photo](assets/'+image+')';
+  store.saveNote(id,body,0);
+  const anchor={exact:'Quote',prefix:'',suffix:'',start:9,pageHash:'0'.repeat(16)};
+  const annotation=randomUUID();
+  store.addAnnotation(id,{id:annotation,anchor:{...anchor,note:true},comment:'Keep'});
+  store.addAnnotation(id,{id:randomUUID(),anchor:{...anchor,exact:'Original'},comment:'Skip'});
+  store.db.prepare('INSERT INTO sync_remote_asset_refs VALUES(?,?)').run(id,image);
+  a.sync.enable('one',false); b.sync.enable('one',false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.throws(()=>store.copyReadingNote(id,2,true),/已更新/);
+  assert.equal(store.listSources().length,1);
+  const copy=store.copyReadingNote(id,1,true);
+  assert.equal(copy.collection,'Study');
+  assert.equal(copy.title,'My draft');
+  assert.notEqual(copy.id,id);
+  assert.equal(store.noteVersion(copy.id).body,body);
+  assert.ok(store.db.prepare('SELECT 1 FROM sync_remote_asset_refs WHERE source_id=? AND name=?').get(copy.id,image));
+  assert.throws(()=>store.source(id));
+  const marks=store.annotations(copy.id);
+  assert.equal(marks.length,1);
+  assert.notEqual(marks[0]!.id,annotation);
+  assert.equal(marks[0]!.versionId,copy.versionId);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.throws(()=>b.store.source(id));
+  assert.equal(b.store.noteVersion(copy.id).body,body);
+  assert.equal(b.store.annotations(copy.id)[0]?.comment,'Keep');
+  store.restoreSource(id);
+  store.saveNote(copy.id,'Independent',1);
+  assert.equal(store.noteVersion(id).body,body);
+  assert.throws(()=>store.copyReadingNote(copy.id,2));
+});
+
+test('standalone notes cite multiple sources and resolve a shared web identity in both directions', async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const item={title:'[Web](danger)\nTopic',url:'https://example.org/references',markdown:'Page'};
+  const first=a.store.capture(item);
+  const other=b.store.capture(item);
+  // A reference made offline still works on A after joining the shared URL.
+  const {source:note}=b.store.citeSource(other.id,{revision:0});
+  const localText=b.store.noteVersion(note.id);
+  a.sync.enable('one',false); b.sync.enable('one',false);
+  await a.sync.sync(rpc); await b.sync.sync(rpc); await a.sync.sync(rpc);
+  assert.deepEqual(a.store.noteLinks(note.id),[first.id]);
+  assert.deepEqual(b.store.noteVersion(note.id),localText);
+  const second=b.store.capture({...item,url:item.url+'-2'});
+  assert.equal(b.store.citeSource(other.id,{noteId:note.id,revision:1}).note.revision,1);
+  b.store.citeSource(second.id,{noteId:note.id,revision:1});
+  assert.deepEqual(new Set(b.store.noteLinks(note.id)),new Set([other.id,second.id]));
+  assert.deepEqual(b.store.noteLinks(other.id),[note.id]);
+  await b.sync.sync(rpc); await a.sync.sync(rpc);
+  assert.deepEqual(new Set(a.store.noteLinks(note.id)),new Set([first.id,second.id]));
+  assert.deepEqual(a.store.noteLinks(first.id),[note.id]);
+  a.store.trashSource(first.id);
+  assert.deepEqual(a.store.noteLinks(note.id),[second.id]);
+  a.store.restoreSource(first.id);
+  const link=a.store.noteVersion(note.id).body;
+  a.store.saveNote(note.id,'~~~md\n'+link+'\n~~~',a.store.noteVersion(note.id).revision);
+  assert.deepEqual(a.store.noteLinks(first.id),[]);
+  assert.deepEqual(a.store.noteLinks(note.id),[]);
+});
+
+test('a screenshot can be cited with its comment, but not retargeted or duplicated during a stale save',t=>{
+  const {store}=library(t);
+  const item={title:'Paper',url:'https://example.org/excerpt',markdown:'Source'};
+  const source=store.capture(item);
+  const other=store.capture({...item,url:item.url+'-other'});
+  const noteId=store.createNote('Review').id;
+  const annotationId=randomUUID();
+  const imageAsset='f'.repeat(64)+'.png';
+  store.db.prepare('INSERT INTO sync_remote_asset_refs VALUES(?,?)').run(source.id,imageAsset);
+  store.addAnnotation(source.id,{id:annotationId,anchor:{exact:'Snapshot',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16),imageAsset,page:2}});
+  const input={noteId,annotationId,revision:0,comment:'Draft comment',english:true};
+  assert.throws(()=>store.citeSource(other.id,input),/批注已删除/);
+  const saved=store.citeSource(source.id,input);
+  assert.ok(saved.note.body.includes('![Page 2 snapshot](assets/'+imageAsset+')\n\nDraft comment'));
+  assert.ok(store.db.prepare('SELECT 1 FROM sync_remote_asset_refs WHERE source_id=? AND name=?').get(noteId,imageAsset));
+  assert.throws(()=>store.citeSource(source.id,input),/已更新/);
+  assert.deepEqual(store.noteVersion(noteId),saved.note);
+  store.db.prepare('UPDATE sources SET is_zotero=1 WHERE id=?').run(other.id);
+  assert.throws(()=>store.citeSource(other.id,{noteId,revision:1}),/请选择/);
+  store.saveNote(noteId,'~~~js\n',1);
+  assert.throws(()=>store.citeSource(source.id,{noteId,revision:2}),/代码块/);
+  assert.equal(store.noteVersion(noteId).body,'~~~js\n');
+});
+
+test('copy and trash roll back together on an interrupted write', t=>{
+  const {store}=library(t);
+  const {id}=store.capture({url:'https://example.org/rollback-copy',title:'Source',markdown:'Original'});
+  store.saveNote(id,'Notes',0);
+  store.db.exec("CREATE TEMP TRIGGER fail_copy BEFORE UPDATE OF deleted_at ON sources WHEN NEW.deleted_at IS NOT NULL BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+  assert.throws(()=>store.copyReadingNote(id,1,true),/interrupted/);
+  assert.deepEqual(store.listSources().map(row=>row.id),[id]);
+  assert.equal(store.noteVersion(id).body,'Notes');
+});
+
+test('automatic note titles use table headings without leaking delimiters or overwriting custom titles',t=>{
+  const {store}=library(t);
+  const {id}=store.createNote('未命名笔记');
+  store.saveNote(id,'| 实验组 | 监控状态 | 观察目标 |\n|---|---|---|\n| A | B | C |\na',0);
+  assert.equal(store.source(id).title,'实验组 · 监控状态 · 观察目标');
+  store.updateSource(id,{title:'我的实验'});
+  store.saveNote(id,'> 讨论',1);
+  assert.equal(store.source(id).title,'我的实验');
+  const other=store.createNote('未命名笔记');
+  store.saveNote(other.id,'~~~mermaid\nflowchart LR\nA-->B\n~~~',0);
+  assert.equal(store.source(other.id).title,'未命名笔记');
+});
+
+test('collection migration is deterministic, includes implicit parents, and retains identity across rename and reopen',t=>{
+  const dir=directory();
+  const old=new DatabaseSync(join(dir,'pellucid.sqlite'));
+  old.exec("CREATE TABLE collections(name TEXT PRIMARY KEY); INSERT INTO collections VALUES ('A › B'),('A › Empty');");
+  old.close();
+  let store=openStore(dir);
+  const ids=()=>Object.fromEntries(store.library.nodes().map(n=>[n.path,n.id]));
+  const oldIds=ids();
+  assert.equal(store.library.nodes().find(n=>n.path==='A › B')?.parentId,oldIds.A);
+  const note=store.createNote('Item','A › B');
+  const long='Collection'.repeat(10);
+  assert.equal(store.library.changeCollection('A',long,oldIds.A),undefined);
+  assert.equal(ids()[long+' › B'],oldIds['A › B']);
+  store.db.close();
+  store=openStore(dir);
+  t.after(()=>{store.db.close();rmSync(dir,{recursive:true,force:true});});
+  assert.equal(ids()[long],oldIds.A);
+  assert.equal(store.source(note.id).collection,long+' › B');
+  store.library.addCollections(['A']);
+  assert.notEqual(ids().A,oldIds.A);
+  assert.equal(store.library.changeCollection('A',null,oldIds.A),'missing');
+  assert.ok(ids().A);
+});
+
+test('legacy collections upgrade to stable nodes, long nested paths sync and branch moves send one tree field',async t=>{
+  const a=library(t),b=library(t),{rows,rpc}=service();
+  await rpc('push',{key:'collections',base:0,patch:{'collection:Old':'1','collection:Old › Branch':'1'},remove:[]});
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  const before=a.store.library.nodes();
+  assert.deepEqual(before,b.store.library.nodes());
+  const parent='长'.repeat(94),path=parent+' › Branch';
+  // Pure reads preserve a v1 tree. The first structural edit upgrades it once.
+  assert.equal(rows.get('collections')?.rev,1);
+  a.store.library.addCollections(['Empty']);
+  const note=a.store.createNote('Long','Old › Branch','Retain');
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  a.store.library.changeCollection('Old',parent);
+  const changes:Record<string,string>[]=[];
+  await a.sync.sync(async(op,args)=>{
+    if(op==='push')changes.push(args.patch as Parts);
+    return rpc(op,args);
+  });
+  assert.equal(changes.length,2);
+  assert.deepEqual(Object.keys(changes[0]!),['node:'+before[0]!.id]);
+  assert.deepEqual(changes[1],{collection:path});
+  await b.sync.sync(rpc);
+  assert.equal(b.store.source(note.id).collection,path);
+  assert.deepEqual(a.store.library.nodes(),b.store.library.nodes());
+  assert.equal(rows.get(note.id)?.body.note,'Retain');
+  assert.equal(b.sync.pending(),0);
+});
+
+test('invalid graphs never replace the local tree or change note content',async t=>{
+  for(const kind of ['cycle','orphan','duplicate','depth']) {
+    const {store,sync}=library(t),{rpc,rows}=service();
+    const item=store.createNote('Secret','Safe','Original');
+    sync.enable('one',false);await sync.sync(rpc);
+    const row=rows.get('collections')!;
+    const key=Object.keys(row.body)[0]!, id=key.slice(5);
+    const patch:Parts={};
+    if(kind==='cycle') patch[key]=JSON.stringify([id,'Cycle']);
+    if(kind==='orphan') patch[key]=JSON.stringify(['0'.repeat(32),'Orphan']);
+    if(kind==='duplicate') patch['node:'+'0'.repeat(32)]=row.body[key]!;
+    if(kind==='depth') {
+      let parent=id;
+      for(let i=0;i<33;i++) {
+        const child=String(i).padStart(32,'0');
+        patch['node:'+child]=JSON.stringify([parent,'Sub']);
+        parent=child;
+      }
+    }
+    await rpc('push',{key:'collections',base:row.rev,patch,remove:[]});
+    await sync.sync(rpc);
+    assert.ok(store.db.prepare("SELECT 1 FROM sync_conflicts WHERE key='collections'").get());
+    assert.deepEqual(store.library.collections(),['Safe']);
+    assert.equal(store.noteVersion(item.id).body,'Original');
+  }
+});
+
+test('offline same-name additions converge and unsent notes follow the published parent ID',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  a.store.library.addCollections(['AI › Paper']);
+  const first=b.store.createNote('Offline','AI › Paper','Original');
+  b.store.library.addCollections(['AI › Paper › Empty']);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  await a.sync.sync(rpc);
+  assert.deepEqual(a.store.library.nodes(),b.store.library.nodes());
+  assert.equal(a.store.source(first.id).collection,'AI › Paper');
+  const item=b.store.createNote('Not yet sent','AI › Paper › Empty','Second');
+  a.store.library.changeCollection('AI','Study');
+  await a.sync.sync(rpc);await b.sync.sync(rpc);await a.sync.sync(rpc);
+  for (const side of [a,b]) {
+    assert.equal(side.store.source(item.id).collection,'Study › Paper › Empty');
+    assert.equal(side.store.noteVersion(item.id).body,'Second');
+    assert.equal(side.sync.pending(),0);
+    assert.equal(side.store.db.prepare('SELECT 1 FROM sync_conflicts').get(),undefined);
+  }
+});
+
+test('concurrent parent moves that create a cycle stop for review and either decision can converge',async t=>{
+  for (const decision of ['local','cloud'] as const) {
+    const a=library(t),b=library(t),{rpc}=service();
+    a.store.library.addCollections(['A','B']);
+    for (const side of [a,b]) {
+      side.sync.enable('one',false);
+      await side.sync.sync(rpc);
+    }
+    a.store.library.changeCollection('A','B › A');
+    b.store.library.changeCollection('B','A › B');
+    await a.sync.sync(rpc);await b.sync.sync(rpc);
+    const conflict=b.store.db.prepare("SELECT rev,generation FROM sync_conflicts JOIN sync_outbox USING(key) WHERE key='collections'").get()!;
+    assert.ok(conflict);
+    b.sync.resolve('collections',Number(conflict.rev),Number(conflict.generation),decision);
+    await b.sync.sync(rpc);await a.sync.sync(rpc);
+    assert.deepEqual(a.store.library.nodes(),b.store.library.nodes());
+    assert.deepEqual(a.store.library.collections(),decision==='local'?['A','A › B']:['B','B › A']);
+  }
 });

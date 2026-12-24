@@ -144,6 +144,7 @@ export interface Source {
   pdfMetadataTitle?: string | null;
   pinned?: boolean;
   collection?: string;
+  extraCollections?: string[];
 }
 
 export interface PdfIndexHeading {
@@ -168,6 +169,10 @@ export function isStandaloneNote(item?: Pick<Source, 'url'> | null) {
 
 export interface SourceSummary extends Source {
   noteTitle?: string;
+  notePreview?: string;
+  noteRevision?: number;
+  remoteId?: string;
+  zoteroLocal?: boolean;
   annotationCount: number;
   insightCount: number;
   turnCount?: number;
@@ -182,6 +187,7 @@ export interface CatalogResult {
   snapshot?: {
     sources: SourceSummary[];
     collections: string[];
+    collectionIds?: Record<string,string>;
     trash: SourceSummary[];
     trashSummary: { count: number; stamp: string };
   };
@@ -676,7 +682,7 @@ export type AnswerEvent =
 export type SynthesizeEvent =
   | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; note: string; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
+  | { type: 'done'; note: string; evidence?: import('./collection-research.ts').ResearchEvidence; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
   | { type: 'error'; message: string };
 
 export type ReaderRequest =

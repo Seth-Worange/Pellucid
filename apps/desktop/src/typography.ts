@@ -1,14 +1,16 @@
 const enMap: Record<string, string> = {
   system: "'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
   inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
+  misans: "'MiSans Latin', 'Inter Variable', 'Segoe UI'",
   google: "'Google Sans', 'Roboto', 'Segoe UI'",
   sf: "'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial",
-  arial: "Arial, 'Helvetica Neue', sans-serif",
-  verdana: "Verdana, 'DejaVu Sans', sans-serif",
+  arial: "Arial, 'Helvetica Neue'",
+  verdana: "Verdana, 'DejaVu Sans'",
   georgia: "Georgia, 'Times New Roman'",
   mono: "'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', Consolas",
 };
 const zhMap: Record<string, string> = {
+  misans: "'MiSans SC', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif",
   yahei: "'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif",
   dengxian: "'DengXian', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif",
   heiti: "'SimHei', 'Heiti SC', 'STHeiti', 'Microsoft YaHei', sans-serif",
@@ -21,6 +23,7 @@ const zhMap: Record<string, string> = {
 
 export const noteFonts = [
   { id: 'system', zh: '跟随系统', en: 'System default', family: 'var(--ui-font)' },
+  { id: 'misans', zh: 'MiSans', en: 'MiSans', family: zhMap.misans! },
   { id: 'sans', zh: '黑体 + Inter', en: 'Inter + Hei', family: enMap.inter + ', ' + zhMap.yahei },
   { id: 'serif', zh: '宋体 + Georgia', en: 'Georgia + Song', family: enMap.georgia + ', ' + zhMap.serif },
   { id: 'kai', zh: '楷体 + Palatino', en: 'Palatino + Kai', family: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, " + zhMap.kaiti },

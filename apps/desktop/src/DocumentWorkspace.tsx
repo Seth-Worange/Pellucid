@@ -5,6 +5,8 @@ import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceCont
 import { desktopBridge } from './desktop-bridge.ts';
 import { api, readHub, hubRequest, consumeSSE } from './hub-client.ts';
 import { useWorkspaceRefresh } from './useWorkspaceRefresh.ts';
+import { NoteLibrary } from './note-library.ts';
+import { sourceLinkId } from '../../../shared/note-links.ts';
 import { AnnotationCard } from './AnnotationCard.tsx';
 import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
@@ -18,12 +20,12 @@ import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import {
-  lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState,
+  lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState,
   useSyncExternalStore,
 } from 'react';
 import {
-  Bookmark, BookOpen, ChevronDown, ChevronRight, Code2, Crop, ExternalLink, Eye, FileText, Globe,
-  Highlighter, ListTree, Maximize2, MessageSquare, Minus, PanelLeft, PenLine, Plus, RefreshCw, Save, Search, Trash2,
+  Bookmark, BookOpen, ChevronDown, ChevronRight, Code2, CopyPlus, Crop, Link2, ExternalLink, Eye, FileText, Globe,
+  Highlighter, ListTree, MessageSquare, Minus, PanelLeft, PenLine, Plus, RefreshCw, Save, Search, Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -58,6 +60,7 @@ const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
 type Section = 'annotations' | 'questions' | 'note';
+export type WorkspaceReveal = {revision:number;from:number} | {citation:Citation};
 export type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
 export type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
 type ChatComposerDraft = { imageChoice?: boolean; question: string; selection?: Anchor; queue: QueuedQuestion[] };
@@ -91,7 +94,7 @@ function extractHeadings(markdown: string) {
   return items;
 }
 
-export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, revealTarget, zoteroLocal, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
   created?: Reading;
   onReviewNote: (id:string) => void;
   guideId?: number;
@@ -106,6 +109,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   showReader: boolean;
   autoSourceTitle: boolean;
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
+  revealTarget?:WorkspaceReveal & {handled:()=>void};
+  zoteroLocal?:boolean;
   noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
@@ -203,7 +208,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const openAnnotation = useCallback((id: string) => {
     setToolbar(null);
-    setWideDraft(false);
     onOpenRight();
     setSection('annotations');
     setStudySubTab('highlights');
@@ -232,7 +236,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [renamingNote, setRenamingNote] = useState(false);
   const draftEditor = useRef<HTMLDivElement>(null);
   const [adoptingProposal, setAdoptingProposal] = useState(false);
-  const [wideDraft, setWideDraft] = useState(false);
   const [purpose, setPurpose] = useState('');
   function saveNotePreferences(patch: { autoPrepare: boolean }) {
     void perform(async () => setOrganizer(await api<ReadingOrganizer>(path + '/organizer/preferences', token, patch, 'PUT')));
@@ -332,6 +335,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     if (result.saved) notifyLibraryChanged();
     return result;
   }), [noteSourceId, path, token]);
+  const library=useContext(NoteLibrary);
+  useLayoutEffect(()=>{
+    if (!library) return;
+    library.editors.set(sourceId,noteEditor);
+    return ()=>{if (library.editors.get(sourceId)===noteEditor) library.editors.delete(sourceId);};
+  },[library,sourceId,noteEditor]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   useUpdateGuard(() => {
     const unsent = (draft?: ChatComposerDraft) => !!(draft?.question.trim() || draft?.queue.length || draft?.selection?.imageAsset);
@@ -355,7 +364,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const noteVisible=!!reading && (centerNote || (active && showRight && section==='note'));
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
     onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
-    visible:noteVisible, resume:active && centerNote && showReader});
+    visible:noteVisible, resume:active && (centerNote ? showReader : showRight)});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
   const [noteSource, setNoteSource] = useState(false);
@@ -379,11 +388,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
 
   useEffect(() => {
-    if (centerNote) {
-      setWideDraft(false);
-      if (activeSection === 'note') setSection('questions');
-    }
-  }, [centerNote, standalone, activeSection, setSection]);
+    if (centerNote && activeSection === 'note') setSection('questions');
+  }, [centerNote, activeSection, setSection]);
 
   const prepareNotion = useCallback(async () => {
     const revision = await noteEditor.publicationRevision();
@@ -688,7 +694,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   // selected passage visible when the destination takes over that pane.
   function revealNoteSelection(anchor: Anchor) {
     if (!anchor.note) return;
-    setWideDraft(false);
     if (!centerNote) {
       onToggleNote(sourceId, true);
       setNoteTarget({ ...anchor });
@@ -844,6 +849,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       flashReaderRange(range);
     });
   }
+
+  const inserted=revealTarget && 'revision' in revealTarget ? revealTarget : undefined;
+  useEffect(()=>{
+    if (!active || !reading || !revealTarget || !('citation' in revealTarget)) return;
+    locateCitation(revealTarget.citation);
+    revealTarget.handled();
+  },[active,reading,revealTarget]);
 
   function locateCitation(citation: Citation) {
     if (citation.sourceId && citation.sourceId !== sourceId) return;
@@ -1459,6 +1471,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     else window.open(href, '_blank', 'noopener,noreferrer');
   }, []);
 
+  const openNoteLink=useCallback((href:string)=>{
+    const key=sourceLinkId(href);
+    if (!key) return openExternalHref(href);
+    if (!library?.follow(key)) setError(L(locale,'原文不在当前资料库中，请检查回收站或同步状态。','Source unavailable. Check Trash or sync status.'));
+  },[library,locale,openExternalHref]);
+
   const handleOpenMarkdownLink = useCallback((href: string) => {
     if (isWeb && desktopBridge && !/\.(png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(href)) {
       setWebLiveUrl(href);
@@ -1625,19 +1643,23 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                     <button type="button" className="seg-btn" aria-pressed={noteSource}
                       aria-label={L(locale, 'Markdown 源码', 'Markdown source')} title={L(locale, 'Markdown 源码', 'Markdown source')}
                       onClick={() => setNoteSource(true)}><Code2 size={16} /></button>
+                    {noteAccess.finish && <button type="button" className="seg-btn"
+                      title={L(locale,'切换到阅读模式','Switch to reading mode')} aria-label={L(locale,'切换到阅读模式','Switch to reading mode')}
+                      onClick={()=>{setNoteSource(false);noteAccess.finish?.();}}><Eye size={15}/></button>}
                   </div>}
                   {!standalone && <button type="button" className="icon-btn sm"
                     aria-label={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
                     title={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
-                    onClick={() => { setWideDraft(false); if (centerNote) setSection('note'); onToggleNote(sourceId, !centerNote); }}>
+                    onClick={() => { if (centerNote) setSection('note'); onToggleNote(sourceId, !centerNote); }}>
                     {centerNote ? <BookOpen size={15} /> : <PanelLeft size={15} />}</button>}
-                  {!centerNote && <button type="button" className="icon-btn sm" aria-pressed={wideDraft}
-                    aria-label={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
-                    title={wideDraft ? L(locale, '收起整理稿', 'Collapse draft') : L(locale, '展开整理稿', 'Expand draft')}
-                    onClick={() => setWideDraft(v => !v)}>{wideDraft ? <X size={15} /> : <Maximize2 size={15} />}</button>}
                   <NoteActions locale={locale} disabled={!canPublishDraft || buildingCandidate} saveFile={saveNoteAs}
                     publish={publishDraft} destination={noteDestination === 'local' ? undefined : publishLabel}
                     title={noteTitle || libraryTitle || reading.source.title} remove={canEditNote && !standalone && note.trim() ? removeReadingNote : undefined}>
+                    {standalone ? <button type="button" onClick={()=>library?.show({id:sourceId})}>
+                      <Link2 size={15}/>{L(locale,'引用资料','Cite sources')}</button> :
+                      <button type="button" disabled={!note.trim() || !!noteView.conflict || buildingCandidate}
+                        onClick={()=>library?.show({id:sourceId,copy:true})}>
+                        <CopyPlus size={15}/>{L(locale,'另存为独立笔记','Save as standalone note')}</button>}
                     {centerNote && !standalone && <>
                       <button disabled={busy || !canEditNote || !organizer || !!noteView.conflict || buildingCandidate}
                         onClick={() => ai ? void generateNote() : onOpenSettings()}>
@@ -1651,8 +1673,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 </div>
               </header>
               {centerNote && (materialsExpanded || buildingCandidate) && basisPanel}
-              {(wideDraft || centerNote) && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
-              {(wideDraft || centerNote && !showRight) && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
+              {centerNote && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
+              {centerNote && !showRight && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
               {centerNote && suggestion && <div className="note-suggestion" data-liquid-glass="navigation" role="status">
                 <span>{staleSuggestion ? L(locale,'笔记已改变，请重新生成','Note changed. Generate again.')
                   : L(locale,'修改稿见问答','Review the draft in chat')}</span>
@@ -1691,6 +1713,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 </div>}
               </div> : <div className={`organizer-draft-scroll is-writing${noteView.conflict ? ' has-conflict' : ''}`}>
                   <LiveNoteEditor applySuggestion={applySuggestion} askImage={(asset,alt)=>handleDocumentAskImage({asset,alt})} aiOptions={aiOptions} generateImage={canGenerate ? startImage : undefined} annotations={noteAnnotations}
+                    inserted={inserted && active && noteView.status==='saved' && noteEditor.revision()===inserted.revision ? inserted : undefined}
                     target={noteReady ? noteTarget : undefined} onTargetHandled={() => setNoteTarget(undefined)} onToolbar={setToolbar} host={draftEditor} locale={locale} token={token} value={note} sourceMode={canEditNote && noteSource}
                     toggleSource={() => setNoteSource(v => !v)} starting={noteAccess.starting}
                     begin={noteReady && !adoptingProposal ? noteAccess.begin : undefined}
@@ -1701,7 +1724,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                     upload={async file => {
                       if (noteEditor.getSnapshot().conflict) throw Error(L(locale, '请先解决笔记冲突', 'Resolve the conflict first'));
                       return uploadImageAsset(await blobToUploadableDataUrl(file), token);
-                    }} openLink={openExternalHref} />
+                    }} openLink={openNoteLink} />
                 {!noteView.conflict && <NoteSources citations={organizer?.citations} en={locale === 'en'} onCite={openCitationSource} />}
                 {noteView.conflict && <div className="stack organizer-draft-conflict">
                   <label htmlFor={`note-conflict-${sourceId}`}>{L(locale, '另一窗口已保存的版本', 'Saved version from another window')}</label>
@@ -2047,6 +2070,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               )}
               {reading.annotations.map(item => <AnnotationCard key={item.id} edits={annotationEdits} locale={locale} annotation={item} token={token} busy={busy}
                 insertNote={comment => insertAnnotation(item.anchor, comment)}
+                insertElsewhere={!standalone && !item.anchor.note && !item.anchor.chat && !zoteroLocal
+                  ? comment=>library?.show({id:sourceId,annotationId:item.id,comment}) : undefined}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
                 askAbout={() => { setSelection(item.anchor); setSection('questions'); setFocusComposerSeq(n => n + 1); }}
@@ -2238,10 +2263,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             </div>
           )}
 
-          {reading && section === 'note' && <div className="inspector-pane is-note"><section className={`organizer-workbench${wideDraft ? ' is-expanded' : ''}${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
-            aria-label={L(locale, '整理工作台', 'Reading organizer')} onKeyDown={event => {
-              if (wideDraft && event.key === 'Escape') setWideDraft(false);
-            }}>
+          {reading && section === 'note' && <div className="inspector-pane is-note"><section className={`organizer-workbench${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
+            aria-label={L(locale, '整理工作台', 'Reading organizer')}>
             {basisPanel}
             {draftPanel}
           </section></div>}

@@ -536,6 +536,40 @@ test('catalog reuses unchanged summaries and immediately reflects captures, edit
   assert.equal(restored.hits[0]?.sourceId,id);
 });
 
+test('catalog scopes full-text, reading notes and annotations before hit limits',async t=>{
+  const {call,capture}=await fixture(t);
+  const collection='AI_%';
+  const {id}=await capture('needle 原文');
+  const path='/v1/sources/'+id;
+  const query=async (filters:Record<string,string>)=>{
+    const result=await call('/v1/catalog?'+new URLSearchParams({q:'needle',...filters}));
+    assert.equal(result.statusCode,200,result.body.slice(0,120));
+    return result.json<CatalogResult>();
+  };
+  assert.equal((await call(path,{collection:collection+' › 特征',pinned:true},'PUT')).statusCode,200);
+  assert.equal((await call(path+'/note',{body:'# 标题\nneedle 笔记',baseRevision:0},'PUT')).statusCode,200);
+  for (const note of [true,false]) {
+    const anchor={exact:'needle',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16),...(note ? {note:true} : {})};
+    assert.equal((await call(path+'/annotations',{id:randomUUID(),anchor})).statusCode,200);
+  }
+  for (let i=0;i<10;i++) {
+    const other=(await call('/v1/notes',{title:'Other '+i,collection:'AIXY › 特征'})).json<{source:Source}>().source;
+    assert.equal((await call('/v1/sources/'+other.id+'/note',{body:'needle '+i,baseRevision:0},'PUT')).statusCode,200);
+  }
+  const notes=await query({type:'notes',collection});
+  assert.deepEqual(notes.hits.map(h=>[h.sourceId,h.hitKind]),[[id,'annotation'],[id,'note']]);
+  assert.equal(notes.hits[0]?.anchor?.note,true);
+  assert.equal(notes.snapshot?.sources.find(s=>s.id===id)?.notePreview,'needle 笔记');
+  const sources=await query({type:'sources',scope:'pinned',revision:notes.revision});
+  assert.equal(sources.snapshot,undefined);
+  assert.deepEqual(sources.hits.map(h=>h.hitKind),['annotation','document']);
+  assert.equal(sources.hits[0]?.anchor?.note,undefined);
+  assert.deepEqual((await query({scope:'unfiled'})).hits,[]);
+  assert.deepEqual((await query({q:'原文',collection})).hits.map(h=>h.sourceId),[id]);
+  assert.deepEqual((await query({q:'原文',collection:'AI'})).hits,[]);
+  assert.equal((await call('/v1/catalog?type=other')).statusCode,400);
+});
+
 test('catalog revision follows committed summaries, ignores reading position and resets after restart',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'pellucid-catalog-'));
   let store=openStore(dir);
@@ -2666,7 +2700,33 @@ test('the library API preserves note and web data when a nested branch moves or 
   assert.equal(after.sources.find(s=>s.id===web.id)?.collection,'研究 › 第一组');
   assert.equal(after.sources.find(s=>s.id===note.id)?.collection,'研究');
   assert.deepEqual(after.collections,['研究','研究 › 第一组']);
-  assert.equal((await call('/v1/notes',{title:'记录',collection:'长'.repeat(61)})).statusCode,400);
+  assert.equal((await call('/v1/notes',{title:'记录',collection:'长'.repeat(121)})).statusCode,400);
+});
+
+test('collection membership adds are atomic, searchable and reject stale replacements',async t=>{
+  const {call,capture}=await fixture(t);
+  const {id}=await capture('正文 membershipprobe');
+  const path='/v1/sources/'+id;
+  const locations=async()=>(await call('/v1/catalog')).json<CatalogResult>().snapshot!.sources;
+  const add=(ids:string[],collection:string)=>call('/v1/collections/sources',{ids,collection,add:true},'PUT');
+  await add([id],'A');
+  await add([id],'B › C');
+  assert.equal((await add([id,randomUUID()],'D')).statusCode,409);
+  const items=await locations();
+  assert.equal(items.length,1);
+  assert.equal(items[0]!.collection,'A');
+  assert.deepEqual(items[0]!.extraCollections,['B › C']);
+  const find=async (collection:string)=>(await call('/v1/catalog?q=membershipprobe&collection='+encodeURIComponent(collection))).json<CatalogResult>().hits;
+  assert.ok((await find('B')).some(hit=>hit.sourceId===id));
+  assert.ok((await find('B › C')).some(hit=>hit.sourceId===id));
+  assert.equal((await find('D')).length,0);
+  const edit=(before:string[],after:string[])=>call(path,{memberships:{before,after}},'PUT');
+  assert.equal((await edit(['A'],[])).statusCode,409);
+  assert.equal((await edit(['A','B › C'],['A','A'])).statusCode,400);
+  assert.equal((await edit(['A','B › C'],['B › C'])).statusCode,200);
+  assert.equal((await locations())[0]!.collection,'B › C');
+  assert.equal((await edit(['B › C'],[])).statusCode,200);
+  assert.equal((await locations())[0]!.collection,'');
 });
 
 test('batch collection moves are idempotent and roll back if a source has disappeared', async t => {
@@ -3152,4 +3212,112 @@ test('chat drafts require desktop authorization, verify the note revision and ne
   assert.equal((await reading()).note,'Original');
   assert.equal((await reading()).turns.length,0);
   assert.equal(calls,1);
+});
+
+test('reading note copies and cross-source excerpts check destination and revision before writing',async t=>{
+  const {call,capture}=await fixture(t);
+  const {id}=await capture(selection.exact);
+  const base='/v1/sources/'+id;
+  const annotationId=randomUUID();
+  assert.equal((await call(base+'/annotations',{id:annotationId,anchor:selection})).statusCode,200);
+  const ref=await call(base+'/note/reference',{revision:0,annotationId,comment:'saved excerpt'});
+  assert.equal(ref.statusCode,200,ref.body);
+  const noteId=ref.json().source.id;
+  assert.match(ref.json().note.body,/> 中国茶叶与气候\n\nsaved excerpt/);
+  assert.deepEqual((await call(base+'/note/links')).json().ids,[noteId]);
+  assert.equal((await call(base+'/note/reference',{noteId,revision:0,annotationId})).statusCode,409);
+  assert.equal((await call(base+'/note/reference',{noteId:id,revision:0})).statusCode,400);
+  assert.equal((await call(base+'/note',{body:'draft',baseRevision:0},'PUT')).statusCode,200);
+  assert.equal((await call(base+'/note/copy',{revision:2,trash:true})).statusCode,409);
+  assert.equal((await call(base+'?noteRevision=0',undefined,'DELETE')).statusCode,409);
+  const copy=await call(base+'/note/copy',{revision:1,trash:false});
+  assert.equal(copy.statusCode,200,copy.body);
+  assert.equal(copy.json().reading.note,'draft');
+  assert.equal((await call(base)).statusCode,200);
+});
+
+test('collection research limits retrieval to selected descendants, supports three tasks and saves only on explicit request',async t=>{
+  const {researchMarkdown}=await import('../../shared/collection-research.ts');
+  const calls:string[]=[];
+  const {hub,auth,call,capture}=await fixture(t,async function* (input,context,_signal,_images,tools) {
+    calls.push(context.research!);
+    assert.equal(input.ephemeral,true);
+    assert.equal(tools,undefined);
+    assert.deepEqual(context.citations.map(c=>c.id),['E1','E2']);
+    assert.ok(context.citations[1]!.anchor?.note);
+    assert.doesNotMatch(JSON.stringify(context),/PRIVATE|https:|local:\/\//);
+    yield 'Result [E1]';yield ' and [E2]';
+  });
+  const path='/v1/collections/research', parent='研究'.repeat(23), child=parent+' › '+'雷达'.repeat(24);
+  const web=await capture('First paper. Radar experiments.');
+  await call('/v1/sources/'+web.id,{collection:child},'PUT');
+  const create=async (name:string,collection:string,text:string)=>{
+    const {source}=(await call('/v1/notes',{title:name,collection})).json<{source:Source}>();
+    if (text) await call('/v1/sources/'+source.id+'/note',{body:text,baseRevision:0},'PUT');
+    return source.id;
+  };
+  const note=await create('Findings','Other','Second paper. Radar measurements.');
+  await call('/v1/collections/sources',{ids:[note],collection:parent,add:true},'PUT');
+  const empty=await create('Empty',child,'');
+  const outside=await create('PRIVATE',parent+'X','PRIVATE');
+  await create('PRIVATE',child,'PRIVATE');
+  const catalog=async ()=>(await call('/v1/catalog')).json<CatalogResult>().snapshot!;
+  const start=await catalog(), collectionId=start.collectionIds![parent]!;
+  const request={collectionId,mode:'compare',ids:[web.id,note,empty]};
+  assert.equal((await hub.inject({method:'POST',url:path,headers:auth,payload:request})).statusCode,403);
+  for (const ids of [[outside,note],[note,note],[note],[note,empty]]) {
+    assert.ok((await call(path,{...request,ids})).statusCode>=400);
+  }
+  assert.equal(calls.length,0);
+  let body='';
+  for (const mode of ['ask','compare','review']) {
+    const reply=await call(path,{...request,mode,question:mode==='ask'?'Radar':''});
+    assert.equal(reply.statusCode,200,reply.body);
+    const event=JSON.parse(reply.body.trim().split('data: ').at(-1)!) as SynthesizeEvent;
+    assert.ok(event.type==='done' && event.evidence,reply.body);
+    assert.deepEqual(event.evidence.skipped,[empty]);
+    body=researchMarkdown(event.note,event.evidence.citations,false);
+    assert.ok(body.startsWith('Result [E1](#pellucid-source-'+web.id+') and [E2](#pellucid-source-'+note+')'));
+    const literal=['| Test | [E2] |','[E1](https://example.org)','[E99]','\x60[E1]\x60','~~~','[E1]','~~~'].join('\n');
+    const preserved=researchMarkdown(literal,event.evidence.citations,true);
+    assert.ok(preserved.startsWith(literal));
+    assert.ok(!preserved.includes(web.id) && preserved.includes(note));
+    assert.match(body,new RegExp('#pellucid-source-'+web.id));
+    assert.match(body,new RegExp('#pellucid-source-'+note));
+  }
+  assert.deepEqual(calls,['ask','compare','review']);
+  assert.equal((await catalog()).sources.length,start.sources.length);
+  const payload={title:'Review',collection:parent,initial:{collectionId,body}};
+  assert.equal((await hub.inject({method:'POST',url:'/v1/notes',headers:auth,payload})).statusCode,403);
+  assert.equal((await call('/v1/notes',{...payload,collection:'Other'})).statusCode,409);
+  assert.equal((await call('/v1/notes',{...payload,initial:{collectionId,body:'![](assets/'+'a'.repeat(64)+'.png)'}})).statusCode,400);
+  assert.equal((await call('/v1/notes',{...payload,initial:{collectionId,body:'![]('+'a'.repeat(64)+'.webp)'}})).statusCode,400);
+  const result=await call('/v1/notes',payload);
+  assert.equal(result.statusCode,200,result.body);
+  assert.equal(result.json().reading.note,body);
+  assert.equal((await catalog()).sources.length,start.sources.length+1);
+});
+
+test('collection review samples long notes across their length without displacing other sources',async t=>{
+  const {call}=await fixture(t,async function* (_input,context){
+    const hits=context.citations;
+    assert.ok(hits[0]?.text.startsWith('Part 0:'));
+    assert.ok(hits.some(c=>c.text.includes('Part 59:')));
+    assert.ok(hits.some(c=>c.text==='Short study'));
+    assert.ok(hits.reduce((sum,c)=>sum+c.text.length+(c.title?.length ?? 0),0)<=10000);
+    yield 'Review [E1]';
+  });
+  const collection='Sampling';
+  const ids:string[]=[];
+  const long=Array.from({length:60},(_,i)=>('Part '+i+':').padEnd(719,'x')).join('\n');
+  for (const body of [long,'Short study']) {
+    const {source}=(await call('/v1/notes',{title:'Same title',collection})).json<{source:Source}>();
+    ids.push(source.id);
+    const saved=await call('/v1/sources/'+source.id+'/note',{body,baseRevision:0},'PUT');
+    assert.equal(saved.statusCode,200,saved.body);
+  }
+  const catalog=(await call('/v1/catalog')).json<CatalogResult>().snapshot!;
+  const collectionId=catalog.collectionIds![collection];
+  const response=await call('/v1/collections/research',{collectionId,mode:'review',ids});
+  assert.match(response.body,/"type":"done"/,response.body);
 });

@@ -20,6 +20,19 @@ export function mapOutsideFences(text: string, transform: (prose: string) => str
   return result + (fence ? text.slice(start) : transform(text.slice(start)));
 }
 
+// A literal (escaped) pipe in prose doesn't make it a table row.
+export function hasTablePipe(line: string, from = 0) {
+  for (let i=from; i<line.length; i++) {
+    if (line[i] === '|') return true;
+    if (line[i] === '\\') i++;
+  }
+  return false;
+}
+
+export function isTableSeparator(line: string) {
+  return line.includes('|') && splitMarkdownTableRow(line).every(cell => /^:?-+:?$/.test(cell));
+}
+
 /**
  * Splits a GFM table row into cells while preserving escaped pipes (`\|`).
  */

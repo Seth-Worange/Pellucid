@@ -8,12 +8,11 @@ const noHits:SearchHit[] = [];
 
 // Keep refresh callbacks stable while typing. A mutation during the debounce
 // window must fetch the newest query, even if it started several renders ago.
-export function useCatalog(read:Read, token:string, query:string, onError:(error:string)=>void) {
+export function useCatalog(read:Read, token:string, term:string, onError:(error:string)=>void) {
   const [data,setData] = useState<{token:string; snapshot:Snapshot; term:string; hits:SearchHit[]}>();
   const cached = useRef<{token:string; revision:string; snapshot:Snapshot}>(undefined);
   const request = useRef<AbortController>(undefined);
   const timer = useRef<number>(undefined);
-  const term = query.trim();
   const current = useRef({term,token});
   const refresh = useCallback(async () => {
     if (!token || current.current.token!==token) return;
@@ -23,8 +22,7 @@ export function useCatalog(read:Read, token:string, query:string, onError:(error
     request.current = controller;
     const known = cached.current?.token===token ? cached.current : undefined;
     const q = current.current.term;
-    const params = new URLSearchParams();
-    if (q) params.set('q',q);
+    const params = new URLSearchParams(q);
     if (known) params.set('revision',known.revision);
     try {
       const result = await read('/v1/catalog?'+params,token,controller.signal);

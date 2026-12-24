@@ -19,12 +19,12 @@ const DICT: Record<string, { zh: string; en: string }> = {
   // Sidebar
   'sidebar.library': { zh: '资料库', en: 'Library' },
   'sidebar.chats': { zh: '历史问答', en: 'Chats' },
-  'sidebar.search': { zh: '搜索资料', en: 'Search library' },
-  'filter.all': { zh: '全部资料', en: 'All Items' },
-  'filter.pinned': { zh: '置顶收藏', en: 'Pinned' },
+  'sidebar.search': { zh: '搜索资料库', en: 'Search library' },
+  'filter.all': { zh: '资料库', en: 'Library' },
+  'filter.pinned': { zh: '已置顶', en: 'Pinned' },
   'filter.unfiled': { zh: '未整理', en: 'Unfiled' },
   'filter.trash': { zh: '回收站', en: 'Trash' },
-  'sidebar.empty': { zh: '暂无资料', en: 'No sources yet' },
+  'sidebar.empty': { zh: '资料库为空', en: 'Your library is empty' },
   'sidebar.annotations': { zh: '批注', en: 'notes' },
   'sidebar.turns': { zh: '问答', en: 'chats' },
 

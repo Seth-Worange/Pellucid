@@ -97,9 +97,11 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: 
   { id: 'help', label: '帮助', labelEn: 'Help', icon: CircleHelp },
 ];
 
+const miSans = { value: 'misans', label: 'MiSans', labelEn: 'MiSans' };
 const EN_FONT_OPTIONS = [
   { value: 'system', label: 'Segoe UI（默认）', labelEn: 'Segoe UI (Default)' },
   { value: 'inter', label: 'Inter', labelEn: 'Inter' },
+  miSans,
   { value: 'google', label: 'Google Sans / Roboto', labelEn: 'Google Sans / Roboto' },
   { value: 'sf', label: 'SF Pro / Helvetica', labelEn: 'SF Pro / Helvetica' },
   { value: 'arial', label: 'Arial', labelEn: 'Arial' },
@@ -110,6 +112,7 @@ const EN_FONT_OPTIONS = [
 
 const ZH_FONT_OPTIONS = [
   { value: 'yahei', label: '微软雅黑 UI（清晰默认）', labelEn: 'Microsoft YaHei UI (Default)' },
+  miSans,
   { value: 'dengxian', label: '等线（现代黑体）', labelEn: 'DengXian (Modern Sans)' },
   { value: 'heiti', label: '黑体（加粗高清晰）', labelEn: 'SimHei (Bold Clear)' },
   { value: 'pingfang', label: '苹方 / 鸿蒙黑体', labelEn: 'PingFang / HarmonyOS Sans' },
@@ -665,6 +668,12 @@ export function SettingsModal({
                     <div className="section-head" key={key}>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + {key}</kbd></div>)}
                 </section>
                 <UpdateSettings locale={locale} />
+                <small className="muted">
+                  {L(locale,'Pellucid 使用 MiSans 字体。','Pellucid uses the MiSans font.')}{' '}
+                  <a href={new URL('./fonts/MiSans-License.pdf', import.meta.url).href} download="MiSans-License.pdf">
+                    {L(locale,'字体许可协议','Font license')}
+                  </a>
+                </small>
               </div>}
               {tab === 'general' && <div className="settings-stack general-settings">
                   <div className="settings-card settings-rows">
@@ -843,7 +852,7 @@ export function SettingsModal({
                       />
                     </div>
                     <div className="font-preview-box">
-                      <span className="font-preview-line">{L(locale, '全部资料 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Draft')}</span>
+                      <span className="font-preview-line">{L(locale, '资料库 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Notes')}</span>
                       <span className="font-preview-sub">Pellucid Reading Desk · 中文与英文混排 2026</span>
                     </div>
                   </div>

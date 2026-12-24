@@ -1,3 +1,6 @@
+import { alignNewNodes, decodeTree, legacyFields, replaceTree, treeFields } from '../collection-tree.ts';
+import { membershipLimit, validPath } from '../../../shared/collections.ts';
+import { mapNoteLinks } from '../../../shared/note-links.ts';
 import { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
 import { HIGHLIGHT_COLORS, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, sourceUrl, WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
@@ -63,7 +66,7 @@ const titles = z.object({ title: text.min(1).max(400), note_title_override: shor
 const chat = z.object({ chat_project_title: shortTitle, chat_project_auto_title: shortTitle, original_chat_title: shortTitle, original_chat_auto_title: shortTitle });
 const organizer = z.object({ purpose: text.max(1000), excluded: serialized(z.array(digest).max(1000)),
   owned_sections: serialized(z.array(text.max(MAX_NOTE_CHARS)).max(1000)), note_citations: serialized(citations) });
-const collection = text.trim().min(1).max(60);
+const collection = text.refine(validPath);
 const progress = z.object({ page: z.number().int().positive().max(1000000), digest, changed: z.number().int().nonnegative() });
 const tables = Object.entries(children);
 const blankChat = JSON.stringify({chat_project_title:null,chat_project_auto_title:null,original_chat_title:null,original_chat_auto_title:null});
@@ -140,6 +143,7 @@ const assetName = /^[a-f0-9]{64}\.(?:png|jpg|webp)$/;
 const fixedParts = {
   meta: serialized(meta.refine(info => info.kind === 'web' ? webUrl.safeParse(info.url).success
     : info.url === 'document' || info.kind === 'markdown' && info.url === 'note')),
+  memberships: serialized(z.array(collection).min(1).max(membershipLimit-1).refine(items=>new Set(items).size===items.length)),
   title: serialized(titles), chat: serialized(chat), collection: text.refine(value => value === '' || collection.safeParse(value).success),
   pinned: z.enum(['0', '1']), trash: timestamp.min(1), note: text.max(MAX_NOTE_CHARS),
   organizer: serialized(organizer), pdf: serialized(manifest),
@@ -172,10 +176,7 @@ function validateAssetReferences(parts: Parts) {
 export function validateParts(key: string, parts: Parts) {
   validateSize(parts);
   if (key === 'collections') {
-    for (const [name, value] of Object.entries(parts)) {
-      if (!name.startsWith('collection:') || value !== '1') throw Error('invalid collection');
-      collection.parse(name.slice(11));
-    }
+    decodeTree(parts);
     return;
   }
   if (key.startsWith('page:')) {
@@ -208,6 +209,8 @@ export function validateParts(key: string, parts: Parts) {
       if (table === 'reading_materials' && JSON.parse(row.snapshot).id !== row.id) throw Error('invalid material identity');
     }
   }
+  if (parts.memberships && (!parts.collection || JSON.parse(parts.memberships).includes(parts.collection)))
+    throw Error('invalid collection membership');
   const info = meta.parse(JSON.parse(parts.meta));
   if (!Object.hasOwn(parts, 'version:' + info.versionId)) throw Error('missing archive');
   if (info.kind !== 'pdf' && (Object.hasOwn(parts, 'pdf') || Object.keys(parts).some(name => name.startsWith('drawing:')))) throw Error('invalid PDF data');
@@ -218,8 +221,7 @@ export function snapshot(store: Store, key: string): Parts {
   const { db } = store;
   const parts: Parts = Object.create(null);
   if (key === 'collections') {
-    for (const name of store.library.collections()) parts['collection:' + name] = '1';
-    return parts;
+    return treeFields(store.library.nodes());
   }
   if (key.startsWith('page:')) {
     const row = db.prepare('SELECT page,digest,changed FROM reading_progress WHERE source_id=?').get(id.parse(key.slice(5)));
@@ -234,10 +236,20 @@ export function snapshot(store: Store, key: string): Parts {
   const {chats,web}=syncOptions(store);
   parts.chat = chats ? JSON.stringify(chat.parse(source)) : blankChat;
   parts.collection = String(source.collection);
+  if (source.extra_collections !== '[]') parts.memberships = String(source.extra_collections);
   parts.pinned = String(source.pinned);
   if (source.deleted_at) parts.trash = String(source.deleted_at);
   const note = db.prepare('SELECT body FROM notes WHERE source_id=?').get(key);
-  if (note) parts.note = String(note.body);
+  if (note) {
+    parts.note=String(note.body);
+    // Notes may predate the first sync of independently captured web pages.
+    // Project only internal link targets onto the shared ids on the wire.
+    if (url.startsWith('local://note/') && parts.note.includes('#pellucid-source-')) {
+      const ids=new Map(db.prepare('SELECT local_id,remote_id FROM sync_web_routes').all()
+        .map(row=>[String(row.local_id),String(row.remote_id)]));
+      if (ids.size) parts.note=mapNoteLinks(parts.note,id=>ids.get(id) ?? id);
+    }
+  }
   const settings = chats && db.prepare('SELECT * FROM reading_organizers WHERE source_id=?').get(key);
   if (settings) parts.organizer = JSON.stringify(organizer.parse(settings));
   for (const [table, schema] of tables) {
@@ -270,7 +282,7 @@ export function snapshot(store: Store, key: string): Parts {
 export function assetNames(parts: Parts) {
   const names = new Set<string>();
   for (const [key, item] of Object.entries(parts)) {
-    if (key.startsWith('image:') || ['meta', 'title', 'chat', 'collection', 'pinned', 'trash', 'pdf'].includes(key)) continue;
+    if (key.startsWith('image:') || ['meta', 'title', 'chat', 'collection', 'memberships', 'pinned', 'trash', 'pdf'].includes(key)) continue;
     for (const match of item.matchAll(/[a-f0-9]{64}\.(?:png|jpg|webp)/g)) names.add(match[0]);
   }
   return names;
@@ -292,6 +304,13 @@ export function delta(parts: Parts, base: Parts) {
 // A null result means both sides changed the same content, or an edit raced
 // a deletion. Neither version is discarded. Reading position is advisory.
 export function merge(key: string, local: Parts, remote: Parts, base: Parts, prefer?: 'local' | 'cloud'): Parts | null {
+  // Legacy bases contain hashes of "1", but the old keys carry complete
+  // paths. Upgrade both sides before comparing; never mix path and ID fields.
+  if (key==='collections') {
+    if (Object.keys(base).some(k=>k.startsWith('collection:'))) base=fingerprints(legacyFields(base));
+    if (Object.keys(remote).some(k=>k.startsWith('collection:'))) remote=legacyFields(remote);
+    local=alignNewNodes(local,remote,base);
+  }
   const left = fingerprints(local), right = fingerprints(remote);
   const changed = (side: Parts) => Object.keys({ ...side, ...base }).some(k => side[k] !== base[k]);
   if (!changed(left)) return remote;
@@ -302,6 +321,19 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
   }
   if (key !== 'collections' && (!!local.meta !== !!remote.meta || (!prefer && !!local.trash !== !!remote.trash))) return null;
   const result = { ...local };
+  // Treat the primary path and additional paths as a single edit. A rename
+  // racing a reassignment must never leave dangling or duplicate paths.
+  const changedLocations = (side:Parts) => side.collection!==base.collection || side.memberships!==base.memberships;
+  const locationConflict = changedLocations(left) && changedLocations(right) &&
+    (left.collection!==right.collection || left.memberships!==right.memberships);
+  if (locationConflict) {
+    if (!prefer) return null;
+    if (prefer==='cloud') {
+      result.collection=remote.collection;
+      if (remote.memberships) result.memberships=remote.memberships;
+      else delete result.memberships;
+    }
+  }
   // Resolve trash membership independently. Moving a document to the trash
   // should retain a new note or annotation created on another device.
   const decideTrash = prefer && !!local.trash !== !!remote.trash;
@@ -311,6 +343,7 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
     else delete result.trash;
   }
   for (const k of Object.keys({ ...base, ...left, ...right })) {
+    if (locationConflict && (k==='collection' || k==='memberships')) continue;
     if (decideTrash && k === 'trash') continue;
     if (right[k] === base[k] || right[k] === left[k]) continue;
     if (left[k] !== base[k]) {
@@ -319,6 +352,12 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
     }
     if (Object.hasOwn(right,k)) result[k] = remote[k]!;
     else delete result[k];
+  }
+  // Independent field edits can still form a cycle, an orphan or a sibling
+  // collision. A user choosing a side must be able to resolve that conflict.
+  if (key==='collections') {
+    try { decodeTree(result); }
+    catch { return prefer ? (prefer==='local' ? local : remote) : null; }
   }
   return result;
 }
@@ -380,9 +419,9 @@ function applyDocument(store: Store, key: string, parts: Parts) {
     if (store.upsertVersion(key, archiveText.parse(value), version,info.kind==='web') !== version) throw Error('version mismatch');
   }
   if (!Object.hasOwn(parts, 'version:' + info.versionId)) throw Error('missing archive');
-  db.prepare(`UPDATE sources SET url=?,title=?,versionId=?,collection=?,pinned=?,deleted_at=?,note_title_override=?,pdf_title_manual=?,
+  db.prepare(`UPDATE sources SET url=?,title=?,versionId=?,collection=?,extra_collections=?,pinned=?,deleted_at=?,note_title_override=?,pdf_title_manual=?,
     chat_project_title=?,chat_project_auto_title=?,original_chat_title=?,original_chat_auto_title=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-    .run(info.kind === 'web' ? url : current?.url ?? url, title.title, info.versionId, parts.collection, Number(z.enum(['0','1']).parse(parts.pinned)),
+    .run(info.kind === 'web' ? url : current?.url ?? url, title.title, info.versionId, parts.collection, parts.memberships ?? '[]', Number(z.enum(['0','1']).parse(parts.pinned)),
       parts.trash || null, title.note_title_override, title.pdf_title_manual, project.chat_project_title, project.chat_project_auto_title,
       project.original_chat_title, project.original_chat_auto_title, key);
   if (parts.pdf && info.kind === 'pdf') {
@@ -395,7 +434,7 @@ function applyDocument(store: Store, key: string, parts: Parts) {
 
   // Keep revisions monotonically local so stale editor windows fail their CAS.
   const previous = store.noteVersion(key);
-  if (parts.note !== undefined && (previous.body !== parts.note || !previous.revision)) {
+  if (parts.note !== undefined && (before.note !== parts.note || !previous.revision)) {
     db.prepare(`INSERT INTO notes(source_id,body,revision) VALUES(?,?,1) ON CONFLICT(source_id)
       DO UPDATE SET body=excluded.body,revision=revision+1`).run(key,text.max(MAX_NOTE_CHARS).parse(parts.note));
     db.prepare('UPDATE reading_organizers SET last_apply=NULL,proposal=NULL WHERE source_id=?').run(key);
@@ -473,12 +512,7 @@ export function applyRemote(store: Store, key: string, parts: Parts, finish: () 
   transaction(db, () => {
     db.exec('UPDATE journal_mode_flag SET active=0');
     if (key === 'collections') {
-      db.exec('DELETE FROM collections');
-      const insert = db.prepare('INSERT INTO collections VALUES(?)');
-      for (const k of Object.keys(parts)) {
-        if (!k.startsWith('collection:')) throw Error('invalid collection');
-        insert.run(collection.parse(k.slice(11)));
-      }
+      replaceTree(db,decodeTree(parts));
     } else if (key.startsWith('page:')) {
       const sourceId = id.parse(key.slice(5));
       db.prepare('DELETE FROM sync_deferred_pages WHERE source_id=?').run(sourceId);

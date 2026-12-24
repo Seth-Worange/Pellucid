@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mapNoteLinks, noteSourceIds, noteSourceLink, sourceLinkId } from '../../shared/note-links.ts';
 import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../shared/note-editor.ts';
 import type { NoteSaveResult } from '../../shared/protocol.ts';
+import { diagramBlock, diagramSource } from '../../shared/note-diagram.ts';
 import { hasNoteSelection, noteSections } from '../../shared/note-sections.ts';
 
 test('title-only proposals are selectable but cannot override omitted body changes', () => {
@@ -206,4 +208,33 @@ test('keeps a reverted edit until an ambiguous save is reconciled', async () => 
   await editor.saveMerged();
   assert.equal(editor.getSnapshot().status, 'saved');
   assert.equal(storage.length, 0);
+});
+
+test('diagram sizing preserves Mermaid source, ordinary comments and the original fence',()=>{
+  const code='%% Original comment\nflowchart LR\n  A([Start]) --> B[处理]';
+  const original='~~~~Mermaid\n'+code+'\n~~~~';
+  assert.deepEqual(diagramSource(original),{code,width:undefined});
+  const resized=diagramBlock(code,65,original);
+  assert.deepEqual(diagramSource(resized),{code,width:65});
+  assert.equal(diagramBlock(diagramSource(resized).code,undefined,resized),original);
+  assert.equal(diagramBlock(code,140),diagramBlock(code));
+  const invalid='%% pellucid:width=350%\n'+code;
+  assert.deepEqual(diagramSource(diagramBlock(invalid)),{code:invalid,width:undefined});
+});
+
+test('internal citations escape hostile titles and ignore code samples, images and external URLs',()=>{
+  const id='05af47a9-3ce3-4aa8-992a-b8474904d363';
+  const key='#pellucid-source-'+id;
+  const link=noteSourceLink(id,'abc](hostile)\n[def');
+  assert.equal(link,'[abc\\](hostile) \\[def]('+key+')');
+  assert.ok(!link.includes('\n'));
+  assert.deepEqual([...noteSourceIds(link+'\n\n'+link)],[id]);
+  assert.equal(sourceLinkId(key),id);
+  const replacement='ba7713ba-ad61-42f5-8a3c-3242fbf85b4c';
+  const untouched=id+'\n~~~\n'+link+'\n~~~\n`'+link+'`\n';
+  assert.equal(mapNoteLinks(untouched+link,()=>replacement),untouched+link.replace(id,replacement));
+  assert.equal(sourceLinkId(key+'?token=abc'),undefined);
+  assert.equal(sourceLinkId('https://example.org/'+key),undefined);
+  assert.throws(()=>noteSourceLink('file:///secret','Paper'));
+  for (const body of ['!'+link,'`'+link+'`','~~~\n'+link+'\n~~~','\\'+link]) assert.equal(noteSourceIds(body).size,0);
 });

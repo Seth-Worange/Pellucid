@@ -1,6 +1,10 @@
+import { ensureCollections } from './collection-tree.ts';
+import { noteSourceIds, noteSourceLink } from '../../shared/note-links.ts';
+import { annotationMarkdown } from '../../shared/note-editor.ts';
 import { noteFlowPattern } from '../../shared/note-flow.ts';
 import { openLibrary, transaction } from './library.ts';
-import { openCatalog, noteTitle } from './catalog.ts';
+import { membershipLimit, sourceCollections } from '../../shared/collections.ts';
+import { openCatalog, noteTitle, parseExtras } from './catalog.ts';
 import { ASSET_NAME, MAX_ASSET_BYTES, openAssetCleanup, scanAssets } from './asset-cleanup.ts';
 import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteSectionHeadings, splitNoteTitle } from '../../shared/note-sections.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -12,7 +16,7 @@ import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, Source, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
-import { MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
+import { isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -325,6 +329,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   ensureColumn(db, 'sources', 'parse_status', "TEXT NOT NULL DEFAULT 'native'");
   ensureColumn(db, 'sources', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sources', 'collection', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'sources', 'extra_collections', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'sources', 'deleted_at', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_metadata_title', 'TEXT');
   ensureColumn(db, 'sources', 'pdf_title_manual', 'INTEGER');
@@ -439,23 +444,25 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   }
 
   function sourceRowAny(id: string): (Source & { deletedAt: string | null }) | null {
-    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pinned, collection, deleted_at AS deletedAt FROM sources WHERE id = ?').get(id);
+    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pinned, collection, extra_collections AS extraCollections, deleted_at AS deletedAt FROM sources WHERE id = ?').get(id);
     if (!row) return null;
     return {
       ...(row as unknown as Omit<Source, 'pinned' | 'collection'>),
       pinned: Boolean(row.pinned),
       collection: String(row.collection || ''),
+      extraCollections: parseExtras(row.extraCollections),
       deletedAt: row.deletedAt ? String(row.deletedAt) : null,
     };
   }
 
   function source(id: string): Source {
-    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pdf_metadata_title AS pdfMetadataTitle, note_title_override AS noteTitleOverride, pinned, collection FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
+    const row = db.prepare('SELECT id, kind, url, title, versionId, parse_status AS parseStatus, pdf_metadata_title AS pdfMetadataTitle, note_title_override AS noteTitleOverride, pinned, collection, extra_collections AS extraCollections FROM sources WHERE id = ? AND deleted_at IS NULL').get(id);
     if (!row) throw new HttpError(404, '找不到此来源');
     return {
       ...(row as unknown as Omit<Source, 'pinned' | 'collection'>),
       pinned: Boolean(row.pinned),
       collection: String(row.collection || ''),
+      extraCollections: parseExtras(row.extraCollections),
     };
   }
 
@@ -463,7 +470,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     db.prepare('UPDATE sources SET parse_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(status, id);
   }
 
-  function updateSource(id: string, patch: { title?: string; noteTitle?: string; url?: string; pinned?: boolean; collection?: string }): Source {
+  function updateSource(id: string, patch: { title?: string; noteTitle?: string; url?: string; pinned?: boolean; collection?: string; memberships?: {before:string[];after:string[]} }): Source {
     const current = source(id);
     const standalone = current.url.startsWith('local://note/');
     const name = patch.noteTitle ?? (standalone ? patch.title : undefined);
@@ -482,26 +489,42 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
       }
     }
     const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : (current.pinned ? 1 : 0);
-    const nextCollection = patch.collection !== undefined ? patch.collection.trim().slice(0, 60) : (current.collection ?? '');
-    db.prepare(`UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?,
-      note_title_override = coalesce(?, note_title_override),
-      pdf_title_manual = CASE WHEN ? THEN 1 ELSE pdf_title_manual END,
-      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, name?.trim() ?? null, Number(patch.title !== undefined), id);
+    let locations = sourceCollections(current);
+    if (patch.memberships) {
+      if (JSON.stringify(locations)!==JSON.stringify(patch.memberships.before))
+        throw new HttpError(409,'资料所属合集已变更，请刷新后重试');
+      locations=patch.memberships.after;
+    } else if (patch.collection!==undefined && patch.collection.trim()!==(current.collection ?? '')) {
+      locations=patch.collection.trim() ? [patch.collection.trim()] : [];
+    }
+    const [nextCollection='', ...others]=locations;
+    const write = () => {
+      if (patch.memberships || patch.collection!==undefined) ensureCollections(db,locations);
+      db.prepare(`UPDATE sources SET title = ?, url = ?, pinned = ?, collection = ?, extra_collections = ?,
+        note_title_override = coalesce(?, note_title_override),
+        pdf_title_manual = CASE WHEN ? THEN 1 ELSE pdf_title_manual END,
+        updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(nextTitle, nextUrl, nextPinned, nextCollection, JSON.stringify(others), name?.trim() ?? null, Number(patch.title !== undefined), id);
+    };
+    if (db.isTransaction || (!patch.memberships && patch.collection===undefined)) write();
+    else transaction(db,write);
     return source(id);
   }
 
-
-  function moveToCollection(ids: string[], collection: string) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const updated = db.prepare(`UPDATE sources SET collection = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`).run(collection, JSON.stringify(ids));
-      if (Number(updated.changes) !== ids.length) throw new HttpError(409, '部分资料已移至回收站或被删除，请重新选择');
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+  function moveToCollection(ids: string[], collection: string, add = false) {
+    transaction(db, () => {
+      const rows = db.prepare(`SELECT id,collection,extra_collections FROM sources
+        WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
+      if (rows.length !== ids.length) throw new HttpError(409, '部分资料已移至回收站或被删除，请重新选择');
+      ensureCollections(db,[collection]);
+      const update=db.prepare('UPDATE sources SET collection=?,extra_collections=?,updated_at=CURRENT_TIMESTAMP WHERE id=?');
+      for (const row of rows) {
+        const paths=sourceCollections({collection:String(row.collection),extraCollections:parseExtras(row.extra_collections)});
+        if (add && paths.includes(collection)) continue;
+        if (add && paths.length>=membershipLimit) throw new HttpError(400,'所属合集数量已达上限');
+        const [first, ...others]=add ? [...paths,collection] : [collection];
+        update.run(first!,JSON.stringify(others),row.id!);
+      }
+    });
   }
 
   function localPdfActivity() {
@@ -742,19 +765,112 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     }
   }
 
-  function createNote(title: string, collection='') {
+  function insertNote(title: string, collection='') {
     const id = randomUUID();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.prepare("INSERT INTO sources (id, kind, url, title, collection) VALUES (?, 'markdown', ?, ?, ?)").run(id, 'local://note/' + id, title, collection);
-      db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, ''), id);
-      const created = source(id);
-      db.exec('COMMIT');
-      return created;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
+    if (collection) ensureCollections(db,[collection]);
+    db.prepare("INSERT INTO sources (id, kind, url, title, collection) VALUES (?, 'markdown', ?, ?, ?)").run(id, 'local://note/' + id, title, collection);
+    db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, ''), id);
+    return source(id);
+  }
+
+  function createNote(title: string, collection='', body='') {
+    return transaction(db,()=>{
+      const item=insertNote(title,collection);
+      if (body) writeNote(item.id,body,0);
+      return source(item.id);
+    });
+  }
+
+  // A copied remote image reference must not authorize uploading a matching
+  // local file. A whole-note copy includes references in marks and evidence.
+  function protectRemoteImages(from:string, to:string, body?:string) {
+    db.prepare(`INSERT OR IGNORE INTO sync_remote_asset_refs(source_id,name)
+      SELECT ?,name FROM sync_remote_asset_refs WHERE source_id=? AND (? IS NULL OR instr(?,name)>0)`).run(to,from,body ?? null,body ?? null);
+  }
+
+  function copyReadingNote(id:string, revision:number, trash=false, title?:string) {
+    return transaction(db,()=>{
+      const original=source(id);
+      const current=noteVersion(id);
+      if (isStandaloneNote(original) || !current.body.trim()) throw new HttpError(400,'没有可另存的阅读笔记');
+      if (current.revision!==revision) throw new HttpError(409,'笔记已更新，请重新查看');
+      if (db.prepare('SELECT 1 FROM sync_conflicts WHERE key=?').get(id) && trash)
+        throw new HttpError(409,'请先在存储与同步中处理冲突');
+      const name=title || original.noteTitleOverride || noteTitle(current.body) || original.title;
+      const copy=insertNote(name,original.collection);
+      if (title || original.noteTitleOverride) updateSource(copy.id,{noteTitle:name});
+      writeNote(copy.id,current.body,0);
+      const insert=db.prepare('INSERT INTO annotations (id, source_id, versionId, anchor, color, comment) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const row of db.prepare(`SELECT anchor,color,comment FROM annotations
+        WHERE source_id=? AND json_extract(anchor,'$.note')=1 AND json_extract(anchor,'$.chat') IS NULL`).iterate(id)) {
+        insert.run(randomUUID(),copy.id,copy.versionId,row.anchor!,row.color!,row.comment!);
+      }
+      // Retain evidence numbers and attribution without duplicating chat,
+      // pending proposals or the original note's undo history.
+      const evidence=db.prepare('SELECT note_citations FROM reading_organizers WHERE source_id=?').get(id);
+      if (evidence?.note_citations && evidence.note_citations!=='[]') {
+        const refs=(JSON.parse(String(evidence.note_citations)) as Citation[]).map(c=>({...c,sourceId:c.sourceId || id}));
+        db.prepare('INSERT INTO reading_organizers (source_id,note_citations) VALUES (?,?)').run(copy.id,JSON.stringify(refs));
+      }
+      protectRemoteImages(id,copy.id);
+      if (trash) trashSource(id);
+      return source(copy.id);
+    });
+  }
+
+  // Two installations can independently import the same web page. Use
+  // its shared identity in Markdown but navigate using the current local id.
+  const referenceKey=(id:string)=>String(db.prepare('SELECT remote_id FROM sync_web_routes WHERE local_id=?').get(id)?.remote_id ?? id);
+
+  function noteLinks(id:string) {
+    if (isStandaloneNote(source(id))) {
+      const keys=[...noteSourceIds(noteVersion(id).body)];
+      return db.prepare(`SELECT s.id FROM sources s LEFT JOIN sync_web_routes r ON r.local_id=s.id
+        WHERE s.deleted_at IS NULL AND s.url NOT LIKE 'local://note/%'
+        AND (s.id IN (SELECT value FROM json_each(?)) OR r.remote_id IN (SELECT value FROM json_each(?)))`)
+        .all(JSON.stringify(keys),JSON.stringify(keys)).map(row=>String(row.id));
     }
+    const remote=referenceKey(id);
+    const notes=db.prepare(`SELECT s.id,n.body FROM notes n JOIN sources s ON s.id=n.source_id
+      WHERE s.deleted_at IS NULL AND s.url LIKE 'local://note/%' AND (instr(n.body,?) OR instr(n.body,?))`);
+    const result:string[]=[];
+    for (const row of notes.iterate('#pellucid-source-'+id,'#pellucid-source-'+remote)) {
+      const links=noteSourceIds(String(row.body));
+      if (links.has(id) || links.has(remote)) result.push(String(row.id));
+    }
+    return result;
+  }
+
+  function citeSource(id:string, input:{noteId?:string; revision:number; annotationId?:string; comment?:string; english?:boolean}) {
+    return transaction(db,()=>{
+      const original=source(id);
+      if (isStandaloneNote(original) || library.isZotero(id))
+        throw new HttpError(400,'请选择资料库中的原文');
+      const target=input.noteId ? source(input.noteId) : insertNote(input.english ? 'Untitled note' : '未命名笔记',original.collection);
+      if (!isStandaloneNote(target)) throw new HttpError(400,'请选择独立笔记');
+      const current=noteVersion(target.id);
+      if (current.revision!==input.revision) throw new HttpError(409,'笔记已更新，请重新查看');
+      const key=referenceKey(id);
+      const existing=noteSourceIds(current.body);
+      if (!input.annotationId && (existing.has(key) || existing.has(id))) return {source:target,note:current};
+      const parts=[noteSourceLink(key,original.title)];
+      if (input.annotationId) {
+        const row=db.prepare('SELECT anchor,comment FROM annotations WHERE id=? AND source_id=?').get(input.annotationId,id);
+        if (!row) throw new HttpError(404,'批注已删除');
+        const anchor=JSON.parse(String(row.anchor)) as Annotation['anchor'];
+        if (anchor.note || anchor.chat || (anchor.imageAsset && !ASSET_NAME.test(anchor.imageAsset)))
+          throw new HttpError(400,'请选择原文批注');
+        parts.push(annotationMarkdown(anchor,input.comment ?? String(row.comment),input.english));
+      }
+      const added=parts.join('\n\n');
+      const before=current.body ? current.body+'\n\n' : '';
+      const body=before+added;
+      if (body.length>MAX_NOTE_CHARS) throw new HttpError(400,'笔记已达到长度上限');
+      if (!noteSourceIds(body).has(key)) throw new HttpError(409,'请先补全笔记末尾的代码块');
+      const result=writeNote(target.id,body,current.revision);
+      protectRemoteImages(id,target.id,added);
+      return {source:source(target.id),note:result.note,insertedAt:before.length};
+    });
   }
 
   // A guide is a normal, editable document. Never reseed the user's version on replay.
@@ -1119,8 +1235,9 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     db.prepare('DELETE FROM sources WHERE id = ?').run(id);
   }
 
-  function trashSource(id: string) {
+  function trashSource(id: string, noteRevision?:number) {
     source(id);
+    if (noteRevision!==undefined && noteVersion(id).revision!==noteRevision) throw new HttpError(409,'笔记已更新，请重新查看');
     db.prepare('UPDATE sources SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL').run(id);
   }
 
@@ -1834,7 +1951,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   configureZotero(zoteroDirectory);
   return {
     sweepAttachments: attachments.sweep,
-    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, annotations, idForUrl, capture, createNote, importMarkdown, importPdf,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,

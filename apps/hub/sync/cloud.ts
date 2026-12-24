@@ -1,3 +1,4 @@
+import { decodeTree } from '../collection-tree.ts';
 import { z } from 'zod';
 import type { CloudStatus } from '../../../shared/cloud-sync.ts';
 import { HttpError, type Store } from '../store.ts';
@@ -382,9 +383,14 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
         (duplicate || !db.prepare('SELECT 1 FROM sync_outbox WHERE key=?').get(key));
       function preview(side:Parts, other:Parts) {
         const lines:string[] = [];
+        if (key==='collections') {
+          const otherPaths=new Set(decodeTree(other).map(n=>n.path));
+          lines.push(...decodeTree(side).map(n=>n.path).filter(p=>!otherPaths.has(p)).slice(0,12));
+        }
         if (side.title) lines.push(JSON.parse(side.title).title);
         if (duplicate && side.meta) lines.push(JSON.parse(side.meta).url);
-        const collection=side.meta && other.meta && side.collection!==other.collection ? side.collection : undefined;
+        const collection=side.meta && other.meta && (side.collection!==other.collection || side.memberships!==other.memberships)
+          ? [side.collection,...JSON.parse(side.memberships ?? '[]')].join(' · ') : undefined;
         if (side.note && (collection===undefined || side.note!==other.note)) lines.push(side.note);
         for (const name of Object.keys(side)) {
           if (side[name] === other[name] || lines.length > 10) continue;
@@ -395,7 +401,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
             const item = JSON.parse(side[name]);
             lines.push(item.question + '\n' + item.answer.slice(0,500));
           } else if (name.startsWith('version:') && side[name]!==WEB_LIVE_ARCHIVE) lines.push(side[name].slice(0,500));
-          else if (name.startsWith('collection:')) lines.push(name.slice(11));
+
         }
         const absent=side===current && missing;
         const purged=!absent && key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;

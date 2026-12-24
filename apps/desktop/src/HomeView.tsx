@@ -1,14 +1,17 @@
-import { childOf, separator, validPath, within } from '../../../shared/collections.ts';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { childOf, collectionLimit, separator, sourceCollections, validPath } from '../../../shared/collections.ts';
+import { memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe,
-  PenLine, Highlighter, LayoutGrid, Link2, List, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
+  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe, Sparkles,
+  PenLine, Highlighter, LayoutGrid, Link2, List, ListPlus, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
 import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { L, t, type Locale } from './i18n.ts';
 import { AnimatedNumber } from '../../../shared/motion.tsx';
-import { catalogCounts, matchesView, sourceOrder, type CatalogView, type SourceSort } from './catalog.ts';
+import { collectionLabels, type SourceSort } from './catalog.ts';
+import type { LibraryFilter, LibraryRow, LibraryScope, LibraryType } from '../../../shared/library-view.ts';
+import { LibraryTypes } from '../../../shared/LibraryTypes.tsx';
+import { RelatedItem, type LibraryActions } from './RelatedItem.tsx';
 import './home-guide.css';
 
 type CatalogLayout = 'grid' | 'list';
@@ -16,12 +19,22 @@ type CatalogLayout = 'grid' | 'list';
 const HOME_LAYOUT_KEY = 'pellucid-home-layout';
 const HOME_GUIDE_KEY = 'pellucid-reading-guide-v1';
 
-interface HomeViewProps {
+interface HomeViewProps extends LibraryActions {
   locale: Locale;
-  sources: SourceSummary[];
+  rows: LibraryRow[];
+  filter: LibraryFilter;
+  hasItems: boolean;
+  showSidebar: boolean;
+  trashList: ReactNode;
+  query: string;
+  onClearSearch: () => void;
+  onReset: () => void;
+  onNavigate: (scope:LibraryScope, collection?:string) => void;
+  onType: (type:LibraryType) => void;
+  sortBy: SourceSort;
+  onSort: (sort:SourceSort) => void;
   newLibrary: boolean;
   onGuide: () => void;
-  collections: string[];
   hubStatus: HubStatus;
   hasDesktopBridge: boolean;
   importUrl: string;
@@ -35,9 +48,8 @@ interface HomeViewProps {
   onNewNote: () => void;
   onOpenImportModal: () => void;
   onOpenSettings: (tab?: 'appearance' | 'model' | 'local' | 'export' | 'connection') => void;
-  onSelectSource: (id: string) => void;
-  onUpdateSource: (id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }) => Promise<void>;
   onCreateCollection: (name: string) => Promise<boolean>;
+  onResearch:(path:string)=>void;
   onAddToCollection: (name: string) => void;
 }
 
@@ -52,7 +64,10 @@ function shortDateFormatter(locale:Locale) {
   };
 }
 
-function sourceSubtitle(item: SourceSummary, locale: Locale): string {
+function sourceSubtitle({item, hits, linked, note, label}: LibraryRow, locale: Locale): string {
+  if (hits.length) return hits[0]!.snippet;
+  if (linked) return L(locale,'原文 · ','Source · ')+item.title;
+  if (note) return item.notePreview!==label ? item.notePreview || '' : '';
   if (item.kind === 'web') {
     try {
       return new URL(item.url).hostname;
@@ -66,7 +81,7 @@ function sourceSubtitle(item: SourceSummary, locale: Locale): string {
     try { filename = decodeURIComponent(raw); } catch { /* A literal % is valid in a local file name. */ }
     return filename === item.title || filename.replace(/\.(pdf|md|markdown|txt)$/i, '') === item.title ? '' : filename;
   }
-  return item.kind === 'pdf' ? '' : L(locale, '本地 Markdown', 'Local Markdown');
+  return item.kind === 'pdf' ? '' : 'Markdown';
 }
 
 function useSlidingPill(activeKey: string, depsKey?: string) {
@@ -94,68 +109,73 @@ function useSlidingPill(activeKey: string, depsKey?: string) {
   return containerRef;
 }
 
-const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,onSelectSource,onUpdateSource}:
-  Pick<HomeViewProps,'collections'|'locale'|'onSelectSource'|'onUpdateSource'> & {rows:SourceSummary[];layout:CatalogLayout}) {
-  const options=useMemo(()=>[
-    {value:'',label:L(locale,'未整理','Unfiled')},
-    ...collections.map(value=>({value,label:value})),
-  ],[collections,locale]);
+const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,onSelectSource,onRenameNote,onUpdateSource,onManageCollections}:
+  Pick<HomeViewProps,'collections'|'locale'|'onSelectSource'|'onRenameNote'|'onUpdateSource'|'onManageCollections'|'rows'> & {layout:CatalogLayout}) {
+  const labels=useMemo(()=>collectionLabels(collections),[collections]);
   const formatDate=useMemo(()=>shortDateFormatter(locale),[locale]);
-  const collectionSelect=(item:SourceSummary)=>(
-    <CustomSelect size="sm" variant="ghost" assigned={Boolean(item.collection)} className="catalog-col-select"
-      ariaLabel={L(locale, `设置 ${item.title} 的合集`, `Set collection for ${item.title}`)}
-      value={(item.collection || '').trim()} options={options}
-      onChange={collection=>void onUpdateSource(item.id,{collection})}/>
-  );
+  const related = (row:LibraryRow) => (row.linked || !row.note && row.item.noteTitle)
+    ? <RelatedItem row={row} locale={locale} onManageCollections={onManageCollections} onSelectSource={onSelectSource} onRenameNote={onRenameNote}/> : null;
+  const collectionSelect=({item}:LibraryRow)=>{
+    const label=item.collection ? labels.get(item.collection) || item.collection : L(locale,'未整理','Unfiled');
+    const names=sourceCollections(item);
+    return <button type="button" className="catalog-col-select" title={names.join('\n') || label}
+      aria-label={L(locale, '设置 '+item.title+' 的合集','Set collections for '+item.title)+' · '+(names.join(', ')||label)}
+      onClick={()=>onManageCollections(item)}>
+      <FolderOpen size={13}/><span>{label}</span>{names.length>1 && <small>+{names.length-1}</small>}
+    </button>;
+  };
   return layout==='grid' ? (
     <div className="home-catalog-grid" role="list" aria-label={L(locale, '阅读卡片网格', 'Catalog grid')}>
-      {rows.map(item => {
-        const sub = sourceSubtitle(item, locale);
-        const kindLabel = item.kind === 'pdf' ? 'PDF' : item.kind === 'web' ? 'Web' : 'Markdown';
+      {rows.map(row => {
+        const {item,note,label,linked} = row;
+        const sub = sourceSubtitle(row, locale);
+        const kindLabel = linked ? L(locale,'阅读笔记','Reading note') : note ? L(locale,'笔记','Note') : item.kind === 'pdf' ? 'PDF' : item.kind === 'web' ? L(locale,'网页','Web') : 'Markdown';
         return (
           <article
             key={item.id}
             role="listitem"
             className={`catalog-card${item.pinned ? ' is-pinned' : ''}`}
-            onClick={() => onSelectSource(item.id)}
+            onClick={() => onSelectSource(item.id,note)}
           >
             <div className="catalog-card-top">
-              <span className={`catalog-kind-badge kind-${item.kind}`}>
-                {item.kind === 'pdf' ? <BookOpen size={13} /> : item.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
+              <span className={`catalog-kind-badge kind-${note?'note':item.kind}`}>
+                {note ? <PenLine size={14}/> : item.kind === 'pdf' ? <BookOpen size={13} /> : item.kind === 'web' ? <Globe size={13} /> : <FileText size={13} />}
                 <span>{kindLabel}</span>
               </span>
-              <button
+              <div className="catalog-card-actions">{related(row)}
+              {!linked && <button
                 type="button"
                 className={`icon-btn xs pin-btn${item.pinned ? ' active' : ''}`}
-                title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
-                aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
+                title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin')}
+                aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin')}
                 onClick={e => {
                   e.stopPropagation();
                   void onUpdateSource(item.id, { pinned: !item.pinned });
                 }}
               >
                 <Star size={13} fill={item.pinned ? 'currentColor' : 'none'} />
-              </button>
+              </button>}
+              </div>
             </div>
 
             <div className="catalog-card-body">
-              <h3 className="catalog-card-title"><button type="button" className="catalog-open"
-                onClick={e => { e.stopPropagation(); onSelectSource(item.id); }}>{item.title}</button></h3>
+              <h3 className="catalog-card-title"><button type="button" className="catalog-open" title={label}
+                onClick={e => { e.stopPropagation(); onSelectSource(item.id,note); }}>{label}</button></h3>
               <ArrowUpRight className="catalog-open-hint" size={15} aria-hidden="true" />
               {sub && <span className="catalog-card-sub">{sub}</span>}
             </div>
 
             <div className="catalog-card-foot" onClick={e => e.stopPropagation()}>
               <div className="catalog-card-col">
-                {collectionSelect(item)}
+                {collectionSelect(row)}
               </div>
               <div className="catalog-card-meta tabular">
-                {item.annotationCount > 0 && (
+                {!linked && item.annotationCount > 0 && (
                   <span className="catalog-mini-stat" title={t(locale, 'sidebar.annotations')}>
                     <Highlighter size={11} /> <AnimatedNumber value={item.annotationCount} />
                   </span>
                 )}
-                {(item.turnCount ?? 0) > 0 && (
+                {!linked && (item.turnCount ?? 0) > 0 && (
                   <span className="catalog-mini-stat" title={t(locale, 'sidebar.turns')}>
                     <MessageSquare size={11} /> <AnimatedNumber value={item.turnCount ?? 0} />
                   </span>
@@ -170,48 +190,50 @@ const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,on
   ) : (
     <div className="home-catalog-table" role="table" aria-label={L(locale, '阅读目录', 'Catalog list')}>
       <div className="catalog-head" role="row">
-        <span role="columnheader">{L(locale, '资料名称', 'Title')}</span>
-        <span role="columnheader">{L(locale, '合集归类', 'Collection')}</span>
-        <span role="columnheader">{L(locale, '阅读记录', 'Notes & Chats')}</span>
+        <span role="columnheader">{L(locale, '标题', 'Title')}</span>
+        <span role="columnheader">{L(locale, '合集', 'Collection')}</span>
+        <span role="columnheader">{L(locale, '概况', 'Activity')}</span>
         <span role="columnheader" className="col-right">{L(locale, '最近更新', 'Updated')}</span>
         <span role="columnheader" className="col-center">{L(locale, '置顶', 'Pin')}</span>
       </div>
 
-      {rows.map(item => {
-        const sub = sourceSubtitle(item, locale);
-        const noteSummary = item.annotationCount > 0 || (item.turnCount ?? 0) > 0
+      {rows.map(row => {
+        const {item,note,label,linked} = row;
+        const sub = sourceSubtitle(row, locale);
+        const noteSummary = linked ? L(locale,'阅读笔记','Reading note') : item.annotationCount > 0 || (item.turnCount ?? 0) > 0
           ? [
               item.annotationCount > 0 ? `${item.annotationCount} ${t(locale, 'sidebar.annotations')}` : '',
               (item.turnCount ?? 0) > 0 ? `${item.turnCount} ${t(locale, 'sidebar.turns')}` : '',
             ].filter(Boolean).join(' · ')
-          : L(locale, '待精读', 'To read');
+          : note ? L(locale,'笔记','Note') : '—';
         return (
           <div
             key={item.id}
             role="row"
             className="catalog-row"
             tabIndex={0}
-            onClick={() => onSelectSource(item.id)}
+            onClick={() => onSelectSource(item.id,note)}
             onKeyDown={e => {
               if (e.target !== e.currentTarget) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
-                onSelectSource(item.id);
+                onSelectSource(item.id,note);
               }
             }}
           >
             <div className="catalog-cell-title" role="cell">
-              <span className={`kind-icon kind-${item.kind}`}>
-                {item.kind === 'pdf' ? <BookOpen size={15} /> : item.kind === 'web' ? <Globe size={15} /> : <FileText size={15} />}
+              <span className={`kind-icon kind-${note?'note':item.kind}`}>
+                {note ? <PenLine size={14}/> : item.kind === 'pdf' ? <BookOpen size={15} /> : item.kind === 'web' ? <Globe size={15} /> : <FileText size={15} />}
               </span>
               <div className="catalog-title-stack">
-                <span className="catalog-title">{item.title}</span>
+                <span className="catalog-title" title={label}>{label}</span>
                 {sub && <span className="catalog-sub">{sub}</span>}
               </div>
+              {related(row)}
             </div>
 
             <div className="catalog-cell-col" role="cell" onClick={e => e.stopPropagation()}>
-              {collectionSelect(item)}
+              {collectionSelect(row)}
             </div>
 
             <div className="catalog-cell-stats tabular" role="cell">
@@ -223,15 +245,15 @@ const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,on
             </div>
 
             <div className="catalog-cell-pin col-center" role="cell" onClick={e => e.stopPropagation()}>
-              <button
+              {linked ? (item.pinned && <Star size={14} fill="currentColor" aria-label={L(locale,'已置顶','Pinned')}/>) : <button
                 type="button"
                 className={`icon-btn sm pin-btn${item.pinned ? ' active' : ''}`}
-                title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
-                aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶收藏', 'Pin')}
+                title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin')}
+                aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin')}
                 onClick={() => void onUpdateSource(item.id, { pinned: !item.pinned })}
               >
                 <Star size={14} fill={item.pinned ? 'currentColor' : 'none'} />
-              </button>
+              </button>}
             </div>
           </div>
         );
@@ -240,15 +262,31 @@ const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,on
   );
 });
 
+function CollectionPath({path,locale,onNavigate}:Pick<HomeViewProps,'locale'|'onNavigate'> & {path:string}) {
+  const parts=path.split(separator);
+  const steps=parts.map((name,index)=>({name,path:parts.slice(0,index+1).join(separator)}));
+  const visible=steps.length>3 ? steps.slice(-2) : steps;
+  const ancestors=steps.slice(0,steps.length-visible.length);
+  return <>
+    {!!ancestors.length && <CustomSelect value="" variant="ghost" size="sm"
+      ariaLabel={L(locale,'上级合集','Parent collections')}
+      options={ancestors.map(step=>({value:step.path,label:step.path,triggerLabel:'…'}))}
+      onChange={value=>onNavigate('all',value)}/>}
+    {visible.map(step=><button type="button" className="ghost library-crumb" key={step.path}
+      title={step.path} onClick={()=>onNavigate('all',step.path)}><span>{step.name}</span></button>)}
+  </>;
+}
+
 export function HomeView({
-  locale, sources, newLibrary, onGuide, collections, hubStatus, hasDesktopBridge,
+  locale, rows, filter, hasItems, showSidebar, trashList, query, onClearSearch, onReset,
+  onNavigate, onType, sortBy, onSort, onRenameNote, newLibrary, onGuide, collections, hubStatus, hasDesktopBridge,
   importUrl, setImportUrl, webImportMode, setWebImportMode, importingUrl, importError,
   onImportUrl, onPickFile, onNewNote, onOpenImportModal, onOpenSettings, onSelectSource,
-  onUpdateSource, onCreateCollection, onAddToCollection,
+  onUpdateSource, onManageCollections, onCreateCollection, onAddToCollection, onResearch,
 }: HomeViewProps) {
-  const [view, setView] = useState<CatalogView>('all');
-  const [collectionFilter, setCollectionFilter] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<SourceSort>('recent');
+  const {scope, collection:collectionFilter, type} = filter;
+  const inTrash = scope==='trash';
+  const showToolbar = !inTrash && (hasItems || !!collections.length || !!query || type!=='all' || scope!=='all');
   const [layout, setLayout] = useState<CatalogLayout>(() => {
     try {
       return localStorage.getItem(HOME_LAYOUT_KEY) === 'list' ? 'list' : 'grid';
@@ -267,28 +305,13 @@ export function HomeView({
   };
 
   const modePill = useSlidingPill(webImportMode, locale);
-  const viewPill = useSlidingPill(view, `${locale}:${sources.length}`);
-  const layoutPill = useSlidingPill(layout, `${locale}:${sources.length > 0}`);
-  useEffect(() => {
-    if (sources.length) return;
-    setView('all');
-    setCollectionFilter('all');
-  }, [sources.length]);
-
-  const counts = useMemo(() => catalogCounts(sources),[sources]);
-  const rows = useMemo(() => sources.filter(item => matchesView(item,view)
-    && (collectionFilter==='all' || within(item.collection?.trim()??'',collectionFilter==='__unfiled__' ? '' : collectionFilter)))
-    .sort(sourceOrder(sortBy,locale)), [collectionFilter,locale,sortBy,sources,view]);
-
+  const layoutPill = useSlidingPill(layout, `${locale}:${showToolbar}`);
   const parent=collections.includes(collectionFilter)?collectionFilter:'';
   const clean=childOf(parent,newGroupName.trim());
   const nameError=!newGroupName.trim()?'' : !validPath(clean)||newGroupName.includes(separator)
-    ? L(locale,'请检查名称，完整路径不能超过 60 个字符','Check the name. The full path must fit in 60 characters.')
+    ? L(locale,'请检查合集名称和层级','Check the collection name and nesting depth.')
     : collections.includes(clean) ? L(locale,'已有同名合集','This collection already exists') : '';
   const canCreate=!!newGroupName.trim() && !nameError;
-  useEffect(()=>{
-    if(collectionFilter!=='all' && collectionFilter!=='__unfiled__' && !collections.includes(collectionFilter)) setCollectionFilter('all');
-  },[collectionFilter,collections]);
   const [creating,setCreating]=useState(false);
   const submitNewCollection = async () => {
     if (!canCreate || creating) return;
@@ -296,7 +319,6 @@ export function HomeView({
     const created=await onCreateCollection(clean);
     setCreating(false);
     if(!created) return;
-    if (sources.length) setCollectionFilter(clean);
     setNewGroupName('');
     setNewGroupOpen(false);
   };
@@ -315,7 +337,7 @@ export function HomeView({
         aria-label={L(locale, '新合集名称', 'New collection name')}
         disabled={creating} value={newGroupName} aria-invalid={!!nameError} title={nameError||undefined}
         placeholder={L(locale, '新合集名称', 'Collection name')}
-        maxLength={60}
+        maxLength={collectionLimit}
         onChange={e => setNewGroupName(e.target.value)}
         onKeyDown={e => { if (e.key === 'Escape') { setNewGroupOpen(false); setNewGroupName(''); } }}
       />
@@ -389,7 +411,7 @@ export function HomeView({
           <div className="home-capture-footer">
             <div className="home-capture-actions">
               <button type="button" className="tool-btn" onClick={onNewNote}><PenLine size={14} /> {L(locale, '新建笔记', 'New note')}</button>
-              {!sources.length ? collectionAction : hasDesktopBridge ? (
+              {!showToolbar && !inTrash ? collectionAction : hasDesktopBridge ? (
                 <button type="button" className="tool-btn" onClick={onPickFile}>
                   <FileText size={14} /> {L(locale, '打开文件', 'Open file')}
                 </button>
@@ -419,40 +441,28 @@ export function HomeView({
         </section>}
 
 
-        <section className="home-catalog-section" aria-label={L(locale, '资料阅读索引', 'Reading catalog')}>
-          {sources.length > 0 && <div className="home-catalog-toolbar">
-            <div ref={viewPill} className="home-view-tabs" role="tablist">
-              <div className="sliding-pill" aria-hidden="true" />
-              {([
-                ['all', t(locale, 'filter.all'), counts.all],
-                ['pinned', t(locale, 'filter.pinned'), counts.pinned],
-                ['unfiled', t(locale, 'filter.unfiled'), counts.unfiled],
-              ] as const).map(([key, label, count]) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === key}
-                  className={view === key ? 'active' : ''}
-                  onClick={() => setView(key)}
-                >
-                  <span>{label}</span>
-                  <span className="mono tabular">{count}</span>
-                </button>
-              ))}
+        <section className="home-catalog-section" aria-label={L(locale, '资料库内容', 'Library items')}>
+          {showToolbar && <div className="home-catalog-toolbar">
+            <div className="catalog-location">
+              {showSidebar ? <nav className="library-path" aria-label={L(locale,'当前位置','Location')}>
+                <button type="button" className="ghost" onClick={()=>onNavigate('all')}>{t(locale,'filter.all')}</button>
+                {scope!=='all' && <span>{t(locale,'filter.'+scope)}</span>}
+                {parent && <CollectionPath path={parent} locale={locale} onNavigate={onNavigate}/>}
+                {type!=='all' && <span>{type==='notes' ? L(locale,'笔记','Notes') : L(locale,'资料','Sources')}</span>}
+              </nav> : <>
+                <CustomSelect ariaLabel={L(locale,'当前位置','Location')} value={parent ? 'path:'+parent : scope}
+                  options={[
+                    ...(['all','pinned','unfiled'] as const).map(value=>({value,label:t(locale,'filter.'+value)})),
+                    ...collections.map(col=>({value:'path:'+col,label:col})),
+                  ]}
+                  onChange={val=>val.startsWith('path:') ? onNavigate('all',val.slice(5)) : onNavigate(val as LibraryScope)}/>
+                <LibraryTypes value={type} onChange={onType} english={locale==='en'}/>
+              </>}
+              <span className="muted tabular">{rows.length}</span>
+              {query.trim() && <button type="button" className="tool-btn catalog-query" onClick={onClearSearch}
+                aria-label={L(locale,'清除搜索','Clear search')}><span>{query.trim()}</span><X size={13}/></button>}
             </div>
-
             <div className="home-catalog-controls">
-              <CustomSelect
-                ariaLabel={L(locale, '按合集筛选', 'Filter by collection')}
-                value={collectionFilter}
-                options={[
-                  { value: 'all', label: L(locale, '全部合集', 'All collections') },
-                  ...collections.map(col => ({ value: col, label: col })),
-                ]}
-                onChange={setCollectionFilter}
-              />
-
               <CustomSelect
                 ariaLabel={L(locale, '排序方式', 'Sort order')}
                 value={sortBy}
@@ -461,11 +471,14 @@ export function HomeView({
                   { value: 'activity', label: L(locale, '批注与问答优先', 'Most annotated') },
                   { value: 'title', label: L(locale, '按标题排序', 'Title A–Z') },
                 ]}
-                onChange={val => setSortBy(val as SourceSort)}
+                onChange={val => onSort(val as SourceSort)}
               />
 
-              {collections.includes(collectionFilter) && <button type="button" className="tool-btn" onClick={() => onAddToCollection(collectionFilter)}>
-                <FolderPlus size={14} /> {L(locale, '添加资料', 'Add sources')}
+              {parent && <button type="button" className="tool-btn" onClick={()=>onResearch(parent)}>
+                <Sparkles size={14}/> {L(locale,'合集研究','Collection research')}
+              </button>}
+              {parent && <button type="button" className="tool-btn" onClick={() => onAddToCollection(collectionFilter)}>
+                <ListPlus size={14} /> {L(locale, '添加到此合集', 'Add items')}
               </button>}
               {collectionAction}
 
@@ -493,7 +506,13 @@ export function HomeView({
             </div>
           </div>}
 
-          {sources.length === 0 ? (
+          {inTrash ? <div className="home-trash">
+            <div className="catalog-location"><button type="button" className="ghost" onClick={()=>onNavigate('all')}>{t(locale,'filter.all')}</button>
+              <span>›</span>{t(locale,'filter.trash')}
+              {query.trim() && <button type="button" className="tool-btn" onClick={onClearSearch}>{L(locale,'清除搜索','Clear search')}</button>}
+            </div>
+            {trashList}
+          </div> : !showToolbar ? (
             <button type="button" className="home-drop" onClick={hasDesktopBridge ? onPickFile : onOpenImportModal}>
               <FolderOpen size={28} strokeWidth={1.5} aria-hidden="true"/>
               {L(locale, '拖入文件，或点击打开', 'Drop a file or click to open')}
@@ -501,17 +520,17 @@ export function HomeView({
             </button>
           ) : rows.length === 0 ? (
             <div className="home-catalog-empty">
-              <p className="home-empty-title">{L(locale, '当前视图下没有匹配资料', 'No items match this view')}</p>
+              <p className="home-empty-title">{L(locale, '没有匹配的内容', 'No matches')}</p>
               <button
                 type="button"
                 className="tool-btn"
-                onClick={() => { setView('all'); setCollectionFilter('all'); }}
+                onClick={onReset}
               >
-                {L(locale, '显示全部资料', 'Show all items')}
+                {L(locale, '显示全部', 'Show all items')}
               </button>
             </div>
           ) : <CatalogRows rows={rows} layout={layout} collections={collections} locale={locale}
-            onSelectSource={onSelectSource} onUpdateSource={onUpdateSource}/>}
+            onSelectSource={onSelectSource} onRenameNote={onRenameNote} onUpdateSource={onUpdateSource} onManageCollections={onManageCollections}/>}
         </section>
       </div>
     </main>

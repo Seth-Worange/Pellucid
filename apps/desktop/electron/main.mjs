@@ -417,7 +417,7 @@ async function serveWorkbench(incoming) {
       // Static assets can load alongside the Hub. Keep API requests behind its verified startup.
       if (startingHub) await startingHub;
       const needsSettingsToken = url.pathname.startsWith('/v1/cloud/')
-        || (incoming.method === 'POST' && url.pathname === '/v1/storage/attachments')
+        || (incoming.method === 'POST' && ['/v1/storage/attachments','/v1/collections/research','/v1/notes'].includes(url.pathname))
         || url.pathname === '/v1/settings'
         || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/ask$/.test(url.pathname) && (incoming.headers.has('x-pellucid-cli-usage') || incoming.headers.has('x-pellucid-note-draft') || incoming.headers.has('x-pellucid-generate-image')))
         || (incoming.method === 'POST' && /^\/v1\/sources\/[^/]+\/note\/(?:image|rewrite)$/.test(url.pathname))

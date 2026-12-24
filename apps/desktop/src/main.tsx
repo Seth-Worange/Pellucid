@@ -1,4 +1,4 @@
-import type { ChatRemoval, OpenSection } from './DocumentWorkspace.tsx';
+import type { ChatRemoval, OpenSection, WorkspaceReveal } from './DocumentWorkspace.tsx';
 import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge, type ThemeMode } from './desktop-bridge.ts';
@@ -21,16 +21,20 @@ import {
 import { isStandaloneNote, DEFAULT_APPEARANCE } from '../../../shared/protocol.ts';
 import type { ChatProject, HubStatus, Reading, Source, SourceSummary } from '../../../shared/protocol.ts';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
-import { collectionPaths, relocated, within } from '../../../shared/collections.ts';
+import { collectionPaths, relocated, sourceCollections } from '../../../shared/collections.ts';
 import { CollectionTree } from './CollectionTree.tsx';
-import { CollectionPicker } from './CollectionPicker.tsx';
+import { CollectionPicker, MembershipPicker } from './CollectionPicker.tsx';
 import { ImageActions } from './ImageActions.tsx';
 import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
 import { ExtensionApproval } from './ExtensionSetup.tsx';
 import { HomeView } from './HomeView.tsx';
 import { canRestart, TabGuard, canCloseTab, UpdateButton, useUpdateGuard } from './Updates.tsx';
 import { maintainAttachments } from './attachment-cleanup.ts';
-import { filterTitles, matchesView, reconcileChatProjects, sourceOrder, type CatalogView, type SourceSort } from './catalog.ts';
+import { libraryRows, hitsNote, matchesTitle, searchParams, type LibraryScope, type LibraryType } from '../../../shared/library-view.ts';
+import { LibraryTypes } from '../../../shared/LibraryTypes.tsx';
+import { NoteLibrary, savedRevision, type NoteEditors, type NoteRequest } from './note-library.ts';
+import { RelatedItem } from './RelatedItem.tsx';
+import { reconcileChatProjects, sourceOrder, type SourceSort } from './catalog.ts';
 import { useCatalog } from './useCatalog.ts';
 import { TitleAccount } from './TitleAccount.tsx';
 import { rememberStatus } from './account-profile.ts';
@@ -80,12 +84,13 @@ const loadSettings = () => import('./SettingsModal.tsx').then(m => ({ default: m
 const SettingsModal = lazy(loadSettings);
 const loadSignIn = () => import('./CloudSettings.tsx').then(m=>({default:m.SignInDialog}));
 const SignInDialog = lazy(loadSignIn);
+const CollectionResearch = lazy(()=>import('./CollectionResearch.tsx'));
+const NoteRelations = lazy(()=>import('./NoteRelations.tsx'));
 const DeleteDialog = lazy(()=>import('./AccountControls.tsx').then(m=>({default:m.AccountDialog})));
 const warmAccount = (signedIn:boolean) => { if (signedIn) warmSettings(); else void loadSignIn().catch(()=>{}); };
 const warmSettings = () => { void loadSettings().catch(() => {}); };
 
 type LayoutPreset = 'classic' | 'swapped' | 'focus' | 'zen';
-type FilterKind = CatalogView | 'notes' | 'trash';
 
 const MIN_LIBRARY_WIDTH = 152;
 const MIN_READER_WIDTH = 640;
@@ -196,12 +201,14 @@ function App() {
   const [uiFontSize, setUiFontSize] = useState(() => Number(localStorage.getItem('pellucid-ui-font-size')) || 14);
 
   const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<FilterKind>('all');
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
+  const [itemType, setItemType] = useState<LibraryType>('all');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
   const [showSourceInfo, setShowSourceInfo] = useState(false);
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
   const [cloudAvailable,setCloudAvailable] = useState(false);
   const startupAccount=useRef<Promise<CloudStatus|null>>(undefined);
+  const [researchId,setResearchId]=useState<string>();
   const [addingToCollection, setAddingToCollection] = useState<string>();
   const [noteTabs, setNoteTabs] = useState<Set<string>>(() => {
     try {
@@ -223,9 +230,11 @@ function App() {
   }, []);
   const [selectedId, selectId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
   const [createdNote,setCreatedNote] = useState<Reading>();
+  const [revealTarget,setRevealTarget]=useState<WorkspaceReveal & {id:string;handled:()=>void}>();
   useEffect(()=>{
     if (createdNote && createdNote.source.id!==selectedId) setCreatedNote(undefined);
-  },[selectedId,createdNote]);
+    if (revealTarget && revealTarget.id!==selectedId) setRevealTarget(undefined);
+  },[selectedId,createdNote,revealTarget]);
   const setSelectedId = useCallback((id: string | null) => {
     setReaderOpen(true);
     selectId(id);
@@ -308,7 +317,7 @@ function App() {
   const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
   const [renamingTab, setRenamingTab] = useState<string>();
   const [editSourceUrl, setEditSourceUrl] = useState('');
-  const [editSourceCollection, setEditSourceCollection] = useState('');
+  const [managingCollections, setManagingCollections] = useState<SourceSummary>();
   const [savingSourceMeta, setSavingSourceMeta] = useState(false);
   const [sourceMetaErr, setSourceMetaErr] = useState('');
   const [libraryError, setLibraryError] = useState('');
@@ -443,6 +452,7 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        if (e.target instanceof Element && e.target.closest('.live-note')) return;
         e.preventDefault();
         toggleEdge(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
@@ -507,6 +517,12 @@ function App() {
 
   const [purge,setPurge]=useState<{id:string;title:string}|{count:number;stamp:string}>();
   const [purging,setPurging]=useState(false);
+  const [trashTarget,setTrashTarget] = useState<string>();
+  const [keepNote,setKeepNote]=useState(false);
+  const [movingToTrash,setMovingToTrash]=useState(false);
+  const [trashError,setTrashError]=useState('');
+  const [request,setRequest]=useState<NoteRequest>();
+  const [editors]=useState<NoteEditors>(()=>new Map());
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -514,9 +530,22 @@ function App() {
   }, []);
 
   const cloudReceived = useRef(0);
+  const libraryFilter = useMemo(() => ({scope:libraryScope, collection:collectionFilter, type:itemType}),
+    [libraryScope,collectionFilter,itemType]);
   const {refresh:loadSources, ready:catalogReady, snapshot, hits:searchHits} =
-    useCatalog(readHub, connected ? token : '', kindFilter==='trash' ? '' : query, setLibraryError);
+    useCatalog(readHub, connected ? token : '', searchParams(query,libraryFilter), setLibraryError);
   const {sources:allSources, collections:customCollections, trash:trashedSources, trashSummary} = snapshot;
+  const researchPath=useMemo(()=>researchId && Object.keys(snapshot.collectionIds ?? {})
+    .find(path=>snapshot.collectionIds?.[path]===researchId),[snapshot.collectionIds,researchId]);
+  function showResearch(path:string) {
+    const id=snapshot.collectionIds?.[path];
+    if (id) return setResearchId(id);
+    setLibraryError(L(locale,'合集已变更，请重新选择。','Collection changed. Please select it again.'));
+    void loadSources();
+  }
+  useEffect(()=>{
+    if (catalogReady && researchId && !researchPath) setResearchId(undefined);
+  },[catalogReady,researchId,researchPath]);
   const sourcesById = useMemo(() => new Map(allSources.map(item => [item.id, item])), [allSources]);
 
   useLayoutEffect(() => {
@@ -618,9 +647,14 @@ function App() {
 
   const renameNote = useCallback((id: string, noteTitle: string) => updateSourceMeta(id, { noteTitle }), [updateSourceMeta]);
 
+  async function addToCollection(ids:string[],collection:string) {
+    await api('/v1/collections/sources', token, {ids, collection, add:true}, 'PUT');
+    await loadSources();
+  }
+
   async function saveCollection(from:string,next:string|null) {
     setLibraryError('');
-    if (from) await api('/v1/collections',token,{name:from,next},'PUT');
+    if (from) await api('/v1/collections',token,{id:snapshot.collectionIds?.[from],name:from,next},'PUT');
     else await api('/v1/collections',token,[next]);
     await loadSources();
     if (!from) selectLibraryView('all',next!);
@@ -633,7 +667,6 @@ function App() {
     try {
       await updateSourceMeta(id, {
         ...(editSourceTitle !== null && editSourceTitle.trim() !== sourcesById.get(id)?.title ? { title: editSourceTitle.trim() } : {}),
-        collection: editSourceCollection.trim(),
         ...(editSourceUrl.trim() ? { url: editSourceUrl.trim() } : {}),
       });
       setExpandedSourceId(null);
@@ -658,7 +691,6 @@ function App() {
       setExpandedSourceId(item.id);
       setEditSourceTitle(null);
       if (item.kind === 'pdf' && item.pdfMetadataTitle == null) setSelectedId(item.id);
-      setEditSourceCollection(item.collection ?? '');
       setEditSourceUrl(item.kind === 'web' ? item.url : '');
     }
   }
@@ -713,27 +745,45 @@ function App() {
     if (file) await importRawFile(file);
   }
 
-  const dropInTrash = (id: string) => void removeSource(id, false);
+  const linkedTrash = trashTarget && sourcesById.get(trashTarget);
+  function requestTrash(id:string) {
+    const item=sourcesById.get(id);
+    if (item?.noteTitle && !isStandaloneNote(item)) {
+      setTrashError('');
+      setKeepNote(false);
+      setTrashTarget(id);
+    }
+    else void removeSource(id);
+  }
 
-  async function removeSource(id: string, showUndo = true) {
+  async function removeSource(id: string, keep = false) {
     setLibraryError('');
     try {
       const target = sourcesById.get(id);
-      if (!confirmCloseTab(id)) return;
-      await api(`/v1/sources/${id}`, token, undefined, 'DELETE');
+      if (keep) {
+        if (!target) throw Error(L(locale,'资料已变更，请刷新资料库。','This item changed. Refresh the library.'));
+        setMovingToTrash(true);
+        const revision=await savedRevision(target,editors,locale);
+        if (!canCloseTab(id)) throw Error(L(locale,'请先保存更改并等待当前任务完成。','Save changes and wait for ongoing tasks.'));
+        await api(`/v1/sources/${id}/note/copy`,token,{revision,trash:true});
+      } else {
+        if (!confirmCloseTab(id)) return;
+        setMovingToTrash(true);
+        const revision=target?.noteRevision;
+        await api(`/v1/sources/${id}`+(revision===undefined ? '' : '?noteRevision='+revision), token, undefined, 'DELETE');
+      }
+      setTrashTarget(undefined);
       closeTab(id,true);
       await loadSources();
       if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
-      if (!showUndo) {
-        undoTimerRef.current = null;
-        setUndoTrash(null);
-        return;
-      }
       setUndoTrash({ id, title: target?.title || L(locale, '该资料', 'Item') });
       undoTimerRef.current = window.setTimeout(() => { setUndoTrash(null); undoTimerRef.current = null; }, 7000);
     } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : L(locale, '移入回收站失败', 'Failed to move item to trash'));
-    }
+      const message=err instanceof Error ? err.message : L(locale, '移入回收站失败', 'Failed to move item to trash');
+      void loadSources();
+      if (trashTarget===id) setTrashError(message);
+      else setLibraryError(message);
+    } finally { setMovingToTrash(false); }
   }
 
   async function restoreTrashedSource(id: string) {
@@ -884,7 +934,7 @@ function App() {
   }
 
   const collections = useMemo(
-    () => collectionPaths([...customCollections, ...allSources.map(s=>s.collection?.trim()??'')]),
+    () => collectionPaths([...customCollections, ...allSources.flatMap(sourceCollections)]),
     [allSources, customCollections],
   );
 
@@ -892,19 +942,37 @@ function App() {
     if(catalogReady && collectionFilter!=='all' && !collections.includes(collectionFilter)) setCollectionFilter('all');
   },[catalogReady,collectionFilter,collections]);
 
-  function selectLibraryView(kind: FilterKind, collection = 'all') {
-    setKindFilter(kind);
+  function selectLibraryView(scope: LibraryScope, collection = 'all') {
+    setLibraryScope(scope);
+    setExpandedSourceId(null);
     setCollectionFilter(collection);
     setShowSourceInfo(false);
   }
 
+  function selectType(type: LibraryType) {
+    setItemType(type);
+    setExpandedSourceId(null);
+    setShowSourceInfo(false);
+  }
+
+  function showLibrary() {
+    selectLibraryView('all');
+    selectType('all');
+  }
+
+  function changeSort(next:SourceSort) {
+    setSourceSort(next);
+    localStorage.setItem('pellucid-source-sort', next);
+  }
+
   const [creatingNote, setCreatingNote] = useState(false);
+  const revealCreated = useRef<string>(undefined);
   useEffect(()=>{
     if (!connected || selectedId || !window.requestIdleCallback) return;
     const idle=window.requestIdleCallback(warmNote);
     return ()=>window.cancelIdleCallback(idle);
   },[connected,selectedId]);
-  async function newNote(collection?:string) {
+  async function newNote(collection = collectionFilter === 'all' ? undefined : collectionFilter) {
     if (creatingNote) return;
     warmNote();
     setCreatingNote(true);
@@ -912,48 +980,75 @@ function App() {
     try {
       const { source,reading } = await api<{ source: Source; reading?:Reading }>('/v1/notes', token, { collection, title: L(locale, '未命名笔记', 'Untitled note') });
       setQuery('');
-      if(collection) selectLibraryView('all',collection);
-      else selectLibraryView('notes');
+      selectLibraryView(!collection && libraryScope === 'unfiled' ? 'unfiled' : 'all', collection);
+      if (itemType === 'sources') selectType('notes');
       if(guide && !guide.standalone) setGuide({id:source.id,seq:Date.now(),standalone:true});
+      revealCreated.current = source.id;
       setCreatedNote(reading);
       selectLibrarySource(source.id, true);
       // Clearing a search already triggers a catalogue refresh.
-      if (!query.trim() || kindFilter==='trash') void loadSources();
+      if (!query.trim() || libraryScope==='trash') void loadSources();
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : String(err));
     } finally { setCreatingNote(false); }
   }
 
-  const selectLibrarySource = useCallback((id: string, note = kindFilter === 'notes') => {
-    toggleNote(id, note);
+  const selectLibrarySource = useCallback((id: string, note: boolean|'beside') => {
+    toggleNote(id, note===true);
+    if (note==='beside') {
+      setShowRight(true);
+      setOpenSectionHint({sourceId:id,section:'note',seq:Date.now()});
+    }
     setSelectedId(id);
     setShowSourceInfo(true);
-  }, [kindFilter,toggleNote,setSelectedId]);
-  const openFromHome = useCallback((id:string)=>selectLibrarySource(id,false),[selectLibrarySource]);
-
-  const inLibraryView = useCallback((item: SourceSummary) =>
-    collectionFilter !== 'all' ? within(item.collection?.trim()??'',collectionFilter) : matchesView(item,kindFilter),
-  [collectionFilter,kindFilter]);
-  const orderedSources = useMemo(() => allSources.filter(inLibraryView)
-    .sort(sourceOrder(sourceSort,locale,kindFilter==='notes')), [allSources,inLibraryView,sourceSort,locale,kindFilter]);
-  const displayedSources = useMemo(() => filterTitles(orderedSources,query),[orderedSources,query]);
-  const visibleHits = useMemo(() => searchHits.filter(hit => {
-    const source = sourcesById.get(hit.sourceId);
-    return source && inLibraryView(source) && (kindFilter!=='notes' || hit.hitKind==='note');
-  }), [searchHits,sourcesById,inLibraryView,kindFilter]);
-  const visibleTrash = useMemo(() => filterTitles(trashedSources,query,true),[trashedSources,query]);
-  const statusSource = showSourceInfo && kindFilter !== 'trash' ? sourcesById.get(selectedId ?? '') : undefined;
-  const viewTitle = kindFilter === 'notes' ? L(locale, '全部笔记', 'Notes')
-    : collectionFilter === 'all' ? t(locale, 'filter.' + kindFilter) : collectionFilter;
-  const statusTitle = (kindFilter === 'notes' && !isStandaloneNote(statusSource) ? statusSource?.noteTitle : undefined) ?? statusSource?.title ?? viewTitle;
-  const viewCount = kindFilter === 'trash' ? visibleTrash.length : visibleHits.length
-    ? new Set([...displayedSources.map(item => item.id), ...visibleHits.map(hit => hit.sourceId)]).size : displayedSources.length;
+  }, [toggleNote,setSelectedId]);
+  function openRelatedItem(id:string,note:boolean,reading?:Reading,reveal?:WorkspaceReveal) {
+    if (reveal) setRevealTarget({id,...reveal,handled:()=>setRevealTarget(undefined)});
+    if (reading) {
+      setCreatedNote(reading);
+      setQuery('');
+      selectLibraryView('all',reading.source.collection || undefined);
+      if (itemType==='sources') selectType('notes');
+      revealCreated.current=id;
+    }
+    selectLibrarySource(id,note);
+  }
+  const noteItem=request && sourcesById.get(request.id);
+  const sourceLookup=useRef(sourcesById);
+  useLayoutEffect(()=>{sourceLookup.current=sourcesById;},[sourcesById]);
+  const noteLibrary=useMemo(()=>({editors,show:setRequest,follow:(key:string)=>{
+    const entries=sourceLookup.current;
+    const item=entries.get(key) ?? Array.from(entries.values()).find(row=>row.remoteId===key);
+    if (!item) return false;
+    selectLibrarySource(item.id,isStandaloneNote(item));
+    return true;
+  }}),[editors,selectLibrarySource]);
+  const displayedSources = useMemo(() => libraryRows(allSources,libraryFilter,query,searchHits)
+    .sort(sourceOrder(sourceSort,locale)), [allSources,libraryFilter,query,searchHits,sourceSort,locale]);
+  useLayoutEffect(()=>{
+    if (!revealCreated.current) return;
+    if (revealCreated.current !== selectedId) { revealCreated.current=undefined; return; }
+    const row=sidebarRef.current?.querySelector<HTMLElement>('.source-item.active');
+    if (!row) return;
+    revealCreated.current=undefined;
+    if (showLeft) row.scrollIntoView({block:'nearest'});
+  },[displayedSources,selectedId,showLeft]);
+  const visibleTrash = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return term ? trashedSources.filter(item=>matchesTitle(item,term)) : trashedSources;
+  },[trashedSources,query]);
+  const inTrash = libraryScope === 'trash';
+  const statusSource = showSourceInfo && !inTrash ? sourcesById.get(selectedId ?? '') : undefined;
+  const viewTitle = collectionFilter === 'all' ? t(locale, 'filter.' + libraryScope) : collectionFilter;
+  const statusNote = statusSource && (isStandaloneNote(statusSource) || noteTabs.has(statusSource.id));
+  const statusTitle = (statusNote && !isStandaloneNote(statusSource) ? statusSource?.noteTitle : undefined) ?? statusSource?.title ?? viewTitle;
+  const viewCount = inTrash ? visibleTrash.length : displayedSources.length;
   const turnCount = statusSource?.turnCount ?? 0;
   const statusDetail = statusSource
-    ? kindFilter === 'notes' ? '' : L(locale, `${statusSource.annotationCount} 条批注 · ${turnCount} 条问答`,
+    ? statusNote ? '' : L(locale, `${statusSource.annotationCount} 条批注 · ${turnCount} 条问答`,
       `${statusSource.annotationCount} annotation${statusSource.annotationCount === 1 ? '' : 's'} · ${turnCount} Q&A`)
-    : kindFilter === 'notes' ? L(locale, `${viewCount} 篇笔记`, `${viewCount} note${viewCount === 1 ? '' : 's'}`)
-    : L(locale, `${viewCount} 份资料`, `${viewCount} source${viewCount === 1 ? '' : 's'}`);
+    : !inTrash && itemType === 'notes' ? L(locale, `${viewCount} 篇笔记`, `${viewCount} note${viewCount === 1 ? '' : 's'}`)
+    : L(locale, `${viewCount} 项`, `${viewCount} item${viewCount === 1 ? '' : 's'}`);
 
   function scrollTabs(direction: number) {
     const strip = tabsRef.current;
@@ -989,7 +1084,7 @@ function App() {
     });
     ro.observe(root);
     return () => ro.disconnect();
-  }, [connected, showLeft, displayedSources, visibleTrash, collections, kindFilter, query]);
+  }, [connected, showLeft, displayedSources, visibleTrash, collections, libraryScope, query]);
 
   useUpdateGuard(() => importingUrl || savingSourceMeta);
   useEffect(() => {
@@ -1041,7 +1136,59 @@ function App() {
     return dt.types.includes('text/uri-list') && !dt.types.includes('text/html');
   };
 
-  return <div
+  const trashList = inTrash && (
+    <>
+      {trashedSources.length > 0 && <div className="trash-bar">
+          <button
+            type="button"
+            className="chat-action-btn danger"
+            onClick={() => setPurge(trashSummary)}
+          >
+            <Trash2 size={12} /> {L(locale, '清空回收站', 'Empty Trash')}
+          </button>
+      </div>}
+      {visibleTrash.length === 0 ? (
+        <div className="empty-pad stack">
+          <p className="muted">{trashedSources.length ? L(locale, '没有匹配的资料', 'No matching sources') : L(locale, '回收站是空的', 'Trash is empty')}</p>
+        </div>
+      ) : (
+        visibleTrash.map(item => (
+            <div key={item.id} className="source-item is-trashed">
+              <div className="source-item-head">
+                <span className={`kind-icon kind-${isStandaloneNote(item)?'note':item.kind}`}>{isStandaloneNote(item)?<PenLine size={13}/>:kindIcon(item.kind)}</span>
+                <span className="source-item-title" title={item.title}>{item.title}</span>
+                <div className="source-item-actions">
+                  <button
+                    type="button"
+                    className="icon-btn xs"
+                    title={L(locale, '还原到资料库', 'Restore to Library')}
+                    aria-label={L(locale, '还原到资料库', 'Restore to Library')}
+                    onClick={() => void restoreTrashedSource(item.id)}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                    <button
+                      type="button"
+                      className="icon-btn xs danger"
+                      title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
+                      aria-label={L(locale, '彻底删除', 'Delete permanently')}
+                      onClick={() => setPurge({id:item.id,title:item.title})}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                </div>
+              </div>
+              <div className="source-item-meta">
+                <span className="meta-sub">{item.collection || (isStandaloneNote(item) ? L(locale,'笔记','Note') : item.kind === 'web' ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })() : item.kind.toUpperCase())}</span>
+                <SourceActivity item={item} locale={locale} />
+              </div>
+            </div>
+          ))
+      )}
+    </>
+  );
+
+  return <NoteLibrary.Provider value={noteLibrary}><div
     className={`app-shell${dragging ? ' dragging' : ''}${desktopBridge ? ' is-electron' : ''}${desktopBridge?.platform === 'darwin' ? ' is-mac' : ''}`}
     data-locale={locale}
     onDragEnd={() => { panes.clear(); split.clear(); }}
@@ -1099,11 +1246,7 @@ function App() {
             onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.hidePopover(); }}>
             <button disabled={creatingNote} onClick={() => void newNote()}><PenLine size={15}/>{L(locale,'新建笔记','New note')}</button>
             {selectedId && sourcesById.has(selectedId) && !isStandaloneNote(sourcesById.get(selectedId)) &&
-              <button onClick={() => {
-                toggleNote(selectedId, false);
-                setShowRight(true);
-                setOpenSectionHint({ sourceId: selectedId, section: 'note', seq: Date.now() });
-              }}><BookOpen size={15}/>{L(locale,'随文笔记','Note beside source')}</button>}
+              <button onClick={() => selectLibrarySource(selectedId,'beside')}><BookOpen size={15}/>{L(locale,'与原文对照','Show beside source')}</button>}
             <hr/>
             <button onClick={() => {
               if (desktopBridge) void pickNativeFile();
@@ -1222,7 +1365,7 @@ function App() {
                 <PaneGrip pane="library" title={L(locale,'拖动资料栏','Move library')}/>
                 <div className="search-field">
                   <Search size={14} strokeWidth={1.7} />
-                  <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={L(locale,'搜索资料','Search')} value={query}
+                  <input type="search" aria-label={t(locale, 'sidebar.search')} placeholder={L(locale,'搜索','Search')} value={query}
                     maxLength={200} onChange={e => { setShowSourceInfo(false); setQuery(e.target.value); }} />
                 </div>
                 <button
@@ -1238,8 +1381,7 @@ function App() {
                   onClick={() => {
                     const order: SourceSort[] = ['recent', 'activity', 'title'];
                     const next = order[(order.indexOf(sourceSort) + 1) % order.length]!;
-                    setSourceSort(next);
-                    localStorage.setItem('pellucid-source-sort', next);
+                    changeSort(next);
                   }}
                 >
                   <ArrowUpDown size={14} strokeWidth={1.7} />
@@ -1287,25 +1429,17 @@ function App() {
             <nav className="lib-nav" aria-label={L(locale, '资料视图与合集树', 'Library views and collections')}>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'all' ? ' active' : ''}`}
-                aria-current={collectionFilter === 'all' && kindFilter === 'all' ? 'true' : undefined}
+                className={`lib-nav-row${collectionFilter === 'all' && libraryScope === 'all' ? ' active' : ''}`}
+                aria-current={collectionFilter === 'all' && libraryScope === 'all' ? 'true' : undefined}
                 onClick={() => selectLibraryView('all')}
               >
                 <BookOpen size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.all')}</span>
               </button>
-              <div className="library-notes-row">
-                <button type="button" className={`lib-nav-row${kindFilter === 'notes' ? ' active' : ''}`}
-                  aria-current={kindFilter === 'notes' ? 'true' : undefined} onClick={() => selectLibraryView('notes')}>
-                  <PenLine size={14} strokeWidth={1.7} /><span className="lib-nav-label">{L(locale, '全部笔记', 'Notes')}</span>
-                </button>
-                <button type="button" className="icon-btn sm" title={L(locale, '新建笔记', 'New note')} aria-label={L(locale, '新建笔记', 'New note')}
-                  disabled={creatingNote} onClick={() => void newNote()}><Plus size={15}/></button>
-              </div>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'pinned' ? ' active' : ''}`}
-                aria-current={collectionFilter === 'all' && kindFilter === 'pinned' ? 'true' : undefined}
+                className={`lib-nav-row${collectionFilter === 'all' && libraryScope === 'pinned' ? ' active' : ''}`}
+                aria-current={collectionFilter === 'all' && libraryScope === 'pinned' ? 'true' : undefined}
                 onClick={() => selectLibraryView('pinned')}
                 {...libraryDrop(id => void updateSourceMeta(id, { pinned: true }))}
               >
@@ -1314,8 +1448,8 @@ function App() {
               </button>
               <button
                 type="button"
-                className={`lib-nav-row${collectionFilter === 'all' && kindFilter === 'unfiled' ? ' active' : ''}`}
-                aria-current={collectionFilter === 'all' && kindFilter === 'unfiled' ? 'true' : undefined}
+                className={`lib-nav-row${collectionFilter === 'all' && libraryScope === 'unfiled' ? ' active' : ''}`}
+                aria-current={collectionFilter === 'all' && libraryScope === 'unfiled' ? 'true' : undefined}
                 onClick={() => selectLibraryView('unfiled')}
                 {...libraryDrop(id => void updateSourceMeta(id, { collection: '' }))}
               >
@@ -1328,21 +1462,31 @@ function App() {
               </button>}
               <CollectionTree paths={collections} active={collectionFilter} locale={locale}
                 select={path=>selectLibraryView('all',path)} drop={libraryDrop}
-                assign={(id,collection)=>void updateSourceMeta(id,{collection})}
-                add={setAddingToCollection} note={path=>void newNote(path)} save={saveCollection}/>
+                assign={(id,collection)=>void addToCollection([id],collection).catch(()=>setLibraryError(L(locale,'添加到合集失败','Could not add to collection')))}
+                add={setAddingToCollection} research={showResearch} note={path=>void newNote(path)} save={saveCollection}/>
               <div className="lib-trash-sep" />
               <button
                 type="button"
-                className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && kindFilter === 'trash' ? ' active' : ''}`}
-                aria-current={collectionFilter === 'all' && kindFilter === 'trash' ? 'true' : undefined}
+                className={`lib-nav-row lib-trash-row${collectionFilter === 'all' && libraryScope === 'trash' ? ' active' : ''}`}
+                aria-current={collectionFilter === 'all' && libraryScope === 'trash' ? 'true' : undefined}
                 onClick={() => selectLibraryView('trash')}
-                {...libraryDrop(dropInTrash)}
+                {...libraryDrop(requestTrash)}
               >
                 <Trash2 size={14} strokeWidth={1.7} />
                 <span className="lib-nav-label">{t(locale, 'filter.trash')}</span>
               </button>
             </nav>
 
+            {!inTrash && <div className="library-filter-bar">
+              <LibraryTypes value={itemType} onChange={selectType} english={locale==='en'}/>
+              <button type="button" className="icon-btn sm library-new-note" disabled={creatingNote}
+                title={L(locale,'新建笔记','New note')+(collectionFilter==='all'?'':' · '+collectionFilter)}
+                aria-label={L(locale,'新建笔记','New note')} onClick={()=>void newNote()}><Plus size={16}/></button>
+            </div>}
+            {query.trim() && (libraryScope!=='all' || collectionFilter!=='all' || itemType!=='all') &&
+              <button type="button" className="chat-action-btn library-full-search" onClick={showLibrary}>
+                <Search size={13}/>{L(locale,'在整个资料库中搜索','Search entire library')}
+              </button>}
             <div className="source-list">
               {libraryError && (
                 <div className="trash-undo-banner error" role="alert">
@@ -1352,10 +1496,7 @@ function App() {
                   </button>
                 </div>
               )}
-              <datalist id="pellucid-collections">
-                {collections.map(col => <option key={col} value={col} />)}
-              </datalist>
-              <Presence show={!!undoTrash && kindFilter !== 'trash'}>{undoTrash && kindFilter !== 'trash' && (
+              <Presence show={!!undoTrash && libraryScope !== 'trash'}>{undoTrash && libraryScope !== 'trash' && (
                 <div className="trash-undo-banner" role="status">
                   <span className="trash-undo-text" title={undoTrash.title}>
                     {L(locale, `已移至回收站：${undoTrash.title}`, `Moved to Trash: ${undoTrash.title}`)}
@@ -1370,81 +1511,37 @@ function App() {
                   </div>
                 </div>
               )}</Presence>
-              {kindFilter === 'trash' ? (
-                <>
-                  {trashedSources.length > 0 && <div className="trash-bar">
-                      <button
-                        type="button"
-                        className="chat-action-btn danger"
-                        onClick={() => setPurge(trashSummary)}
-                      >
-                        <Trash2 size={12} /> {L(locale, '清空回收站', 'Empty Trash')}
-                      </button>
-                  </div>}
-                  {visibleTrash.length === 0 ? (
-                    <div className="empty-pad stack">
-                      <p className="muted">{trashedSources.length ? L(locale, '没有匹配的资料', 'No matching sources') : L(locale, '回收站是空的', 'Trash is empty')}</p>
-                    </div>
-                  ) : (
-                    visibleTrash.map(item => (
-                        <div key={item.id} className="source-item is-trashed">
-                          <div className="source-item-head">
-                            <span className={`kind-icon kind-${item.kind}`}>{kindIcon(item.kind)}</span>
-                            <span className="source-item-title" title={item.title}>{item.title}</span>
-                            <div className="source-item-actions">
-                              <button
-                                type="button"
-                                className="icon-btn xs"
-                                title={L(locale, '还原到资料库', 'Restore to Library')}
-                                aria-label={L(locale, '还原到资料库', 'Restore to Library')}
-                                onClick={() => void restoreTrashedSource(item.id)}
-                              >
-                                <RotateCcw size={12} />
-                              </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn xs danger"
-                                  title={L(locale, '彻底删除（不可恢复）', 'Delete permanently')}
-                                  aria-label={L(locale, '彻底删除', 'Delete permanently')}
-                                  onClick={() => setPurge({id:item.id,title:item.title})}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                            </div>
-                          </div>
-                          <div className="source-item-meta">
-                            <span className="meta-sub">{item.collection || (item.kind === 'web' ? (() => { try { return new URL(item.url).hostname; } catch { return item.url; } })() : item.kind.toUpperCase())}</span>
-                            <SourceActivity item={item} locale={locale} />
-                          </div>
-                        </div>
-                      ))
-                  )}
-                </>
+              {libraryScope === 'trash' ? (
+                trashList
               ) : <>
-              {displayedSources.length === 0 && !visibleHits.length && (
+              {displayedSources.length === 0 && (
                 <div className="empty-pad stack">
                   <p className="muted">
-                    {allSources.length === 0 ? t(locale, 'sidebar.empty') : collectionFilter !== 'all' && !query.trim()
+                    {allSources.length === 0 ? t(locale, 'sidebar.empty') : !query.trim() && itemType==='notes' ? L(locale,'这里还没有笔记','No notes here yet')
+                      : collectionFilter !== 'all' && itemType==='all' && !query.trim()
                       ? L(locale, '合集里还没有资料', 'This collection is empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
                   </p>
-                  {allSources.length === 0 ? (
+                  {itemType==='notes' && !query.trim() ? (
+                    <button className="tool-btn" disabled={creatingNote} onClick={()=>void newNote()}>
+                      <PenLine size={14}/> {L(locale,'新建笔记','New note')}
+                    </button>
+                  ) : allSources.length === 0 ? (
                     <button className="tool-btn" onClick={() => { setImportError(''); setShowImport(true); }}>
                       <Upload size={14} /> {L(locale, '导入资料', 'Import')}
                     </button>
                   ) : collectionFilter !== 'all' && !query.trim() ? (
                     <button className="tool-btn" onClick={() => setAddingToCollection(collectionFilter)}>
-                      <Plus size={14} /> {L(locale, '添加资料', 'Add sources')}
+                      <Plus size={14} /> {L(locale, '添加到此合集', 'Add here')}
                     </button>
                   ) : (
-                    <button className="tool-btn" onClick={() => { setQuery(''); selectLibraryView('all'); }}>
-                      {L(locale, '查看全部资料', 'Show All')}
+                    <button className="tool-btn" onClick={() => { setQuery(''); showLibrary(); }}>
+                      {L(locale, '显示全部', 'Show all')}
                     </button>
                   )}
                 </div>
               )}
-              {displayedSources.map(item => {
-                const linkedNote = kindFilter === 'notes' && !isStandaloneNote(item);
-                const label = linkedNote ? item.noteTitle || item.title : item.title;
+              {displayedSources.map(row => {
+                const {item,label,linked:linkedNote,note,hits} = row;
                 const isExpanded = !linkedNote && expandedSourceId === item.id;
                 const actionsId = 'source-actions-' + item.id;
                 return <div
@@ -1452,20 +1549,20 @@ function App() {
                   draggable={!isExpanded}
                   onDragStart={e => {
                     if (!linkedNote) e.dataTransfer.setData(LIBRARY_SOURCE, item.id);
-                    split.begin(e, item.id, kindFilter === 'notes');
+                    split.begin(e, item.id, note);
                   }}
                   className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
-                  onClick={() => selectLibrarySource(item.id)}
+                  onClick={() => selectLibrarySource(item.id,note)}
                 >
                   <div className="source-item-head">
-                    <span className={`kind-icon kind-${item.kind}`}>{linkedNote || isStandaloneNote(item) ? <PenLine size={13}/> : kindIcon(item.kind)}</span>
-                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[label, linkedNote && item.title, item.collection, item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{label}</button>
+                    <span className={`kind-icon kind-${note ? 'note' : item.kind}`}>{note ? <PenLine size={13}/> : kindIcon(item.kind)}</span>
+                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[label, linkedNote && item.title, ...sourceCollections(item), item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{label}</button>
                     {item.pinned && <Star className="source-pin" size={12} fill="currentColor" aria-label={L(locale,'已置顶','Pinned')}/>}
-                    {linkedNote ? <button type="button" className="icon-btn xs" title={L(locale,'打开原文','Open source')} aria-label={L(locale,'打开原文','Open source')}
-                      onClick={e => { e.stopPropagation(); selectLibrarySource(item.id, false); }}><BookOpen size={14}/></button> : <>
+                    {(linkedNote || !note && item.noteTitle) && <RelatedItem row={row} locale={locale} onManageCollections={setManagingCollections} onSelectSource={selectLibrarySource} onRenameNote={renameNote}/>}
+                    {!linkedNote && <>
                     <SourceActivity item={item} locale={locale} />
                     <button type="button" className="icon-btn xs source-more" popoverTarget={actionsId}
-                      aria-label={L(locale,'资料操作','Source actions')} onClick={e => e.stopPropagation()}><Ellipsis size={16}/></button>
+                      aria-label={note ? L(locale,'笔记操作','Note actions') : L(locale,'资料操作','Source actions')} onClick={e => e.stopPropagation()}><Ellipsis size={16}/></button>
                     <div id={actionsId} popover="auto" data-liquid-glass="popover" className="source-action-menu" onClick={e => {
                       e.stopPropagation();
                       if ((e.target as Element).closest('button')) e.currentTarget.hidePopover();
@@ -1473,33 +1570,44 @@ function App() {
                       <button
                         type="button"
                         className={item.pinned ? 'source-pin' : undefined}
-                        title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
-                        aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶资料', 'Pin to top')}
+                        title={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin to top')}
+                        aria-label={item.pinned ? L(locale, '取消置顶', 'Unpin') : L(locale, '置顶', 'Pin to top')}
                         onClick={() => void togglePinSource(item)}
                       >
                         <Star size={12} fill={item.pinned ? 'currentColor' : 'none'} />
                         {item.pinned ? L(locale,'取消置顶','Unpin') : L(locale,'置顶','Pin')}
                       </button>
+                      <button type="button" onClick={()=>setManagingCollections(item)}>
+                        <Folder size={13}/>{L(locale,'所属合集','Collections')}
+                      </button>
+                      {!item.zoteroLocal && <button type="button" onClick={()=>setRequest({id:item.id})}>
+                        <Link2 size={13}/>{note ? L(locale,'引用资料','Cite sources') : L(locale,'关联笔记','Linked notes')}
+                      </button>}
                       {item.kind === 'web' && (
                         <CopyLinkButton url={item.url} locale={locale} />
                       )}
                       <button
                         type="button"
                         aria-pressed={isExpanded}
-                        title={item.kind === 'web' ? L(locale, '展开编辑标题、合集与链接', 'Edit title, group & URL') : L(locale, '编辑标题与合集', 'Edit title & collection')}
-                        aria-label={L(locale, '编辑资料信息', 'Edit source details')}
+                        title={item.kind === 'web' ? L(locale, '编辑标题与链接', 'Edit title and URL') : L(locale, '编辑标题', 'Edit title')}
+                        aria-label={note ? L(locale,'编辑笔记信息','Edit note details') : L(locale, '编辑资料信息', 'Edit source details')}
                         onClick={() => toggleExpandSource(item)}
                       >
                         <Pencil size={12} />
-                        {L(locale,'编辑资料','Edit details')}
+                        {note ? L(locale,'编辑笔记信息','Edit note details') : L(locale,'编辑资料','Edit details')}
                       </button>
                       <button className="danger" title={L(locale, '移至回收站', 'Move to Trash')} aria-label={L(locale, '移至回收站', 'Move to Trash')}
-                        onClick={() => void removeSource(item.id)}>
+                        onClick={() => requestTrash(item.id)}>
                         <Trash2 size={13} strokeWidth={1.8} />
                         {L(locale,'移至回收站','Move to Trash')}
                       </button>
                     </div></>}
                   </div>
+                  {hits.map((hit, index) => <button type="button" key={hit.annotationId ?? index} className="library-match"
+                    onClick={e => {e.stopPropagation(); selectLibrarySource(item.id, isStandaloneNote(item) || hitsNote(hit));}}>
+                    <span>{hit.hitKind === 'annotation' ? L(locale,'批注','Annotation') : hitsNote(hit) ? L(locale,'笔记','Note') : L(locale,'正文','Text')}</span>
+                    {hit.snippet}
+                  </button>)}
                   {isExpanded && (
                     <form
                       className="source-url-drawer"
@@ -1519,14 +1627,6 @@ function App() {
                           onClick={() => setEditSourceTitle(item.pdfMetadataTitle!)}>
                           <BookOpen size={13} />{L(locale, '使用论文标题', 'Use paper title')}
                         </button>}
-                      <input
-                        type="text"
-                        list="pellucid-collections"
-                        value={editSourceCollection}
-                        placeholder={L(locale, '合集（例如：大模型基础）', 'Collection (optional)')}
-                        disabled={savingSourceMeta}
-                        onChange={e => setEditSourceCollection(e.target.value)}
-                      />
                       {item.kind === 'web' && (
                         <input
                           type="url"
@@ -1552,27 +1652,13 @@ function App() {
                   )}
                 </div>;
               })}
-              {visibleHits.length > 0 && <div className="search-hits">
-                <div className="search-hits-title muted">{L(locale, '全文与批注命中', 'Text and annotation matches')}</div>
-                {visibleHits.map((hit, idx) => (
-                  <button key={`${hit.sourceId}-${hit.hitKind}-${idx}`} className="search-hit-item" onClick={() => selectLibrarySource(hit.sourceId, hit.hitKind === 'note' || kindFilter === 'notes')}>
-                    <div className="search-hit-head">
-                      <span className="search-hit-title">{hit.title}</span>
-                      <span className="muted">
-                        {hit.hitKind === 'annotation' ? L(locale, '批注', 'Note') : hit.hitKind === 'note' ? L(locale, '笔记', 'Draft') : L(locale, '正文', 'Text')}
-                      </span>
-                    </div>
-                    <p className="search-hit-snippet">{hit.snippet}</p>
-                  </button>
-                ))}
-              </div>}
               </>}
             </div>
             <footer className="library-status" role="status" aria-atomic="true">
               <span className="library-status-title" title={statusTitle}>{statusTitle}</span>
               <span className="library-status-detail">{statusDetail}</span>
             </footer>
-            <div className="library-trash-drop" data-visible={!!split.libraryDrag} aria-hidden="true" {...libraryDrop(dropInTrash)}>
+            <div className="library-trash-drop" data-visible={!!split.libraryDrag} aria-hidden="true" {...libraryDrop(requestTrash)}>
               <span><Trash2 size={16} />{L(locale, '移至回收站', 'Move to Trash')}</span>
             </div>
         </aside>
@@ -1602,6 +1688,8 @@ function App() {
           splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
           sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
           sourceId={id}
+          revealTarget={id===revealTarget?.id ? revealTarget : undefined}
+          zoteroLocal={sourcesById.get(id)?.zoteroLocal}
           libraryTitle={sourcesById.get(id)?.title}
           noteTitle={isStandaloneNote(sourcesById.get(id)) ? sourcesById.get(id)?.title : sourcesById.get(id)?.noteTitle}
           onRenameNote={renameNote}
@@ -1640,7 +1728,13 @@ function App() {
       {!selectedId && (
         <HomeView
           locale={locale}
-          sources={allSources}
+          trashList={trashList} rows={displayedSources}
+          filter={libraryFilter} showSidebar={showLeft}
+          hasItems={!!allSources.length} query={query}
+          onClearSearch={()=>setQuery('')} onReset={()=>{setQuery(''); showLibrary();}}
+          onNavigate={selectLibraryView} onType={selectType}
+          sortBy={sourceSort} onSort={changeSort}
+          onRenameNote={renameNote}
           newLibrary={emptyLibrary}
           onGuide={() => void startGuide()}
           collections={collections}
@@ -1657,13 +1751,14 @@ function App() {
           onNewNote={() => void newNote()}
           onOpenImportModal={() => { setShowImport(true); setImportError(''); }}
           onOpenSettings={(tab = 'model') => { setSettingsTab(tab); setShowSettings(true); }}
-          onSelectSource={openFromHome}
+          onSelectSource={selectLibrarySource}
           onUpdateSource={updateSourceMeta}
+          onManageCollections={setManagingCollections}
           onCreateCollection={async name=>{
             try { await saveCollection('',name); return true; }
             catch { setLibraryError(L(locale,'新建合集失败','Failed to create collection')); return false; }
           }}
-          onAddToCollection={setAddingToCollection}
+          onAddToCollection={setAddingToCollection} onResearch={showResearch}
         />
       )}
     </div>
@@ -1741,11 +1836,23 @@ function App() {
       </div>
     )}</Presence>
 
+    {researchId && researchPath && <Suspense fallback={null}>
+      <CollectionResearch key={researchId} collectionId={researchId}
+        path={researchPath} items={allSources} token={token} locale={locale} status={hubStatus}
+        close={()=>setResearchId(undefined)} configure={()=>{setResearchId(undefined);openModels();}}
+        open={(id,note,reading,reveal)=>{
+          openRelatedItem(id,note,reading,reveal);
+          if (reading) void loadSources();
+        }}/>
+    </Suspense>}
     {addingToCollection && <CollectionPicker locale={locale} collection={addingToCollection} sources={allSources}
-      close={() => setAddingToCollection(undefined)} move={async ids => {
-        await api('/v1/collections/sources', token, { ids, collection: addingToCollection }, 'PUT');
+      close={() => setAddingToCollection(undefined)} add={ids=>addToCollection(ids,addingToCollection)} />}
+    {managingCollections && <MembershipPicker locale={locale} item={managingCollections} collections={collections}
+      close={()=>setManagingCollections(undefined)} save={async after=>{
+        const before=sourceCollections(managingCollections);
+        await api('/v1/sources/'+managingCollections.id,token,{memberships:{before,after}},'PUT');
         await loadSources();
-      }} />}
+      }}/>}
     {catalog && <ChatCatalog locale={locale} projects={chatProjects} error={chatProjectsError}
       activeSourceId={catalog.sourceId} activeSessionId={catalog.sessionId} aiEnabled={hubStatus.aiEnabled}
       onClose={() => setCatalog(undefined)} onOpen={openSourceInChat}
@@ -1811,9 +1918,27 @@ function App() {
         apiFetch={api}
       /></Suspense>
     )}</Presence>
+    {noteItem && request && <Suspense fallback={null}>
+      <NoteRelations item={noteItem} items={allSources} request={request} locale={locale} token={token}
+        close={()=>setRequest(undefined)} changed={loadSources} compare={split.compare}
+        open={openRelatedItem}/>
+    </Suspense>}
+    {linkedTrash && <Suspense fallback={null}>
+      <DeleteDialog locale={locale} danger icon={<Trash2 size={22}/>}
+        title={L(locale,'将原文和笔记移至回收站？','Move the source and note to Trash?')}
+        description={L(locale,`「${linkedTrash.title}」及其阅读笔记「${linkedTrash.noteTitle}」将一起移入回收站，可一起还原。`,
+          `“${linkedTrash.title}” and its reading note “${linkedTrash.noteTitle}” will move to Trash together. You can restore both.`)}
+        pending={movingToTrash} disabled={movingToTrash} cancel={()=>setTrashTarget(undefined)}
+        action={{label:L(locale,'移至回收站','Move to Trash'),run:()=>void removeSource(linkedTrash.id,keepNote)}}>
+        <label className="retain-reading-note"><input type="checkbox" checked={keepNote} disabled={movingToTrash}
+          onChange={e=>setKeepNote(e.target.checked)}/>{L(locale,'另存一份独立笔记','Keep a standalone copy of the note')}</label>
+        {keepNote && linkedTrash.zoteroLocal && <p>{L(locale,'独立副本可参与云同步。','The copy can sync to the cloud.')}</p>}
+        {trashError && <p role="alert" className="error">{trashError}</p>}
+      </DeleteDialog>
+    </Suspense>}
     {purge && <Suspense fallback={null}>
       <DeleteDialog locale={locale} danger pending={purging} disabled={purging} icon={<Trash2 size={22}/>}
-        title={'id' in purge ? L(locale,'彻底删除这份资料？','Permanently delete this item?') :
+        title={'id' in purge ? L(locale,'彻底删除此项？','Permanently delete this item?') :
           L(locale,`清空回收站中的全部 ${purge.count} 项？`,`Permanently delete all ${purge.count} items in Trash?`)}
         description={('id' in purge ? '“'+purge.title+'” ' : '')+L(locale,
           '资料及其笔记、批注和问答将永久删除，无法撤销。已同步的资料也会从云端和其他同步设备删除。外部原文件会保留。',
@@ -1826,7 +1951,7 @@ function App() {
     <ExtensionApproval locale={locale} />
     <LiquidGlassFilters />
     <TooltipLayer />
-  </div>;
+  </div></NoteLibrary.Provider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

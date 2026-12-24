@@ -1,3 +1,4 @@
+import {legacyFields} from '../collection-tree.ts';
 import { z } from 'zod';
 import { WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 import { hash, HttpError, type Store } from '../store.ts';
@@ -206,7 +207,10 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       const hashes = fingerprints(remote.body);
       setBase(key,remote.rev,hashes,remote.keep);
       db.prepare('DELETE FROM sync_conflicts WHERE key=?').run(key);
-      const { patch,remove } = delta(next,hashes);
+      // Reading an unchanged legacy tree must not force an upgrade on the
+      // other devices. Keep the original hashes until an actual tree edit.
+      const legacy=key==='collections' && Object.keys(hashes).some(k=>k.startsWith('collection:'));
+      const { patch,remove } = delta(next,legacy ? fingerprints(legacyFields(hashes)) : hashes);
       if (remove.length || Object.keys(patch).length) queue(key);
       else clear(key);
     });
@@ -386,7 +390,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       // shortcut, including when the first acknowledgement was lost.
       if (!!local.meta===!!remote.body.meta) combined = merge(key,local,remote.body,base(key).hashes,use);
     } catch {
-      if (use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
+      if (key==='collections' || use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
     }
     if (use==='cloud' && !local.meta && !dirty(key)) {
       const related=web.match(remote.body);
@@ -396,7 +400,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
         return;
       }
     }
-    if (use === 'cloud' || combined && local.meta && remote.body.meta) {
+    if (use === 'cloud' || combined && (key==='collections' || local.meta && remote.body.meta)) {
       try { install(key,remote,combined ?? remote.body); }
       catch (e) {
         if (e instanceof HttpError) throw e;
@@ -544,7 +548,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       ? db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL AND o.key=?`).all(focus.key)
       : db.prepare(`SELECT o.key ${outbox} AND b.key IS NULL
         AND o.key NOT IN (SELECT key FROM sync_deferred WHERE until_s>unixepoch())
-        ORDER BY o.key LIKE 'page:%', o.rowid`).all();
+        ORDER BY o.key<>'collections', o.key LIKE 'page:%', o.rowid`).all();
     for (const row of batch) {
       const key = String(row.key);
       if (store.library.isZotero(key)) { clear(key); continue; }

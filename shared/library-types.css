@@ -1,0 +1,17 @@
+.library-types {
+  position:relative; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); isolation:isolate;
+  padding:3px; background:var(--track, rgba(126,132,144,.1)); border:1px solid var(--divider);
+  border-radius:999px;
+}
+.library-types > span {
+  position:absolute; inset:3px auto 3px 3px; width:calc((100% - 6px) / 3); border-radius:inherit;
+  background:var(--pill-active,var(--paper,#fff)); box-shadow:0 1px 3px #0001, inset 0 0 0 1px #8882;
+  transition:transform .18s ease; pointer-events:none;
+}
+.library-types > button[aria-pressed] {
+  position:relative; border:0; border-radius:inherit; background:transparent; box-shadow:none;
+  min-width:0; min-height:26px; height:auto; padding:3px 2px; font-size:.875rem; color:var(--ink-secondary);
+}
+.library-types > button[aria-pressed=true], .library-types > button:hover { color:var(--ink); }
+.library-types > button[aria-pressed=true] { font-weight:600; }
+@media (prefers-reduced-motion:reduce) { .library-types > span { transition:none; } }

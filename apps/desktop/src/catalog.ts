@@ -1,7 +1,8 @@
-import { isStandaloneNote, type ChatProject, type SourceSummary } from '../../../shared/protocol.ts';
+import { separator } from '../../../shared/collections.ts';
+import type { LibraryRow } from '../../../shared/library-view.ts';
+import type { ChatProject, SourceSummary } from '../../../shared/protocol.ts';
 import type { Locale } from './i18n.ts';
 
-export type CatalogView = 'all' | 'pinned' | 'unfiled';
 export type SourceSort = 'recent' | 'activity' | 'title';
 
 // Refreshing one conversation should not invalidate every mounted document.
@@ -23,40 +24,23 @@ export function reconcileChatProjects(previous: ChatProject[] | undefined, next:
 
 const score = (item:SourceSummary) => 2*(item.annotationCount+(item.turnCount ?? 0))+item.insightCount;
 
-export function catalogCounts(items:SourceSummary[]) {
-  const counts = {all:items.length, pinned:0, unfiled:0};
-  for (const item of items) {
-    if (item.pinned) counts.pinned++;
-    if (!item.collection?.trim()) counts.unfiled++;
-  }
-  return counts;
-}
-
-export function matchesView(item:SourceSummary, view:CatalogView|'notes'|'trash') {
-  switch (view) {
-    case 'notes': return !!item.noteTitle || isStandaloneNote(item);
-    case 'pinned': return !!item.pinned;
-    case 'unfiled': return !item.collection?.trim();
-    case 'trash': return false;
-    default: return true;
-  }
-}
-
-// The Hub searches the body separately. Keep literal title/URL matching local,
-// including user-assigned note titles and characters like % and _.
-export function filterTitles(items:SourceSummary[], query:string, trash=false) {
-  const term=query.trim().toLowerCase();
-  if (!term) return items;
-  return items.filter(item=>item.title.toLowerCase().includes(term) || item.url.toLowerCase().includes(term)
-    || (!trash && item.noteTitleOverride?.toLowerCase().includes(term)));
-}
-
-export function sourceOrder(sort:SourceSort, locale:Locale, notes=false) {
+export function sourceOrder(sort:SourceSort, locale:Locale) {
   const compare = sort==='title' ? new Intl.Collator(locale==='en' ? 'en' : 'zh-Hans-CN').compare : undefined;
-  const title = (item:SourceSummary) => notes && !isStandaloneNote(item) ? item.noteTitle || item.title : item.title;
-  return (a:SourceSummary,b:SourceSummary) => {
+  return ({item:a, label:left}:LibraryRow, {item:b, label:right}:LibraryRow) => {
     if (!!a.pinned!==!!b.pinned) return a.pinned ? -1 : 1;
-    if (compare) return compare(title(a),title(b));
+    if (compare) return compare(left,right);
     return (sort==='activity' && score(b)-score(a)) || b.updatedAt.localeCompare(a.updatedAt);
   };
+}
+
+// Keep enough ancestors to distinguish collections sharing a name, including A › A.
+export function collectionLabels(paths: string[]) {
+  const counts = new Map<string, number>();
+  const options = paths.map(path=>{
+    const parts = path.split(separator);
+    const suffixes = parts.map((_,i)=>parts.slice(i).join(separator)).reverse();
+    for (const name of suffixes) counts.set(name, (counts.get(name) ?? 0)+1);
+    return {path, suffixes};
+  });
+  return new Map(options.map(({path,suffixes})=>[path, suffixes.find(name=>counts.get(name)===1) ?? path]));
 }

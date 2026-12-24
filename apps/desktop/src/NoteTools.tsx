@@ -1,6 +1,8 @@
 import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
 import {DiagramForm} from './NoteMermaid.tsx';
-import {Workflow, Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {Undo2, Redo2, Workflow, Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {undo, redo} from '@codemirror/commands';
+import {insertNoteBlock} from './note-markdown.ts';
 import {EditorView} from '@codemirror/view';
 import type {Text} from '@codemirror/state';
 import {syntaxTree} from '@codemirror/language';
@@ -11,6 +13,7 @@ import {L, type Locale} from './i18n.ts';
 type Kind='mermaid'|'headings'|'insert'|'table'|'formula';
 type Menu={kind:Kind; box:DOMRect; doc:Text; at?:number};
 type Props={
+  canUndo:boolean; canRedo:boolean;
   editor:RefObject<EditorView|null>; disabled:boolean; uploading:boolean; generateImage?:()=>void; locale:Locale;
   chooseImages:(at?:number)=>void;
   format:(view:EditorView,prefix:string,suffix?:string)=>boolean;
@@ -103,18 +106,11 @@ function insertBlockAtCaret(view: EditorView,value:string,separate=true,at?:numb
   while (node.parent && !['Table','FencedCode'].includes(node.name)) node = node.parent;
   const line = doc.lineAt(node.name === 'FencedCode' ? node.to : node.name === 'Table' ? view.lineBlockAt(node.from).to : pos);
   const from=line.length?line.to:line.from;
-  const before=doc.sliceString(Math.max(0,from-2),from);
-  const after=doc.sliceString(from,from+2);
-  const gap=separate?2:1;
-  const left=from?'\n'.repeat(Math.max(0,gap-(before.match(/\n*$/)?.[0].length??0))):'';
-  const right=separate?'\n'.repeat(Math.max(0,2-(after.match(/^\n*/)?.[0].length??0))):'';
-  const block=left+value+right;
-  view.dispatch({changes:{from,insert:block},selection:{anchor:from+left.length+(value.startsWith(fence+'\n')?4:value.length+(separate?2:0))},
-    userEvent:'input.block',scrollIntoView:true});
+  view.dispatch(insertNoteBlock(doc, from, value, separate));
   view.focus();
 }
 
-export function NoteTools({editor,locale,disabled,uploading,chooseImages,generateImage,format}:Props) {
+export function NoteTools({editor,canUndo,canRedo,locale,disabled,uploading,chooseImages,generateImage,format}:Props) {
   const tr=(zh:string,en:string)=>L(locale,zh,en);
   const popup=useRef<HTMLDivElement>(null);
   const [menu,show]=useState<Menu|null>(null);
@@ -166,9 +162,13 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,generat
     const current=cell||editor.current;
     if(current&&(!cell||suffix))format(current,prefix,suffix);
   }
+  function navigateHistory(command:typeof undo) {
+    const current=editor.current;
+    if (current && !current.state.readOnly && !current.composing && command(current)) current.focus();
+  }
   function icon(Icon:typeof Plus,label:string,run:(button:HTMLButtonElement)=>void,kind?:Kind){
     return <button key={label} type="button" className="icon-btn sm" title={label} aria-label={label}
-      disabled={disabled || (Icon===ImagePlus&&uploading)} aria-expanded={kind?menu?.kind===kind:undefined}
+      disabled={disabled || (Icon===Undo2&&!canUndo) || (Icon===Redo2&&!canRedo) || (Icon===ImagePlus&&uploading)} aria-expanded={kind?menu?.kind===kind:undefined}
       onMouseDown={e=>e.preventDefault()} onClick={e=>run(e.currentTarget)}>
       {Icon===ImagePlus&&uploading?<LoaderCircle className="spin" size={15}/>:<Icon size={15}/>}
       {kind==='headings'&&<ChevronDown size={10}/>}
@@ -176,10 +176,12 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,generat
   }
   const heading=tr('标题级别','Heading level'), table=tr('插入表格','Insert table'), equation=tr('插入公式','Insert formula');
   const divider=tr('分割线','Divider'), images=tr('插入图片','Insert images');
-  const diagram=tr('插入 Mermaid 流程图','Insert Mermaid diagram');
+  const diagram=tr('插入流程图','Insert flowchart');
   const paragraph=tr('正文','Paragraph');
   return <>
     <div role="group" className="note-tools" aria-label={tr('格式','Formatting')}>
+      {icon(Undo2,tr('撤销','Undo'),()=>navigateHistory(undo))}
+      {icon(Redo2,tr('重做','Redo'),()=>navigateHistory(redo))}
       {icon(Heading,heading,b=>open('headings',b),'headings')}
       {icon(Bold,tr('加粗','Bold'),()=>apply('**','**'))}
       {icon(Italic,tr('斜体','Italic'),()=>apply('*','*'))}

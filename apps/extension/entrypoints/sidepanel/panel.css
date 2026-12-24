@@ -1437,6 +1437,9 @@ button.reference:hover:not(:disabled) {
 .library-entry .library-item { height: auto; border: none; box-shadow: none; background: transparent; padding: 7px 9px; }
 .library-entry .library-item:hover { background: var(--hover); }
 .library-entry .library-title { overflow-wrap: anywhere; }
+.library-entry .library-meta { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
 .library-confirm { grid-column: 1/-1; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 6px; }
 .library-confirm span { margin-right: auto; font-size: 12px; }
+.library-confirm label { flex-basis:100%; display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; }
+.library-confirm label input { width:14px; height:14px; margin:0; }
 .library-confirm button { font-size: 12px; min-height: 28px; padding: 0 7px; }

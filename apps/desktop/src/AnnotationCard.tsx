@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MessageSquare, PenLine, Sigma, Trash2 } from 'lucide-react';
+import { BookPlus, MessageSquare, PenLine, Sigma, Trash2 } from 'lucide-react';
 import { HIGHLIGHT_COLORS } from '../../../shared/protocol.ts';
 import type { AnnotationEdits } from '../../../shared/annotation-edits.ts';
 import type { Annotation, HighlightColor } from '../../../shared/protocol.ts';
@@ -14,10 +14,11 @@ const COLOR_NAMES: Record<HighlightColor, [string, string]> = {
   rose: ['珊瑚红', 'Rose'],
 };
 
-export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertNote }: {
+export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnabled, autoFocus, update, remove, locate, askAbout, ocrAsset, insertNote, insertElsewhere }: {
   edits: AnnotationEdits; locale: Locale; annotation: Annotation; token: string; busy: boolean; ocrEnabled: boolean; autoFocus: boolean;
   update: (patch: { comment?: string; color?: HighlightColor }) => void; remove: () => void;
   insertNote: (comment: string) => void;
+  insertElsewhere?: (comment:string)=>void;
   locate: () => void; askAbout: () => void; ocrAsset: (asset: string) => Promise<string>;
 }) {
   const subscribe = useCallback((fn: () => void) => edits.subscribe(annotation.id, fn), [edits, annotation.id]);
@@ -79,6 +80,9 @@ export function AnnotationCard({ edits, locale, annotation, token, busy, ocrEnab
           data-tooltip={busy ? L(locale,'请等待当前操作完成','Wait for the current action to finish') : undefined}>
           <PenLine size={14} />{L(locale, '插入笔记', 'Insert into note')}
         </button>
+        {insertElsewhere && <button type="button" className="icon-btn sm" disabled={busy} onClick={()=>insertElsewhere(comment)}
+          title={L(locale,'插入独立笔记','Add to standalone note')} aria-label={L(locale,'插入独立笔记','Add to standalone note')}>
+          <BookPlus size={15}/></button>}
         {annotation.anchor.imageAsset && ocrEnabled && (
           <button type="button" className="icon-btn sm" disabled={busy || ocring} title={L(locale, '识别截图中的公式 / 文字为 LaTeX', 'Recognize formula / text as LaTeX')} aria-label={L(locale, '公式识别', 'Recognize formula')}
             onClick={() => {

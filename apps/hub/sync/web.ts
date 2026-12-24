@@ -26,7 +26,15 @@ export function webRoutes(store:Store) {
     db.prepare('DELETE FROM sync_web_versions WHERE remote_id=?').run(remote);
     for (const [from,to] of ids) db.prepare('INSERT INTO sync_web_versions VALUES(?,?,?)').run(remote,from,to);
     db.prepare('DELETE FROM sync_web_routes WHERE local_id=?').run(local);
-    if (remote!==local) db.prepare('INSERT INTO sync_web_routes VALUES(?,?)').run(local,remote);
+    if (remote!==local) {
+      db.prepare('INSERT INTO sync_web_routes VALUES(?,?)').run(local,remote);
+      // An offline note can already have been sent before this route was
+      // known. Recheck only notes that may contain its local reference.
+      db.prepare(`INSERT OR IGNORE INTO sync_outbox(key,generation)
+        SELECT n.source_id,1 FROM notes n JOIN sources s ON s.id=n.source_id
+        WHERE s.url LIKE 'local://note/%' AND s.is_zotero=0 AND s.deleted_at IS NULL
+        AND instr(n.body,?)>0`).run('#pellucid-source-'+local);
+    }
   }
   function remember(remote:string,local:string,rev:number,hashes:Parts) {
     db.prepare('INSERT OR REPLACE INTO sync_web_copies VALUES(?,?,?,?)').run(remote,local,rev,JSON.stringify(hashes));
@@ -87,7 +95,19 @@ export function joinWeb(local:Parts,incoming:Parts,previous:Parts,from:string,to
   if (!!local.trash!==!!remote.trash && !prefer) throw Error('different trash states');
   if (prefer==='cloud' && !remote.trash) delete result.trash;
   const hashes=fingerprints(remote);
+  // A duplicate URL represents one source. Review its full location set
+  // together so choosing a side never mixes paths from both records.
+  const multiple=!!local.memberships || !!remote.memberships;
+  if (multiple && (local.collection!==remote.collection || local.memberships!==remote.memberships)) {
+    if (!prefer && local.collection && remote.collection) throw Error('different collections');
+    if (prefer==='cloud' || !local.collection) {
+      result.collection=remote.collection;
+      if (remote.memberships) result.memberships=remote.memberships;
+      else delete result.memberships;
+    }
+  }
   for (const [name,value] of Object.entries(remote)) {
+    if (multiple && (name==='collection' || name==='memberships')) continue;
     if (name==='meta' || hashes[name]===previous[name] || local[name]===value) continue;
     if (name==='trash' && prefer==='local') continue;
     if (!Object.hasOwn(local,name)) { result[name]=value;continue; }

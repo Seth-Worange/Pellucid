@@ -1,0 +1,44 @@
+/* MiSans 4.009, original WOFF2 files from https://hyperos.mi.com/font/download
+   Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
+   See MiSans-License.pdf. Map Xiaomi's 330/380/520 to regular, medium and semibold. */
+@font-face {
+  font-family: 'MiSans SC';
+  src: url('./MiSans-Regular.woff2') format('woff2');
+  font-weight: 100 449;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MiSans SC';
+  src: url('./MiSans-Medium.woff2') format('woff2');
+  font-weight: 450 549;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'MiSans SC';
+  src: url('./MiSans-Semibold.woff2') format('woff2');
+  font-weight: 550 900;
+  font-display: swap;
+}
+
+/* A Latin selection must leave Chinese characters to the CJK selection. */
+@font-face {
+  font-family: 'MiSans Latin';
+  src: url('./MiSans-Regular.woff2') format('woff2');
+  font-weight: 100 449;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  src: url('./MiSans-Medium.woff2') format('woff2');
+  font-weight: 450 549;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}
+@font-face {
+  font-family: 'MiSans Latin';
+  src: url('./MiSans-Semibold.woff2') format('woff2');
+  font-weight: 550 900;
+  font-display: swap;
+  unicode-range: U+0000-024F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF;
+}

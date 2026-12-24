@@ -140,6 +140,12 @@ export function useReadingSplit(opts: {
   } : {};
   return {
     ids, grid, begin, clear, leave, reset: () => setPair(undefined),
+    compare(source:string,note:string) {
+      if (source===note) return;
+      open(source,false);
+      open(note,true);
+      setPair({ids:[source,note]});
+    },
     libraryDrag: drag?.library,
     divider: ids && <ComparisonDivider key={String(stacked)} locale={locale} stacked={stacked}/>,
     preview: placing && <div className="compare-preview" data-placement={placing}>

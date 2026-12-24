@@ -13,12 +13,20 @@ interface Recovery {
   conflict?: boolean;
 }
 
+const recoveryPrefix=(id:string)=>`pellucid-note-recovery:${id}:`;
+
+export function hasNoteRecovery(id:string, recoveryStorage:Pick<Storage,'length'|'key'>) {
+  const prefix=recoveryPrefix(id);
+  for (let i=0;i<recoveryStorage.length;i++) if (recoveryStorage.key(i)?.startsWith(prefix)) return true;
+  return false;
+}
+
 export function createNoteEditor(
   sourceId: string,
   recoveryStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'>,
   write: (draft: Recovery & {client?:string}) => Promise<NoteSaveResult>,
 ) {
-  const prefix = `pellucid-note-recovery:${sourceId}:`;
+  const prefix = recoveryPrefix(sourceId);
   const key = prefix + crypto.randomUUID();
   const listeners = new Set<() => void>();
   const ownedRecovery = new Map<string, string>();
@@ -281,6 +289,10 @@ export function createNoteEditor(
 }
 
 export async function insertNoteAnnotation(editor: ReturnType<typeof createNoteEditor>, anchor: Pick<Anchor,'imageAsset'|'exact'|'page'>, comment: string, en = false) {
+  return editor.append(annotationMarkdown(anchor,comment,en));
+}
+
+export function annotationMarkdown(anchor: Pick<Anchor,'imageAsset'|'exact'|'page'>, comment: string, en = false) {
   const {imageAsset, page} = anchor;
   const caption = page ? (en ? 'Page ' + page + ' snapshot' : '第 ' + page + ' 页截图') : (en ? 'Reading snapshot' : '阅读截图');
   // Preserve selected prose as a quote, not executable Markdown links or embeds.
@@ -289,7 +301,7 @@ export async function insertNoteAnnotation(editor: ReturnType<typeof createNoteE
       anchor.exact.trim().replace(/[\\`*_\[\]<>~$|]/g, '\\$&').replace(/\r\n?|\n/g, '\n> ');
   const text = [quote, comment.trim()].filter(Boolean).join('\n\n');
   if (!text) throw new Error(en ? 'This annotation is empty.' : '没有可插入的批注内容');
-  return editor.append(text);
+  return text;
 }
 
 export async function appendNoteText(editor: ReturnType<typeof createNoteEditor>, text: string) {

@@ -6,7 +6,7 @@ import type { NoteAccess, NoteLeaseCommand, NoteLeaseReply } from './note-lease.
 type Options={
   editor:ReturnType<typeof createNoteEditor>;
   path:string; token:string; visible:boolean; en?:boolean;
-  fresh?:boolean; resume?:boolean;
+  fresh?:boolean; resume?:boolean; releaseOnBlur?:boolean;
   onReview?:()=>void;
   api:<T>(path:string,token:string,body:NoteLeaseCommand)=>Promise<T>;
 };
@@ -15,14 +15,15 @@ const writing=(s:State)=>s==='editing' || s==='offline';
 
 // One active controller per visible editor. Merely reading a synced note does
 // not reserve it. The browser talks to the paired Hub, never to Supabase.
-export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,resume}:Options) {
+export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,resume,releaseOnBlur=false}:Options) {
   // Only the create response can start a draft. Empty existing notes still need a lease.
   const created=useRef(fresh);
-  const resumeAfterBlur=useRef(false);
+  const resumeAfterHide=useRef(false);
   const [state,setState]=useState<State>(fresh?'draft':'checking');
+  const end=useRef<()=>void>(()=>{});
   const action=useRef<()=>void>(()=>{});
   useLayoutEffect(()=>{
-    if (!visible) { resumeAfterBlur.current=false; return; }
+    if (!visible) { resumeAfterHide.current=false; return; }
     const client=crypto.randomUUID();
     const draft=created.current;
     created.current=false;
@@ -30,7 +31,10 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
     let active=true, held=false, working=false, closing=false;
     let leavingDraft:Promise<unknown>|undefined;
     let current:State=draft?'draft':'checking', deadline=0, sequence=0;
-    let away:ReturnType<typeof setTimeout>;
+    // A second monitor can take keyboard focus while this editor is
+    // still visible. Only the paired browser panel releases on blur.
+    const away=()=>document.hidden || (releaseOnBlur && !document.hasFocus());
+    let idle:ReturnType<typeof setTimeout> | undefined;
     let heartbeat:ReturnType<typeof setTimeout>, expiry:ReturnType<typeof setTimeout>;
     const request=(action:NoteLeaseCommand['action'])=>api<NoteLeaseReply>(path+'/note/edit',token,{action,client});
     function display(s:State) {
@@ -71,7 +75,7 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
         display(result.state);
         heartbeat=setTimeout(renew,Math.min(40_000,Math.max(500,(deadline-Date.now())/2)));
         expiry=setTimeout(()=>stop('lost'),deadline-Date.now());
-        if (document.hidden || !document.hasFocus()) leave();
+        if (away()) leave();
       } catch { if (active && id===sequence) stop('unavailable'); }
       finally { if (id===sequence) working=false; }
     }
@@ -96,16 +100,17 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
       } finally { closing=false; }
     }
     function wake() {
-      if (document.hasFocus() && !document.hidden) clearTimeout(away);
+      if (!away()) { clearTimeout(idle); idle=undefined; }
       if (!held || closing) return;
       if (Date.now()>=deadline) stop('lost');
       else if (current==='offline') renew();
     }
     function leave() {
-      clearTimeout(away);
-      away=setTimeout(()=>{
-        if (held && !closing && (document.hidden || !document.hasFocus())) {
-          resumeAfterBlur.current=true;
+      if (idle!==undefined || !held) return;
+      idle=setTimeout(()=>{
+        idle=undefined;
+        if (held && !closing && away()) {
+          resumeAfterHide.current=true;
           void finish();
         }
       },10000);
@@ -118,8 +123,9 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
       if (!held && (current==='conflict' || current==='ready' || current==='busy' || current==='pending')) void check('status');
     }
     action.current=()=>{ if (!held) void check('start'); };
+    end.current=()=>{ if (held) { resumeAfterHide.current=false; void finish(); } };
     void check(draft?'start':'status');
-    window.addEventListener('blur',leave);
+    if (releaseOnBlur) window.addEventListener('blur',leave);
     document.addEventListener('visibilitychange',visibility);
     window.addEventListener('online',wake);
     window.addEventListener('focus',wake);
@@ -128,7 +134,8 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
     return ()=>{
       active=false;
       action.current=()=>{};
-      clearTimeout(away);
+      end.current=()=>{};
+      clearTimeout(idle);
       window.removeEventListener('blur',leave);
       document.removeEventListener('visibilitychange',visibility);
       window.removeEventListener('online',wake);
@@ -141,13 +148,13 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
         leavingDraft=editor.save().catch(()=>{});
       editor.setEditClient();
     };
-  },[editor,path,token,visible,api]);
+  },[editor,path,token,visible,api,releaseOnBlur]);
 
   useLayoutEffect(()=>{
     if (!resume || state!=='ready' || !visible) return;
     function restore() {
-      if (!resumeAfterBlur.current || !document.hasFocus() || document.hidden) return;
-      resumeAfterBlur.current=false;
+      if (!resumeAfterHide.current || !document.hasFocus() || document.hidden) return;
+      resumeAfterHide.current=false;
       action.current();
     }
     restore();
@@ -183,5 +190,6 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
   // Hidden panes can only append to a clean note through a Hub-checked one-shot write.
   const readOnly = visible ? state!=='local' && !editing : editor.getSnapshot().status!=='saved';
   return {control,message:visible?message:undefined,readOnly,
+    finish:visible && writing(state) ? ()=>end.current() : undefined,
     begin:visible && state==='ready' ? run : undefined, starting:visible && state==='starting'};
 }

@@ -1,4 +1,4 @@
-import { splitMarkdownTableRow } from './markdown-utils.ts';
+import { hasTablePipe, isTableSeparator, splitMarkdownTableRow } from './markdown-utils.ts';
 
 // Keep the table itself portable GFM. Only resized tables carry a private layout hint.
 const layoutLine = /^<!--pellucid-table:(\d{1,3}(?:,\d{1,3})*)\/(\d{1,3}(?:,\d{1,3})*)-->$/;
@@ -105,14 +105,13 @@ function mapLayouts(text: string, map: (table: string, suffix: string) => string
       else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence='';
     }
     const separator = lines[i+1];
-    if (fence || !line.includes('|') || !separator?.includes('|')
-        || !splitMarkdownTableRow(separator).every(cell=>/^:?-+:?$/.test(cell))) {
+    if (fence || !hasTablePipe(line) || !separator || !isTableSeparator(separator)) {
       output.push(line);
       continue;
     }
     const start=i;
     i++;
-    while (lines[i+1]?.includes('|')) i++;
+    while (lines[i+1] && hasTablePipe(lines[i+1]!)) i++;
     const table = lines.slice(start,i+1).join('\n');
     const suffix = hasTableLayout(lines[i+1] ?? '') ? lines[++i]! : '';
     output.push(table);
