@@ -1,7 +1,7 @@
-import { useComposerPopover } from './useComposerPopover.ts';
+import { ChatComposer } from './ChatComposer.tsx';
+import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
+import type { ChatModel } from './useChatModel.ts';
 import { generatedAsset } from '../../../shared/note-assist.ts';
-import { CliUsageButton } from './CliUsage.tsx';
-import type { CliUsage } from '../../../shared/protocol.ts';
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
 import { ChatTurnSlot, createTurnObserver } from './ChatTurnSlot.tsx';
 import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
@@ -9,17 +9,16 @@ import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
 import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
-import { writeClipboardText } from '../../../shared/clipboard.ts';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Brain, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink,
-  History, WandSparkles, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Settings2, Square, Trash2, X,
+  AlertCircle, ArrowUp, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink,
+  History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Trash2, X,
 } from 'lucide-react';
 import type {
-  AiProtocol, Anchor, CardEvidence, CardProvenance, Citation, HubStatus, Insight,
-  ModelCapabilities, ModelOption, Question, ReasoningEffort, SourceKind, Turn,
+  Anchor, CardEvidence, CardProvenance, Citation, HubStatus, Insight,
+  Question, SourceKind, Turn,
 } from '../../../shared/protocol.ts';
-import { insightMarkdown, REASONING_LABELS, reasoningProfile } from '../../../shared/protocol.ts';
+import { insightMarkdown } from '../../../shared/protocol.ts';
 import { L, t, type Locale } from './i18n.ts';
 import {
   looksLikeImageDrag,
@@ -31,21 +30,6 @@ import {
 import { RichText } from './MarkdownView.tsx';
 import { Presence } from '../../../shared/motion.tsx';
 import { AssetImage } from './AssetImage.tsx';
-
-function protocolBadge(locale: Locale, protocol: AiProtocol): string {
-  const map: Record<AiProtocol, [string, string]> = {
-    openai: ['OpenAI', 'OpenAI'],
-    'openai-responses': ['Responses', 'Responses'],
-    anthropic: ['Anthropic', 'Anthropic'],
-    gemini: ['Gemini', 'Gemini'],
-    'codex-cli': ['Codex 登录态', 'Codex CLI'],
-    'claude-cli': ['Claude CLI', 'Claude CLI'],
-    'codebuddy-cli': ['WorkBuddy Code', 'WorkBuddy Code'],
-    'dsh-cli': ['DeepSeek Harness', 'DeepSeek Harness'],
-    'doubao-cli': ['豆包工作', 'Doubao Work'],
-  };
-  return locale === 'en' ? map[protocol][1] : map[protocol][0];
-}
 
 function formatTurnTime(iso: string | undefined, locale: Locale): string {
   if (!iso) return '';
@@ -125,121 +109,6 @@ function suggestedPrompts(locale: Locale, kind: SourceKind, hasAnnotations: bool
   ];
 }
 
-const EFFORT_SHORT: Record<ReasoningEffort, [string, string]> = {
-  auto: ['默认', 'Auto'],
-  off: ['关', 'Off'],
-  minimal: ['极低', 'Min'],
-  low: ['低', 'Low'],
-  medium: ['中', 'Med'],
-  high: ['高', 'High'],
-  xhigh: ['极高', 'XHigh'],
-  max: ['Max', 'Max'],
-};
-
-const EFFORT_FULL_EN: Record<ReasoningEffort, string> = {
-  auto: 'Auto', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max',
-};
-
-function ReasoningMenu({
-  locale, value, levels, modelLabel, onChange,
-}: {
-  locale: Locale;
-  value: ReasoningEffort;
-  levels: readonly ReasoningEffort[];
-  modelLabel: string;
-  onChange: (v: ReasoningEffort) => void;
-}) {
-  const {popoverId,triggerRef,popoverRef,togglePopover}=useComposerPopover(38);
-  const scaleRef = useRef<HTMLDivElement>(null);
-  const keyboardOpen = useRef(false);
-  const [previewStep, setPreviewStep] = useState<number | null>(null);
-  const steps: ReasoningEffort[] = ['auto', ...levels.filter(l => l !== 'auto')];
-  const current: ReasoningEffort = steps.includes(value) ? value : 'auto';
-  const idx = steps.indexOf(current);
-  const lastStep = Math.max(1, steps.length - 1);
-  const position = (index: number) => `${100 * index / lastStep}%`;
-  const fullLabel = locale === 'en' ? EFFORT_FULL_EN[current] : REASONING_LABELS[current];
-  const resetLabel = L(locale, '恢复默认思考强度', 'Restore default reasoning effort');
-  const shortLabel = (level: ReasoningEffort) => (locale === 'en' ? EFFORT_SHORT[level][1] : EFFORT_SHORT[level][0]);
-
-  return (
-    <div className="effort-wrap">
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`effort-trigger level-${current}`}
-        popoverTarget={popoverId}
-        aria-haspopup="dialog"
-        aria-label={L(locale, `思考强度：${fullLabel}`, `Reasoning effort: ${fullLabel}`)}
-        title={L(locale, `思考强度：${fullLabel}`, `Reasoning effort: ${fullLabel}`)}
-        onClick={e => { keyboardOpen.current = e.detail === 0; }}
-      >
-        <Brain size={12} />
-        <span>{shortLabel(current)}</span>
-        <ChevronDown size={11} className="effort-chevron" />
-      </button>
-
-      <div ref={popoverRef} id={popoverId} popover="auto" data-liquid-glass="popover" className="effort-popover" data-effort={current}
-        style={{ '--effort-steps': steps.length } as CSSProperties}
-        role="dialog" aria-label={L(locale, '调整思考强度', 'Adjust reasoning effort')}
-        onToggle={e => {
-          if (togglePopover()) {
-            if (keyboardOpen.current) e.currentTarget.querySelector('input')?.focus({ preventScroll: true });
-          } else {
-            setPreviewStep(null);
-          }
-        }}>
-        <div className="effort-pop-head">
-          <span className="effort-pop-title">{fullLabel}</span>
-          <span className="effort-pop-model" title={modelLabel}>{modelLabel}</span>
-          <button type="button" className="icon-btn effort-reset" aria-label={resetLabel} title={resetLabel}
-            disabled={current === 'auto'} onClick={() => {
-              onChange('auto');
-              popoverRef.current?.querySelector('input')?.focus({ preventScroll: true });
-            }}>
-            <RotateCcw size={15} />
-          </button>
-        </div>
-        <div className="effort-track-wrap" style={{ '--effort-progress': idx / lastStep } as CSSProperties}
-          onPointerMove={e => {
-            const scale = scaleRef.current?.getBoundingClientRect();
-            if (!scale?.width || e.pointerType === 'touch') return;
-            const nearest = Math.round((e.clientX - scale.left) / scale.width * lastStep);
-            setPreviewStep(Math.max(0, Math.min(steps.length - 1, nearest)));
-          }}
-          onPointerLeave={() => setPreviewStep(null)}>
-          <div ref={scaleRef} className="effort-scale" aria-hidden="true">
-            <div className="effort-track"><div className="effort-fill" /></div>
-            {steps.map((level, index) => (
-              <span key={level} className={`effort-stop${index < idx ? ' passed' : ''}`} style={{ left: position(index) }}
-                data-preview={previewStep === index || undefined} />
-            ))}
-            <div className="effort-knob" data-preview={previewStep === idx || undefined} />
-          </div>
-          <input type="range" className="effort-range-input" min={0} max={steps.length - 1} step={1} value={idx}
-            aria-label={L(locale, '思考强度滑块', 'Reasoning effort slider')} aria-valuetext={fullLabel}
-            onChange={e => {
-              const next = steps[Number(e.target.value)];
-              if (next) onChange(next);
-            }} />
-        </div>
-        <div className="effort-ticks">
-          {steps.map((level, index) => (
-            <button key={level} type="button" aria-pressed={current === level}
-              className={`effort-tick${current === level ? ' active' : ''}`} style={{ left: position(index) }}
-              data-preview={previewStep === index || undefined}
-              onPointerEnter={e => { if (e.pointerType !== 'touch') setPreviewStep(index); }}
-              onPointerLeave={() => setPreviewStep(null)}
-              onClick={() => onChange(level)}>
-              {shortLabel(level)}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export interface QueuedQuestion {
   input: Question;
   retry?: boolean;
@@ -247,7 +116,7 @@ export interface QueuedQuestion {
 
 interface ChatPanelProps {
   noteContext?: boolean;
-  usage?: CliUsage | null | 'inactive';
+  models: ChatModel;
   imageMode?: boolean;
   onGenerateImage?: () => void;
   targetTurnId?: string;
@@ -274,10 +143,6 @@ interface ChatPanelProps {
   onWithdrawPending?: () => void;
   onDeleteTurn: (turnId: string) => void;
   onClearTurns: () => void;
-  activeModel: string;
-  onSelectModel: (modelId: string) => void;
-  reasoningEffort: ReasoningEffort;
-  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
   selection?: Anchor;
   question: string;
   setQuestion: (v: string) => void;
@@ -317,13 +182,12 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  noteContext, usage, imageMode, onGenerateImage,
+  noteContext, models, imageMode, onGenerateImage,
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
-  activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort,
   selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   preview, queuedQuestions, onRemoveQueued, onStartQueued,
   distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
@@ -332,43 +196,11 @@ export function ChatPanel({
   onDistill, onCancelDistill,
   onDismissDistillCard, onLocateCitation, onOpenLibraryCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(active, Boolean(streaming && replacingTurnId));
-  const [copiedPending, setCopiedPending] = useState(false);
+  const scroll = useChatScroll(active, Boolean(streaming && replacingTurnId));
+  const { follow } = scroll;
   const [imageDropActive, setImageDropActive] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const modelMenuRef = useRef<HTMLDivElement>(null);
-  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const prevStreamingRef = useRef(streaming);
-
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    if (!active) { setModelMenuOpen(false); return; }
-    const initial = modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item.active, .popover-model-item:only-child')
-      ?? modelMenuRef.current?.querySelector<HTMLButtonElement>('.popover-model-item, .popover-footer-btn');
-    initial?.focus({ preventScroll: true });
-    initial?.scrollIntoView({ block: 'nearest' });
-    const onDown = (e: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
-        setModelMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [modelMenuOpen, active]);
-
-  useEffect(() => {
-    if (!focusComposerSeq) return;
-    const el = inputRef.current;
-    if (!el) return;
-    const frame = requestAnimationFrame(() => {
-      el.focus();
-      const end = el.value.length;
-      el.setSelectionRange(end, end);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [focusComposerSeq]);
 
   useEffect(() => {
     if (streaming && !prevStreamingRef.current && !replacingTurnId) {
@@ -376,17 +208,6 @@ export function ChatPanel({
     }
     prevStreamingRef.current = streaming;
   }, [replacingTurnId, streaming, follow]);
-
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!active || !el) return;
-    if (!question) {
-      el.style.height = '';
-      return;
-    }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 136)}px`;
-  }, [active, question]);
 
   const turnActionsRef = useRef({
     onSelectCitation,
@@ -492,21 +313,6 @@ export function ChatPanel({
     replacementSteps, replacementActive, preview, stableCite, stableLocate, stableOpenLibrary, stableOpenWebUrl,
     stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
 
-  const favModels: ModelOption[] = (() => {
-    const list = [...(hubStatus.aiFavoriteModels ?? [])];
-    const currentId = activeModel || hubStatus.aiModel || '';
-    if (currentId && !list.some(m => m.id === currentId)) {
-      list.unshift({ id: currentId, capabilities: hubStatus.aiModelCapabilities });
-    }
-    return list;
-  })();
-  const currentOption = favModels.find(m => m.id === (activeModel || hubStatus.aiModel))
-    ?? (hubStatus.aiModel ? { id: hubStatus.aiModel, capabilities: hubStatus.aiModelCapabilities } : undefined);
-  const activeCaps: ModelCapabilities = currentOption?.capabilities ?? hubStatus.aiModelCapabilities ?? {};
-  const effortLevels = activeCaps.reasoningEfforts
-    ?? reasoningProfile(hubStatus.aiProtocol, activeModel || hubStatus.aiModel || '')?.levels;
-  const modelLabel = currentOption?.label || currentOption?.id || L(locale, '未配置模型', 'No model');
-  const protoLabel = hubStatus.aiProtocol ? protocolBadge(locale, hubStatus.aiProtocol) : '';
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
   const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && (!busy || streaming);
   const displayedTitle = ephemeralMode ? undefined : sessionTitle;
@@ -703,34 +509,10 @@ export function ChatPanel({
         </div>
       )}
 
-      <div className="chat-stage">
-        <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">
-          {!aiEnabled && (
-            <div className="chat-empty-state">
-              <h3>{L(locale, '配置问答模型', 'Configure an AI Model')}</h3>
-              <button type="button" className="primary" onClick={onOpenModelSettings}>
-                <Settings2 size={14} /> {L(locale, '打开模型设置', 'Open Model Settings')}
-              </button>
-            </div>
-          )}
-
-          {aiEnabled && turns.length === 0 && !streaming && (
-            <div className="chat-empty-state">
-              <div className="chat-starters" role="group" aria-label={L(locale, '推荐问题', 'Suggested questions')}>
-                {prompts.map(p => (
-                  <button
-                    key={p}
-                    type="button"
-                    className="chat-starter-chip"
-                    disabled={busy}
-                    onClick={() => triggerSend(p)}
-                  >
-                    <span>{p}</span>
-                    <ArrowUpRight size={14} className="starter-arrow" />
-                  </button>
-                ))}
-              </div>
-            </div>
+      <ChatStage locale={locale} scroll={scroll}>
+          {(!aiEnabled || (turns.length === 0 && !streaming)) && (
+            <ChatWelcome locale={locale} aiEnabled={aiEnabled} onOpenModelSettings={onOpenModelSettings}
+              prompts={prompts} busy={busy} triggerSend={triggerSend} />
           )}
 
           {history}
@@ -748,18 +530,7 @@ export function ChatPanel({
                     )}
                     <div className="chat-user-bubble">{pendingQuestion}</div>
                     <div className="chat-user-toolbar">
-                      <button
-                        type="button"
-                        className="chat-action-btn"
-                        onClick={() => {
-                          void writeClipboardText(pendingQuestion).then(() => {
-                            setCopiedPending(true);
-                            setTimeout(() => setCopiedPending(false), 1500);
-                          }).catch(() => {});
-                        }}
-                      >
-                        {copiedPending ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-                      </button>
+                      <ChatCopyButton text={pendingQuestion} locale={locale}/>
                       {onWithdrawPending && (
                         <button
                           type="button"
@@ -842,19 +613,7 @@ export function ChatPanel({
               )}
             </div>
           )}
-        </div></div>
-
-          <button
-            ref={jumpRef}
-            type="button"
-            data-liquid-glass="chip" className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
-            onClick={jump}
-            aria-label={L(locale, '回到底部', 'Jump to bottom')}
-            title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
-          >
-            <ArrowDown size={15.5} strokeWidth={2} aria-hidden="true" />
-          </button>
-      </div>
+      </ChatStage>
 
       {aiEnabled && (
         <div className="chat-composer-wrap">
@@ -880,7 +639,17 @@ export function ChatPanel({
             </div>
           )}
 
-          <div data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}${imageDropActive ? ' is-drop-image' : ''}`}>
+          <ChatComposer locale={locale} models={models} active={active} busy={busy} streaming={streaming}
+            question={question} setQuestion={setQuestion} canSendInput={canSendInput} triggerSend={triggerSend}
+            onStopStream={onStopStream} onOpenModelSettings={onOpenModelSettings} focusComposerSeq={focusComposerSeq}
+            imageDropActive={imageDropActive} imageMode={imageMode} onGenerateImage={onGenerateImage} onAttachImage={onAttachImage}
+            placeholder={
+              imageMode ? L(locale,'描述要生成的图片…','Describe an image…') : streaming
+                ? t(locale, 'chat.placeholderQueue')
+                : selection
+                  ? t(locale, 'chat.placeholderSel')
+                  : noteContext ? L(locale,'围绕当前笔记提问…','Ask about this note…') : t(locale, 'chat.placeholder')
+            }>
             {imageDropActive && (
               <div className="composer-drop-hint" aria-hidden="true">
                 <ImageIcon size={15} />
@@ -918,162 +687,7 @@ export function ChatPanel({
                 </button>
               </div>
             )}
-
-            <textarea
-              ref={inputRef}
-              className="composer-input"
-              rows={1}
-              placeholder={
-                imageMode ? L(locale,'描述要生成的图片…','Describe an image…') : streaming
-                  ? t(locale, 'chat.placeholderQueue')
-                  : selection
-                    ? t(locale, 'chat.placeholderSel')
-                    : noteContext ? L(locale,'围绕当前笔记提问…','Ask about this note…') : t(locale, 'chat.placeholder')
-              }
-              aria-label={L(locale, '问题', 'Question')}
-              value={question}
-              disabled={busy && !streaming}
-              onChange={e => setQuestion(e.target.value)}
-              onPaste={e => {
-                if (!onAttachImage) return;
-                const imgItem = Array.from(e.clipboardData?.items || []).find(item => item.type.startsWith('image/'));
-                const file = imgItem?.getAsFile();
-                if (file) {
-                  e.preventDefault();
-                  onAttachImage({ file, alt: file.name || L(locale, '粘贴图片', 'Pasted image') });
-                }
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  triggerSend();
-                }
-              }}
-            />
-
-            <div className="composer-bar">
-              <div className="composer-left-tools">
-                <div className="composer-model-wrap" ref={modelMenuRef}
-                  onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setModelMenuOpen(false); }}
-                  onKeyDown={e => {
-                    if (e.key === 'Escape' && modelMenuOpen) {
-                      e.stopPropagation(); setModelMenuOpen(false); modelTriggerRef.current?.focus();
-                    }
-                    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-                    e.preventDefault();
-                    if (!modelMenuOpen) { setModelMenuOpen(true); return; }
-                    const rows = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.popover-model-item')];
-                    const index = rows.indexOf(document.activeElement as HTMLButtonElement);
-                    if (rows.length) rows[(index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();
-                  }}>
-                  <button
-                    type="button"
-                    ref={modelTriggerRef}
-                    className={`composer-model-btn${modelMenuOpen ? ' open' : ''}`}
-                    onClick={() => setModelMenuOpen(v => !v)}
-                    title={L(locale, '快速切换常用对话模型', 'Switch favorite model')}
-                    aria-expanded={modelMenuOpen}
-                  >
-                    <span className="composer-model-label">{modelLabel}</span>
-                    <ChevronDown size={12} />
-                  </button>
-                  {modelMenuOpen && (
-                    <div data-liquid-glass="popover" className="composer-model-popover" role="group" aria-label={L(locale, '切换常用模型', 'Switch favorite model')}>
-                      <div className="popover-head">
-                        <span>{L(locale, '对话模型', 'Chat model')}</span>
-                        {protoLabel && <span className="muted" title={L(locale, '连接方式', 'Connection type')}>{protoLabel}</span>}
-                      </div>
-                      <div className="popover-list">
-                        {favModels.map(m => {
-                          const isSel = m.id === (activeModel || hubStatus.aiModel);
-                          const name = m.label || m.id;
-                          const duplicate = name !== m.id && favModels.some(other => other.id !== m.id && (other.label || other.id) === name);
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              aria-pressed={isSel}
-                              title={name === m.id ? name : name + '\n' + m.id}
-                              className={`popover-model-item${isSel ? ' active' : ''}`}
-                              onClick={() => {
-                                onSelectModel(m.id);
-                                setModelMenuOpen(false);
-                                modelTriggerRef.current?.focus();
-                              }}
-                            >
-                              <div className="popover-model-info">
-                                <span className="popover-model-name">{name}</span>
-                                {duplicate && <small className="popover-model-id">{m.id}</small>}
-                              </div>
-                              <div className="popover-model-badges">
-                                {m.capabilities?.reasoning && <span className="model-reasoning" role="img" aria-label={L(locale, '支持思考', 'Supports reasoning')} title={L(locale, '支持思考', 'Supports reasoning')}><Brain size={13} /></span>}
-                                {m.capabilities?.vision && <span className="model-vision" role="img" aria-label={L(locale, '支持图片', 'Supports images')} title={L(locale, '支持图片', 'Supports images')}><ImageIcon size={13} /></span>}
-                              </div>
-                              {isSel && <Check size={15} className="popover-check" aria-hidden="true" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {!activeCaps.vision && hubStatus.aiVisionModel && <p className="popover-vision-route" title={hubStatus.aiVisionModel}>
-                        {L(locale, `图片使用 ${hubStatus.aiVisionModel}`, `Images use ${hubStatus.aiVisionModel}`)}</p>}
-                      <button
-                        type="button"
-                        className="popover-footer-btn"
-                        onClick={() => { setModelMenuOpen(false); onOpenModelSettings(); }}
-                      >
-                        <Settings2 size={14} /> {L(locale, '管理模型', 'Manage models')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {effortLevels && effortLevels.length > 0 && (
-                  <ReasoningMenu locale={locale} key={activeModel || hubStatus.aiModel} value={reasoningEffort} levels={effortLevels} modelLabel={modelLabel} onChange={onChangeReasoningEffort} />
-                )}
-
-              </div>
-
-              <div className="composer-right-btns">
-                {onGenerateImage && <button type="button" className="icon-btn sm composer-image"
-                  aria-pressed={imageMode} aria-label={L(locale, '生成图片', 'Generate image')}
-                  title={L(locale,'生成图片 · 使用模型额度','Generate image · Uses model quota')}
-                  onClick={onGenerateImage}><WandSparkles size={16}/></button>}
-                {usage!==undefined && <CliUsageButton usage={usage} locale={locale} streaming={streaming} model={modelLabel}/>}
-                {streaming && canSendInput && (
-                  <button
-                    type="button"
-                    className="composer-queue-btn"
-                    onClick={() => triggerSend()}
-                    title={L(locale, '加入待发送队列', 'Queue follow-up')}
-                  >
-                    <ArrowUp size={13} /> {L(locale, '追加', 'Queue')}
-                  </button>
-                )}
-                {streaming ? (
-                  <button
-                    type="button"
-                    className="composer-send stop"
-                    onClick={onStopStream}
-                    title={L(locale, '停止生成', 'Stop generating')}
-                    aria-label={L(locale, '停止生成', 'Stop generating')}
-                  >
-                    <Square size={12} fill="currentColor" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="composer-send"
-                    disabled={!canSendInput}
-                    onClick={() => triggerSend()}
-                    title={L(locale, '发送问题 (Enter)', 'Send (Enter)')}
-                    aria-label={L(locale, '发送问题', 'Send')}
-                  >
-                    <ArrowUp size={15} strokeWidth={2.2} />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+          </ChatComposer>
         </div>
       )}
     </div>
@@ -1237,8 +851,6 @@ const ChatTurnItem = memo(function ChatTurnItem({
 }) {
   const answerRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
-  const [copiedQuestion, setCopiedQuestion] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [showRefs, setShowRefs] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1332,18 +944,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
             <>
               <ChatPassage className="chat-user-bubble" turn={turn} part="question">{displayedQuestion}</ChatPassage>
               <div className="chat-user-toolbar">
-                <button
-                  type="button"
-                  className="chat-action-btn"
-                  onClick={() => {
-                    void writeClipboardText(displayedQuestion).then(() => {
-                      setCopiedQuestion(true);
-                      setTimeout(() => setCopiedQuestion(false), 1500);
-                    }).catch(() => {});
-                  }}
-                >
-                  {copiedQuestion ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-                </button>
+                <ChatCopyButton text={displayedQuestion} locale={locale}/>
                 {!isReplacing && (
                   <button
                     type="button"
@@ -1391,18 +992,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                     && answerRef.current.contains(selection.focusNode) ? selection.toString().trim() : '';
                   onCollect(turn, part || undefined);
                 }}><ListPlus size={12} /> {L(locale, '加入整理', 'Add to materials')}</button>}
-              <button
-                type="button"
-                className="chat-action-btn"
-                onClick={() => {
-                  void writeClipboardText(turn.answer).then(() => {
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1500);
-                  }).catch(() => {});
-                }}
-              >
-                {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-              </button>
+              <ChatCopyButton text={turn.answer} locale={locale}/>
 
               {canRegenerate && !recoverScene && <button
                 type="button"
@@ -1581,7 +1171,6 @@ export function SavedInsightCard({
   onDelete: () => void;
   readEvidence: () => Promise<CardEvidence[]>;
 }) {
-  const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [evidence, setEvidence] = useState<CardEvidence[]>();
@@ -1635,18 +1224,7 @@ export function SavedInsightCard({
           <button type="button" className="chat-action-btn" onClick={() => setRemoving(false)}>{L(locale, '取消', 'Cancel')}</button>
           <button type="button" className="chat-action-btn danger" disabled={busy} onClick={onDelete}>{L(locale, '移除', 'Remove')}</button>
         </> : <>
-          <button
-            type="button"
-            className="chat-action-btn"
-            onClick={() => {
-              void writeClipboardText(insightMarkdown(item, turns)).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1400);
-              }).catch(() => {});
-            }}
-          >
-            {copied ? <><Check size={12} /> {L(locale, '已复制', 'Copied')}</> : <><Copy size={12} /> {L(locale, '复制', 'Copy')}</>}
-          </button>
+          <ChatCopyButton text={() => insightMarkdown(item, turns)} locale={locale}/>
           <button type="button" className="chat-action-btn" disabled={busy} onClick={onInsert}>
             <PenLine size={12} /> {L(locale, '插入笔记', 'Insert to Draft')}
           </button>

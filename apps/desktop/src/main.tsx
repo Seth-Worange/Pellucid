@@ -1479,9 +1479,6 @@ function App() {
 
             {!inTrash && <div className="library-filter-bar">
               <LibraryTypes value={itemType} onChange={selectType} english={locale==='en'}/>
-              <button type="button" className="icon-btn sm library-new-note" disabled={creatingNote}
-                title={L(locale,'新建笔记','New note')+(collectionFilter==='all'?'':' · '+collectionFilter)}
-                aria-label={L(locale,'新建笔记','New note')} onClick={()=>void newNote()}><Plus size={16}/></button>
             </div>}
             {query.trim() && (libraryScope!=='all' || collectionFilter!=='all' || itemType!=='all') &&
               <button type="button" className="chat-action-btn library-full-search" onClick={showLibrary}>
@@ -1839,7 +1836,7 @@ function App() {
     {researchId && researchPath && <Suspense fallback={null}>
       <CollectionResearch key={researchId} collectionId={researchId}
         path={researchPath} items={allSources} token={token} locale={locale} status={hubStatus}
-        close={()=>setResearchId(undefined)} configure={()=>{setResearchId(undefined);openModels();}}
+        close={()=>setResearchId(undefined)} configure={openModels} settingsOpen={showSettings} onStatusChange={setHubStatus}
         open={(id,note,reading,reveal)=>{
           openRelatedItem(id,note,reading,reveal);
           if (reading) void loadSources();

@@ -1,6 +1,5 @@
 import { generatedAsset, imageIntent, selectionOnly, requestedDraft, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
-import { useCliUsageEnabled } from './CliUsage.tsx';
-import type { CliUsage } from '../../../shared/protocol.ts';
+import { useChatModel } from './useChatModel.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api, readHub, hubRequest, consumeSSE } from './hub-client.ts';
@@ -29,8 +28,8 @@ import {
   X,
 } from 'lucide-react';
 import {
-  isStandaloneNote, CLI_DEFAULT_MODEL_LABELS, HIGHLIGHT_COLORS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor,
-  insightMarkdown, isCliProtocol, reasoningProfile,
+  isStandaloneNote, HIGHLIGHT_COLORS, chatVersion, WEB_LIVE_ARCHIVE, imageAttachmentAnchor,
+  insightMarkdown, isCliProtocol,
 } from '../../../shared/protocol.ts';
 import { createAnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../../shared/note-editor.ts';
@@ -38,7 +37,7 @@ import { useNoteAccess } from '../../../shared/NoteAccess.tsx';
 import type {
   Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview,
   HighlightColor, HubStatus, NoteSaveResult, NotionExportResult, NotionExportTarget, PdfIndexStatus, Question,
-  Reading, ReadingOrganizer, ReasoningEffort, Source, SynthesizeEvent, Turn,
+  Reading, ReadingOrganizer, Source, SynthesizeEvent, Turn,
 } from '../../../shared/protocol.ts';
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { CopyLinkButton } from './CopyLinkButton.tsx';
@@ -169,42 +168,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const temporaryTurns = useRef(ephemeralTurns);
   temporaryTurns.current = ephemeralTurns;
   const [focusComposerSeq, setFocusComposerSeq] = useState(0);
-  const [activeModel, setActiveModel] = useState(() => hubStatus.aiModel || '');
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => hubStatus.aiReasoningEffort ?? 'auto');
-
-  useEffect(() => {
-    if (hubStatus.aiModel) setActiveModel(hubStatus.aiModel);
-  }, [hubStatus.aiModel]);
-
-  useEffect(() => {
-    if (hubStatus.aiReasoningEffort) setReasoningEffort(hubStatus.aiReasoningEffort);
-  }, [hubStatus.aiReasoningEffort]);
-
-  const handleSelectModel = (modelId: string) => {
-    setActiveModel(modelId);
-    if (desktopBridge) {
-      void api<{ status: HubStatus }>('/v1/settings', token, { aiModel: modelId }, 'PUT')
-        .then(res => onStatusChange(res.status))
-        .catch(() => {});
-    }
-  };
-
-  const handleChangeEffort = (effort: ReasoningEffort) => {
-    setReasoningEffort(effort);
-    if (desktopBridge) {
-      void api<{ status: HubStatus }>('/v1/settings', token, { aiReasoningEffort: effort }, 'PUT')
-        .then(res => onStatusChange(res.status))
-        .catch(() => {});
-    }
-  };
+  const models = useChatModel(hubStatus, token, onStatusChange);
+  const { requestModel, requestEffort, usageEnabled, setCliUsage } = models;
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
   const excerptRequest = useRef<AbortController | null>(null);
   useEffect(() => () => excerptRequest.current?.abort(), [sourceId]);
   const [noteTarget, setNoteTarget] = useState<Anchor>();
   const [imageChoice, setImageChoice] = useState<boolean>();
-  const usageChoice = useCliUsageEnabled();
-  const usageEnabled = isCliProtocol(hubStatus.aiProtocol) && usageChoice;
-  const [cliUsage, setCliUsage] = useState<CliUsage>();
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const openAnnotation = useCallback((id: string) => {
     setToolbar(null);
@@ -355,7 +325,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const noteAnnotations = useMemo(() => reading?.annotations.filter(a => a.anchor.note) ?? [], [reading?.annotations]);
   const documentAnnotations = useMemo(() => reading?.annotations.filter(a => !a.anchor.note) ?? [], [reading?.annotations]);
   useEffect(() => { if (standalone && !openSectionHint) setSection('questions'); }, [standalone, setSection, openSectionHint]);
-  useEffect(() => { setCliUsage(undefined); }, [usageEnabled, hubStatus.aiProtocol, activeModel, chatSessionId, sourceId, ephemeralMode]);
+  useEffect(() => { setCliUsage(undefined); }, [setCliUsage, chatSessionId, sourceId, ephemeralMode]);
   const note = noteView.body;
   const [suggestion,setSuggestion]=useState<NoteSuggestion>();
   const applySuggestion=useRef<((item:NoteSuggestion)=>boolean)|null>(null);
@@ -1210,11 +1180,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   const activeProtocol = hubStatus.aiProtocol;
-  const requestModel = isCliProtocol(activeProtocol) && activeModel === CLI_DEFAULT_MODEL_LABELS[activeProtocol] ? '' : activeModel;
-  const requestEfforts = hubStatus.aiFavoriteModels?.find(option => option.id === activeModel)?.capabilities?.reasoningEfforts
-    ?? (activeModel === hubStatus.aiModel ? hubStatus.aiModelCapabilities?.reasoningEfforts : undefined)
-    ?? reasoningProfile(activeProtocol, activeModel)?.levels;
-  const requestEffort = requestEfforts?.includes(reasoningEffort) ? reasoningEffort : 'auto';
 
   const aiOptions = ai ? { path, token, locale, model: requestModel || undefined, reasoningEffort: requestEffort } : undefined;
   const canGenerate = !!desktopBridge && !!ai && activeProtocol === 'codex-cli';
@@ -2154,7 +2119,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
               noteContext={centerNote}
-              usage={usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive') : undefined}
+              models={models}
               imageMode={wantsImage(question)}
               onGenerateImage={canGenerate && !selection ? () => {
                 setImageChoice(!wantsImage(question));setFocusComposerSeq(n=>n+1);
@@ -2201,10 +2166,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                   void onChatProjectsChanged();
                 });
               }}
-              activeModel={activeModel}
-              onSelectModel={handleSelectModel}
-              reasoningEffort={reasoningEffort}
-              onChangeReasoningEffort={handleChangeEffort}
               streamStatus={streamStatus}
               streamSteps={streamSteps}
               selection={selection}

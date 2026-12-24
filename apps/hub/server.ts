@@ -103,6 +103,10 @@ const questionFields = z.object({
   temporaryHistory: z.array(z.object({ question: z.string().max(500), answer: z.string().max(1_200) })).max(6).optional(),
   replaceTurnId: uuid.optional(),
 });
+const collectionQuestion = researchRequest.safeExtend(questionFields.pick({
+  model: true, reasoningEffort: true, cliUsage: true,
+}).shape);
+
 function resolveQuestion<T extends Question>(input: T): T {
   if (input.question) return input;
   if (input.selection?.imageAsset && input.includeImages !== false && !input.excludeCitationIds?.includes('E1') && (input.mode ?? 'qa') === 'qa') {
@@ -666,7 +670,7 @@ export function createHub(options: HubOptions) {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
       const answer=runtime.answer;
       if (!answer) throw new HttpError(503,'请先配置模型');
-      const task=researchRequest.parse(request.body);
+      const task=collectionQuestion.parse(request.body);
       const {signal,cleanup}=requestAbortSignal(reply);
       try {
         const {input,context,evidence}=await prepareResearch(store,task,runtime.maxContextChars,signal);

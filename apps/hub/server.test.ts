@@ -3243,6 +3243,13 @@ test('collection research limits retrieval to selected descendants, supports thr
     calls.push(context.research!);
     assert.equal(input.ephemeral,true);
     assert.equal(tools,undefined);
+    if (context.research==='ask') {
+      assert.equal(input.model,'selected-model');
+      assert.equal(input.reasoningEffort,'high');
+      assert.equal(input.cliUsage,true);
+      assert.deepEqual(context.history,[{question:'First',answer:'Earlier answer'}]);
+      yield {kind:'usage',usage:{}};
+    }
     assert.deepEqual(context.citations.map(c=>c.id),['E1','E2']);
     assert.ok(context.citations[1]!.anchor?.note);
     assert.doesNotMatch(JSON.stringify(context),/PRIVATE|https:|local:\/\//);
@@ -3265,14 +3272,21 @@ test('collection research limits retrieval to selected descendants, supports thr
   const start=await catalog(), collectionId=start.collectionIds![parent]!;
   const request={collectionId,mode:'compare',ids:[web.id,note,empty]};
   assert.equal((await hub.inject({method:'POST',url:path,headers:auth,payload:request})).statusCode,403);
+  const chat={...request,mode:'ask',question:'Radar',model:'selected-model',reasoningEffort:'high',
+    cliUsage:true,history:[{question:'First',answer:'Earlier answer'}]};
+  for (const bad of [{model:'x'.repeat(161)},{reasoningEffort:'invalid'},{cliUsage:'yes'},{question:' '},
+    {history:Array(3).fill(chat.history[0])},{includeLibrary:true}]) {
+    assert.equal((await call(path,{...chat,...bad})).statusCode,400);
+  }
   for (const ids of [[outside,note],[note,note],[note],[note,empty]]) {
     assert.ok((await call(path,{...request,ids})).statusCode>=400);
   }
   assert.equal(calls.length,0);
   let body='';
   for (const mode of ['ask','compare','review']) {
-    const reply=await call(path,{...request,mode,question:mode==='ask'?'Radar':''});
+    const reply=await call(path,mode==='ask' ? chat : {...request,mode});
     assert.equal(reply.statusCode,200,reply.body);
+    if (mode==='ask') assert.match(reply.body,/"type":"usage"/);
     const event=JSON.parse(reply.body.trim().split('data: ').at(-1)!) as SynthesizeEvent;
     assert.ok(event.type==='done' && event.evidence,reply.body);
     assert.deepEqual(event.evidence.skipped,[empty]);
@@ -3318,6 +3332,8 @@ test('collection review samples long notes across their length without displacin
   }
   const catalog=(await call('/v1/catalog')).json<CatalogResult>().snapshot!;
   const collectionId=catalog.collectionIds![collection];
-  const response=await call('/v1/collections/research',{collectionId,mode:'review',ids});
-  assert.match(response.body,/"type":"done"/,response.body);
+  for (const task of [{mode:'review'},{mode:'ask',question:'Summarize all parts of Part 0'}]) {
+    const response=await call('/v1/collections/research',{collectionId,ids,...task});
+    assert.match(response.body,/"type":"done"/,response.body);
+  }
 });

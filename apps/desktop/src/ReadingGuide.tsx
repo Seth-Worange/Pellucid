@@ -5,7 +5,7 @@ import { L, type Locale } from './i18n.ts';
 import './reading-guide.css';
 
 type Section = 'annotations' | 'questions' | 'note';
-const readingIcons = [BookOpen, Highlighter, MessageSquare, PenLine, Code2, Workflow, Ellipsis, NotebookPen, Plus];
+const readingIcons = [BookOpen, Highlighter, MessageSquare, PenLine, Code2, Workflow, Ellipsis, Plus];
 const noteIcons = [NotebookPen,Workflow,Ellipsis];
 
 export default function ReadingGuide({ locale, standalone, sourceId, section, selecting, count, ai, canEditNote, open, finish }: {
@@ -37,8 +37,7 @@ export default function ReadingGuide({ locale, standalone, sourceId, section, se
       : tr('点击正文开始编辑。若另一台设备正在编辑，请先在那台设备上关闭笔记。', 'Click the note to start editing. If another device is editing it, close the note there first.'), tr('下一步', 'Next')],
     [tr('给笔记加一张图', 'Add a diagram'), tr('切回铅笔模式，点工具栏或行首「＋」里的「插入流程图」。修改 Mermaid 示例，预览后点「插入」。拖动图右侧的手柄可调整宽度。', 'In pen mode, choose Insert flowchart from the toolbar or the + menu. Edit the Mermaid example, preview it and select Insert. Drag the right handle to resize.'), tr('下一步', 'Next')],
     [tr('整理长笔记', 'Navigate a long note'), tr('用标题划分章节，悬停在笔记侧边的短线上即可跳转。点「⋯」可调整目录位置、字体和字号。', 'Use headings for sections. Hover over the marks along the edge to jump to a heading. Open ⋯ to adjust the outline, font and size.'), tr('下一步', 'Next')],
-    [tr('新建独立笔记', 'Create a standalone note'), tr('点左侧「笔记」旁的「＋」直接开始写。选中合集后，新笔记会保存在该合集里。', 'Click + beside Notes to start writing. New notes are saved in the selected collection.'), tr('下一步', 'Next')],
-    [tr('换一份资料试试', 'Bring your own reading'), tr('用「＋」打开 PDF，框选图表后点星芒就能带图提问。更多操作见「设置 → 帮助」。', 'Open a PDF with +, snip a figure and click the sparkle to ask about it. Find more in Settings → Help.'), tr('完成', 'Done')],
+    [tr('新建笔记或打开文件', 'New note or file'), tr('点左上角「＋」再选「新建笔记」，即可在当前合集里写作。也可以从这里打开 PDF，框选图表后点星芒提问。', 'Choose + → New note in the top bar to write in the current collection. You can also open a PDF here, snip a figure and click the sparkle to ask about it.'), tr('完成', 'Done')],
   ])[step]!;
   useEffect(() => {
     if (standalone) return;
@@ -62,14 +61,13 @@ export default function ReadingGuide({ locale, standalone, sourceId, section, se
     const target = standalone ? root.querySelector<HTMLElement>(['.note-name','.note-tools','.organizer-header button[popovertarget]'][step]!) ?? root.querySelector<HTMLElement>('.organizer-header')
       : coloring ? document.querySelector<HTMLElement>('.glass-toolbar .glass-swatches')
       : step === lastStep ? document.querySelector<HTMLElement>('.add-trigger')
-      : step === 7 ? document.querySelector<HTMLElement>('.library-new-note')
       : step === 6 ? root.querySelector<HTMLElement>('.organizer-header button[popovertarget]') ?? root.querySelector<HTMLElement>('.organizer-header')
       : step === 5 ? root.querySelector<HTMLElement>('.note-tools .lucide-workflow')?.parentElement ?? root.querySelector<HTMLElement>('.note-tools') ?? root.querySelector<HTMLElement>('.organizer-header')
       : step === 4 ? root.querySelector<HTMLElement>('.note-modes') ?? root.querySelector<HTMLElement>('.organizer-header')
       : root.querySelector<HTMLElement>(['article.prose h1', 'article.prose p', '.studio-header .tabs button:nth-of-type(2)', '.studio-header .tabs button:nth-of-type(3)'][step]!);
     const anchor = target ?? article ?? root.querySelector<HTMLElement>('.reader-pane');
     if (!anchor) return;
-    if ((!standalone && step <= 1 && !coloring) || step===7) anchor.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    if (!standalone && step <= 1 && !coloring) anchor.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     let frame = 0;
     const place = () => {
       frame = 0;

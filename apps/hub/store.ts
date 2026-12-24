@@ -904,7 +904,7 @@ Rereading a paragraph makes it feel familiar. Close the page and try explaining 
 
 ## Create a standalone note
 
-Click **+** beside Notes and type. Click the title to rename it. Select text to highlight it or ask a question.
+Choose **+ → New note** in the top bar and start typing. Click the title to rename it. Select text to highlight it or ask a question.
 
 Use the toolbar to add headings, tables and Mermaid diagrams. Choose the pen for live preview or the angle brackets for Markdown source. Open **⋯** to adjust the font, size and outline position.
 
@@ -937,7 +937,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
 
 ## 新建独立笔记
 
-点「全部笔记」旁的 **＋** 就能开始写。点上方标题可改名，选中文字能添加批注或提问。
+点左上角 **＋ → 新建笔记** 就能开始写。点上方标题可改名，选中文字能添加批注或提问。
 
 用工具栏插入标题、表格和 Mermaid 流程图。点右上角的代码图标查看 Markdown 源码，点铅笔切回直接编辑。点 **⋯** 调整字体、字号和目录位置。
 

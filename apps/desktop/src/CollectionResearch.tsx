@@ -1,118 +1,152 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Columns2, FilePenLine, Folder, Info, MessagesSquare, ArrowUpRight, Sparkles, Square, X } from 'lucide-react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, FilePenLine, Folder, Info, Sparkles, X } from 'lucide-react';
 import { isStandaloneNote, type Citation, type HubStatus, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
 import { researchLimit } from '../../../shared/collection-research.ts';
 import { sourceCollections, within } from '../../../shared/collections.ts';
-import { useCollectionResearch } from './useCollectionResearch.ts';
+import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
+import { ChatComposer } from './ChatComposer.tsx';
+import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
+import { useChatModel } from './useChatModel.ts';
+import { useCollectionResearch, type ResearchResult } from './useCollectionResearch.ts';
 import { ResearchSources } from './ResearchSources.tsx';
 import { L, type Locale } from './i18n.ts';
 import { RichText } from './MarkdownView.tsx';
 import './collection-research.css';
 
 type Props = {
-  collectionId:string; path:string; items:SourceSummary[]; locale:Locale; token:string; status:HubStatus;
-  close:()=>void; configure:()=>void; open:(id:string,note:boolean,reading?:Reading,reveal?:{citation:Citation})=>void;
+  collectionId: string; path: string; items: SourceSummary[]; locale: Locale; token: string; status: HubStatus;
+  close: () => void; configure: () => void; settingsOpen: boolean; onStatusChange: (status: HubStatus) => void;
+  open: (id: string, note: boolean, reading?: Reading, reveal?: {citation: Citation}) => void;
 };
 
-export default function CollectionResearch({collectionId,path,items,locale,token,status,close,configure,open}:Props) {
-  const tr=(zh:string,en:string)=>L(locale,zh,en);
-  const modes=[
-    {key:'ask',label:tr('问答','Ask'),icon:MessagesSquare,placeholder:tr('向所选资料提问…','Ask about your selection…')},
-    {key:'compare',label:tr('文献对比','Compare'),icon:Columns2,placeholder:tr('对比维度（可选）','Comparison criteria (optional)')},
-    {key:'review',label:tr('专题综述','Review'),icon:BookOpen,placeholder:tr('研究主题或侧重点（可选）','Topic or focus (optional)')},
-  ] as const;
-  const sources=useMemo(()=>items.filter(row=>!row.zoteroLocal && sourceCollections(row).some(p=>within(p,path))),[items,path]);
-  const [selected,setSelected]=useState(()=>new Set(sources.length<=researchLimit ? sources.map(s=>s.id) : []));
-  const ids=useMemo(()=>sources.filter(s=>selected.has(s.id)).map(s=>s.id),[sources,selected]);
-  const research=useCollectionResearch({token,collectionId,path,locale},ids);
-  const {mode,setMode,question,setQuestion,result,canFollow,error,preview,running,saving,busy,enough,ready,clearError}=research;
-  const changeSelection=useCallback((next:Set<string>)=>{setSelected(next);clearError();},[clearError]);
-  const modelHint=tr('当前模型会收到所选资料的摘录和提问。','The current model receives excerpts from selected items and your questions.');
-  const [excerpt,setExcerpt]=useState<Citation>();
-  const composer=useRef<HTMLTextAreaElement>(null);
-  const [hidden,setHidden]=useState(false);
-  const dialog=useRef<HTMLDialogElement>(null);
-  const output=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>{
-    const element=dialog.current!;
-    if (!hidden) element.showModal();
-    return ()=>element.close();
-  },[hidden]);
-  const current=modes.find(m=>m.key===mode)!;
-  const title=tr('合集研究','Collection research');
-  useLayoutEffect(()=>{output.current?.scrollTo(0,0);setExcerpt(undefined);},[mode,running,result]);
-  const suggestions={
-    ask:[tr('这些资料的核心观点是什么？','What are the main findings?'),tr('有哪些相互矛盾的结论？','Which conclusions conflict?')],
-    compare:[tr('研究方法与实验设计','Methods and experimental design'),tr('主要结论与局限','Findings and limitations')],
-    review:[tr('研究进展与关键分歧','Research progress and debates'),tr('现有证据与研究空白','Evidence and research gaps')],
-  };
-  async function save() {
-    const reading=await research.save(current.label);
-    if (reading) {close();open(reading.source.id,true,reading);}
+export default function CollectionResearch({
+  collectionId, path, items, locale, token, status, close, configure, settingsOpen, onStatusChange, open,
+}: Props) {
+  const tr = (zh: string, en: string) => L(locale, zh, en);
+  const sources = useMemo(() => items.filter(row =>
+    !row.zoteroLocal && sourceCollections(row).some(p => within(p, path))), [items, path]);
+  const [selected, setSelected] = useState(() => new Set(sources.length <= researchLimit ? sources.map(s => s.id) : []));
+  const ids = useMemo(() => sources.filter(s => selected.has(s.id)).map(s => s.id), [sources, selected]);
+  const models = useChatModel(status, token, onStatusChange);
+  const research = useCollectionResearch({token, collectionId, path, locale}, ids, models);
+  const { question, setQuestion, turns, pending, error, preview, running, saving, busy, canAsk, clearError } = research;
+  const [citation, setCitation] = useState<Citation>();
+  const excerpt = citation && turns.some(turn => turn.citations.includes(citation)) ? citation : undefined;
+  const inspect = useCallback((c: Citation) => setCitation(old => old === c ? undefined : c), []);
+  const changeSelection = useCallback((next: Set<string>) => {
+    setSelected(next);
+    setCitation(undefined);
+    clearError();
+  }, [clearError]);
+  const [hidden, setHidden] = useState(false);
+  const visible = !hidden && !settingsOpen;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const scroll = useChatScroll(visible);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    if (visible) element.showModal();
+    return () => element.close();
+  }, [visible]);
+
+  function send(text?: string) {
+    setCitation(undefined);
+    scroll.follow();
+    void research.submit(text);
   }
-  const closeLabel=tr('关闭','Close');
-  const inspect=(c:Citation)=>setExcerpt(old=>old?.id===c.id ? undefined : c);
+  async function save(turn: ResearchResult) {
+    const reading = await research.save(turn);
+    if (reading) { setHidden(true); open(reading.source.id, true, reading); }
+  }
+
+  const title = tr('合集研究', 'Collection research');
+  const closeLabel = tr('关闭', 'Close');
+  const modelHint = tr('模型会收到所选资料的摘录和最近两轮问答。', 'The model receives selected excerpts and up to two recent exchanges.');
+  const prompts = [
+    tr('这些资料的核心观点是什么？', 'What are the key points?'),
+    ids.length > 1 ? tr('用表格对比研究方法和结论', 'Compare methods and findings in a table')
+      : tr('有哪些证据支持这些结论？', 'What evidence supports these findings?'),
+    tr('按主题整理一份综述', 'Write a review organized by theme'),
+  ];
   return <>
-    {hidden && <button className="research-return primary" onClick={()=>setHidden(false)}><Sparkles size={15}/>{tr('返回合集研究','Back to research')}</button>}
+    {hidden && !settingsOpen && <button className="research-return primary" onClick={() => setHidden(false)}>
+      <Sparkles size={15}/>{tr('返回合集研究', 'Back to research')}</button>}
     <dialog ref={dialog} className="chat-catalog collection-picker research" data-liquid-glass="modal" aria-labelledby="research-title"
-      onCancel={e=>{e.preventDefault();if (!saving) close();}}>
+      onCancel={e => { e.preventDefault(); if (!saving) close(); }}>
       <header className="chat-catalog-header">
         <div className="collection-picker-heading"><h2 id="research-title">{title}</h2>
           <span className="collection-picker-destination"><Folder size={14}/><span title={path}>{path}</span></span>
+          <span className="research-info" title={modelHint} aria-label={modelHint} tabIndex={0} role="img"><Info size={14}/></span>
         </div>
         <button aria-label={closeLabel} className="icon-btn sm" onClick={close} disabled={saving}><X size={16}/></button>
       </header>
       <div className="research-grid">
-        <ResearchSources sources={sources} ids={ids} locale={locale} disabled={busy}
-          onChange={changeSelection}/>
-        <section className="research-work">
-          <div className="research-modes" role="group" aria-label={title}>
-            {modes.map(({key,label,icon:Icon})=><button key={key} className="study-subtab-btn" disabled={busy}
-              aria-pressed={mode===key} onClick={()=>setMode(key)}><Icon size={14}/>{label}</button>)}
-          </div>
-          <div className="research-result" ref={output} aria-busy={running}>
-            {running ? <div className="research-stream">{preview || tr('正在分析…','Analyzing…')}</div>
-              : result ? <>
-                {result.question && <h3>{result.question}</h3>}
-                <RichText text={result.answer} citations={result.citations} locale={locale} onCite={inspect}/>
-                {!!result.skipped.length && <p className="muted">{tr('无可用正文，已跳过','Skipped without text')} · {sources.filter(s=>result.skipped.includes(s.id)).map(s=>s.title).join('、')}</p>}
-                <details className="research-refs">
-                  <summary>{tr('来源摘录','Source excerpts')} · {result.citations.length}</summary>
-                  <div>{result.citations.map(c=><button key={c.id} className="tool-btn" aria-pressed={excerpt?.id===c.id}
-                    title={c.title} onClick={()=>inspect(c)}>{c.id} · {c.title?.slice(0,20)}{c.anchor?.page?' · p. '+c.anchor.page:''}</button>)}</div>
-                </details>
-              </> : <div className="research-empty">
-                <span className="research-glyph"><current.icon size={22} strokeWidth={1.65}/></span>
-                {enough ? suggestions[mode].map(text=><button className="research-suggestion" key={text}
-                  onClick={()=>{setQuestion(text);composer.current?.focus();}}>{text}<ArrowUpRight size={14}/></button>)
-                  : mode==='compare' ? tr('请至少选择两份资料','Select at least two items') : tr('请选择资料','Select items')}
-              </div>}
-          </div>
+        <ResearchSources sources={sources} ids={ids} locale={locale} disabled={busy} onChange={changeSelection}/>
+        <section className="chat-shell research-work" aria-label={title}>
+          <ChatStage locale={locale} scroll={scroll}>
+            {!running && (!turns.length || !status.aiEnabled) && (
+              <ChatWelcome locale={locale} aiEnabled={status.aiEnabled} onOpenModelSettings={configure}
+                prompts={prompts} busy={!canAsk} triggerSend={send}/>
+            )}
+            {turns.map((turn, index) => <div key={index} className="chat-turn">
+              <QuestionBubble locale={locale} text={turn.question}/>
+              <div className="chat-ai-row"><div className="chat-ai-body">
+                <ResearchAnswer turn={turn} locale={locale} inspect={inspect} sources={sources}
+                  excerpt={excerpt && turn.citations.includes(excerpt) ? excerpt : undefined}/>
+                <div className="chat-ai-toolbar">
+                  <ChatCopyButton text={turn.answer} locale={locale}/>
+                  <button type="button" className="chat-action-btn" disabled={busy} onClick={() => void save(turn)}>
+                    <FilePenLine size={13}/>{tr('保存为笔记', 'Save as note')}
+                  </button>
+                </div>
+              </div></div>
+            </div>)}
+            {running && <div className="chat-turn">
+              <QuestionBubble locale={locale} text={pending}/>
+              <div className="chat-ai-row"><div className="chat-ai-body research-stream" aria-busy="true">
+                {preview || tr('正在分析…', 'Analyzing…')}
+              </div></div>
+            </div>}
+          </ChatStage>
           {excerpt && <div className="research-excerpt">
-            <button className="tool-btn" title={tr('定位到原文','Show in source')+' · '+excerpt.title} disabled={!sources.some(s=>s.id===excerpt.sourceId)} onClick={()=>{
-              const item=sources.find(s=>s.id===excerpt.sourceId);
-              if (item) { setHidden(true);open(item.id,isStandaloneNote(item),undefined,{citation:excerpt}); }
+            <button className="tool-btn" title={tr('定位到原文', 'Show in source')+' · '+excerpt.title} onClick={() => {
+              const item = sources.find(s => s.id === excerpt.sourceId);
+              if (item) { setHidden(true); open(item.id, isStandaloneNote(item), undefined, {citation: excerpt}); }
             }}><BookOpen size={14}/><span>{excerpt.id} · {excerpt.title}</span></button>
-            <button className="icon-btn sm" aria-label={closeLabel} onClick={()=>setExcerpt(undefined)}><X size={14}/></button>
+            <button className="icon-btn sm" aria-label={closeLabel} onClick={() => setCitation(undefined)}><X size={14}/></button>
             <p>{excerpt.text}</p>
           </div>}
           {error && <span className="error" role="alert">{error}</span>}
-          <form onSubmit={e=>{e.preventDefault();if (status.aiEnabled) void research.submit();}}>
-            <textarea ref={composer} rows={2} maxLength={4000} value={question} disabled={busy} onChange={e=>setQuestion(e.target.value)}
-              aria-label={current.placeholder} placeholder={canFollow?tr('继续提问…','Ask a follow-up…'):current.placeholder}
-              onKeyDown={e=>{if (e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault();e.currentTarget.form?.requestSubmit();}}}/>
-            <div className="research-actions">
-              <span className="muted" title={modelHint}><span title={status.aiModel}>{status.aiModel}</span>
-                {status.aiEnabled && <Info size={13} aria-label={modelHint} role="img" tabIndex={0}/>}</span>
-              {result && !running && <button type="button" className="tool-btn" disabled={busy} onClick={()=>void save()}>
-                <FilePenLine size={14}/>{tr('保存为笔记','Save as note')}</button>}
-              {!status.aiEnabled ? <button type="button" className="primary" onClick={configure}>{tr('接入模型','Set up AI')}</button>
-                : running ? <button type="button" onClick={research.stop}><Square size={13}/>{tr('停止','Stop')}</button>
-                : <button type="submit" disabled={!ready} className="primary"><ArrowUp size={15}/>{mode==='ask'?tr('提问','Ask'):mode==='compare'?tr('生成对比','Compare'):tr('生成综述','Generate')}</button>}
-            </div>
-          </form>
+          {status.aiEnabled && <div className="chat-composer-wrap">
+            <ChatComposer locale={locale} models={models} active={visible} busy={busy} streaming={running}
+              question={question} setQuestion={setQuestion} maxLength={4000} canSendInput={canAsk && !!question.trim()}
+              triggerSend={send} onStopStream={research.stop} onOpenModelSettings={configure}
+              placeholder={!ids.length ? tr('请先选择资料', 'Select items first') : turns.length
+                ? tr('继续提问…', 'Ask a follow-up…') : tr('向所选资料提问…', 'Ask about selected items…')}/>
+          </div>}
         </section>
       </div>
     </dialog>
   </>;
 }
+
+function QuestionBubble({text, locale}: {text: string; locale: Locale}) {
+  return <div className="chat-user-row"><div className="chat-user-stack">
+    <div className="chat-user-bubble">{text}</div>
+    <div className="chat-user-toolbar"><ChatCopyButton text={text} locale={locale}/></div>
+  </div></div>;
+}
+
+const ResearchAnswer = memo(function ResearchAnswer({turn, locale, sources, excerpt, inspect}: {
+  turn: ResearchResult; locale: Locale; sources: SourceSummary[]; excerpt?: Citation; inspect: (c: Citation) => void;
+}) {
+  return <>
+    <RichText text={turn.answer} citations={turn.citations} locale={locale} onCite={inspect}/>
+    {!!turn.skipped.length && <p className="muted">{L(locale, '无可用正文，已跳过', 'Skipped without text')} · {
+      sources.filter(s => turn.skipped.includes(s.id)).map(s => s.title).join('、')}</p>}
+    <details className="research-refs">
+      <summary>{L(locale, '来源摘录', 'Source excerpts')} · {turn.citations.length}</summary>
+      <div>{turn.citations.map(c => <button key={c.id} className="tool-btn" aria-pressed={excerpt === c}
+        title={c.title} onClick={() => inspect(c)}>{c.id} · {c.title?.slice(0,20)}{c.anchor?.page ? ' · p. '+c.anchor.page : ''}</button>)}</div>
+    </details>
+  </>;
+});

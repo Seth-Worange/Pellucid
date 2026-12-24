@@ -992,15 +992,14 @@ export function extractDocumentOutline(markdown: string): {
   return { headings, pages, totalPages: maxPage };
 }
 
-// Even coverage for an overview without an explicit search query. Sample
+// Even coverage for a document overview. Sample
 // indexed pages directly instead of loading an entire PDF into the Hub.
 function samplePositions(length:number,count:number) {
   const size=Math.min(length,count);
   return Array.from({length:size},(_,i)=>Math.round(i*(length-1)/Math.max(size-1,1)));
 }
 
-export function sampleSourcePassages(store:Store,source:Source,count:number) {
-  if (isStandaloneNote(source)) return indexNote(store.noteVersion(source.id).body).sample(count);
+export function sampleDocumentPassages(store:Store,source:Source,count:number) {
   if (source.kind==='pdf') {
     const index=store.pdfIndex(source.versionId);
     if (index.indexedPages) {
@@ -2391,7 +2390,8 @@ export function modelFromConfig(config: ModelConfig): Answer {
       let system = buildRuntimeSystemPrompt(mode, tools?.runtimeMeta);
       if (context.research) {
         const task={
-          ask:'围绕问题直接作答，资料不足时说明缺少的证据。',
+          ask:'围绕当前问题直接作答。要求对比时按相同维度比较来源，适合时用 Markdown 表格，标明不可比项。'+
+            '要求综述时按主题归纳共识、分歧与局限。资料不足时明确说明缺少的证据。',
           compare:'用 Markdown 表格按相同维度比较不同来源的方法、证据、结果和局限，明确不可比项，并归纳差异。',
           review:'写一篇带标题的 Markdown 专题综述，按主题组织多来源证据，归纳共识、分歧、局限和待研究问题。',
         }[context.research];
@@ -2428,7 +2428,7 @@ export function modelFromConfig(config: ModelConfig): Answer {
       if (mode === 'qa') system += '\n' + webInstructions(!!agent?.scope?.web);
       const textTools = !isCliProtocol(protocol) &&
         (config.openCodeModels?.find(m => m.id === selectedModel)?.capabilities?.tools ?? inferModelCapabilities(selectedModel).tools) === false;
-      const chat = mode === 'qa' ? { question: input.question, agent, textTools, cliUsage:input.cliUsage } : undefined;
+      const chat = mode === 'qa' || context.research ? { question: input.question, agent, textTools, cliUsage:input.cliUsage } : undefined;
       const turnMessages = isCliProtocol(protocol) ? undefined : buildTurnMessages(input, context, images);
       const explicitInteractive = mode === 'qa' && (input.presentation === 'scene' || wantsInteractiveScene(input.question));
       const defaultInteractiveEnabled = input.interactiveVisuals ?? config.interactiveVisuals ?? false;

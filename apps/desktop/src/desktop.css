@@ -3680,7 +3680,7 @@ select:focus-visible {
 .chat-ai-body .code-block { border-radius: var(--radius-card); box-shadow: var(--shadow-xs); }
 
 .chat-ai-toolbar {
-  opacity: 0.55;
+  opacity: 0.8;
   transition: opacity var(--dur-base) var(--ease);
 }
 .chat-ai-row:hover .chat-ai-toolbar,
@@ -4338,7 +4338,6 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 }
 .library-filter-bar { padding:9px 9px 2px; }
 .library-filter-bar .library-types { flex:1; min-width:0; }
-.library-filter-bar .library-new-note { flex:none; }
 .library-full-search { align-self:center; margin-top:6px; }
 .related-item { flex:none; gap:1px; color:var(--ink-secondary); }
 .catalog-cell-title .related-item { margin-inline-start:auto; }

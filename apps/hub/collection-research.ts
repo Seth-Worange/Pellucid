@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { isStandaloneNote, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, type Citation, type Question, type Source } from '../../shared/protocol.ts';
 import { researchLimit, researchModes } from '../../shared/collection-research.ts';
 import { sourceCollections, within } from '../../shared/collections.ts';
-import { indexNote, readLibrarySourcePassages, sampleSourcePassages, type Answer } from './ai.ts';
+import { indexNote, readLibrarySourcePassages, sampleDocumentPassages, type Answer } from './ai.ts';
 import { HttpError, type Store } from './store.ts';
 
 export const collectionId=z.string().regex(/^[0-9a-f]{32}$/);
@@ -15,16 +15,21 @@ export const researchRequest=z.strictObject({
   history:z.array(z.strictObject({question:z.string().max(4000),answer:z.string().max(2400)})).max(2).default([]),
 }).refine(r=>r.mode!=='ask' || !!r.question).refine(r=>r.mode!=='compare' || r.ids.length>=2);
 
-type Request=z.infer<typeof researchRequest>;
+type Request=z.infer<typeof researchRequest> & Pick<Question,'model'|'reasoningEffort'|'cliUsage'>;
 
-function passages(store:Store,item:Source,query:string,budget:number) {
-  if (query) {
-    const hits=isStandaloneNote(item)
-      ? indexNote(store.noteVersion(item.id).body).search(query)
-      : readLibrarySourcePassages(store,item,query);
-    if (hits.length) return hits.filter(hit=>![WEB_LIVE_ARCHIVE,PDF_PENDING_ARCHIVE].includes(hit.text.trim()));
-  }
-  return sampleSourcePassages(store,item,Math.max(1,Math.min(8,Math.floor(budget/640))));
+function passages(store:Store,item:Source,query:string,budget:number,overview:boolean) {
+  const note=isStandaloneNote(item) ? indexNote(store.noteVersion(item.id).body) : undefined;
+  const hits=query ? (note ? note.search(query) : readLibrarySourcePassages(store,item,query))
+    .filter(hit=>![WEB_LIVE_ARCHIVE,PDF_PENDING_ARCHIVE].includes(hit.text.trim())) : [];
+  if (hits.length && !overview) return hits;
+  // A broad question may match one heading repeatedly. Reserve room for the
+  // rest of each source, while keeping the most relevant passages first.
+  const count=Math.max(1,Math.min(8,Math.floor(budget/640)));
+  const ranked=hits.slice(0,Math.min(2,Math.ceil(count/3)));
+  if (ranked.length===count) return ranked;
+  const sample=note ? note.sample(count-ranked.length) : sampleDocumentPassages(store,item,count-ranked.length);
+  const seen=new Set(ranked.map(hit=>hit.text));
+  return [...ranked,...sample.filter(hit=>!seen.has(hit.text))];
 }
 
 // Resolve membership in the Hub, never from the renderer's list or from
@@ -35,6 +40,7 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   const stale=()=>new HttpError(409,english?'Collection changed. Reopen it to refresh.':'合集已变更，请重新打开。');
   if (!path) throw stale();
   const budget=Math.floor(maxChars/ids.length);
+  const overview=mode!=='ask' || /综述|总结|概括|归纳|核心观点|对比|比较|\b(?:overview|summar\w+|review|compar\w+|key points)\b/i.test(question);
   if (budget<220) throw new HttpError(400,english?'Select fewer items or increase the context limit.':'请减少勾选的资料，或调高上下文上限。');
   const citations:Citation[]=[], skipped:string[]=[];
   const revision=store.library.revision();
@@ -42,14 +48,14 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
     signal.throwIfAborted();
     const source=store.source(id);
     if (store.library.isZotero(id) || !sourceCollections(source).some(p=>within(p,path))) throw stale();
-    const hits=passages(store,source,question,budget);
+    const hits=passages(store,source,question,budget,overview);
     const title=(source.noteTitleOverride && isStandaloneNote(source) ? source.noteTitleOverride : source.title).slice(0,100);
     // Allocate before ranking across sources. A long first PDF must not
     // displace a short paper or the user's selected note.
     let left=budget;
     const start=citations.length;
     for (const [index,hit] of hits.entries()) {
-      const share=question ? left : Math.floor(left/(hits.length-index));
+      const share=overview ? Math.floor(left/(hits.length-index)) : left;
       const available=share-title.length-24;
       if (available<80) break;
       const text=hit.text.slice(0,available).replace(/[\uD800-\uDBFF]$/,'').trim();
@@ -65,7 +71,10 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   if (ids.length-skipped.length<(mode==='compare'?2:1))
     throw new HttpError(400,english?'Not enough readable items. Check saved text or PDF indexing.':'可读取的资料不足，请检查网页是否已保存正文、PDF 是否已建立索引。');
   const prompt=question || (mode==='compare' ? english?'Compare these sources.':'对比所选资料。' : english?'Write a thematic review.':'撰写专题综述。');
-  const input:Question={id:randomUUID(),question:prompt,ephemeral:true,mode:'synthesize'};
+  const input:Question={
+    id:randomUUID(),question:prompt,ephemeral:true,mode:'synthesize',
+    model:request.model,reasoningEffort:request.reasoningEffort,cliUsage:request.cliUsage,
+  };
   const context:Parameters<Answer>[1]={
     sourceId:'collection:'+collectionId,versionId:input.id,hash:'',title:'',imageAssets:[],
     research:mode,citations,history:mode==='ask' ? request.history : [],
