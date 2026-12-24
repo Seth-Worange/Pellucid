@@ -37,6 +37,11 @@ test('CLI telemetry accepts reported windows only and ignores unknown counters',
   assert.deepEqual(usage,{context:{used:40,limit:100},windows:[{remaining:75}]});
   readCliUsage({type:'final',usage:{total_tokens:10,context_window:80}},usage);
   assert.equal(usage.context?.limit,80);
+  const fallback:CliUsage={};
+  readCliUsage({type:'turn.completed',usage:{input_tokens:88,cached_input_tokens:30,output_tokens:4}},fallback);
+  assert.deepEqual(fallback,{turnInput:88});
+  readCliUsage({type:'turn.completed',usage:{input_tokens:50,output_tokens:20,model_context_window:120}},fallback);
+  assert.deepEqual(fallback,{context:{used:70,limit:120}});
 });
 
 test('simple transforms skip discovery, repeated native tool steps settle and retrieval reuses chunks',()=>{

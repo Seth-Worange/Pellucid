@@ -15,15 +15,15 @@ const windowSchema = z.object({
   usedPercent:z.number().min(0).max(100), windowDurationMins:z.int().positive().nullish(), resetsAt:z.int().positive().nullish(),
 });
 export function usageWindows(raw:unknown):CliUsage['windows'] {
-  const limits=z.object({primary:windowSchema.nullish(),secondary:windowSchema.nullish()}).safeParse(raw);
+  const limits=z.object({primary:z.unknown(),secondary:z.unknown()}).safeParse(raw);
   if (!limits.success) return;
-  const windows=[limits.data.primary,limits.data.secondary].flatMap(w=>w && (!w.resetsAt || w.resetsAt * 1000 > Date.now()) ? [{
+  const windows=[limits.data.primary,limits.data.secondary].map(w=>windowSchema.safeParse(w).data).flatMap(w=>w && (!w.resetsAt || w.resetsAt * 1000 > Date.now()) ? [{
     remaining:Math.floor(100-w.usedPercent), ...(w.windowDurationMins && {minutes:w.windowDurationMins}),
     ...(w.resetsAt && {resetsAt:w.resetsAt}),
   }] : []);
   return windows.length ? windows : undefined;
 }
-const tokenUsage=z.object({last:z.object({totalTokens:z.int().nonnegative()}),modelContextWindow:z.int().positive()});
+const tokenUsage=z.object({last:z.object({totalTokens:z.int().nonnegative()}),modelContextWindow:z.int().positive().nullish()});
 const limit=5*1024*1024;
 
 // Never treat text in a model reply as a filename. Accept only a native result
@@ -165,7 +165,10 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
       const item=p.item;
       if (method==='thread/tokenUsage/updated' && options.usage) {
         const data=tokenUsage.safeParse(p.tokenUsage).data;
-        if (data?.last.totalTokens) yield {kind:'usage',usage:{context:{used:data.last.totalTokens,limit:data.modelContextWindow}}};
+        if (data?.last.totalTokens) {
+          const limit=data.modelContextWindow;
+          yield {kind:'usage',usage:{context:{used:data.last.totalTokens,...(limit && {limit})}}};
+        }
       } else if (method==='item/started' && item?.type==='agentMessage' && item.phase==='commentary') {
         commentary.add(item.id);
       } else if (options.image && !image && (

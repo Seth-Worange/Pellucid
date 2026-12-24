@@ -19,13 +19,19 @@ export function readCliUsage(raw:unknown, current:CliUsage) {
   const usage=object(event.usage);
   const models=Object.values(object(event.modelUsage));
   const model=models.length===1 ? object(models[0]) : {};
-  const limit=usage.context_window ?? usage.contextWindow ?? model.contextWindow;
-  const input=usage.input_tokens ?? model.inputTokens;
-  const output=usage.output_tokens ?? model.outputTokens;
+  const limit=usage.context_window ?? usage.contextWindow ?? usage.model_context_window ?? model.contextWindow;
+  const input=usage.input_tokens ?? usage.inputTokens ?? model.inputTokens;
+  const output=usage.output_tokens ?? usage.outputTokens ?? model.outputTokens;
   const read=usage.cache_read_input_tokens ?? model.cacheReadInputTokens ?? 0;
   const write=usage.cache_creation_input_tokens ?? model.cacheCreationInputTokens ?? 0;
-  const used=usage.total_tokens ?? (tokens(input) && tokens(output) && tokens(read) && tokens(write)
+  const used=usage.total_tokens ?? usage.totalTokens ?? (tokens(input) && tokens(output) && tokens(read) && tokens(write)
     ? input+output+read+write : undefined);
   if (tokens(used) && tokens(limit) && limit>0 && used<=limit && models.length<=1 &&
-      (event.num_turns===undefined || event.num_turns===1)) current.context={used,limit};
+      (event.num_turns===undefined || event.num_turns===1)) {
+    current.context={used,limit};
+    delete current.turnInput;
+  } else if (event.type==='turn.completed' && tokens(input) && !current.context && models.length<=1) {
+    // Codex exec reports aggregate input, which is not a context window.
+    current.turnInput=input;
+  }
 }

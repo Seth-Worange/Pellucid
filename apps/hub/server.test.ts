@@ -438,6 +438,38 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   return { hub, auth, call, capture, reading };
 }
 
+test('note questions, previews and retrieval stay in the saved note, even for a linked article',async t=>{
+  const body='# Notes\n\n'+('Background.\n'.repeat(1400))+'\n\nUniqueTerm from my own analysis.';
+  const {call,capture,reading}=await fixture(t,async function* (_input,context,_signal,_images,tools) {
+    assert.equal(tools?.runtimeMeta?.kind,'markdown');
+    assert.equal(tools?.runtimeMeta?.charCount,body.length);
+    assert.ok(context.citations[0]?.anchor?.note);
+    const hits=await tools!.searchDocument('UniqueTerm');
+    assert.ok(hits[0]?.anchor?.note);
+    assert.equal(body.slice(hits[0].anchor.start,hits[0].anchor.start+hits[0].text.length),hits[0].text);
+    assert.deepEqual(await tools!.searchDocument('ARTICLEONLY'),[]);
+    assert.ok((await tools!.readPageRange(1,1)).every(h=>h.anchor?.note));
+    yield 'Answer [E1]';
+  });
+  const source=await capture('ARTICLEONLY. Original source material.');
+  const path='/v1/sources/'+source.id;
+  const input={id:randomUUID(),question:'UniqueTerm',noteContext:true};
+  const preview=async (extra={})=>(await call(path+'/context',{...input,...extra})).json<ContextPreview>();
+  assert.deepEqual((await preview()).citations,[]);
+  assert.equal((await call(path+'/note',{body,baseRevision:0},'PUT')).statusCode,200);
+  const context=await preview();
+  assert.match(context.citations[0].text,/UniqueTerm/);
+  assert.ok(context.citations.every(c=>c.anchor?.note && !c.text.includes('ARTICLEONLY')));
+  assert.deepEqual((await preview({includeDocument:false})).citations,[]);
+  assert.deepEqual((await preview({includeNotes:false})).citations,[]);
+  const reply=await call(path+'/ask',{...input,contextHash:context.hash});
+  assert.match(reply.body,/Answer/);
+  assert.ok((await reading()).turns.at(-1)?.citations[0]?.anchor?.note);
+  const original=await preview({noteContext:false});
+  assert.match(original.citations[0].text,/ARTICLEONLY/);
+  assert.ok(!original.citations.some(c=>c.anchor?.note));
+});
+
 test('note edits are scoped, preview-only and desktop-authorized, including image and quota requests', async t => {
   const { hub, call, capture, reading, auth } = await fixture(t, async function* (input, context, _signal, images, tools, task) {
     assert.equal(task, 'rewrite');

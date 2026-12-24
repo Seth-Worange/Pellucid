@@ -41,7 +41,7 @@ type Props = {
   onChange: (value: string) => void; onSave: () => void; onError: (error: string) => void;
   upload: (file: File) => Promise<string>; openLink: (url: string) => void;
 };
-type Settings = Pick<Props, 'token' | 'locale' | 'openLink' | 'askImage'>;
+type Settings = Pick<Props, 'token' | 'locale' | 'openLink' | 'askImage'> & {heights: Map<string,number>};
 const external = StateEffect.define<null>();
 const editable = new Compartment();
 type NoteTask = { from: number; to: number; doc: EditorState['doc']; text: string };
@@ -215,13 +215,35 @@ function mountCell(parent: HTMLElement, text: string, label: string, change: (ne
 
 // Keep widgets mounted across edits, including IME composition inside a table.
 class Preview extends WidgetType {
-  constructor(readonly text: string, readonly kind: 'table' | 'math' | 'image' | 'remote', readonly settings: Settings, readonly disabled: boolean) { super(); }
-  eq(other: Preview) { return this.text === other.text && this.kind === other.kind && this.settings === other.settings && this.disabled === other.disabled; }
+  constructor(readonly text: string, readonly kind: 'table' | 'math' | 'image' | 'remote', readonly settings: Settings, readonly disabled: boolean,
+    readonly block = kind==='table' || (kind==='math' && text.startsWith('$$'))) { super(); }
+  get estimatedHeight() {
+    if (!this.block) return -1;
+    const measured=this.settings.heights.get(this.text);
+    if (measured) return measured;
+    // A one-line estimate for a whole figure/table makes the scrollbar
+    // jump whenever the virtual viewport first encounters the block.
+    if (this.kind==='image') return 3.2*Number(this.text.match(localImage)?.[3] || 100);
+    if (this.kind==='table') return (this.disabled?10:46)+40*Math.min(80,this.text.split('\n',82).length-1);
+    return 48;
+  }
+  eq(other: Preview) { return this.text === other.text && this.kind === other.kind && this.block === other.block && this.settings === other.settings && this.disabled === other.disabled; }
   toDOM(view: EditorView) {
     const { token, locale, openLink } = this.settings;
-    const block = this.kind === 'table' || (this.kind === 'math' && this.text.startsWith('$$'));
+    const {block,kind,settings}=this;
     const el = document.createElement(block ? 'div' : 'span');
     el.className = block ? 'live-block' : 'live-inline';
+    // Offscreen widgets are recycled. Reserve the last measured block while
+    // React mounts and (for images) while the new object URL is decoding.
+    if (block) {
+      el.style.setProperty('--previous-height',this.estimatedHeight+'px');
+      if (kind==='image') {
+        el.dataset.loading='';
+        const loaded=()=>{delete el.dataset.loading;};
+        el.addEventListener('load',loaded,true);
+        el.addEventListener('error',loaded,true);
+      }
+    }
     if (this.kind === 'table') bindEditorShortcuts(el,view);
     const root = createRoot(el);
     let expected = this.text, revision = 0;
@@ -255,18 +277,27 @@ class Preview extends WidgetType {
       const props = { text, token, locale, disabled, replace };
       const key = disabled ? -1 : revision;
       root.render(kind === 'table' ? <NoteTable key={key} {...props} mount={mount} focusEditor={() => view.focus()} />
-        : kind === 'image' ? <NoteImage key={key} {...props} askImage={widget.settings.askImage} />
+        : kind === 'image' ? <NoteImage key={revision} {...props} askImage={widget.settings.askImage} />
         : kind === 'math' ? <NoteMath key={key} {...props} />
         : <DocumentMarkdown markdown={text} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openLink} />);
     }
     render(this);
-    const observer = new ResizeObserver(() => view.requestMeasure());
+    const observer = new ResizeObserver(([entry]) => {
+      const height=entry.borderBoxSize[0]?.blockSize;
+      if (!height || !el.isConnected) return;
+      if (block && el.firstChild && expected.length<=8192 &&
+          (kind!=='image' || el.querySelector('img')?.naturalWidth)) {
+        if (settings.heights.size>=128) settings.heights.delete(settings.heights.keys().next().value!);
+        settings.heights.set(expected,height);
+      }
+      view.requestMeasure();
+    });
     observer.observe(el);
     previews.set(el, { render, destroy: () => { observer.disconnect(); queueMicrotask(() => root.unmount()); } });
     return el;
   }
   updateDOM(el: HTMLElement, _view: EditorView, old: this) {
-    if (old.kind !== this.kind || old.settings !== this.settings || !previews.has(el)) return false;
+    if (old.block !== this.block || old.kind !== this.kind || old.settings !== this.settings || !previews.has(el)) return false;
     previews.get(el)!.render(this);
     return true;
   }
@@ -300,9 +331,9 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
   function render(a: number, b: number, kind: Preview['kind']) {
     blocked.push([a, b]);
     const text = doc.sliceString(a, b);
-    atoms.push(Decoration.replace({
-      widget: new Preview(text, kind, settings, state.readOnly), block: kind === 'table' || (kind === 'math' && text.startsWith('$$')),
-    }).range(a, b));
+    const block=kind==='table' || (kind==='math' && text.startsWith('$$')) ||
+      (kind==='image' && !inline && doc.lineAt(a).from===a && doc.lineAt(b).to===b);
+    atoms.push(Decoration.replace({widget:new Preview(text,kind,settings,state.readOnly,block),block}).range(a,b));
   }
   syntaxTree(state).iterate({ enter({ name, from, to, node }) {
     if (!inline && name === 'Table') {
@@ -612,7 +643,7 @@ export default function LiveNoteEditor(props: Props) {
     const label = sourceMode ? L(locale, 'Markdown 源码', 'Markdown source') : L(locale, '编辑笔记', 'Edit note');
     const base = [placeholder(hint), EditorView.contentAttributes.of({ 'aria-label': label, 'aria-multiline': 'true' })];
     if (sourceMode) return { extensions: [base, EditorView.editorAttributes.of({ class: 'is-source' })] };
-    const live = liveMarkdown({ token, locale, askImage:(asset,alt)=>current.current.askImage(asset,alt), openLink: url => current.current.openLink(url) });
+    const live = liveMarkdown({ token, locale, heights:new Map(), askImage:(asset,alt)=>current.current.askImage(asset,alt), openLink: url => current.current.openLink(url) });
     return { field: live[0], extensions: [
       base, live,
       EditorView.updateListener.of(update => {
@@ -710,9 +741,15 @@ export default function LiveNoteEditor(props: Props) {
     }
     if (value !== old) {
       effects.push(replaceMarks.of(noteDecorations(value, current.current.annotations)));
-      const append = value.startsWith(old);
-      view.dispatch({ changes: { from: append ? old.length : 0, to: old.length, insert: append ? value.slice(old.length) : value },
-        annotations: Transaction.addToHistory.of(false), effects: [...effects, external.of(null)] });
+      // A sync update often changes only one paragraph. Preserve the position
+      // of unchanged lines instead of mapping the whole viewport to the end.
+      let from=0, to=old.length, end=value.length;
+      while (from<to && from<end && old[from]===value[from]) from++;
+      while (to>from && end>from && old[to-1]===value[end-1]) {to--;end--;}
+      const changes=view.state.changes({from,to,insert:value.slice(from,end)});
+      const snapshot=old && view.scrollDOM.clientHeight && view.scrollSnapshot().map(changes);
+      if (snapshot) effects.push(snapshot);
+      view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), effects: [...effects, external.of(null)] });
       renderedBody.current = editorText(view.state);
     } else if (effects.length) view.dispatch({ effects });
     if (starting.current && !disabled && view.dom.getClientRects().length) {

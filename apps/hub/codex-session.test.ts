@@ -69,6 +69,22 @@ test('Codex streams before completion and does not repeat snapshots, images, or 
   assert.equal(stopped(),1);
 });
 
+test('Codex can omit its window size without hiding the last usage or another valid quota', async ()=>{
+  assert.deepEqual(usageWindows({primary:{usedPercent:-1},secondary:{usedPercent:32}}),[{remaining:68}]);
+  const { session,notify,complete }=mock({usage:true});
+  assert.ok(await session.start());
+  const result=collect(session.run('test'));
+  notify('thread/tokenUsage/updated',{threadId:'other',tokenUsage:{last:{totalTokens:999}}});
+  notify('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:12},modelContextWindow:null}});
+  notify('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:34},total:{totalTokens:780}}});
+  notify('item/completed',{item:{type:'agentMessage',id:'1',text:'OK'}});
+  complete();
+  assert.deepEqual(await result,[
+    {kind:'usage',usage:{context:{used:12}}},{kind:'usage',usage:{context:{used:34}}},{kind:'text',text:'OK'}
+  ]);
+  session.close();
+});
+
 test('usage is opt-in, based on the last turn, and rejects missing, expired or invalid values', async () => {
   assert.equal(usageWindows({ primary: { usedPercent: -2 } }), undefined);
   assert.equal(usageWindows({ primary: { usedPercent: 24, resetsAt: 1 } }), undefined);

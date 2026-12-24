@@ -1,9 +1,10 @@
 .cli-usage-setting, .cli-row {
   display:flex; align-items:center; justify-content:space-between; gap:8px;
 }
-.cli-trigger.icon-btn { color:var(--ink-secondary); border-radius:50%; }
-.cli-trigger[data-level=normal], .composer-image[aria-pressed=true] { color:var(--sky); }
-.cli-trigger[data-level=high], .cli-detail b[data-low=true] .cli-ring { color:#da7c37; }
+.composer-right-btns .cli-trigger.icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--ink-secondary); border-radius:50%; flex:none; padding:0; }
+.cli-ring { flex:none; }
+.composer-right-btns .cli-trigger.icon-btn[data-level=normal], .composer-image[aria-pressed=true] { color:var(--sky); }
+.composer-right-btns .cli-trigger.icon-btn[data-level=high], .cli-detail b[data-low=true] .cli-ring { color:#da7c37; }
 .cli-detail {
   --panel-size:min(21rem,calc(100dvw - 16px));
   position:fixed; inset:auto; margin:0; padding:0; border:0; border-radius:18px;

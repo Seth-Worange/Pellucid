@@ -246,7 +246,8 @@ export interface QueuedQuestion {
 }
 
 interface ChatPanelProps {
-  usage?: CliUsage | null;
+  noteContext?: boolean;
+  usage?: CliUsage | null | 'inactive';
   imageMode?: boolean;
   onGenerateImage?: () => void;
   targetTurnId?: string;
@@ -316,7 +317,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  usage, imageMode, onGenerateImage,
+  noteContext, usage, imageMode, onGenerateImage,
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
@@ -644,11 +645,11 @@ export function ChatPanel({
       )}
 
       {evidence && (
-        <div className="chat-evidence-float" role="region" aria-label={L(locale, '引用原文预览', 'Citation excerpt preview')}>
+        <div className="chat-evidence-float" role="region" aria-label={L(locale, '引用预览', 'Citation excerpt preview')}>
           <div className="section-head">
             <div className="evidence-title">
               <span className={`reference active${evidence.id.startsWith('W') ? ' web-ref' : ''}`}>{evidence.id}</span>
-              <strong>{evidenceLabel(locale, evidence.kind)}</strong>
+              <strong>{evidence.anchor?.note ? L(locale,'笔记','Note') : evidenceLabel(locale, evidence.kind)}</strong>
               {evidence.anchor?.page && <span className="mono muted">p.{evidence.anchor.page}</span>}
               {evidence.title && <span className="muted" title={evidence.title}>· {evidence.title}</span>}
             </div>
@@ -685,9 +686,9 @@ export function ChatPanel({
                   type="button"
                   className="chat-action-btn"
                   onClick={() => onLocateCitation(evidence)}
-                  title={L(locale, '在左侧原文中重新高亮定位', 'Highlight & scroll to source passage')}
+                  title={evidence.anchor?.note ? L(locale,'定位笔记','Locate in note') : L(locale, '在左侧原文中重新高亮定位', 'Highlight & scroll to source passage')}
                 >
-                  <MapPin size={12} /> {L(locale, '定位原文', 'Locate')}
+                  <MapPin size={12} /> {evidence.anchor?.note ? L(locale,'定位笔记','Locate in note') : L(locale, '定位原文', 'Locate')}
                 </button>
               )}
               <button type="button" className="icon-btn xs" onClick={onCloseEvidence} aria-label={L(locale, '关闭引用预览', 'Close citation preview')}>
@@ -927,7 +928,7 @@ export function ChatPanel({
                   ? t(locale, 'chat.placeholderQueue')
                   : selection
                     ? t(locale, 'chat.placeholderSel')
-                    : t(locale, 'chat.placeholder')
+                    : noteContext ? L(locale,'围绕当前笔记提问…','Ask about this note…') : t(locale, 'chat.placeholder')
               }
               aria-label={L(locale, '问题', 'Question')}
               value={question}
@@ -1524,7 +1525,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                     <div className="section-head">
                       <button type="button" className={`reference${c.id.startsWith('W') ? ' web-ref' : ''}`} onClick={() => onCite(c)}>{c.id}</button>
                       <span className="muted">
-                        {evidenceLabel(locale, c.kind)}
+                        {c.anchor?.note ? L(locale,'笔记','Note') : evidenceLabel(locale, c.kind)}
                         {c.anchor?.page ? ` · p.${c.anchor.page}` : ''}
                         {c.title ? ` · ${c.title}` : ''}
                       </span>
@@ -1540,7 +1541,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                         </button>
                       ) : (
                         <button type="button" className="chat-action-btn" onClick={() => onLocate(c)}>
-                          <MapPin size={11} /> {L(locale, '定位原文', 'Locate')}
+                          <MapPin size={11} /> {c.anchor?.note ? L(locale,'定位笔记','Locate in note') : L(locale, '定位原文', 'Locate')}
                         </button>
                       )}
                     </div>

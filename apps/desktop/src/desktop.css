@@ -2015,7 +2015,7 @@ button.reference.active, span.reference.active {
 /* Reasoning effort */
 .effort-wrap { position: relative; }
 .effort-trigger {
-  justify-content:space-between; min-width:calc(3em + 51px);
+  white-space:nowrap;
   display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 28px;
   padding: 0 9px; border-radius: 999px;
   border: 1px solid var(--divider); background: var(--sidebar-bg); color: var(--ink-secondary);
@@ -4621,11 +4621,18 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 .image-menu button { display:flex; width:100%; align-items:center; justify-content:flex-start; gap:10px; border:none; box-shadow:none; background:transparent; padding:8px 10px; }
 .image-menu button:hover { background:var(--hover); }
 .image-viewer { position:fixed; inset:0; border:0; width:100vw; height:100vh; max-width:none; max-height:none; background:none; padding:0; }
-.image-viewer[open] { display:grid; place-items:center; }
+.image-viewer[open] { display:grid; grid-template-rows:minmax(0,1fr) auto; justify-items:center; padding:48px 0 20px; box-sizing:border-box; overflow:hidden; }
+.image-viewer, .image-viewer * { -webkit-app-region:no-drag; }
+.picture-stage { width:100%; min-width:0; display:flex; align-items:center; justify-content:center; overflow:hidden; cursor:zoom-out; }
+.picture-stage img { flex:none; max-width:none; max-height:none; touch-action:none; user-select:none; }
+.picture-stage img:active { cursor:grabbing !important; }
 .image-viewer::backdrop { background:#0c0e13c9; }
-.image-viewer img { width:100%; height:100%; min-height:0; object-fit:contain; pointer-events:none; }
-.image-viewer > div, .image-viewer output, .image-copied { position:absolute; display:flex; padding:5px; border:1px solid var(--divider); background:var(--card-bg); color:var(--ink); border-radius:99px; box-shadow:var(--chrome-shadow); }
-.image-viewer > div { top:16px; right:16px; }
+.image-viewer .picture-tools, .image-viewer output, .image-copied { position:absolute; display:flex; padding:5px; border:1px solid var(--divider); background:var(--card-bg); color:var(--ink); border-radius:99px; box-shadow:var(--chrome-shadow); }
+.image-viewer .picture-tools { position:relative; gap:4px; align-items:center; margin-top:10px; }
+.picture-tools .icon-btn { width:34px; height:34px; }
+.picture-reset { padding:0; width:52px; font-size:13px; font-variant-numeric:tabular-nums; border:0; background:none; color:inherit; }
+.picture-reset:hover { color:var(--sky); }
+.image-viewer[open] output { bottom:84px; pointer-events:none; }
 .image-viewer output, .image-copied { position:fixed; bottom:32px; left:50%; transform:translateX(-50%); padding:7px 14px; z-index:10000; }
 img.asset-thumb:focus-visible { outline:2px solid var(--sky); outline-offset:2px; }
 

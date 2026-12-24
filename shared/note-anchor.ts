@@ -1,11 +1,11 @@
 import { anchorPageHash, MAX_QUOTE_CHARS, type Anchor } from './protocol.ts';
 
-export function noteAnchor(body:string,from:number,to:number):Anchor | undefined {
+export function noteAnchor(body:string,from:number,to:number,hash?:string):Anchor | undefined {
   const raw=body.slice(from,to);
   const exact=raw.trim();
   if (!exact || exact.length>MAX_QUOTE_CHARS) return;
   const start=from+raw.length-raw.trimStart().length;
-  return {note:true,exact,start,pageHash:anchorPageHash(body),
+  return {note:true,exact,start,pageHash:hash ?? anchorPageHash(body),
     prefix:body.slice(Math.max(0,start-40),start),suffix:body.slice(start+exact.length,start+exact.length+40)};
 }
 

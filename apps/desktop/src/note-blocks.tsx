@@ -24,7 +24,7 @@ export function NoteImage({ text, token, locale, disabled, replace, askImage }: 
     const options=[width && 'width='+clamp(width)+'%', alignment!=='center' && 'align='+alignment].filter(Boolean).join(' ');
     replace('!['+alt+'](assets/'+asset+(options ? ' "'+options+'"' : '')+')');
   }
-  const column = () => box.current!.closest<HTMLElement>('.cm-line')?.clientWidth || box.current!.offsetParent?.clientWidth || 1;
+  const column = () => box.current!.closest<HTMLElement>('.cm-line,.live-block')?.clientWidth || box.current!.offsetParent?.clientWidth || 1;
   const measured = () => box.current!.clientWidth * 100 / column();
   return <span className="note-image md-img-wrap" data-align={align} data-note-object="" ref={box} style={{ width: value ? value + '%' : undefined }}
     tabIndex={0} onClick={() => box.current?.focus({preventScroll:true})}

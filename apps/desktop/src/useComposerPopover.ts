@@ -5,6 +5,7 @@ export function useComposerPopover(offset?:number) {
   const popoverId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const fixed=useRef<{left:number;width:number;x:number} | null>(null);
   const [open, setOpen] = useState(false);
   const placePopover = useCallback(() => {
     const button = triggerRef.current;
@@ -15,7 +16,16 @@ export function useComposerPopover(offset?:number) {
     const width = panel.offsetWidth;
     const height = panel.offsetHeight;
     const viewport = document.documentElement;
-    const center = anchor.left + (offset ?? anchor.width / 2);
+    let center = anchor.left + (offset ?? anchor.width / 2);
+    // On a narrow pane a longer effort label can also shrink the model
+    // button beside it. Only reposition if the pane itself moves or resizes.
+    if (offset!==undefined) {
+      const bar=button.closest('.composer-bar')?.getBoundingClientRect();
+      if (bar) {
+        if (fixed.current?.left===bar.left && fixed.current.width===bar.width) center=fixed.current.x;
+        else fixed.current={left:bar.left,width:bar.width,x:center};
+      }
+    }
     const left = Math.max(gap, Math.min(center - width / 2, viewport.clientWidth - width - gap));
     const above = anchor.top - height - gap;
     const below = anchor.bottom + gap;
@@ -44,7 +54,10 @@ export function useComposerPopover(offset?:number) {
     const shown=!!panel?.matches(':popover-open');
     setOpen(shown);
     if (shown) placePopover();
-    else if (panel) delete panel.dataset.positioned;
+    else {
+      fixed.current=null;
+      if (panel) delete panel.dataset.positioned;
+    }
     return shown;
   }
   return {popoverId,triggerRef,popoverRef,togglePopover};

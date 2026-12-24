@@ -391,12 +391,14 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 };
 
 export interface CliUsage {
-  context?: { used: number; limit: number };
+  context?: { used: number; limit?: number };
+  turnInput?: number;
   windows?: Array<{ remaining: number; minutes?: number; resetsAt?: number }>;
 }
 
 export interface Question {
   generateImage?: true;
+  noteContext?: boolean;
   noteDraft?: { mode:import('./note-assist.ts').DraftMode; revision:number };
   cliUsage?: boolean;
   id: string;

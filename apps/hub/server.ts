@@ -14,7 +14,7 @@ import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { selectionOnly } from '../../shared/note-assist.ts';
-import { sourceChunks, extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { readingNoteFocus, indexNote, sourceChunks, extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { openCodex, scanLocalAiProviders } from './local-ai.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
@@ -86,6 +86,7 @@ const questionFields = z.object({
   includeHistory: z.boolean().optional(),
   includeImages: z.boolean().optional(),
   includeDocument: z.boolean().optional(),
+  noteContext: z.boolean().optional(),
   includeNotes: z.boolean().optional(),
   includeLibrary: z.boolean().optional(),
   webSearch: z.boolean().optional(),
@@ -313,7 +314,7 @@ export function createHub(options: HubOptions) {
       ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
       : prepareContext(store, reading, input, initialBudget, undefined, document);
     const { key, ...delivery } = runtime.delivery;
-    const livePageKey = input.includeDocument !== false && reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
+    const livePageKey = !readingNoteFocus(reading,input) && input.includeDocument !== false && reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
     return {
       ...context, delivery: { ...delivery, key: hash(key), livePageKey },
       hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort, pdf?.digest])),
@@ -1207,11 +1208,14 @@ export function createHub(options: HubOptions) {
           });
         }
         // Share the current immutable version between evidence selection and agent metadata.
+        const noteFocus=readingNoteFocus(reading,input);
+        let noteIndex:ReturnType<typeof indexNote> | undefined;
         let archive: string | undefined;
         const document = {
           chunks: sourceChunks(),
-          archive: () => archive ??= store.archive(sourceId, reading.source.versionId),
-          index: !selectionOnly(input) && input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
+          note: () => noteIndex ??= indexNote(reading.note ?? ''),
+          archive: () => archive ??= noteFocus ? reading.note ?? '' : store.archive(sourceId, reading.source.versionId),
+          index: !noteFocus && !selectionOnly(input) && input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
         };
         const draft=input.noteDraft;
         if (draft) {
@@ -1233,7 +1237,7 @@ export function createHub(options: HubOptions) {
           if (!image) throw new HttpError(409, '截图已变更，请重新预览');
           return image;
         });
-        const livePage = input.includeDocument !== false && reading.source.kind === 'web' ? input.livePage : undefined;
+        const livePage = !noteFocus && input.includeDocument !== false && reading.source.kind === 'web' ? input.livePage : undefined;
         const livePageUrl = livePage?.text.trim() ? livePage.url : undefined;
         const scope = context.toolScope;
         const pdfIndex = scope?.document ? document.index : undefined;
@@ -1241,7 +1245,7 @@ export function createHub(options: HubOptions) {
           ? (livePageUrl ? input.livePage!.text.trim() : document.archive())
           : '';
         let maxPage=0;
-        if (activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
+        if (!noteFocus && activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const agentTools: AgentTools = {
@@ -1260,8 +1264,8 @@ export function createHub(options: HubOptions) {
             },
           } : {}),
           runtimeMeta: {
-            kind: reading.source.kind,
-            title: reading.source.title,
+            kind: noteFocus ? 'markdown' : reading.source.kind,
+            title: context.title,
             charCount: pdfIndex?.digest ? pdfIndex.textChars : activeMarkdown.length,
             ...(pdfIndex?.digest
               ? { pageCount: pdfIndex.totalPages, indexedPages: pdfIndex.indexedPages, textPages: pdfIndex.textPages }
@@ -1278,9 +1282,10 @@ export function createHub(options: HubOptions) {
             const pages = store.pdfSamples(reading.source.versionId,samples);
             return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
           },
-          searchDocument: async (q, page, endPage) => searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive, document),
-          readPageRange: async (startPage, endPage) => readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive, document),
+          searchDocument: async (q, page, endPage) => noteFocus ? (scope?.document ? document.note().search(q) : []) : searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive, document),
+          readPageRange: async (startPage, endPage) => noteFocus ? (scope?.document ? document.note().read(startPage,endPage) : []) : readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive, document),
           getNotesAndAnnotations: async () => {
+            if (noteFocus) return {annotations:[],note:activeMarkdown.slice(0,4000),insightCount:0};
             const latest = store.noteSummary(sourceId);
             return {
               annotations: latest.annotations.map(a => ({

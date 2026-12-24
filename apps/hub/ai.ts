@@ -26,7 +26,8 @@ import { shouldUseDefaultInteractiveVisual, validateWidgetAnswer, wantsInteracti
 import { publicQuery, userProvidedLink, webInstructions, webPolicy } from './web-policy.ts';
 import { readingUiGuide } from './reading-ui-guide.ts';
 import { sceneTopicExcerpt } from '../../shared/chat-recovery.ts';
-import { chatVersion } from '../../shared/protocol.ts';
+import { noteAnchor } from '../../shared/note-anchor.ts';
+import { chatVersion, isStandaloneNote } from '../../shared/protocol.ts';
 import { resetLiveProxy, resolveLiveProxyUrl } from './proxy.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
 import type { WebSearchResult } from './web-search.ts';
@@ -441,6 +442,7 @@ const blocksNotes = /(?:不要|不用|无需|禁止|不必|别|別)[^，。！�
 export type SourceSnapshot = {
   archive: () => string;
   index?: PdfIndexStatus;
+  note?: () => ReturnType<typeof indexNote>;
   chunks?: (text:string)=>ReturnType<typeof splitIntoCiteChunks>;
 };
 
@@ -456,17 +458,60 @@ export function sourceChunks() {
   };
 }
 
+export function readingNoteFocus(reading:Reading,input:Question) {
+  return (input.mode ?? 'qa')==='qa' && !input.noteDraft &&
+    (isStandaloneNote(reading.source) || (input.noteContext ?? !!input.selection?.note));
+}
+
+// Keep the original offsets. Markdown normalization or PDF page splitting here
+// would prevent a citation from selecting the exact range in the editor.
+export function indexNote(body:string) {
+  const offsets=new Map<string,number>();
+  for (let start=0;start<body.length;) {
+    let end=Math.min(start+720,body.length);
+    if (end<body.length) {
+      const boundary=body.lastIndexOf('\n',end-1);
+      if (boundary>start+300) end=boundary+1;
+      else if (/[\uD800-\uDBFF]/.test(body[end-1]!)) end--;
+    }
+    const text=body.slice(start,end);
+    if (text.trim() && !offsets.has(text)) offsets.set(text,start);
+    start=end;
+  }
+  const chunks=[...offsets.keys()];
+  const hash=anchorPageHash(body);
+  const hit=(text:string)=>{
+    const from=offsets.get(text)!;
+    const anchor=noteAnchor(body,from,from+text.length,hash)!;
+    return {text:anchor.exact,anchor};
+  };
+  return {
+    search(query:string,budget=0) {
+      const ranked=body.length>budget && query.trim()
+        ? rankPassagesByRelevance(chunks,extractQueryTerms(query),query,budget ? 18 : 5) : [];
+      if (!budget) return ranked.map(hit);
+      const selected=ranked.length ? [...new Set([...ranked,...chunks])] : chunks;
+      return selected.slice(0,32).map(hit);
+    },
+    read(start=1,end=start) {
+      return chunks.slice((start-1)*4,Math.min(start+2,Math.max(start,end))*4).map(hit);
+    },
+  };
+}
+
 export function prepareContext(store: Store, reading: Reading, input: Question, maxChars = DEFAULT_CONTEXT_CHARS, webResults?: WebSearchResult[],
   document?: SourceSnapshot): AnswerContext {
   const { source, annotations, turns, insights } = reading;
   const lean=selectionOnly(input);
-  const includeDocument = !lean && input.includeDocument !== false;
-  const includeNotes = !lean && !input.noteDraft && (input.includeNotes ?? !blocksNotes.test(input.question));
-  const useLivePage = includeDocument && source.kind === 'web' && Boolean(input.livePage?.text?.trim());
+  const noteFocus=readingNoteFocus(reading,input);
+  const allowNotes=input.includeNotes ?? !blocksNotes.test(input.question);
+  const includeDocument = !lean && input.includeDocument !== false && (!noteFocus || allowNotes);
+  const includeNotes = !noteFocus && !lean && !input.noteDraft && allowNotes;
+  const useLivePage = !noteFocus && includeDocument && source.kind === 'web' && Boolean(input.livePage?.text?.trim());
   const livePageUrl = useLivePage ? input.livePage!.url : undefined;
-  const pdfIndex = includeDocument && source.kind === 'pdf' ? document?.index ?? store.pdfIndex(source.versionId) : undefined;
+  const pdfIndex = !noteFocus && includeDocument && source.kind === 'pdf' ? document?.index ?? store.pdfIndex(source.versionId) : undefined;
   const markdown = !includeDocument || (pdfIndex?.indexedPages && (!input.selection?.exact || input.selection.page || input.selection.note || input.selection.chat)) ? ''
-    : useLivePage ? input.livePage!.text.trim() : document?.archive() ?? store.archive(source.id, source.versionId);
+    : noteFocus ? reading.note ?? '' : useLivePage ? input.livePage!.text.trim() : document?.archive() ?? store.archive(source.id, source.versionId);
   const synthesize = input.mode === 'synthesize';
   const distill = input.mode === 'distill';
   const sessionTurns = input.ephemeral || lean ? [] : turns.filter(turn => turn.sessionId === input.sessionId);
@@ -531,7 +576,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     const remapped = answerExcerpt.replace(/\[([EW]\d+)\]/g, (_match, id: string) => {
       if (!references.has(id)) {
         const evidence = original.find(citation => citation.id === id);
-        const allowed = evidence && (evidence.kind === 'document' ? includeDocument
+        const allowed = evidence && !noteFocus && (evidence.kind === 'document' ? includeDocument && (distill || !evidence.anchor?.note)
           : evidence.kind === 'annotation' || evidence.kind === 'insight' ? includeNotes : true);
         references.set(id, allowed ? add(evidence, 500) : undefined);
       }
@@ -551,7 +596,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       add({ versionId: source.versionId, kind: 'insight', text }, 900);
     }
   } else {
-    if (includeDocument && input.selection?.exact && !input.selection.note && !input.selection.chat) {
+    if (!noteFocus && includeDocument && input.selection?.exact && !input.selection.note && !input.selection.chat) {
       const selectedPage = input.selection.page;
       const nearby = pdfIndex?.indexedPages && selectedPage
         ? store.pdfPages(source.versionId, selectedPage, selectedPage)[0]?.text
@@ -576,6 +621,14 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
 
   if (!includeDocument || markdown === PDF_PENDING_ARCHIVE && !pdfIndex?.indexedPages) {
     // Selections and annotations have their own scope.
+  } else if (noteFocus) {
+    const note=document?.note?.() ?? indexNote(markdown);
+    for (const hit of note.search(seed,remaining)) {
+      if (remaining<80) break;
+      const text=trimToSentenceEnd(hit.text,remaining);
+      const anchor=text===hit.text ? hit.anchor : noteAnchor(markdown,hit.anchor.start,hit.anchor.start+text.length,hit.anchor.pageHash);
+      add({versionId:source.versionId,kind:'document',text,anchor},remaining);
+    }
   } else if (pdfIndex?.indexedPages) {
     const requested = !synthesize && !distill ? requestedPdfPages(input.question) : [];
     const pageTerms = requested.length ? extractQueryTerms(seed.trim()) : [];
@@ -696,7 +749,8 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     library: allowLocalRetrieval && (input.includeLibrary ?? (libraryIntent.test(input.question) && !blocksLibrary.test(input.question))),
     web: !lean && !input.noteDraft && webPolicy(input) !== 'off',
   };
-  const visible = { title: source.title, citations: filteredCitations, history: excludedSet && !distill ? [] : history, imageAssets, toolScope,
+  const title=noteFocus ? '当前笔记 · '+(source.noteTitleOverride || source.title) : source.title;
+  const visible = { title, citations: filteredCitations, history: excludedSet && !distill ? [] : history, imageAssets, toolScope,
     ...(sceneExcerpt ? { sceneExcerpt } : {}),
     ...(distill ? { turnIds: historyTurns.map(turn => turn.id) } : {}) };
   return { ...visible, sourceId: source.id, versionId: source.versionId, hash: hash(JSON.stringify([
@@ -1193,6 +1247,9 @@ export function refineCitationsForAnswer(answer: string, citations: Citation[]):
       anchor: {
         ...citation.anchor,
         exact: focused,
+        ...(citation.anchor.note ? {start:citation.anchor.start+rawStart,
+          prefix:(citation.anchor.prefix+exact.slice(0,rawStart)).slice(-40),
+          suffix:(exact.slice(rawStart+focused.length)+citation.anchor.suffix).slice(0,40)} : {}),
       },
     };
   });

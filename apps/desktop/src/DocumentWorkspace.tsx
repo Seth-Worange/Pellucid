@@ -1061,7 +1061,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       const draftMode=desktopBridge && centerNote && !effectiveInput.replaceTurnId && !effectiveInput.presentation &&
         !effectiveInput.selection?.imageAsset && !effectiveInput.excludeCitationIds?.length && effectiveInput.includeNotes!==false
         ? requestedDraft(effectiveInput.question,effectiveInput.selection,!note.trim()) : undefined;
-      const saved=standalone || draftMode ? await noteEditor.save() : undefined;
+      const saved=effectiveInput.noteContext || draftMode ? await noteEditor.save() : undefined;
       setSuggestion(undefined);
       if (saved && draftMode) {
         // A draft is a single preview, including in temporary chats. Do not send
@@ -1076,7 +1076,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
           .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
       }
-      if (inLiveWeb && !selectionOnly(effectiveInput) && effectiveInput.includeDocument!==false && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
+      if (inLiveWeb && (!effectiveInput.noteContext || draftMode) && !selectionOnly(effectiveInput) && effectiveInput.includeDocument!==false && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
         const snap = await webLiveRef.current.extractPage();
         if (snap && snap.text.trim().length > 0) {
           effectiveInput = {
@@ -1217,11 +1217,17 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setFocusComposerSeq(n=>n+1);
   }
 
+  function targetsNote(text:string, anchor?:Anchor|null) {
+    if (standalone) return true;
+    if (anchor && !anchor.note && !anchor.chat && !anchor.imageAsset) return false;
+    return (centerNote || !!anchor?.note) && !/(?:根据|对照|结合|查阅|参考|查看|回到|检索|引用|阅读)(?:这篇)?(?:原文|论文|文章)|原文(?:中|里|是|怎么|如何)|\b(?:refer to|according to|check|compare with|cite) (?:the )?(?:original|article|paper)\b/i.test(text);
+  }
+
   function submitQuestion(text: string) {
     const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
     if (!clean ||  (busy && !streaming)) return;
     const input: Question = {
-      id: crypto.randomUUID(), question: clean, selection, mode: 'qa',
+      id: crypto.randomUUID(), question: clean, selection, mode: 'qa', noteContext:targetsNote(clean,selection),
       ...(wantsImage(clean) && {generateImage:true}),
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
       ...(requestModel ? { model: requestModel } : {}),
@@ -1241,7 +1247,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     return {
       id: crypto.randomUUID(),
       question: questionText,
-      mode: 'qa',
+      mode: 'qa', noteContext:targetsNote(questionText,turn.selection),
       ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
       ...(requestModel ? { model: requestModel } : {}),
       reasoningEffort: requestEffort,
@@ -2122,7 +2128,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             >
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
-              usage={usageEnabled ? cliUsage ?? null : undefined}
+              noteContext={centerNote}
+              usage={usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive') : undefined}
               imageMode={wantsImage(question)}
               onGenerateImage={canGenerate && !selection ? () => {
                 setImageChoice(!wantsImage(question));setFocusComposerSeq(n=>n+1);

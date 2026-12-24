@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Copy, Expand, MessageSquare, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Copy, Expand, MessageSquare, Minus, Plus, X } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 import { desktopBridge } from './desktop-bridge.ts';
 
@@ -15,22 +15,85 @@ async function copyBitmap(image: HTMLImageElement) {
   catch { if (!await desktopBridge?.copyImage?.(canvas.toDataURL())) throw Error('Clipboard unavailable'); }
 }
 
+type Picture = {src:string;alt:string;width:number;height:number};
+
+function Preview({picture,locale,copy,close}:{
+  picture:Picture; locale:Locale; copy:(img:HTMLImageElement)=>void; close:()=>void;
+}) {
+  const l=(zh:string,en:string)=>L(locale,zh,en);
+  const stage=useRef<HTMLDivElement>(null);
+  const image=useRef<HTMLImageElement>(null);
+  const [zoom,setZoom]=useState(100);
+  const [size,setSize]=useState({w:0,h:0});
+  const [pan,setPan]=useState({x:0,y:0});
+  const start=useRef<{x:number;y:number} | null>(null);
+  const scale=Math.min(1,960/picture.width,size.w*.72/picture.width,size.h*.78/picture.height)*zoom/100;
+  const bound=(v:number,limit:number)=>Math.sign(v)*Math.min(Math.abs(v),Math.max(0,limit));
+  const x=bound(pan.x,(picture.width*scale-size.w)/2);
+  const y=bound(pan.y,(picture.height*scale-size.h)/2);
+  const movable=picture.width*scale>size.w || picture.height*scale>size.h;
+  function adjust(delta:number) {
+    setZoom(value=>delta ? Math.min(500,Math.max(25,value+delta)) : 100);
+    setPan({x:0,y:0});
+  }
+  useEffect(()=>{
+    const box=stage.current!;
+    const observer=new ResizeObserver(([{contentRect:r}])=>setSize({w:r.width,h:r.height}));
+    observer.observe(box);
+    const wheel=(e:WheelEvent)=>{e.preventDefault();if(e.deltaY) adjust(e.deltaY>0?-25:25);};
+    box.addEventListener('wheel',wheel,{passive:false});
+    function key(e:KeyboardEvent) {
+      if (e.isComposing || e.altKey) return;
+      if (e.key==='Escape') close();
+      else if (['+','=','-','0'].includes(e.key)) adjust(e.key==='0'?0:e.key==='-'?-25:25);
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    }
+    window.addEventListener('keydown',key,true);
+    return ()=>{observer.disconnect();box.removeEventListener('wheel',wheel);window.removeEventListener('keydown',key,true);};
+  },[close]);
+  return <>
+    <div ref={stage} className="picture-stage" onClick={e=>{if(e.target===e.currentTarget)close();}}>
+      <img ref={image} src={picture.src} alt={picture.alt} draggable={false}
+        style={{width:picture.width*scale,height:picture.height*scale,transform:`translate(${x}px,${y}px)`,cursor:movable?'grab':'default'}}
+        onPointerDown={e=>{
+          if (!movable || e.button!==0) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          start.current={x:e.clientX-x,y:e.clientY-y};
+        }}
+        onPointerMove={e=>{
+          if (start.current && e.currentTarget.hasPointerCapture(e.pointerId))
+            setPan({x:e.clientX-start.current.x,y:e.clientY-start.current.y});
+        }}
+        onLostPointerCapture={()=>{start.current=null;}}/>
+    </div>
+    <div className="picture-tools" data-liquid-glass="popover">
+      <button type="button" className="icon-btn" disabled={zoom<=25} aria-label={l('缩小','Zoom out')} onClick={()=>adjust(-25)}><Minus size={16}/></button>
+      <button type="button" className="picture-reset" title={l('重置缩放','Reset zoom')} onClick={()=>adjust(0)}>{zoom}%</button>
+      <button type="button" className="icon-btn" disabled={zoom>=500} aria-label={l('放大','Zoom in')} onClick={()=>adjust(25)}><Plus size={16}/></button>
+      <button type="button" className="icon-btn" aria-label={l('复制图片','Copy image')} onClick={()=>copy(image.current!)}><Copy size={16}/></button>
+      <button type="button" className="icon-btn" aria-label={l('关闭','Close')} onClick={close}><X size={18}/></button>
+    </div>
+  </>;
+}
+
 // Widgets have independent React roots. One delegated menu avoids a listener and
 // a full-size duplicate per image, and only copies already rendered pixels.
 export function ImageActions({locale}:{locale:Locale}) {
   const menu=useRef<HTMLDivElement>(null);
   const modal=useRef<HTMLDialogElement>(null);
+  const close=useCallback(()=>modal.current?.close(),[]);
   const target=useRef<HTMLImageElement | null>(null);
   const [canAsk,setCanAsk]=useState(false);
-  const [preview,setPreview]=useState<{src:string;alt:string}>();
+  const [preview,setPreview]=useState<Picture>();
   const [status,setStatus]=useState('');
   const l=(zh:string,en:string)=>L(locale,zh,en);
   function copy(img:HTMLImageElement) {
     void copyBitmap(img).then(()=>setStatus(l('图片已复制','Image copied')),()=>setStatus(l('图片复制失败','Could not copy image')));
   }
   function show(img:HTMLImageElement) {
-    if (!img.currentSrc) return;
-    setPreview({src:img.currentSrc,alt:img.alt});
+    if (!img.currentSrc || !img.naturalWidth || !img.naturalHeight || modal.current?.open) return;
+    setPreview({src:img.currentSrc,alt:img.alt,width:img.naturalWidth,height:img.naturalHeight});
     modal.current?.showModal();
   }
   useEffect(()=>{
@@ -63,6 +126,7 @@ export function ImageActions({locale}:{locale:Locale}) {
       const img=imageOf(e.target);
       if (!img) return;
       e.preventDefault();e.stopPropagation();
+      if (modal.current?.open) return;
       target.current=img;
       setCanAsk(!!img.closest('.md-img-wrap')?.querySelector('.md-img-ask-btn'));
       popup.style.left=Math.max(8,Math.min(e.clientX,innerWidth-184))+'px';
@@ -92,11 +156,7 @@ export function ImageActions({locale}:{locale:Locale}) {
     </div>
     <dialog className="image-viewer" ref={modal} aria-label={l('图片预览','Image preview')} onClose={()=>setPreview(undefined)}
       onClick={e=>{if(e.target===e.currentTarget) modal.current?.close();}} onKeyDown={e=>e.stopPropagation()}>
-      {preview && <img src={preview.src} alt={preview.alt}/>}
-      <div data-liquid-glass="popover">
-        <button type="button" className="icon-btn" aria-label={l('复制图片','Copy image')} onClick={()=>copy(modal.current!.querySelector('img')!)}><Copy size={16}/></button>
-        <button type="button" className="icon-btn" aria-label={l('关闭','Close')} onClick={()=>modal.current?.close()}><X size={18}/></button>
-      </div>
+      {preview && <Preview picture={preview} locale={locale} copy={copy} close={close}/>}
       {status && <output>{status}</output>}
     </dialog>
     {status && !preview && <output className="image-copied">{status}</output>}

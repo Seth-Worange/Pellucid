@@ -41,6 +41,7 @@
   content: ''; width: .36em; height: .36em; position: absolute; top: .72em; left: .45em;
   border-radius: 50%; background: currentColor;
 }
+.live-note .live-block:is(:empty,[data-loading]) { min-height:var(--previous-height,0); }
 .live-note .live-inline { max-width: 100%; }
 .live-note .live-inline img { max-width: 100%; max-height: 62vh; height: auto; margin-inline: auto; }
 .live-note .cm-content .live-check {
@@ -185,7 +186,7 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
 }
 .live-note .note-image[data-align=center] .image-sizes { left:50%; transform:translateX(-50%); }
 .live-note .note-image[data-align=right] .image-sizes { left:auto; right:0; }
-.live-note .cm-line:first-child .note-image:focus-within .image-sizes { top: 4px; bottom: auto; }
+.live-note :is(.cm-line,.live-block):first-child .note-image:focus-within .image-sizes { top: 4px; bottom: auto; }
 .live-note .note-image:is(:hover,:focus-within) .image-grip { opacity: 1; }
 .live-note :is(.image-sizes,.grid-actions) button {
   min-height: 25px; height: auto; color: var(--ink-secondary); border-radius: 6px; line-height: 1;
