@@ -1956,8 +1956,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       )}
     </main>
 
-    {guideId && readingArticle && <Suspense fallback={null}>
-      <ReadingGuide key={guideId} locale={locale} sourceId={sourceId} section={section} canEditNote={canEditNote}
+    {guideId && active && reading && (readingArticle || standalone) && <Suspense fallback={null}>
+      <ReadingGuide key={guideId} standalone={standalone} locale={locale} sourceId={sourceId} section={section} canEditNote={canEditNote}
         selecting={toolbar?.mode === 'create'} count={reading.annotations.length} ai={!!ai}
         open={setSection} finish={endGuide} />
     </Suspense>}

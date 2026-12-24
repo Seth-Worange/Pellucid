@@ -32,6 +32,8 @@ const synced = {
 };
 
 export function scanAssets(text:string, visit:Visit) {
+  // Long answers, OCR and sync hashes almost never contain an asset.
+  if (!/\.(?:png|jpg|webp)/i.test(text)) return;
   for (const match of text.matchAll(/[a-f0-9]{64}\.(?:png|jpg|webp)/gi)) visit(match[0].toLowerCase());
 }
 
@@ -57,21 +59,22 @@ export function openAssetCleanup(db:DatabaseSync, dir:string, scanArchive:(hash:
     }
   }
 
-  function scanStoredAssets(visit:Visit, sourceId?:string, tables=owners) {
+  function scanStoredAssets(visit:Visit, sourceId?:string, tables=owners, remaining?:Set<string>) {
     for (const [table,columns] of Object.entries(tables)) {
       const from = table==='insights' ? 'insights JOIN turns ON turns.id=insights.turnId' : table;
       const sql = 'SELECT '+columns.map(c=>table+'.'+c).join(',')+' FROM '+from;
       const rows = sourceId===undefined ? db.prepare(sql).iterate() : db.prepare(sql+' WHERE source_id=?').iterate(sourceId);
       for (const row of rows) {
         for (const value of Object.values(row)) if (typeof value==='string') scanAssets(value,visit);
+        if (remaining?.size===0) return;
       }
     }
   }
 
   function excludeReferences(candidates:Set<string>) {
     const preserve = (name:string) => candidates.delete(name);
-    scanStoredAssets(preserve);
-    if (candidates.size) scanStoredAssets(preserve,undefined,synced);
+    scanStoredAssets(preserve,undefined,owners,candidates);
+    if (candidates.size) scanStoredAssets(preserve,undefined,synced,candidates);
     if (!candidates.size) return true;
     for (const row of db.prepare('SELECT DISTINCT hash FROM versions').iterate()) {
       if (!scanArchive(String(row.hash),preserve)) return false;
@@ -103,7 +106,7 @@ export function openAssetCleanup(db:DatabaseSync, dir:string, scanArchive:(hash:
       if (!lstatSync(dir).isDirectory()) throw Error('Invalid attachment directory');
       const names=new Set(readdirSync(dir).filter(name=>ASSET_NAME.test(name)));
       for (const name of input.protected) names.delete(name);
-      if (names.size && !excludeReferences(names)) throw Error('Incomplete attachment scan');
+      if (names.size && !excludeReferences(names)) throw Error('Incomplete attachment scan',{cause:'attachmentIncomplete'});
       const previous=new Map(db.prepare('SELECT * FROM asset_orphans').all().map(row=>[String(row.name),row]));
       const unused:Candidate[]=[];
       for (const name of [...names].sort()) {

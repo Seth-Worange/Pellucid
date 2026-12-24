@@ -13,14 +13,16 @@ import { preparePaneMotion } from './pane-motion.ts';
 import type { ChangeEvent, CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowUpDown, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, Columns3, FileText,
-  Folder, FolderPlus, Globe, History, Inbox, LayoutPanelLeft, Link2, Maximize2, PanelLeft, PanelRight,
+  ArrowLeftRight, ArrowUpDown, BookOpen, Check, ChevronLeft, ChevronRight, Columns2, Columns3, FileText,
+  Folder, Globe, History, Inbox, LayoutPanelLeft, Link2, Maximize2, PanelLeft, PanelRight,
   Ellipsis, FolderOpen, Pencil, PenLine, Plus, RotateCcw, Search, Settings2, Star, Trash2, Upload,
   X,
 } from 'lucide-react';
 import { isStandaloneNote, DEFAULT_APPEARANCE } from '../../../shared/protocol.ts';
 import type { ChatProject, HubStatus, Reading, Source, SourceSummary } from '../../../shared/protocol.ts';
 import { ChatCatalog, type ChatTitleTarget } from './ChatCatalog.tsx';
+import { collectionPaths, relocated, within } from '../../../shared/collections.ts';
+import { CollectionTree } from './CollectionTree.tsx';
 import { CollectionPicker } from './CollectionPicker.tsx';
 import { ImageActions } from './ImageActions.tsx';
 import { CopyLinkButton, TitleMenu } from './CopyLinkButton.tsx';
@@ -145,7 +147,7 @@ function App() {
   const [quitOnClose, setQuitOnClose] = useState(() => localStorage.getItem('pellucid-quit-on-close') === '1');
   const [showSettings, setShowSettings] = useState(false);
   const [showSignIn,setShowSignIn]=useState(false);
-  const [guide, setGuide] = useState<{ id: string; seq: number }>();
+  const [guide, setGuide] = useState<{ id: string; seq: number; standalone?:boolean }>();
   const guideStarting = useRef(false);
   const endGuide = useCallback(() => setGuide(undefined), []);
   const [showZotero, setShowZotero] = useState(false);
@@ -200,12 +202,7 @@ function App() {
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
   const [cloudAvailable,setCloudAvailable] = useState(false);
   const startupAccount=useRef<Promise<CloudStatus|null>>(undefined);
-  const [collectionsOpen, setCollectionsOpen] = useState(true);
-  const [creatingCollection, setCreatingCollection] = useState(false);
   const [addingToCollection, setAddingToCollection] = useState<string>();
-  const [newCollectionInput, setNewCollectionInput] = useState('');
-  const [renamingCollection, setRenamingCollection] = useState<string | null>(null);
-  const [renameCollectionDraft, setRenameCollectionDraft] = useState('');
   const [noteTabs, setNoteTabs] = useState<Set<string>>(() => {
     try {
       const items: unknown = JSON.parse(localStorage.getItem('pellucid-note-tabs') || '[]');
@@ -510,7 +507,6 @@ function App() {
 
   const [purge,setPurge]=useState<{id:string;title:string}|{count:number;stamp:string}>();
   const [purging,setPurging]=useState(false);
-  const [confirmDissolveCol, setConfirmDissolveCol] = useState<string | null>(null);
   const [undoTrash, setUndoTrash] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -543,6 +539,7 @@ function App() {
       setShowSettings(false);
       setLibraryError('');
       split.reset();
+      setShowLeft(true);
       setShowRight(true);
       toggleNote(source.id, false);
       setOpenTabs(prev => prev.includes(source.id) ? prev : [...prev, source.id]);
@@ -563,7 +560,7 @@ function App() {
     if (emptyLibrary && connected && !selectedId && !localStorage.getItem('pellucid-reading-guide-v1')) firstGuide();
   }, [emptyLibrary, connected, selectedId]);
   useEffect(() => {
-    if (guide && (selectedId !== guide.id || !showReader || !showRight || noteTabs.has(guide.id) || split.ids)) endGuide();
+    if (guide && (selectedId !== guide.id || !showReader || (!guide.standalone && (!showRight || noteTabs.has(guide.id))) || split.ids)) endGuide();
   }, [guide, selectedId, noteTabs, showReader, showRight, split.ids, endGuide]);
 
   const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive'): Promise<boolean> => {
@@ -621,41 +618,14 @@ function App() {
 
   const renameNote = useCallback((id: string, noteTitle: string) => updateSourceMeta(id, { noteTitle }), [updateSourceMeta]);
 
-  const createCollection = useCallback(async (name: string) => {
-    const clean = name.trim();
-    if (!clean) return;
-    try {
-      await api('/v1/collections', token, [clean]);
-      await loadSources();
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : L(locale, '新建合集失败', 'Failed to create collection'));
-    }
-  }, [loadSources, locale, token]);
-
-  const renameCollection = useCallback(async (oldName: string, nextName: string) => {
-    const clean = nextName.trim();
-    if (!clean || clean === oldName) { setRenamingCollection(null); return; }
+  async function saveCollection(from:string,next:string|null) {
     setLibraryError('');
-    try {
-      await api('/v1/collections', token, { name: oldName, next: clean }, 'PUT');
-      if (collectionFilter === oldName) setCollectionFilter(clean);
-      setRenamingCollection(null);
-      await loadSources();
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : L(locale, '重命名合集失败', 'Failed to rename collection'));
-    }
-  }, [collectionFilter, loadSources, locale, token]);
-
-  const deleteCollection = useCallback(async (name: string) => {
-    setLibraryError('');
-    try {
-      await api('/v1/collections', token, { name, next: null }, 'PUT');
-      if (collectionFilter === name) setCollectionFilter('all');
-      await loadSources();
-    } catch (err) {
-      setLibraryError(err instanceof Error ? err.message : L(locale, '解散合集失败', 'Failed to remove collection'));
-    }
-  }, [collectionFilter, loadSources, locale, token]);
+    if (from) await api('/v1/collections',token,{name:from,next},'PUT');
+    else await api('/v1/collections',token,[next]);
+    await loadSources();
+    if (!from) selectLibraryView('all',next!);
+    else setCollectionFilter(current=>relocated(current,from,next)||'all');
+  }
 
   async function saveSourceMeta(id: string) {
     setSavingSourceMeta(true);
@@ -914,9 +884,13 @@ function App() {
   }
 
   const collections = useMemo(
-    () => [...new Set([...customCollections, ...allSources.map(s => (s.collection || '').trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b)),
+    () => collectionPaths([...customCollections, ...allSources.map(s=>s.collection?.trim()??'')]),
     [allSources, customCollections],
   );
+
+  useEffect(()=>{
+    if(catalogReady && collectionFilter!=='all' && !collections.includes(collectionFilter)) setCollectionFilter('all');
+  },[catalogReady,collectionFilter,collections]);
 
   function selectLibraryView(kind: FilterKind, collection = 'all') {
     setKindFilter(kind);
@@ -930,15 +904,17 @@ function App() {
     const idle=window.requestIdleCallback(warmNote);
     return ()=>window.cancelIdleCallback(idle);
   },[connected,selectedId]);
-  async function newNote() {
+  async function newNote(collection?:string) {
     if (creatingNote) return;
     warmNote();
     setCreatingNote(true);
     setLibraryError('');
     try {
-      const { source,reading } = await api<{ source: Source; reading?:Reading }>('/v1/notes', token, { title: L(locale, '未命名笔记', 'Untitled note') });
+      const { source,reading } = await api<{ source: Source; reading?:Reading }>('/v1/notes', token, { collection, title: L(locale, '未命名笔记', 'Untitled note') });
       setQuery('');
-      selectLibraryView('notes');
+      if(collection) selectLibraryView('all',collection);
+      else selectLibraryView('notes');
+      if(guide && !guide.standalone) setGuide({id:source.id,seq:Date.now(),standalone:true});
       setCreatedNote(reading);
       selectLibrarySource(source.id, true);
       // Clearing a search already triggers a catalogue refresh.
@@ -956,7 +932,7 @@ function App() {
   const openFromHome = useCallback((id:string)=>selectLibrarySource(id,false),[selectLibrarySource]);
 
   const inLibraryView = useCallback((item: SourceSummary) =>
-    collectionFilter !== 'all' ? item.collection?.trim()===collectionFilter : matchesView(item,kindFilter),
+    collectionFilter !== 'all' ? within(item.collection?.trim()??'',collectionFilter) : matchesView(item,kindFilter),
   [collectionFilter,kindFilter]);
   const orderedSources = useMemo(() => allSources.filter(inLibraryView)
     .sort(sourceOrder(sourceSort,locale,kindFilter==='notes')), [allSources,inLibraryView,sourceSort,locale,kindFilter]);
@@ -1350,121 +1326,10 @@ function App() {
               {hubStatus.zoteroEnabled && desktopBridge && <button className="lib-nav-row" aria-haspopup="dialog" onClick={()=>setShowZotero(true)}>
                 <Folder size={14} strokeWidth={1.7}/><span className="lib-nav-label">Zotero</span><ChevronRight size={14} aria-hidden="true"/>
               </button>}
-              <div className="lib-section-head">
-                <button type="button" className="lib-section-toggle" aria-expanded={collectionsOpen} onClick={() => setCollectionsOpen(v => !v)}>
-                  {collectionsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                  <span>{L(locale, '合集分类', 'Collections')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn xs"
-                  title={L(locale, '新建合集', 'New collection')}
-                  aria-label={L(locale, '新建合集', 'New collection')}
-                  onClick={() => { setCollectionsOpen(true); setCreatingCollection(v => !v); setNewCollectionInput(''); }}
-                >
-                  <FolderPlus size={13} strokeWidth={1.7} />
-                </button>
-              </div>
-
-              {collectionsOpen && creatingCollection && (
-                <form
-                  className="lib-col-inline-form"
-                  onSubmit={e => {
-                    e.preventDefault();
-                    if (!newCollectionInput.trim()) return;
-                    const created = newCollectionInput.trim();
-                    createCollection(created);
-                    selectLibraryView('all', created);
-                    setNewCollectionInput('');
-                    setCreatingCollection(false);
-                  }}
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    placeholder={L(locale, '输入合集名称', 'Collection name')}
-                    maxLength={60}
-                    value={newCollectionInput}
-                    onChange={e => setNewCollectionInput(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Escape') { setCreatingCollection(false); setNewCollectionInput(''); } }}
-                  />
-                  <button type="submit" className="icon-btn xs" disabled={!newCollectionInput.trim()} title={L(locale, '创建', 'Add')}>
-                    <Check size={13} />
-                  </button>
-                </form>
-              )}
-
-              {collectionsOpen && collections.map(col => (
-                renamingCollection === col ? (
-                  <form
-                    key={col}
-                    className="lib-col-inline-form"
-                    onSubmit={e => { e.preventDefault(); void renameCollection(col, renameCollectionDraft); }}
-                  >
-                    <input
-                      type="text"
-                      autoFocus
-                      value={renameCollectionDraft}
-                      maxLength={60}
-                      onChange={e => setRenameCollectionDraft(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Escape') setRenamingCollection(null); }}
-                    />
-                    <button type="submit" className="icon-btn xs" title={L(locale, '保存', 'Save')}><Check size={13} /></button>
-                  </form>
-                ) : (
-                  <div key={col} className="lib-col-item">
-                    <button
-                      type="button"
-                      className={`lib-nav-row${collectionFilter === col ? ' active' : ''}`}
-                      aria-current={collectionFilter === col ? 'true' : undefined}
-                      onClick={() => selectLibraryView('all', collectionFilter === col ? 'all' : col)}
-                      {...libraryDrop(id => void updateSourceMeta(id, { collection: col }))}
-                    >
-                      <Folder size={14} strokeWidth={1.7} />
-                      <span className="lib-nav-label">{col}</span>
-                    </button>
-                    <div className="lib-col-actions">
-                      <button type="button" className="icon-btn xs" title={L(locale, '添加资料', 'Add sources')}
-                        aria-label={L(locale, `添加资料到「${col}」`, `Add sources to ${col}`)}
-                        onClick={() => setAddingToCollection(col)}><Plus size={14} /></button>
-                      <button
-                        type="button"
-                        className="icon-btn xs"
-                        title={L(locale, '重命名合集', 'Rename collection')}
-                        aria-label={L(locale, '重命名合集', 'Rename collection')}
-                        onClick={() => { setRenamingCollection(col); setRenameCollectionDraft(col); }}
-                      >
-                        <Pencil size={12} />
-                      </button>
-                      {confirmDissolveCol === col ? (
-                        <>
-                          <button
-                            type="button"
-                            className="chat-action-btn danger"
-                            onClick={() => { setConfirmDissolveCol(null); void deleteCollection(col); }}
-                          >
-                            {L(locale, '解散', 'Remove')}
-                          </button>
-                          <button type="button" className="icon-btn xs" aria-label={L(locale, '取消', 'Cancel')} onClick={() => setConfirmDissolveCol(null)}>
-                            <X size={11} />
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="icon-btn xs danger"
-                          title={L(locale, '解散合集（保留资料）', 'Remove collection (keep items)')}
-                          aria-label={L(locale, '解散合集', 'Remove collection')}
-                          onClick={() => setConfirmDissolveCol(col)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )
-              ))}
-
+              <CollectionTree paths={collections} active={collectionFilter} locale={locale}
+                select={path=>selectLibraryView('all',path)} drop={libraryDrop}
+                assign={(id,collection)=>void updateSourceMeta(id,{collection})}
+                add={setAddingToCollection} note={path=>void newNote(path)} save={saveCollection}/>
               <div className="lib-trash-sep" />
               <button
                 type="button"
@@ -1794,7 +1659,10 @@ function App() {
           onOpenSettings={(tab = 'model') => { setSettingsTab(tab); setShowSettings(true); }}
           onSelectSource={openFromHome}
           onUpdateSource={updateSourceMeta}
-          onCreateCollection={createCollection}
+          onCreateCollection={async name=>{
+            try { await saveCollection('',name); return true; }
+            catch { setLibraryError(L(locale,'新建合集失败','Failed to create collection')); return false; }
+          }}
           onAddToCollection={setAddingToCollection}
         />
       )}

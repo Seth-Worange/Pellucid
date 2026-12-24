@@ -78,12 +78,16 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
   const [unused,setUnused]=useState<AttachmentSummary>();
   const [confirming,setConfirming]=useState(false);
   const [cleaning,setCleaning]=useState(false);
-  const [notice,setNotice]=useState<'changed'|'busy'|'failed'|'scan'>();
+  const [notice,setNotice]=useState<'changed'|'busy'|'failed'>();
+  const [scanError,setScanError]=useState<'scan'|'incomplete'>();
+  const scanning=!unused && !scanError;
+  const feedback=scanError ?? notice;
   const l=(zh:string,en:string)=>L(locale,zh,en);
   const messages={
     changed:l('图片清单已更新，请重新确认。','The list of images changed. Review it again.'),
     busy:l('请先保存草稿并等待当前任务完成。','Save drafts and wait for active tasks to finish.'),
     failed:l('部分图片未能清理，请稍后重试。','Some images could not be removed. Try again later.'),
+    incomplete:l('有归档缺失或损坏，已暂停图片清理。','An archive is missing or damaged. Image cleanup is paused.'),
     scan:l('无法核对图片引用，请刷新后重试。','Could not verify image references. Refresh and try again.'),
   };
   function reload() {
@@ -100,7 +104,7 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
       if (result.changed) setNotice('changed');
       else if (result.failed) setNotice('failed');
     } catch (e) {
-      setNotice(e instanceof Error && e.cause==='attachmentBusy' ? 'busy' : 'scan');
+      setNotice(e instanceof Error && e.cause==='attachmentBusy' ? 'busy' : 'failed');
     } finally {
       setCleaning(false);
       setConfirming(false);
@@ -110,9 +114,11 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
   useEffect(() => {
     let current = true;
     setError('');
+    setUnused(undefined);
+    setScanError(undefined);
     void checkAttachments(api,token,'inspect')
       .then(result=>{if(current) setUnused(result);})
-      .catch(()=>{if(current) setNotice('scan');});
+      .catch(error=>{if(current) setScanError(error?.cause==='attachmentIncomplete'?'incomplete':'scan');});
     bridge?.storage?.().then(result => { if (current) setData(result); })
       .catch(e => { if (current) setError(e.message); })
       .finally(() => { if (current) setLoading(false); });
@@ -133,8 +139,8 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
         <strong>{L(locale, '本地资料库', 'Local library')}<AccountInfo label={L(locale,'本机用量说明','About local storage')}
           text={L(locale,'包含本机附件、离线正文、搜索索引和数据库日志。云端文件空间只统计上传的 PDF 和图片，文字单独计量。',
             'Includes local attachments, offline text, search indexes and database logs. Cloud file storage counts uploaded PDFs and images. Text is metered separately.')}/></strong>
-        <button type="button" className="icon-btn sm" disabled={busy || loading || cleaning} aria-busy={loading} aria-label={retry} title={retry}
-          onClick={() => { setNotice(undefined); reload(); }}><RefreshIcon busy={loading}/></button>
+        <button type="button" className="icon-btn sm" disabled={busy || loading || cleaning || scanning} aria-busy={loading || scanning} aria-label={retry} title={retry}
+          onClick={() => { setNotice(undefined); reload(); }}><RefreshIcon busy={loading || scanning}/></button>
       </div>
       {data ? <>
         <div className="storage-summary"><strong>{size(data.total)}</strong>
@@ -151,12 +157,12 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
             text={l('从首次检测到没有资料引用时起保留 7 天，之后自动清理。重新使用会重置计时。仅清理本机图片，不影响云端。',
               'Unused images are kept for 7 days after detection. Reuse resets the timer. Cleanup only affects local images.')}/></span>
           <div className="actions">
-            <span role="status">{unused ? size(unused.bytes) : notice==='scan' ? '—' : '…'}</span>
+            <span role="status">{unused ? size(unused.bytes) : scanError ? '—' : '…'}</span>
             <button type="button" className="tool-btn" disabled={!unused?.count || busy || cleaning || loading}
               onClick={()=>setConfirming(true)}>{l('清理图片…','Clean up…')}</button>
           </div>
         </div>
-        {notice && <p role="alert" className="error">{messages[notice]}</p>}
+        {feedback && <p role="alert" className="error">{messages[feedback]}</p>}
         {confirming && unused && <AccountDialog locale={locale} danger icon={<Trash2 size={22}/>} pending={cleaning}
           title={l('清理未使用的图片？','Remove unused images?')}
           description={l(`将立即从本机永久删除 ${unused.count} 张图片（${size(unused.bytes)}），包括保留期内的图片。此操作无法撤销。`,

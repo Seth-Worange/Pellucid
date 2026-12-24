@@ -2649,6 +2649,26 @@ test('math evaluator, document outline, runtime clock/meta injection, native mul
   assert.equal(answered?.citations[0]?.versionId, otherDoc.versionId);
 });
 
+test('the library API preserves note and web data when a nested branch moves or dissolves', async t=>{
+  const {call,capture}=await fixture(t);
+  const web=await capture('正文');
+  const note=(await call('/v1/notes',{title:'记录',collection:'资料 › 实验'})).json<{source:Source}>().source;
+  assert.equal(note.collection,'资料 › 实验');
+  await call('/v1/collections/sources',{ids:[web.id],collection:'资料 › 实验 › 第一组'},'PUT');
+  const change=(name:string,next:string|null)=>call('/v1/collections',{name,next},'PUT');
+  const snapshot=async()=>(await call('/v1/catalog')).json<CatalogResult>().snapshot!;
+  assert.equal((await change('资料','资料 › 实验 › 资料')).statusCode,409);
+  assert.equal((await change('资料','研究')).statusCode,200);
+  const before=await snapshot();
+  assert.equal(before.sources.find(s=>s.id===web.id)?.collection,'研究 › 实验 › 第一组');
+  assert.equal((await change('研究 › 实验',null)).statusCode,200);
+  const after=await snapshot();
+  assert.equal(after.sources.find(s=>s.id===web.id)?.collection,'研究 › 第一组');
+  assert.equal(after.sources.find(s=>s.id===note.id)?.collection,'研究');
+  assert.deepEqual(after.collections,['研究','研究 › 第一组']);
+  assert.equal((await call('/v1/notes',{title:'记录',collection:'长'.repeat(61)})).statusCode,400);
+});
+
 test('batch collection moves are idempotent and roll back if a source has disappeared', async t => {
   const { call, capture } = await fixture(t);
   const first = (await capture('网页资料')).id;

@@ -14,7 +14,7 @@ export async function hubRequest(path: string, token: string, init: RequestInit 
     if (res.status === 502 && err?.hubUnavailable === true) {
       throw new Error(err.message, { cause: 'hubUnavailable' });
     }
-    throw new Error(err?.message || `服务返回 HTTP ${res.status}`, {cause:err?.signInError ?? err?.profileError ?? (err?.attachmentBusy ? 'attachmentBusy' : undefined)});
+    throw new Error(err?.message || `服务返回 HTTP ${res.status}`, {cause:err?.signInError ?? err?.profileError ?? (err?.attachmentBusy ? 'attachmentBusy' : err?.attachmentIncomplete ? 'attachmentIncomplete' : undefined)});
   }
   return res;
 }

@@ -384,7 +384,8 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
         const lines:string[] = [];
         if (side.title) lines.push(JSON.parse(side.title).title);
         if (duplicate && side.meta) lines.push(JSON.parse(side.meta).url);
-        if (side.note) lines.push(side.note);
+        const collection=side.meta && other.meta && side.collection!==other.collection ? side.collection : undefined;
+        if (side.note && (collection===undefined || side.note!==other.note)) lines.push(side.note);
         for (const name of Object.keys(side)) {
           if (side[name] === other[name] || lines.length > 10) continue;
           if (name.startsWith('annotations:')) {
@@ -395,11 +396,10 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
             lines.push(item.question + '\n' + item.answer.slice(0,500));
           } else if (name.startsWith('version:') && side[name]!==WEB_LIVE_ARCHIVE) lines.push(side[name].slice(0,500));
           else if (name.startsWith('collection:')) lines.push(name.slice(11));
-          else if (name==='collection') lines.push(side[name]);
         }
         const absent=side===current && missing;
         const purged=!absent && key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;
-        return {text:lines.join('\n\n'),deleted:!!side.trash || purged,purged,missing:absent};
+        return {text:lines.join('\n\n'),collection,deleted:!!side.trash || purged,purged,missing:absent};
       }
       try {
         validateParts(duplicate ? key.slice(4) : key,remote);

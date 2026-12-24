@@ -1,5 +1,6 @@
 import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
-import {Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {DiagramForm} from './NoteMermaid.tsx';
+import {Workflow, Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
 import {EditorView} from '@codemirror/view';
 import type {Text} from '@codemirror/state';
 import {syntaxTree} from '@codemirror/language';
@@ -7,7 +8,7 @@ import {emptyTable} from '../../../shared/note-table.ts';
 import {MathBlock} from './MarkdownView.tsx';
 import {L, type Locale} from './i18n.ts';
 
-type Kind='headings'|'insert'|'table'|'formula';
+type Kind='mermaid'|'headings'|'insert'|'table'|'formula';
 type Menu={kind:Kind; box:DOMRect; doc:Text; at?:number};
 type Props={
   editor:RefObject<EditorView|null>; disabled:boolean; uploading:boolean; generateImage?:()=>void; locale:Locale;
@@ -108,7 +109,7 @@ function insertBlockAtCaret(view: EditorView,value:string,separate=true,at?:numb
   const left=from?'\n'.repeat(Math.max(0,gap-(before.match(/\n*$/)?.[0].length??0))):'';
   const right=separate?'\n'.repeat(Math.max(0,2-(after.match(/^\n*/)?.[0].length??0))):'';
   const block=left+value+right;
-  view.dispatch({changes:{from,insert:block},selection:{anchor:from+left.length+(value.startsWith('\x60\x60\x60')?4:value.length+(separate?2:0))},
+  view.dispatch({changes:{from,insert:block},selection:{anchor:from+left.length+(value.startsWith(fence+'\n')?4:value.length+(separate?2:0))},
     userEvent:'input.block',scrollIntoView:true});
   view.focus();
 }
@@ -175,6 +176,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,generat
   }
   const heading=tr('标题级别','Heading level'), table=tr('插入表格','Insert table'), equation=tr('插入公式','Insert formula');
   const divider=tr('分割线','Divider'), images=tr('插入图片','Insert images');
+  const diagram=tr('插入 Mermaid 流程图','Insert Mermaid diagram');
   const paragraph=tr('正文','Paragraph');
   return <>
     <div role="group" className="note-tools" aria-label={tr('格式','Formatting')}>
@@ -187,6 +189,7 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,generat
       {icon(ImagePlus,images,()=>chooseImages())}
       {generateImage && icon(WandSparkles,tr('生成图片','Generate image'),generateImage)}
       {icon(Table2,table,b=>open('table',b),'table')}
+      {icon(Workflow,diagram,b=>open('mermaid',b),'mermaid')}
       {icon(Sigma,equation,b=>open('formula',b),'formula')}
       {icon(Minus,divider,()=>{const v=editor.current;if(v)insertBlockAtCaret(v,'---')})}
     </div>
@@ -205,10 +208,12 @@ export function NoteTools({editor,locale,disabled,uploading,chooseImages,generat
         <hr/>
         <button type="button" disabled={uploading} onClick={()=>{close();chooseImages(menu.at)}}><ImagePlus size={15}/>{images}</button>
         <button type="button" onClick={()=>show({...menu,kind:'table'})}><Table2 size={15}/>{table}</button>
+        <button type="button" onClick={()=>show({...menu,kind:'mermaid'})}><Workflow size={15}/>{diagram}</button>
         <button type="button" onClick={()=>show({...menu,kind:'formula'})}><Sigma size={15}/>{equation}</button>
         <button type="button" onClick={()=>insert('---')}><Minus size={15}/>{divider}</button>
       </>}
       {menu.kind==='table'&&<TablePicker locale={locale} onPick={(rows,cols)=>insert(emptyTable(rows,cols))}/>}
+      {menu.kind==='mermaid'&&<DiagramForm locale={locale} save={insert} cancel={close}/>}
       {menu.kind==='formula'&&<FormulaPicker locale={locale} inline={menu.at===undefined}
         initial={menu.at===undefined?view.state.sliceDoc(view.state.selection.main.from,view.state.selection.main.to):''}
         onPick={(expr,display)=>{

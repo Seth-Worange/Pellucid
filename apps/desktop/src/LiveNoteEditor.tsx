@@ -18,6 +18,7 @@ import type { FloatingToolbarState } from './FloatingToolbar.tsx';
 import { locateNoteMark, noteAnchor } from '../../../shared/note-anchor.ts';
 import { MAX_NOTE_CHARS, MAX_QUOTE_CHARS, anchorPageHash, type Anchor, type Annotation } from '../../../shared/protocol.ts';
 import { DocumentMarkdown } from './MarkdownView.tsx';
+import { NoteMermaid } from './NoteMermaid.tsx';
 import { NoteImage, NoteMath, NoteTable, localImage } from './note-blocks.tsx';
 import { L, type Locale } from './i18n.ts';
 import './live-note.css';
@@ -215,7 +216,7 @@ function mountCell(parent: HTMLElement, text: string, label: string, change: (ne
 
 // Keep widgets mounted across edits, including IME composition inside a table.
 class Preview extends WidgetType {
-  constructor(readonly text: string, readonly kind: 'table' | 'math' | 'image' | 'remote', readonly settings: Settings, readonly disabled: boolean,
+  constructor(readonly text: string, readonly kind: 'mermaid' | 'table' | 'math' | 'image' | 'remote', readonly settings: Settings, readonly disabled: boolean,
     readonly block = kind==='table' || (kind==='math' && text.startsWith('$$'))) { super(); }
   get estimatedHeight() {
     if (!this.block) return -1;
@@ -223,6 +224,7 @@ class Preview extends WidgetType {
     if (measured) return measured;
     // A one-line estimate for a whole figure/table makes the scrollbar
     // jump whenever the virtual viewport first encounters the block.
+    if (this.kind==='mermaid') return 200;
     if (this.kind==='image') return 3.2*Number(this.text.match(localImage)?.[3] || 100);
     if (this.kind==='table') return (this.disabled?10:46)+40*Math.min(80,this.text.split('\n',82).length-1);
     return 48;
@@ -277,6 +279,7 @@ class Preview extends WidgetType {
       const props = { text, token, locale, disabled, replace };
       const key = disabled ? -1 : revision;
       root.render(kind === 'table' ? <NoteTable key={key} {...props} mount={mount} focusEditor={() => view.focus()} />
+        : kind === 'mermaid' ? <NoteMermaid key={key} {...props} />
         : kind === 'image' ? <NoteImage key={revision} {...props} askImage={widget.settings.askImage} />
         : kind === 'math' ? <NoteMath key={key} {...props} />
         : <DocumentMarkdown markdown={text} token={token} locale={locale} allowRemoteImages={false} onOpenExternal={openLink} />);
@@ -331,7 +334,7 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
   function render(a: number, b: number, kind: Preview['kind']) {
     blocked.push([a, b]);
     const text = doc.sliceString(a, b);
-    const block=kind==='table' || (kind==='math' && text.startsWith('$$')) ||
+    const block=kind==='mermaid' || kind==='table' || (kind==='math' && text.startsWith('$$')) ||
       (kind==='image' && !inline && doc.lineAt(a).from===a && doc.lineAt(b).to===b);
     atoms.push(Decoration.replace({widget:new Preview(text,kind,settings,state.readOnly,block),block}).range(a,b));
   }
@@ -343,10 +346,15 @@ function layout(state: EditorState, settings: Settings, inline: boolean, previou
       return false;
     }
     if (name === 'FencedCode' || name === 'CodeBlock') {
-      blocked.push([from, to]);
       const info = node.getChild('CodeInfo'), parts = node.getChildren('CodeText');
       const raw = doc.sliceString(from,to);
       const tag = info ? doc.sliceString(info.from,info.to) : '';
+      if (!inline && name==='FencedCode' && tag.trim().toLowerCase()==='mermaid' &&
+          doc.lineAt(from).from===from && node.getChildren('CodeMark').length===2) {
+        render(from,to,'mermaid');
+        return false;
+      }
+      blocked.push([from,to]);
       const code = parts.map(part => doc.sliceString(part.from,part.to)).join('');
       const snippet = previous?.get(raw) ?? styleCode(code, tag);
       snippets.set(raw, snippet);

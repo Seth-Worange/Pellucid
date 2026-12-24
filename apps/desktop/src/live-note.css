@@ -267,3 +267,16 @@ button.live-add:is(:hover,:focus-visible) { color:var(--ink);background:var(--ho
 .live-note .cell-editor .cm-editor .cm-content { padding: 0; margin: 0; max-width: none; }
 .live-note .cell-editor .cm-editor .cm-scroller { line-height: inherit; overflow: visible; }
 .live-note .cell-editor .cm-line { min-height: 1.6em; }
+
+.live-popup.live-popup-mermaid { width:min(410px,calc(100vw - 16px)); }
+.diagram-form .actions { display:flex; gap:6px; justify-content:flex-end; }
+.diagram-form .actions button { width:auto; padding-inline:14px; }
+.diagram-form textarea { min-height:84px; }
+.diagram-sample, .note-diagram { position:relative; text-align:center; min-height:48px; }
+.diagram-sample { max-height:170px; overflow:auto; color:var(--muted); }
+.diagram-sample img, .note-diagram > img { display:block; margin:auto; max-width:100%; height:auto; background:#fff; border-radius:10px; }
+.diagram-sample img { max-height:165px; }
+.note-diagram > img { max-height:65vh; }
+.note-diagram pre { text-align:left; overflow:auto; }
+.diagram-controls { display:flex; position:absolute; top:4px; right:4px; background:var(--paper); border-radius:10px; box-shadow:0 2px 8px #0001; opacity:0; }
+.note-diagram:is(:hover,:focus-within) .diagram-controls { opacity:1; }

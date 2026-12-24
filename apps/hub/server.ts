@@ -519,7 +519,13 @@ export function createHub(options: HubOptions) {
       if (input.action!=='inspect' && (running.size || parsing.size || notionExports.size || cloud.status().syncing)) {
         return reply.code(409).send({message:'请等待当前任务完成',attachmentBusy:true});
       }
-      return store.sweepAttachments(input);
+      try { return store.sweepAttachments(input); }
+      catch (error) {
+        if (error instanceof Error && error.cause==='attachmentIncomplete') {
+          return reply.code(409).send({message:'归档不完整，无法安全清理图片',attachmentIncomplete:true});
+        }
+        throw error;
+      }
     });
     api.get('/zotero', async request => {
       requireSettingsToken(request.headers['x-pellucid-settings-token']);
@@ -642,7 +648,8 @@ export function createHub(options: HubOptions) {
     });
     api.put('/collections', request => {
       const { name, next } = z.object({ name: collectionName, next: collectionName.nullable() }).parse(request.body);
-      store.library.changeCollection(name, next ?? '');
+      const error=store.library.changeCollection(name, next);
+      if (error) throw new HttpError(409, '合集路径不可用，请刷新或更换名称');
       return { ok: true };
     });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
@@ -745,8 +752,8 @@ export function createHub(options: HubOptions) {
       } finally { cleanup(); }
     });
     api.post('/notes', request => {
-      const { title } = z.object({ title: z.string().trim().min(1).max(120) }).parse(request.body);
-      const source=store.createNote(title);
+      const { title, collection } = z.object({ title: z.string().trim().min(1).max(120), collection:collectionName.optional() }).parse(request.body);
+      const source=store.createNote(title, collection);
       return { source, reading:store.reading(source.id) };
     });
     // No source, archive, saved turns, or local tools are created for side-panel chats.

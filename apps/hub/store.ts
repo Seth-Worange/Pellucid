@@ -742,11 +742,11 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     }
   }
 
-  function createNote(title: string) {
+  function createNote(title: string, collection='') {
     const id = randomUUID();
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare("INSERT INTO sources (id, kind, url, title) VALUES (?, 'markdown', ?, ?)").run(id, 'local://note/' + id, title);
+      db.prepare("INSERT INTO sources (id, kind, url, title, collection) VALUES (?, 'markdown', ?, ?, ?)").run(id, 'local://note/' + id, title, collection);
       db.prepare('UPDATE sources SET versionId = ? WHERE id = ?').run(upsertVersion(id, ''), id);
       const created = source(id);
       db.exec('COMMIT');
@@ -786,7 +786,13 @@ Rereading a paragraph makes it feel familiar. Close the page and try explaining 
 2. In Chat, ask for an example from your own field.
 3. Open **Note** and write the idea in your own words. Your note saves automatically.
 
-Use the pen for live preview or the angle brackets for Markdown source. Open **⋯ → Note font** in the note header to choose a font.
+## Create a standalone note
+
+Click **+** beside Notes and type. Click the title to rename it. Select text to highlight it or ask a question.
+
+Use the toolbar to add headings, tables and Mermaid diagrams. Choose the pen for live preview or the angle brackets for Markdown source. Open **⋯** to adjust the font, size and outline position.
+
+Right-click a collection to create a subcollection or a note inside it.
 
 ## Keep reading
 
@@ -813,7 +819,13 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
 2. 在「问答」里追问，试着让模型用你熟悉的例子解释它。
 3. 打开「笔记」，用自己的话写下理解。内容会自动保存。
 
-默认直接编辑。点笔记右上角的代码图标查看 Markdown 源码，点铅笔切回。点 **⋯ → 笔记字体** 调整字体。
+## 新建独立笔记
+
+点「全部笔记」旁的 **＋** 就能开始写。点上方标题可改名，选中文字能添加批注或提问。
+
+用工具栏插入标题、表格和 Mermaid 流程图。点右上角的代码图标查看 Markdown 源码，点铅笔切回直接编辑。点 **⋯** 调整字体、字号和目录位置。
+
+右键点击左侧合集，可以在里面新建子合集或笔记。
 
 ## 继续阅读
 

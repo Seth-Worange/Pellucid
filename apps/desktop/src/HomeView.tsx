@@ -1,3 +1,4 @@
+import { childOf, separator, validPath, within } from '../../../shared/collections.ts';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe,
@@ -36,7 +37,7 @@ interface HomeViewProps {
   onOpenSettings: (tab?: 'appearance' | 'model' | 'local' | 'export' | 'connection') => void;
   onSelectSource: (id: string) => void;
   onUpdateSource: (id: string, patch: { title?: string; url?: string; pinned?: boolean; collection?: string }) => Promise<void>;
-  onCreateCollection: (name: string) => void;
+  onCreateCollection: (name: string) => Promise<boolean>;
   onAddToCollection: (name: string) => void;
 }
 
@@ -276,13 +277,25 @@ export function HomeView({
 
   const counts = useMemo(() => catalogCounts(sources),[sources]);
   const rows = useMemo(() => sources.filter(item => matchesView(item,view)
-    && (collectionFilter==='all' || (item.collection || '').trim()===(collectionFilter==='__unfiled__' ? '' : collectionFilter)))
+    && (collectionFilter==='all' || within(item.collection?.trim()??'',collectionFilter==='__unfiled__' ? '' : collectionFilter)))
     .sort(sourceOrder(sortBy,locale)), [collectionFilter,locale,sortBy,sources,view]);
 
-  const submitNewCollection = () => {
-    const clean = newGroupName.trim();
-    if (!clean) return;
-    onCreateCollection(clean);
+  const parent=collections.includes(collectionFilter)?collectionFilter:'';
+  const clean=childOf(parent,newGroupName.trim());
+  const nameError=!newGroupName.trim()?'' : !validPath(clean)||newGroupName.includes(separator)
+    ? L(locale,'请检查名称，完整路径不能超过 60 个字符','Check the name. The full path must fit in 60 characters.')
+    : collections.includes(clean) ? L(locale,'已有同名合集','This collection already exists') : '';
+  const canCreate=!!newGroupName.trim() && !nameError;
+  useEffect(()=>{
+    if(collectionFilter!=='all' && collectionFilter!=='__unfiled__' && !collections.includes(collectionFilter)) setCollectionFilter('all');
+  },[collectionFilter,collections]);
+  const [creating,setCreating]=useState(false);
+  const submitNewCollection = async () => {
+    if (!canCreate || creating) return;
+    setCreating(true);
+    const created=await onCreateCollection(clean);
+    setCreating(false);
+    if(!created) return;
     if (sources.length) setCollectionFilter(clean);
     setNewGroupName('');
     setNewGroupOpen(false);
@@ -293,24 +306,24 @@ export function HomeView({
       className="home-new-col-form"
       onSubmit={e => {
         e.preventDefault();
-        submitNewCollection();
+        void submitNewCollection();
       }}
     >
       <input
         type="text"
         autoFocus
         aria-label={L(locale, '新合集名称', 'New collection name')}
-        value={newGroupName}
+        disabled={creating} value={newGroupName} aria-invalid={!!nameError} title={nameError||undefined}
         placeholder={L(locale, '新合集名称', 'Collection name')}
         maxLength={60}
         onChange={e => setNewGroupName(e.target.value)}
         onKeyDown={e => { if (e.key === 'Escape') { setNewGroupOpen(false); setNewGroupName(''); } }}
       />
-      <button type="submit" className="tool-btn" disabled={!newGroupName.trim()}>{L(locale, '创建', 'Add')}</button>
+      <button type="submit" className="tool-btn" disabled={!canCreate||creating} title={nameError||undefined}>{L(locale, '创建', 'Add')}</button>
     </form>
   ) : (
     <button type="button" className="tool-btn" onClick={() => setNewGroupOpen(true)}>
-      <FolderPlus size={14} /> {L(locale, '新建合集', 'New collection')}
+      <FolderPlus size={14} /> {parent?L(locale,'新建子合集','New subcollection'):L(locale, '新建合集', 'New collection')}
     </button>
   );
 

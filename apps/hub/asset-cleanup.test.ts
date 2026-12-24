@@ -134,3 +134,24 @@ test('the attachment API requires desktop credentials and a matching manual prev
   assert.equal((await call({action:'clean',protected:[],stamp:fresh.stamp})).json().removed,1);
   assert.equal(existsSync(join(dir,'assets',name)),false);
 });
+
+test('preview reports incomplete archives and resumes after repair without deleting images',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pellucid-attachment-repair-'));
+  const store=openStore(dir);
+  const name=store.saveAsset(image('capture'));
+  const markdown='![](assets/'+name+')';
+  store.capture({title:'Article',url:'https://example.org/example',markdown});
+  const hash=String(store.db.prepare('SELECT hash FROM versions').get()!.hash);
+  const file=join(dir,'archive',hash+'.md');
+  const hubToken='private';
+  store.db.close();
+  const hub=createHub({dataDir:dir,token:'pair',settingsToken:hubToken});
+  t.after(async()=>{await hub.close();rmSync(dir,{recursive:true,force:true});});
+  const call=()=>hub.inject({method:'POST',url:'/v1/storage/attachments',payload:inspect,
+    headers:{host:new URL(HUB_URL).host,authorization:'Bearer pair','x-pellucid-settings-token':hubToken}});
+  writeFileSync(file,'damaged');
+  assert.equal((await call()).json().attachmentIncomplete,true);
+  writeFileSync(file,markdown);
+  assert.equal((await call()).json().count,0);
+  assert.ok(existsSync(join(dir,'assets',name)));
+});

@@ -1,6 +1,6 @@
 {
   "name": "@pellucid/desktop",
-  "version": "0.2.12",
+  "version": "0.2.13",
   "private": true,
   "type": "module",
   "main": "electron/main.mjs",
@@ -27,6 +27,7 @@
     "eventsource-parser": "^3.0.0",
     "katex": "^0.19.1",
     "lucide-react": "^0.577.0",
+    "mermaid": "^11.17.2",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

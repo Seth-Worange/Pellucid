@@ -108,7 +108,7 @@ export function ImageActions({locale}:{locale:Locale}) {
     function imageOf(target:EventTarget|null) {
       if (!(target instanceof Element)) return null;
       if (target.closest('.image-grip, .image-sizes, .md-img-ask-btn')) return null;
-      return target.closest<HTMLImageElement>('img.asset-thumb,.prose img,.markdown img,.image-viewer img') ??
+      return target.closest<HTMLImageElement>('img.asset-thumb,.note-diagram > img,.prose img,.markdown img,.image-viewer img') ??
         target.closest('.note-image')?.querySelector('img') ?? null;
     }
     document.addEventListener('click',e=>{

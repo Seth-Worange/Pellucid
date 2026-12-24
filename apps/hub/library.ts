@@ -1,3 +1,4 @@
+import { collectionPaths, planCollectionChange } from '../../shared/collections.ts';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -150,12 +151,25 @@ export function openLibrary(db: DatabaseSync) {
         for (const name of names) add.run(name);
       });
     },
-    changeCollection(name: string, next = '') {
-      if (next === name) return;
-      transaction(db, () => {
-        if (next) db.prepare('INSERT INTO collections VALUES(?) ON CONFLICT DO NOTHING').run(next);
-        db.prepare('UPDATE sources SET collection=? WHERE collection=?').run(next, name);
-        db.prepare('DELETE FROM collections WHERE name=?').run(name);
+    changeCollection(name:string, next:string|null) {
+      return transaction(db,()=>{
+        const names=db.prepare("SELECT name FROM collections UNION SELECT collection AS name FROM sources WHERE collection<>''")
+          .all().map(row=>String(row.name));
+        const changes=planCollectionChange(collectionPaths(names),name,next);
+        if (typeof changes==='string') return changes;
+        const remove=db.prepare('DELETE FROM collections WHERE name=?');
+        const add=db.prepare('INSERT OR IGNORE INTO collections(name) VALUES(?)');
+        for (const [before,after] of changes) {
+          remove.run(before);
+          if (after) add.run(after);
+        }
+        // One scan of the library, independent of the number of subcollections.
+        // Include trashed items so restoring them can't recreate the old branch.
+        const update=db.prepare('UPDATE sources SET collection=? WHERE id=?');
+        for (const row of db.prepare("SELECT id,collection FROM sources WHERE collection<>''").all()) {
+          const target=changes.get(String(row.collection));
+          if (target!==undefined) update.run(target,row.id!);
+        }
       });
     },
     progress(id: string, digest: string) {

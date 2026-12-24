@@ -2193,3 +2193,65 @@ test('cloud endpoints need desktop credentials and cannot send data before conse
   assert.ok(!signup.body.includes('b'.repeat(56)));
   assert.deepEqual(ops.slice(-2),['/auth/v1/verify','register']);
 });
+
+test('nested collections round-trip through sync, including Mermaid, empty folders and restored notes',async t=>{
+  const a=library(t), b=library(t), {rpc}=service();
+  const first='AI/ML', child=first+' › Radar', dest='Research';
+  const source=a.store.createNote('Sensor',child);
+  const diagram='\x60\x60\x60mermaid\nflowchart LR\n  A --> B\n\x60\x60\x60';
+  a.store.saveNote(source.id,diagram,0);
+  const trash=a.store.createNote('Other',child);
+  a.store.library.addCollections([first,dest,child+' › Empty']);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  a.store.trashSource(trash.id);
+  assert.equal(b.store.noteVersion(source.id).body,diagram);
+  assert.equal(b.store.source(source.id).collection,child);
+  assert.equal(a.store.library.changeCollection(first,'ML'),undefined);
+  assert.equal(a.store.library.changeCollection('ML › Radar',dest+' › Radar'),undefined);
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.source(source.id).collection,'Research › Radar');
+  assert.deepEqual(b.store.library.collections(),['ML','Research','Research › Radar','Research › Radar › Empty']);
+  b.store.restoreSource(trash.id);
+  assert.equal(b.store.source(trash.id).collection,'Research › Radar');
+  b.store.library.changeCollection('Research › Radar',null);
+  await b.sync.sync(rpc); await a.sync.sync(rpc);
+  assert.equal(a.store.source(trash.id).collection,'Research');
+  assert.equal(a.store.source(source.id).collection,'Research');
+  assert.deepEqual(a.store.library.collections(),['ML','Research','Research › Empty']);
+  assert.equal(a.store.noteVersion(source.id).body,diagram);
+  assert.equal(a.sync.pending()+b.sync.pending(),0);
+});
+
+test('collection changes reject collisions, cycles and oversized descendants atomically',t=>{
+  const {store}=library(t);
+  const item=store.createNote('Note','A › B');
+  store.library.addCollections(['A','B','Ab','AI/ML']);
+  const before=store.library.collections();
+  assert.equal(store.library.changeCollection('A',null),'duplicate');
+  assert.equal(store.library.changeCollection('A','A › B › A'),'invalid');
+  assert.equal(store.library.changeCollection('A','x'.repeat(58)),'invalid');
+  assert.equal(store.library.changeCollection('A','Ab'),'duplicate');
+  assert.equal(store.library.changeCollection('A','Missing › A'),'missing');
+  assert.deepEqual(store.library.collections(),before);
+  assert.equal(store.source(item.id).collection,'A › B');
+  store.library.changeCollection('A','New');
+  assert.deepEqual(store.library.collections(),['AI/ML','Ab','B','New','New › B']);
+});
+
+test('concurrent moves keep local and remote destinations for review',async t=>{
+  const a=library(t),b=library(t),{rpc}=service();
+  const {id}=a.store.createNote('Note','A');
+  for(const side of [a,b]) {
+    side.sync.enable('one',false);
+    await side.sync.sync(rpc);
+  }
+  a.store.library.changeCollection('A','Left');
+  b.store.library.changeCollection('A','Right');
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  const row=b.store.db.prepare('SELECT remote FROM sync_conflicts WHERE key=?').get(id);
+  assert.equal(b.store.source(id).collection,'Right');
+  assert.equal(JSON.parse(String(row?.remote)).collection,'Left');
+});

@@ -16,7 +16,7 @@ type Connection = {locale:Locale;token:string;api:Api};
 type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
 type Command = {op:string; [key:string]:unknown};
-type Version = {text:string;deleted:boolean;purged?:boolean;missing?:boolean};
+type Version = {text:string;collection?:string;deleted:boolean;purged?:boolean;missing?:boolean};
 type Versions = {local:Version;cloud:Version & {invalid?:boolean}};
 
 function sameAccount(a?:CloudStatus,b?:CloudStatus) {
@@ -366,7 +366,9 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation &&
               <div className="sync-versions">{(['local','cloud'] as const).map(use=>
               <div key={use} className="settings-stack">
-                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].missing ? l(' · 尚未导入',' · Not imported') : compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}</strong>
+                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].missing ? l(' · 尚未导入',' · Not imported') : compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}
+                  {compare[use].collection!==undefined && <span className="sync-collection">{l('合集','Collection')} · {compare[use].collection || l('未整理','Unfiled')}</span>}
+                </strong>
                 {use==='cloud' && compare.cloud.invalid && <p className="error" role="alert">{l('云端数据格式异常，无法应用','Cloud data is invalid and cannot be applied.')}</p>}
                 {compare[use].text && <textarea rows={7} readOnly aria-label={use==='local'?l('本机版本','Local version'):l('云端版本','Cloud version')} value={compare[use].text}/>}
                 {!compare[use].missing && <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({

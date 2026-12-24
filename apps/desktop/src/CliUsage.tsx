@@ -21,7 +21,7 @@ export function useCliUsageEnabled() {
 export function CliUsageSetting({ locale }: { locale: Locale }) {
   const enabled = useCliUsageEnabled();
   return <div className="settings-card"><div className="section-head cli-usage-setting">
-    <label htmlFor={key}>{L(locale,'对话中显示 CLI 上下文与额度','Context and quota indicator')}</label>
+    <label htmlFor={key}>{L(locale,'上下文与额度','Context and quota indicator')}</label>
     <button id={key} type="button" role="switch" className="toggle-switch" aria-checked={enabled} onClick={() => {
       localStorage.setItem(key, enabled ? '0' : '1');
       window.dispatchEvent(new Event(key));

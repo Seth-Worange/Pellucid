@@ -15,7 +15,6 @@ import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, 
 import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
 import { UserGuide } from './UserGuide.tsx';
-import { setOutlineSide, useOutlineSide } from './note-outline-side.ts';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
 import { BookOpenCheck, CircleHelp, CircleUserRound, Cloud, HardDrive, Keyboard } from 'lucide-react';
 import { CloudSettings } from './CloudSettings.tsx';
@@ -243,7 +242,6 @@ export function SettingsModal({
   hasDesktopBridge, initialTab = 'general', reviewNote, signingIn, onSignIn, onGuide, onCopyToken, onPickDirectory, onReconnect, onStatusChange, onClose, apiFetch,
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const outlineSide = useOutlineSide();
   const settingsFormId = useId();
   const [settingsReady, setSettingsReady] = useState(false);
   const needsSettings = tab === 'general' || tab === 'model' || tab === 'local' || tab === 'export';
@@ -681,13 +679,6 @@ export function SettingsModal({
                             { value: 'en', label: 'English' },
                           ]}
                         />
-                      </div>
-                    </div>
-                    <div className="setting-row" role="group" aria-label={L(locale, '笔记目录', 'Note outline')}>
-                      <span className="field-title">{L(locale, '笔记目录', 'Note outline')}</span>
-                      <div className="seg-fixed">
-                        <AnimatedSegment value={outlineSide} onChange={setOutlineSide}
-                          options={[{ value: 'left', label: L(locale, '左侧', 'Left') }, { value: 'right', label: L(locale, '右侧', 'Right') }]} />
                       </div>
                     </div>
                     <div className="setting-row" role="group" aria-label={L(locale, '资料标题', 'Source titles')} inert={saving || (hasDesktopBridge && !settingsReady)}>
