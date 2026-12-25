@@ -1,3 +1,4 @@
+import { deliverSelection } from '../lib/selection-delivery';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
@@ -602,12 +603,13 @@ export default defineContentScript({
     async function saveNew(options: { color?: HighlightColor; open?: 'comment' | 'ask' }) {
       if (!selected || busy) return;
       setDisabled(true);
-      status.textContent = '保存中…';
+      status.textContent = options.open === 'ask' ? '正在打开问答…' : '保存中…';
       try {
         const anchor = anchorFor(selected, textIndex());
         if (!anchor) throw new Error('请选择不超过 3,000 字的正文');
         if (options.open === 'ask') {
-          await message({ type: 'page:ask', url: location.href, selection: anchor });
+          const request: BackgroundRequest = { type: 'page:ask', url: location.href, selection: anchor };
+          await deliverSelection(() => browser.runtime.sendMessage(request) as Promise<RequestResult<unknown> | undefined>);
           flashStatus('已发往问答');
           return;
         }

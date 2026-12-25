@@ -42,7 +42,7 @@ const citation = z.object({ id: text.max(64), sourceId: id.optional(), versionId
   kind: z.enum(['selection', 'document', 'annotation', 'insight', 'web']), text: text.max(MAX_ARCHIVE_CHARS),
   anchor: wireAnchor.optional(), url: webUrl.optional(), title: text.max(400).optional() });
 const citations = z.array(citation).max(1000);
-const revision = z.object({ question: text.max(4000), answer: reply, thinking: reply.optional(),
+const revision = z.object({ question: text.max(4000), answer: reply, thinking: reply.optional(), durationMs: z.int().nonnegative().optional(),
   citations, createdAt: timestamp.optional(), selection: wireAnchor.nullable().optional() });
 const provenance = z.object({ turnIds: z.array(id).max(100), questions: z.array(text.max(4000)).max(100).optional(),
   revisionKeys: z.array(digest).max(100).optional(), citations });
@@ -53,7 +53,7 @@ const material = z.object({ id: digest, kind: z.enum(['excerpt', 'annotation', '
 const children = {
   annotations: z.object({ id, versionId: id, anchor: serialized(wireAnchor), color: z.enum(HIGHLIGHT_COLORS), comment: text.max(8000) }),
   chat_sessions: z.object({ id, title: shortTitle, auto_title: shortTitle, created_at: timestamp.nullable() }),
-  turns: z.object({ id, question: text.max(4000), answer: reply, thinking: reply.nullable(), citations: serialized(citations), selection: serialized(wireAnchor.nullable()).nullable(),
+  turns: z.object({ id, question: text.max(4000), answer: reply, thinking: reply.nullable(), duration_ms: z.int().nonnegative().optional(), citations: serialized(citations), selection: serialized(wireAnchor.nullable()).nullable(),
     revisions: serialized(z.array(revision).max(20)).nullable(), active_revision: z.number().int().min(0).max(19).nullable(), created_at: timestamp.nullable(), session_id: id.nullable() }),
   insights: z.object({ id, turnId: id, text: reply, answer_snapshot: serialized(revision.pick({ question: true, citations: true, createdAt: true }).nullable()).nullable() }),
   knowledge_cards: z.object({ id, text: reply, provenance: serialized(provenance), evidence: serialized(z.array(evidence).max(100)).nullable() }),
@@ -257,6 +257,8 @@ export function snapshot(store: Store, key: string): Parts {
     const columns = Object.keys(schema.shape).join(',');
     for (const row of db.prepare('SELECT ' + columns + ' FROM ' + table + ' WHERE ' + scope(table) + ' ORDER BY rowid').iterate(key)) {
       if (!chats && JSON.parse(String(row.anchor)).chat) continue;
+      // Keep fingerprints of pre-timing replies stable across upgrades.
+      if (table === 'turns' && row.duration_ms === null) delete row.duration_ms;
       parts[table + ':' + row.id] = JSON.stringify(schema.parse(row));
     }
   }
@@ -484,7 +486,7 @@ function applyDocument(store: Store, key: string, parts: Parts) {
       if (table === 'annotations' && !Object.hasOwn(parts, 'version:' + row.versionId)) throw Error('unrelated version');
       if (table === 'turns' && row.session_id && !Object.hasOwn(parts,'chat_sessions:' + row.session_id)) throw Error('unrelated session');
       if (table === 'insights' && !Object.hasOwn(parts,'turns:' + row.turnId)) throw Error('unrelated turn');
-      insert.run(...fields.map(c => row[c]!));
+      insert.run(...fields.map(c => c === 'duration_ms' ? row[c] ?? null : row[c]!));
     }
   }
   if (affected.has('drawing')) {

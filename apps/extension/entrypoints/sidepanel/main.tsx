@@ -1,3 +1,7 @@
+import { ReasoningMenu } from '../../../../shared/ReasoningMenu.tsx';
+import { chatModelOptions } from '../../../../shared/chat-model.ts';
+import type { ReasoningEffort } from '../../../../shared/protocol.ts';
+import { QuestionSelection, ReplyDuration, WaitTime } from '../../../../shared/TurnContext.tsx';
 import { CustomSelect } from '../../../../shared/CustomSelect.tsx';
 import { GlassAdjustments } from '../../../../shared/GlassAdjustments.tsx';
 import { createChatPreview, type ChatPreview } from '../../../../shared/chat-preview.ts';
@@ -142,18 +146,25 @@ function Panel() {
   const [connected, setConnected] = useState(false);
   const [status, setStatus] = useState<HubStatus>();
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState<ReasoningEffort>();
   const [quickRequest, setQuickRequest] = useState(0);
   const models = [...(status?.aiFavoriteModels ?? [])];
   if (status?.aiModel && !models.some(item => item.id === status.aiModel)) models.unshift({ id: status.aiModel });
   const selectedModel = models.some(item => item.id === model) ? model : '';
+  const activeModel = selectedModel || status?.aiModel || '';
+  const options = status && chatModelOptions(status, activeModel, effort ?? status.aiReasoningEffort ?? 'auto');
   const chatProps = {
-    ai: !!status?.aiEnabled, model: selectedModel, quickRequest,
-    modelPicker: <CustomSelect className="chat-model-select" ariaLabel="选择模型" size="sm" typeAhead
+    ai: !!status?.aiEnabled, model: selectedModel ? options?.requestModel ?? '' : '', quickRequest,
+    reasoningEffort: options?.requestEffort,
+    modelPicker: <><CustomSelect className="chat-model-select" ariaLabel="选择模型" size="sm" typeAhead
       value={selectedModel} onChange={setModel}
       options={[
         { value: '', label: models.find(item => item.id === status?.aiModel)?.label || status?.aiModel || '默认模型' },
         ...models.filter(item => item.id !== status?.aiModel).map(item => ({ value: item.id, label: item.label || item.id })),
-      ]}/>,
+      ]}/>
+      {!!options?.effortLevels?.length && <ReasoningMenu key={activeModel} locale="zh" value={options.requestEffort}
+        levels={options.effortLevels} modelLabel={models.find(m=>m.id === activeModel)?.label || activeModel || '默认模型'} onChange={setEffort}/>}
+    </>,
   };
   useEffect(() => {
     if (!connected || !token) return;
@@ -165,7 +176,7 @@ function Panel() {
   }, [connected, token]);
   const [view, setView] = useState<'page' | 'library' | 'settings'>('page');
   const [pinned, setPinned] = useState<{id:string; note:boolean} | null>(null);
-  const [libraryType,setLibraryType] = useState<LibraryType>('all');
+  const [libraryType,setLibraryType] = useState<LibraryType>('sources');
   const [error, setError] = useState('');
   const [modeNotice, setModeNotice] = useState('');
   const [page, setPage] = useState<ActivePage | null>(null);
@@ -694,8 +705,8 @@ function LibraryView({ token, type, onType, onSelect, onRemove }: {
   </section>;
 }
 
-function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, quickRequest, onQuickOpen, interactiveVisuals, onBack }: {
-  visible: boolean; model: string; modelPicker: ReactNode; quickRequest: number; onQuickOpen: () => void;
+function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, reasoningEffort, quickRequest, onQuickOpen, interactiveVisuals, onBack }: {
+  visible: boolean; model: string; modelPicker: ReactNode; reasoningEffort?: ReasoningEffort; quickRequest: number; onQuickOpen: () => void;
   page: ActivePage | null; pinned:{id:string;note:boolean}|null; token: string; ai: boolean; interactiveVisuals: boolean; onBack?: () => void;
 }) {
   const sourceId = pinned?.id;
@@ -836,8 +847,11 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, qu
       }
     }
 
+    let current = true, selectionChanged = false, focusChanged = false;
     const changed: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
       if (area !== 'session' || !isLiveTab || !page) return;
+      if (changes[selectionKey]) selectionChanged = true;
+      if (changes[focusKey]) focusChanged = true;
       if (changes[selectionKey]) acceptSelection(changes[selectionKey].newValue as Parameters<typeof acceptSelection>[0]);
       if (changes[focusKey]) acceptFocus(changes[focusKey].newValue as Parameters<typeof acceptFocus>[0]);
       if (changes[`page:${page.id}`]) refresh();
@@ -845,12 +859,14 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, qu
     browser.storage.onChanged.addListener(changed);
     if (isLiveTab && page) {
       void browser.storage.session.get([selectionKey, focusKey]).then(values => {
-        acceptSelection(values[selectionKey] as Parameters<typeof acceptSelection>[0]);
-        acceptFocus(values[focusKey] as Parameters<typeof acceptFocus>[0]);
+        if (!current) return;
+        if (!selectionChanged) acceptSelection(values[selectionKey] as Parameters<typeof acceptSelection>[0]);
+        if (!focusChanged) acceptFocus(values[focusKey] as Parameters<typeof acceptFocus>[0]);
       });
     }
     refresh();
     return () => {
+      current = false;
       browser.storage.onChanged.removeListener(changed);
       pendingStream.current?.abort();
     };
@@ -1001,7 +1017,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, qu
       selection: usedSelection,
       mode: 'qa',
       interactiveVisuals,
-      model: model || undefined,
+      model: model || undefined, reasoningEffort,
       ...(quick ? { ephemeral: true, temporaryHistory: temporaryTurns.slice(-6).map(turn => ({
         question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1200),
       })) } : activeSessionId ? { sessionId: activeSessionId } : {}),
@@ -1018,7 +1034,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, qu
       pendingStream.current = controller;
       setAskStatus('正在思考…');
       preview.finish();
-      let showingAnswer = false;
+      let stage = 'waiting';
       let finished = false;
       try {
         if (quick && usePage && page && isLiveTab) {
@@ -1032,13 +1048,13 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, qu
         await consumeSSE<AnswerEvent>(response, event => {
           controller.signal.throwIfAborted();
           if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'status') { showingAnswer = false; setAskStatus(event.text); }
+          if (event.type === 'status' && event.text) { stage = 'tool'; setAskStatus(event.text); }
           if (event.type === 'thinking') {
-            if (!showingAnswer) setAskStatus('正在深度思考…');
+            if (stage !== 'thinking') { stage = 'thinking'; setAskStatus('正在处理…'); }
             preview.append('thinking', event.text);
           }
           if (event.type === 'delta') {
-            if (!showingAnswer) { showingAnswer = true; setAskStatus('正在回答…'); }
+            if (stage !== 'answer') { stage = 'answer'; setAskStatus('正在回答…'); }
             preview.append('delta', event.text);
           }
           if (event.type === 'done') {
@@ -2037,18 +2053,17 @@ const ChatTurnCard = memo(function ChatTurnCard({
   return <article className="chat-turn">
     <div className="chat-user-row">
       <div className="chat-user-stack">
-        {turn.selection?.exact && (
-          <div className="chat-user-quote" title={turn.selection.exact}>{turn.selection.exact}</div>
-        )}
+        <QuestionSelection selection={turn.selection} renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片"/>}/>
         <ChatPassage className="chat-user-bubble" turn={turn} part="question">{turn.question}</ChatPassage>
       </div>
     </div>
 
     <div className="chat-ai-row">
       <div className="chat-ai-body">
+        <ReplyDuration ms={turn.durationMs}/>
         {turn.thinking?.trim() && (
           <details className="chat-thinking">
-            <summary>思考过程</summary>
+            <summary>处理过程</summary>
             <div className="chat-thinking-body">{turn.thinking}</div>
           </details>
         )}
@@ -2293,7 +2308,7 @@ function PanelLiveReply({ preview, streaming, pendingQuestion, pendingSelection,
     {pendingQuestion && (
       <div className="chat-user-row">
         <div className="chat-user-stack">
-          {pendingSelection && <div className="chat-user-quote">{pendingSelection.exact}</div>}
+          <QuestionSelection selection={pendingSelection} renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片"/>}/>
           <div className="chat-user-bubble">{pendingQuestion}</div>
         </div>
       </div>
@@ -2302,12 +2317,12 @@ function PanelLiveReply({ preview, streaming, pendingQuestion, pendingSelection,
       {askStatus && (
         <div className="chat-live-status" role="status">
           <span className="ai-live-dot" aria-hidden="true" />
-          <span className="ai-shimmer-text">{askStatus}</span>
+          <span className="ai-shimmer-text">{askStatus}<WaitTime locale="zh"/></span>
         </div>
       )}
       {partialThinking && (
         <details className="chat-thinking" open={!partial}>
-          <summary>{partial ? '思考过程' : '正在思考…'}</summary>
+          <summary>处理过程</summary>
           <div className="chat-thinking-body">{partialThinking}</div>
         </details>
       )}

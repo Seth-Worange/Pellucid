@@ -1,3 +1,5 @@
+import { ReplyDuration } from '../../../shared/TurnContext.tsx';
+import { StreamingReplyBody, ThinkingBlock } from './LiveReply.tsx';
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, FilePenLine, Folder, Info, Sparkles, X } from 'lucide-react';
 import { isStandaloneNote, type Citation, type HubStatus, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
@@ -29,7 +31,7 @@ export default function CollectionResearch({
   const ids = useMemo(() => sources.filter(s => selected.has(s.id)).map(s => s.id), [sources, selected]);
   const models = useChatModel(status, token, onStatusChange);
   const research = useCollectionResearch({token, collectionId, path, locale}, ids, models);
-  const { question, setQuestion, turns, pending, error, preview, running, saving, busy, canAsk, clearError } = research;
+  const { question, setQuestion, turns, pending, error, preview, streamStatus, running, saving, busy, canAsk, clearError } = research;
   const [citation, setCitation] = useState<Citation>();
   const excerpt = citation && turns.some(turn => turn.citations.includes(citation)) ? citation : undefined;
   const inspect = useCallback((c: Citation) => setCitation(old => old === c ? undefined : c), []);
@@ -102,9 +104,9 @@ export default function CollectionResearch({
             </div>)}
             {running && <div className="chat-turn">
               <QuestionBubble locale={locale} text={pending}/>
-              <div className="chat-ai-row"><div className="chat-ai-body research-stream" aria-busy="true">
-                {preview || tr('正在分析…', 'Analyzing…')}
-              </div></div>
+              <div className="chat-ai-row">
+                <StreamingReplyBody active={visible} locale={locale} preview={preview} streamStatus={streamStatus}/>
+              </div>
             </div>}
           </ChatStage>
           {excerpt && <div className="research-excerpt">
@@ -140,6 +142,8 @@ const ResearchAnswer = memo(function ResearchAnswer({turn, locale, sources, exce
   turn: ResearchResult; locale: Locale; sources: SourceSummary[]; excerpt?: Citation; inspect: (c: Citation) => void;
 }) {
   return <>
+    <ReplyDuration ms={turn.durationMs} english={locale==='en'}/>
+    {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking}/>}
     <RichText text={turn.answer} citations={turn.citations} locale={locale} onCite={inspect}/>
     {!!turn.skipped.length && <p className="muted">{L(locale, '无可用正文，已跳过', 'Skipped without text')} · {
       sources.filter(s => turn.skipped.includes(s.id)).map(s => s.title).join('、')}</p>}

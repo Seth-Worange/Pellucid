@@ -1,4 +1,4 @@
-import { useComposerPopover } from './useComposerPopover.ts';
+import { useComposerPopover } from '../../../shared/useComposerPopover.ts';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { CliUsage } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';

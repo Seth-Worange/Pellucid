@@ -152,3 +152,37 @@ test('note anchors retain UTF-16 offsets and do not guess between duplicated par
   assert.equal(locateNoteMark('rewritten',a),undefined);
   assert.equal(noteAnchor(body,0,0),undefined);
 });
+
+test('Codex retries only named overrides and requires disabled servers before starting a thread', async () => {
+  for (const name of ['personal', 'unsafe.name']) {
+    const blocked = mock({}, { mcp_servers: { [name]: {} } });
+    assert.equal(await blocked.session.start(), false);
+    assert.deepEqual(blocked.session.disableServers, name === 'personal' ? [name] : []);
+    assert.ok(!blocked.requests.some(r => r.method === 'thread/start'));
+    blocked.session.close();
+  }
+  const { session } = mock({}, { mcp_servers: { personal: { enabled: false } } });
+  assert.ok(await session.start());
+  session.close();
+});
+
+test('Codex streams commentary and public summary tails once, ignoring raw reasoning', async () => {
+  const { session, notify, complete } = mock();
+  assert.ok(await session.start());
+  const turn = session.run('question');
+  const first = turn.next();
+  notify('item/reasoning/textDelta', { itemId: 'r', delta: 'private' });
+  notify('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 0, delta: 'Checking' });
+  assert.deepEqual((await first).value, { kind: 'thinking', text: 'Checking' });
+  notify('item/completed', { item: { type: 'reasoning', id: 'r', summary: ['Checking.', 'Done'], content: ['private'] } });
+  notify('item/started', { item: { type: 'agentMessage', phase: 'commentary', id: 'c' } });
+  notify('item/agentMessage/delta', { itemId: 'c', delta: 'Writing' });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'c', text: 'Writing' } });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'a', text: 'Answer' } });
+  complete();
+  assert.deepEqual(await collect(turn), [
+    {kind:'thinking', text:'.'}, {kind:'thinking', text:'\n\nDone'},
+    {kind:'thinking', text:'\n\nWriting'}, {kind:'text', text:'Answer'},
+  ]);
+  session.close();
+});

@@ -1,3 +1,5 @@
+import { ThinkingBlock, InterruptedReply, StreamingReplyBody } from './LiveReply.tsx';
+import { QuestionSelection, ReplyDuration } from '../../../shared/TurnContext.tsx';
 import { ChatComposer } from './ChatComposer.tsx';
 import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
 import type { ChatModel } from './useChatModel.ts';
@@ -9,9 +11,9 @@ import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
 import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowUp, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, ExternalLink,
+  AlertCircle, ArrowUp, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Trash2, X,
 } from 'lucide-react';
 import type {
@@ -522,12 +524,7 @@ export function ChatPanel({
               {pendingQuestion && (
                 <div className="chat-user-row">
                   <div className="chat-user-stack">
-                    {pendingSelection && (
-                      <div className="chat-user-quote">
-                        {pendingSelection.page ? `p.${pendingSelection.page} · ` : ''}
-                        {pendingSelection.exact.slice(0, 96)}{pendingSelection.exact.length > 96 ? '…' : ''}
-                      </div>
-                    )}
+                    <QuestionSelection selection={pendingSelection} english={locale==='en'} renderImage={asset => <AssetImage asset={asset} token={token} locale={locale} alt={L(locale,'提问图片','Attached image')}/>}/>
                     <div className="chat-user-bubble">{pendingQuestion}</div>
                     <div className="chat-user-toolbar">
                       <ChatCopyButton text={pendingQuestion} locale={locale}/>
@@ -694,129 +691,6 @@ export function ChatPanel({
   );
 }
 
-// Keep ticking even when a local CLI buffers its next message. Only this span repaints.
-function WaitTime({ locale, since }: { locale: Locale; since?: number }) {
-  const [start] = useState(() => since ?? performance.now());
-  const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - start) / 1000));
-  useEffect(() => {
-    const tick = () => setSeconds(Math.floor((performance.now() - start) / 1000));
-    const timer = window.setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
-    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
-  }, [start]);
-  return seconds > 0 ? <span className="tabular" aria-hidden="true"> · {seconds}{L(locale,' 秒','s')}</span> : null;
-}
-
-function ThinkingBlock({ locale, text, live, seconds }: { locale: Locale; text: string; live?: boolean; seconds?: number }) {
-  const [open, setOpen] = useState(Boolean(live));
-  const userToggledRef = useRef(false);
-
-  useEffect(() => {
-    if (!userToggledRef.current) setOpen(Boolean(live));
-  }, [live]);
-
-  return (
-    <div className={`thinking-card${live ? ' is-live' : ''}`}>
-      <button
-        type="button"
-        className="thinking-toggle"
-        aria-expanded={open}
-        onClick={() => { userToggledRef.current = true; setOpen(v => !v); }}
-      >
-        {live && <span className="ai-live-dot" aria-hidden="true" />}
-        <span className={live ? 'ai-shimmer-text' : undefined}>
-          {live
-            ? <>{L(locale, '正在推理', 'Thinking')}<WaitTime locale={locale} /></>
-            : L(locale, `推理过程${seconds ? ` · ${seconds} 秒` : ''}`, `Thought process${seconds ? ` · ${seconds}s` : ''}`)}
-        </span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-      </button>
-      <div className="collapse" data-open={open}>
-        <div className="collapse-inner">
-          <div className="thinking-body">{text}</div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-const liveCitations: Citation[] = [];
-const ignoreCitation = () => {};
-
-function InterruptedReply({ preview, locale }: { preview: ChatPreview; locale: Locale }) {
-  const { text } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
-  return text && <details className="chat-interrupted-answer" open>
-    <summary>{L(locale, '已收到的回复', 'Partial reply')}</summary>
-    <RichText locale={locale} text={text} citations={liveCitations} onCite={ignoreCitation} streaming />
-  </details>;
-}
-
-const pausedSubscription = () => () => {};
-
-function StreamingReplyBody({
-  active, locale, streamStatus, streamSteps, preview,
-}: {
-  active: boolean;
-  locale: Locale;
-  streamStatus?: string;
-  streamSteps?: string[];
-  preview: ChatPreview;
-}) {
-  const { text: partial, thinking: partialThinking, seconds: thinkingSeconds } = useSyncExternalStore(active ? preview.subscribe : pausedSubscription, preview.getSnapshot);
-  const [started] = useState(() => performance.now());
-  if (!active) return null;
-  const waiting = (!partialThinking || !!partial) && <WaitTime locale={locale} since={started} />;
-  return (
-    <div className="chat-ai-body">
-      {(streamSteps?.length || streamStatus) ? (
-        (streamSteps && streamSteps.length > 1) || (streamSteps && streamSteps.length > 0 && !streamStatus) ? (
-          <div className="stream-steps-card" aria-label={L(locale, 'Agent 执行步骤', 'Agent execution steps')}>
-            {streamSteps.map((step, i) => {
-              const isActive = Boolean(streamStatus) && i === streamSteps.length - 1 && step === streamStatus;
-              return (
-                <div key={`${i}-${step}`} className={`stream-step-item${isActive ? ' active' : ''}`}>
-                  {isActive ? <span className="ai-live-dot" aria-hidden="true" /> : <Check size={12} />}
-                  <span className={isActive ? 'ai-shimmer-text' : undefined}>{step}{isActive && waiting}</span>
-                </div>
-              );
-            })}
-            {streamStatus && !streamSteps.includes(streamStatus) && (
-              <div className="stream-step-item active">
-                <span className="ai-live-dot" aria-hidden="true" />
-                <span className="ai-shimmer-text">{streamStatus}{waiting}</span>
-              </div>
-            )}
-          </div>
-        ) : streamStatus ? (
-          <div className="stream-status-pill">
-            <span className="ai-live-dot" aria-hidden="true" />
-            <span className="ai-shimmer-text">{streamStatus}{waiting}</span>
-          </div>
-        ) : null
-      ) : null}
-      {partialThinking && (
-        <ThinkingBlock
-          locale={locale}
-          text={partialThinking}
-          live={!partial}
-          seconds={thinkingSeconds}
-        />
-      )}
-      {partial ? (
-        <>
-          <RichText locale={locale} text={partial} citations={liveCitations} onCite={ignoreCitation} streaming />
-          <span className="stream-cursor" aria-hidden="true" />
-        </>
-      ) : !partialThinking && !streamStatus ? (
-        <span className="thinking-live-row" role="status">
-          <span className="ai-pulse-dots" aria-hidden="true"><i /><i /><i /></span>
-          <span className="ai-shimmer-text">{L(locale, '正在准备回答…', 'Preparing response…')}{waiting}</span>
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 const ChatTurnItem = memo(function ChatTurnItem({
   token, locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
   live, isReplacing, liveQuestion, streamStatus, streamSteps, preview,
@@ -898,6 +772,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
     <div className="chat-turn">
       <div className="chat-user-row">
         <div className={`chat-user-stack${editing ? ' is-editing' : ''}`}>
+          <QuestionSelection selection={turn.selection} english={locale==='en'} renderImage={asset => <AssetImage asset={asset} token={token} locale={locale} alt={L(locale,'提问图片','Attached image')}/>}/>
           {editing ? (
             <div className="chat-user-edit-box">
               <textarea
@@ -976,6 +851,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
           />
         ) : (
           <div className="chat-ai-body">
+            <ReplyDuration ms={turn.durationMs} english={locale==='en'}/>
             {turn.thinking && <ThinkingBlock locale={locale} text={turn.thinking} />}
             {canRegenerate && recoverScene && <ChatRecoveryAction busy={busy} en={locale === 'en'} onClick={() => onRegenerate(turn, 'scene')} />}
             <div ref={answerRef}><ChatPassage turn={turn} part="answer">

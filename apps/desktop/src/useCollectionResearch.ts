@@ -1,3 +1,4 @@
+import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type ResearchEvidence, researchMarkdown } from '../../../shared/collection-research.ts';
 import type { Reading, SynthesizeEvent } from '../../../shared/protocol.ts';
@@ -5,7 +6,7 @@ import { api, consumeSSE, hubRequest } from './hub-client.ts';
 import { L, type Locale } from './i18n.ts';
 import type { ChatModel } from './useChatModel.ts';
 
-export type ResearchResult = ResearchEvidence & { question: string; answer: string };
+export type ResearchResult = ResearchEvidence & { question: string; answer: string; durationMs?: number; thinking?: string };
 type Thread = { scope: string; turns: ResearchResult[] };
 type Options = { token: string; collectionId: string; path: string; locale: Locale };
 
@@ -13,7 +14,8 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
   const [question, setQuestion] = useState('');
   const [thread, setThread] = useState<Thread>();
   const [pending, setPending] = useState('');
-  const [preview, setPreview] = useState('');
+  const [preview] = useState(createChatPreview);
+  const [streamStatus, setStreamStatus] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const active = useRef<AbortController>(undefined);
@@ -33,13 +35,14 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     active.current = controller;
     setPending(prompt);
     setError('');
-    setPreview('');
+    preview.finish();
+    setStreamStatus('');
     const fromDraft = text === question;
     if (fromDraft) setQuestion('');
     const history = turns.slice(-2).map(({question, answer}) => ({question, answer: answer.slice(0, 2400)}));
     const { requestModel, requestEffort, usageEnabled, setCliUsage } = models;
     setCliUsage(undefined);
-    let answer = '', done = false, frame = 0;
+    let thinking = '', done = false, showingStatus = false;
     try {
       const response = await hubRequest('/v1/collections/research', token, {
         method: 'POST', signal: controller.signal,
@@ -52,12 +55,14 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
         if (controller.signal.aborted) return false;
         if (event.type === 'error') throw Error(event.message);
         if (event.type === 'usage' && usageEnabled) setCliUsage(prev => ({ ...prev, ...event.usage }));
-        if (event.type === 'delta') {
-          answer += event.text;
-          if (!frame) frame = requestAnimationFrame(() => { frame = 0; setPreview(answer); });
+        if (event.type === 'status') { showingStatus = true; setStreamStatus(event.text); }
+        if (event.type === 'thinking' || event.type === 'delta') {
+          if (event.type === 'thinking') thinking += event.text;
+          if (showingStatus) { showingStatus = false; setStreamStatus(''); }
+          preview.append(event.type, event.text);
         }
         if (event.type === 'done' && event.evidence) {
-          const result = { ...event.evidence, answer: event.note, question: prompt };
+          const result = { ...event.evidence, answer: event.note, question: prompt, thinking, durationMs: event.durationMs };
           setThread({ scope, turns: [...turns, result] });
           if (usageEnabled) setCliUsage(prev => prev ?? {});
           done = true;
@@ -68,11 +73,10 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     } catch (err) {
       if (!controller.signal.aborted) setError((err as Error).message);
     } finally {
-      cancelAnimationFrame(frame);
+      preview.finish();
       if (!done && fromDraft) setQuestion(next => next || text);
       active.current = undefined;
       setPending('');
-      setPreview('');
     }
   }
 
@@ -89,6 +93,6 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     } catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   }
-  return { question, setQuestion, turns, pending, error, preview, running, saving, busy, canAsk,
+  return { question, setQuestion, turns, pending, error, preview, streamStatus, running, saving, busy, canAsk,
     submit, save, stop: () => active.current?.abort(), clearError };
 }

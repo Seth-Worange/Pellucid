@@ -677,7 +677,7 @@ test('a delta uses the advertised snapshot, appends turns once and preserves edi
   await b.sync.sync(rpc);
   b.store.db.exec("CREATE TEMP TRIGGER prevent_rebuild BEFORE DELETE ON turns BEGIN SELECT RAISE(ABORT,'old turn deleted'); END");
   const next=randomUUID();
-  a.store.saveTurn(id,{id:next,question:'second',answer:'second answer',citations:[]});
+  a.store.saveTurn(id,{id:next,question:'second',answer:'second answer',durationMs:4321,citations:[]});
   a.store.db.prepare("UPDATE turns SET created_at='2099-01-01T00:00:00.000Z' WHERE id=?").run(next);
   await a.sync.sync(rpc);
   const cursor=b.sync.state().cursor;
@@ -698,6 +698,7 @@ test('a delta uses the advertised snapshot, appends turns once and preserves edi
   await b.sync.sync(rpc);
   assert.equal(rows.get(id)?.body.note,'edited while loading');
   assert.deepEqual(b.store.reading(id).turns.map(t=>t.id),[turn,next]);
+  assert.deepEqual(b.store.reading(id).turns.map(t=>t.durationMs),[undefined,4321]);
   assert.equal(b.store.db.prepare('SELECT count(*) n FROM sync_conflicts').get()?.n,0);
 });
 

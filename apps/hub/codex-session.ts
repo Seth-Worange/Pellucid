@@ -60,6 +60,7 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
   const stream=lines[Symbol.asyncIterator]();
   child.stderr.resume();
   let disposed=false, sent=false, ready=false, thread='', turn=0, abortTimer:NodeJS.Timeout|undefined;
+  let disableServers: string[] = [];
   function close() {
     if (disposed) return;
     disposed=true;
@@ -97,8 +98,17 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
         if (options.image) send(3,'modelProvider/capabilities/read');
       } else if (id===2) {
         const cfg=result?.config;
-        if (!cfg || Object.keys(cfg.mcp_servers ?? {}).length || cfg.openai_base_url ||
-          cfg.model_providers?.openai || cfg.notify?.length || cfg.model_instructions_file) break;
+        if (!cfg || cfg.openai_base_url || cfg.model_providers?.openai || cfg.notify?.length || cfg.model_instructions_file) break;
+        // An empty table override can merge with the user's table. Never start
+        // a thread until the effective config confirms every server is off.
+        const servers = Object.entries(cfg.mcp_servers ?? {});
+        if (servers.some(([, server]) => !server || typeof server !== 'object' ||
+          !('enabled' in server) || server.enabled !== false)) {
+          if (servers.length <= 32 && servers.every(([key]) => /^[a-zA-Z0-9_-]{1,80}$/.test(key))) {
+            disableServers = servers.map(([key]) => key);
+          }
+          break;
+        }
         configOK=true;
       } else if (id===3) {
         if (!result?.imageGeneration) throw new HttpError(400,'当前 Codex 服务不支持生成图片');
@@ -137,6 +147,8 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
     const outputs=new Map<string,string>();
     let lastWindow = '';
     const commentary=new Set<string>();
+    const summaries = new Map<string, string>();
+    let hasProgress = false;
     let hasText=false, image:string|undefined, turnId:string|undefined;
     while (!disposed) {
       const {value,done}=await stream.next();
@@ -184,10 +196,26 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
         if (!delta) continue;
         const kind=commentary.has(key) || item?.phase==='commentary'?'thinking':'text';
         outputs.set(key,prev+delta);
-        yield {kind,text:(kind==='text' && hasText && !prev?'\n\n':'')+delta};
+        const separate = !prev && (kind === 'text' ? hasText : hasProgress);
+        yield {kind,text:(separate ? '\n\n' : '') + delta};
+        if (kind === 'thinking') hasProgress = true;
         if (kind==='text') hasText=true;
-      } else if (method==='item/reasoning/summaryTextDelta' && typeof p.delta==='string') {
-        yield {kind:'thinking',text:p.delta};
+      } else if (!options.image && (method === 'item/reasoning/summaryTextDelta' ||
+        (method === 'item/completed' && item?.type === 'reasoning' && Array.isArray(item.summary)))) {
+        // Only public summaries. Completed items may repeat streamed text or add a missing tail.
+        const snapshot = method === 'item/completed';
+        const parts = snapshot ? item.summary : [p.delta];
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i];
+          if (typeof part !== 'string') continue;
+          const key = snapshot ? item.id + ':' + i : p.itemId + ':' + (p.summaryIndex ?? 0);
+          const previous = summaries.get(key) ?? '';
+          const delta = snapshot ? (part.startsWith(previous) ? part.slice(previous.length) : '') : part;
+          if (!delta) continue;
+          summaries.set(key, previous + delta);
+          yield { kind: 'thinking', text: (hasProgress && !previous ? '\n\n' : '') + delta };
+          hasProgress = true;
+        }
       } else if (method==='error' && p.willRetry) {
         yield {kind:'status',text:'Codex 正在重新连接…'};
       } else if (method==='turn/completed' && (!turnId || turnId===p.turn?.id)) {
@@ -202,5 +230,5 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
     signal.throwIfAborted();
     throw new HttpError(502,'Codex 连接中断，未自动重复发送');
   }
-  return { start, run, close };
+  return { start, run, close, get disableServers() { return disableServers; } };
 }

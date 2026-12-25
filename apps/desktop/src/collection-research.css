@@ -33,7 +33,6 @@
 .research-work .chat-stream-content:has(.chat-empty-state:only-child) { margin-block: auto; padding-block: 10px; }
 .research-work .chat-composer-wrap { background: transparent; padding: 10px 8px 6px 12px; }
 .research-work .md-table th { min-width: 6em; }
-.research-stream { white-space: pre-wrap; line-height: 1.7; }
 .research-refs { margin-block: 8px; }
 .research-refs summary { color: var(--ink-secondary); font-size: .92rem; cursor: pointer; }
 .research-refs > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }

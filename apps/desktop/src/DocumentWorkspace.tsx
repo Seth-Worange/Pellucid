@@ -939,11 +939,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               if (t.id !== targetId) return t;
               const prevRevs = t.revisions?.length
                 ? t.revisions
-                : [{ question: t.question, answer: t.answer, selection: t.selection, thinking: t.thinking, citations: t.citations, createdAt: t.createdAt }];
+                : [{ question: t.question, answer: t.answer, selection: t.selection, thinking: t.thinking, durationMs: t.durationMs, citations: t.citations, createdAt: t.createdAt }];
               const nextRev = {
                 selection: doneTurn.selection,
                 question: doneTurn.question,
                 answer: doneTurn.answer,
+                durationMs: doneTurn.durationMs,
                 ...(doneTurn.thinking ? { thinking: doneTurn.thinking } : {}),
                 citations: doneTurn.citations,
                 createdAt: doneTurn.createdAt,
@@ -1259,6 +1260,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           selection: rev.selection,
           answer: rev.answer,
           thinking: rev.thinking,
+          durationMs: rev.durationMs,
           citations: rev.citations,
           createdAt: rev.createdAt ?? t.createdAt,
           activeRevision: index,

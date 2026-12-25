@@ -338,6 +338,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   db.exec("UPDATE sources SET parse_status = 'failed' WHERE parse_status = 'parsing'");
   ensureColumn(db, 'annotations', 'color', "TEXT NOT NULL DEFAULT 'amber'");
   ensureColumn(db, 'turns', 'thinking', 'TEXT');
+  ensureColumn(db, 'turns', 'duration_ms', 'INTEGER');
   ensureColumn(db, 'turns', 'selection', 'TEXT');
   ensureColumn(db, 'turns', 'revisions', 'TEXT');
   ensureColumn(db, 'turns', 'active_revision', 'INTEGER');
@@ -561,7 +562,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
 
   function turns(id: string, turnIds?: string[]): Turn[] {
     const filter = turnIds ? ` AND id IN (${turnIds.map(() => '?').join(',')})` : '';
-    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid`).all(id, ...(turnIds ?? []));
+    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, duration_ms, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid`).all(id, ...(turnIds ?? []));
     return rows.map(row => {
       const revisions = parseRevisions(row.revisions);
       const hasMulti = revisions && revisions.length > 1;
@@ -575,6 +576,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
         answer: String(row.answer),
         ...(row.selection ? { selection: JSON.parse(String(row.selection)) } : {}),
         ...(row.thinking ? { thinking: String(row.thinking) } : {}),
+        ...(typeof row.duration_ms === 'number' ? { durationMs: row.duration_ms } : {}),
         citations: JSON.parse(String(row.citations)),
         ...(row.createdAt ? { createdAt: String(row.createdAt) } : {}),
         ...(hasMulti ? { revisions, activeRevision: activeIdx } : {}),
@@ -1518,8 +1520,8 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
       }
       turn = { ...turn, createdAt };
       if (turn.sessionId) requireChatSession(id, turn.sessionId);
-      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, citations, created_at, session_id, selection) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null, JSON.stringify(turn.selection ?? null));
+      db.prepare('INSERT INTO turns (id, source_id, question, answer, thinking, duration_ms, citations, created_at, session_id, selection) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(turn.id, id, turn.question, turn.answer, turn.thinking ?? null, turn.durationMs ?? null, JSON.stringify(turn.citations), createdAt, turn.sessionId ?? null, JSON.stringify(turn.selection ?? null));
       if (addition) {
         const current = noteVersion(id);
         const row = db.prepare('SELECT note_citations, owned_sections FROM reading_organizers WHERE source_id = ?').get(id);
@@ -1547,7 +1549,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   function reviseTurn(sourceId: string, turnId: string, next: TurnRevision, livePage?: Question['livePage']): Turn {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const row = db.prepare('SELECT session_id, question, answer, thinking, citations, selection, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
+      const row = db.prepare('SELECT session_id, question, answer, thinking, duration_ms, citations, selection, revisions, created_at AS createdAt FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
       if (!row) throw new HttpError(404, '找不到要更新的问答记录');
       const createdAt = next.createdAt ?? new Date().toISOString();
       let effectiveNext: TurnRevision = { ...next, createdAt };
@@ -1565,16 +1567,18 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
         question: String(row.question),
         answer: String(row.answer),
         ...(row.thinking ? { thinking: String(row.thinking) } : {}),
+        ...(typeof row.duration_ms === 'number' ? { durationMs: row.duration_ms } : {}),
         citations: JSON.parse(String(row.citations)) as Citation[],
         ...(row.createdAt ? { createdAt: String(row.createdAt) } : {}),
       }];
       const nextRevisions = [...existingRevisions, effectiveNext].slice(-20);
       const activeRevision = nextRevisions.length - 1;
-      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, revisions = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
+      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, duration_ms = ?, citations = ?, revisions = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
         .run(
           effectiveNext.question,
           effectiveNext.answer,
           effectiveNext.thinking ?? null,
+          effectiveNext.durationMs ?? null,
           JSON.stringify(effectiveNext.citations),
           JSON.stringify(nextRevisions),
           activeRevision,
@@ -1609,11 +1613,12 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
       }
       const target = revisions[index]!;
       const createdAt = target.createdAt ?? (row.createdAt ? String(row.createdAt) : null);
-      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, citations = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
+      db.prepare('UPDATE turns SET question = ?, answer = ?, thinking = ?, duration_ms = ?, citations = ?, active_revision = ?, created_at = ?, selection = ? WHERE source_id = ? AND id = ?')
         .run(
           target.question,
           target.answer,
           target.thinking ?? null,
+          target.durationMs ?? null,
           JSON.stringify(target.citations),
           index,
           createdAt,

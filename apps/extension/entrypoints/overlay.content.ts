@@ -308,19 +308,20 @@ export default defineContentScript({
     handle.addEventListener('pointerleave', hideTip);
     handle.addEventListener('pointerdown', hideTip);
 
+    let opening: Promise<boolean> | undefined;
     const ensureFrame = async (tabId: number) => {
-      if (loadedTabId === tabId) return;
-      loadedTabId = tabId;
+      if (loadedTabId === tabId) return true;
       const data = await browser.runtime.sendMessage({type:'overlay:ticket'}).catch(()=>null);
-      if (loadedTabId !== tabId) return;
-      if (data?.tabId !== tabId || !data.ticket) { loadedTabId = null; return; }
+      if (data?.tabId !== tabId || !data.ticket || !host.isConnected) return false;
+      loadedTabId = tabId;
       iframe.src = browser.runtime.getURL(`/sidepanel.html?mode=floating&tabId=${tabId}#${data.ticket}`);
+      return true;
     };
 
     const setOpen = (next: boolean, tabId?: number, theme?: ThemeMode, savedWidth?: number) => {
       if (theme !== undefined) applyTheme(theme);
       if (next && !open && savedWidth !== undefined) applyWidth(savedWidth);
-      if (next && tabId !== undefined) void ensureFrame(tabId);
+      if (next && tabId !== undefined) opening ??= ensureFrame(tabId).finally(() => { opening = undefined; });
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
@@ -382,14 +383,15 @@ export default defineContentScript({
         sendResponse({ ok: true, open });
         return true;
       }
-      if (msg.type === 'overlay:open') {
-        setOpen(true, msg.tabId, msg.theme, msg.width);
-        sendResponse({ ok: true, open: true });
-        return true;
-      }
-      if (msg.type === 'overlay:toggle') {
-        setOpen(!open, msg.tabId, msg.theme, msg.width);
-        sendResponse({ ok: true, open });
+      if (msg.type === 'overlay:open' || msg.type === 'overlay:toggle') {
+        setOpen(msg.type === 'overlay:open' || !open, msg.tabId, msg.theme, msg.width);
+        if (open && opening) {
+          const finish = (ok: boolean) => {
+            if (!ok) setOpen(false);
+            sendResponse({ ok, open });
+          };
+          void opening.then(finish, () => finish(false));
+        } else sendResponse({ok:true, open});
         return true;
       }
       if (msg.type === 'overlay:close') {

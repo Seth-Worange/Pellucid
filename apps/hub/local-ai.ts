@@ -1,3 +1,4 @@
+import { cliTextDelta } from './cli-output.ts';
 import type { CliUsage } from '../../shared/protocol.ts';
 import { readCliUsage } from './cli-usage.ts';
 import { codexSession } from './codex-session.ts';
@@ -523,6 +524,10 @@ let legacyCodex: { bin: string; until: number } | undefined;
 
 // Only an initialization failure may select the legacy exec path. Never
 // resubmit a turn after any model input has crossed the process boundary.
+// Cache only validated override names. Every child still checks its effective
+// configuration before accepting a prompt.
+let codexOverrides: {bin: string; keys: string[]} | undefined;
+
 export async function openCodex(model:string | undefined, signal:AbortSignal,
   images?:string[], effort?:ReasoningEffort, usage=false, image=false, launch?:CliLaunch) {
   const clean=model?.trim();
@@ -539,19 +544,28 @@ export async function openCodex(model:string | undefined, signal:AbortSignal,
     const args=['app-server','--disable','shell_tool','--disable','hooks','--disable','multi_agent',
       '--disable','apps','--disable','plugins','-c','features.view_image=false',
       '-c','features.goals=false','-c','features.memories=false',image?'--enable':'--disable','image_generation',
-      '-c','mcp_servers={}','-c',"web_search='disabled'",'-c',"model_provider='openai'",
+      '-c','mcp_servers={}','-c','notify=[]','-c',"web_search='disabled'",'-c',"model_provider='openai'",
       '-c',"sandbox_mode='read-only'",'-c',"approval_policy='never'"];
-    const child=spawnCli(bin,args,{cwd,env});
     const catalog = recentCodexCatalog(bin);
     const options = catalog?.models.find(m => m.id === (clean || catalog.defaultModel));
     const levels = options?.capabilities?.reasoningEfforts;
     const supported = effort && (levels ? levels.includes(effort) : effort !== 'off');
-    session=codexSession(child,{model:clean,effort:supported ? effort : undefined,files,cwd,home:env.CODEX_HOME || join(homedir(),'.codex'),
-      usage,image,version:desktop.version},signal,()=>stopCli(child));
-    if (await session.start()) {
-      legacyCodex = undefined;
-      const ready=session;
-      return {run:ready.run,close:()=>{ready.close();cleanup();}};
+    let keys = codexOverrides?.bin === bin ? codexOverrides.keys : [];
+    for (let attempt=0; attempt<2; attempt++) {
+      signal.throwIfAborted();
+      const overrides = keys.flatMap(key => ['-c', 'mcp_servers.' + key + '.enabled=false']);
+      const child=spawnCli(bin,[...args, ...overrides],{cwd,env});
+      session=codexSession(child,{model:clean,effort:supported ? effort : undefined,files,cwd,home:env.CODEX_HOME || join(homedir(),'.codex'),
+        usage,image,version:desktop.version},signal,()=>stopCli(child));
+      if (await session.start()) {
+        legacyCodex = undefined;
+        codexOverrides = {bin, keys};
+        const ready=session;
+        return {run:ready.run,close:()=>{ready.close();cleanup();}};
+      }
+      session.close();
+      if (!session.disableServers.length) { codexOverrides = undefined; break; }
+      keys = session.disableServers;
     }
   } catch(error) {
     if (error instanceof HttpError || signal.aborted) {
@@ -725,29 +739,10 @@ export async function* runClaudeCli(
       try { ev = JSON.parse(line) as Record<string, unknown>; } catch { return; }
       if (!ev || typeof ev !== 'object') return;
       if (report) readCliUsage(ev,report);
-      if (ev.type === 'stream_event') {
-        const event = ev.event as { type?:string; delta?:{ type?:string; text?:unknown } } | undefined;
-        const text=event?.delta?.text;
-        if (event?.type==='content_block_delta' && event.delta?.type==='text_delta' && typeof text==='string') {
-          emitted+=text;
-          push(text);
-        }
-      } else if (ev.type === 'assistant' && ev.message && typeof ev.message === 'object') {
-        const content = (ev.message as { content?: unknown }).content;
-        if (Array.isArray(content)) {
-          const text = content
-            .map(part => (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string'
-              ? (part as { text: string }).text : ''))
-            .join('');
-          if (text && text.startsWith(emitted)) {
-            const delta = text.slice(emitted.length);
-            emitted = text;
-            push(delta);
-          } else if (text && !emitted) {
-            emitted = text;
-            push(text);
-          }
-        }
+      const text = cliTextDelta(ev, emitted);
+      if (text) {
+        emitted += text;
+        push(text);
       } else if (ev.type === 'result') {
         if (ev.is_error === true || typeof ev.subtype === 'string' && ev.subtype.startsWith('error')) {
           resultError = typeof ev.result === 'string' && ev.result.trim() ? ev.result : 'Claude CLI 未完成本轮对话';
@@ -901,9 +896,8 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
           if (failed && Array.isArray(event.errors)) warning = event.errors.filter((error: unknown) => typeof error === 'string').join(' ');
           continue;
         }
-        const delta = event?.type === 'stream_event' && event.event?.type === 'content_block_delta' &&
-          event.event.delta?.type === 'text_delta' ? event.event.delta.text : undefined;
-        if (typeof delta === 'string' && delta) {
+        const delta = event && cliTextDelta(event, streamed);
+        if (delta) {
           streamed += delta;
           yield delta;
         }
@@ -926,7 +920,8 @@ export async function* runWorkCli(protocol: WorkCli, prompt: string, model: stri
           : `${name} 未完成回复${detail ? `：${detail}` : ''}`);
       }
       if (!streamed) yield final;
-      else if (final.startsWith(streamed) && final.length > streamed.length) yield final.slice(streamed.length);
+      else if (!final.startsWith(streamed)) throw new HttpError(502, name + ' 返回了不一致的内容，请重新生成');
+      else if (final.length > streamed.length) yield final.slice(streamed.length);
     } finally {
       signal.removeEventListener('abort', stop);
       if (child.exitCode === null) {

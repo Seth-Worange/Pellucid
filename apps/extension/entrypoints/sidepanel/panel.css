@@ -135,6 +135,8 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* Contain scroll chains inside the iframe, including short conversations. */
+html, body, .chat-stream, .chat-evidence-float, .chat-composer textarea { overscroll-behavior: contain; }
 body {
   min-width: 280px;
   background: var(--sidebar-bg);
@@ -671,20 +673,6 @@ svg { flex-shrink: 0; }
   flex-direction: column;
   align-items: flex-end;
   gap: 5px;
-}
-.chat-user-quote {
-  max-width: 100%;
-  padding: 5px 9px;
-  border-radius: 8px;
-  border-left: 2px solid var(--amber);
-  background: var(--track);
-  color: var(--ink-muted);
-  font-size: 11.5px;
-  line-height: 1.45;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
 }
 .chat-user-bubble {
   padding: 8px 12px;
@@ -1249,7 +1237,19 @@ button.reference:hover:not(:disabled) {
   box-shadow: none;
   border-color: transparent;
 }
-.chat-composer-foot { justify-content: flex-end; }
+.chat-composer-foot { gap: 6px; justify-content: flex-start; }
+.chat-composer-foot .effort-wrap, .chat-composer-foot .chat-stop-btn,
+.chat-composer-foot .chat-send-btn { flex: none; }
+.chat-composer-foot .effort-trigger { height: 28px; min-height: 28px; padding-inline: 7px; font-size: 12px; gap: 3px; }
+.chat-composer-foot .effort-popover .effort-tick { min-height: 22px; }
+.chat-composer-foot .effort-range-input { min-height: 0; border: none; }
+.chat-composer-foot :is(.chat-page-toggle, .chat-send-btn, .chat-stop-btn) { margin-left: auto; }
+.chat-composer-foot .chat-page-toggle + button { margin-left: 0; }
+@media (max-width: 355px) {
+  .chat-composer-foot { gap: 4px; }
+  .chat-composer-foot .effort-chevron { display: none; }
+  .chat-composer-foot .chat-page-toggle { padding-inline: 5px; }
+}
 .chat-session-bar {
   padding: 6px 10px 2px;
   flex-shrink: 0;
@@ -1417,7 +1417,7 @@ button.reference:hover:not(:disabled) {
 .source-strip .quick-label { flex: none; font-size: 12px; color: var(--ink-muted); }
 .source-strip .ghost { flex: none; min-height: 26px; font-size: 12px; gap: 4px; }
 .chat-composer-foot .chat-model-select.size-sm {
-  margin-right: auto; width: auto; max-width: min(55%, 200px); min-width: 0;
+  width: auto; max-width: min(55%, 200px); min-width: 0;
   height: 28px; padding: 0 6px; background: transparent; color: var(--ink-secondary);
   border: 1px solid var(--divider); border-radius: 14px; font-size: 12px;
   text-overflow: ellipsis; cursor: pointer; box-shadow: none;

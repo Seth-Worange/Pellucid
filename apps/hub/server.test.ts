@@ -2891,7 +2891,7 @@ test('in-place turn editing, revision preservation, scoped history, and revision
 
   const src = (await call('/v1/local/markdown', { markdown: '# 测试文档\n\n第一段说明系统架构。' })).json<{ source: Source }>().source;
 
-  const q1 = { id: randomUUID(), question: '原始第一个问题' };
+  const q1 = { id: randomUUID(), question: '原始第一个问题', selection: { ...selection, exact: '第一段说明系统架构。' } };
   const c1 = (await call(`/v1/sources/${src.id}/context`, q1)).json<ContextPreview>();
   assert.equal((await call(`/v1/sources/${src.id}/ask`, { ...q1, contextHash: c1.hash })).statusCode, 200);
 
@@ -2930,6 +2930,8 @@ test('in-place turn editing, revision preservation, scoped history, and revision
   assert.equal(switch0.statusCode, 200);
   const reading0 = switch0.json<{ reading: Reading }>().reading;
   assert.equal(reading0.turns[0]?.activeRevision, 0);
+  assert.equal(reading0.turns[0]?.selection?.exact, q1.selection.exact);
+  assert.ok(Number.isInteger(reading0.turns[0]?.durationMs));
   assert.equal(reading0.turns[0]?.question, '原始第一个问题');
   assert.match(reading0.turns[0]?.answer ?? '', /^第 1 次回答/);
 
@@ -2937,6 +2939,7 @@ test('in-place turn editing, revision preservation, scoped history, and revision
   assert.equal(switch1.statusCode, 200);
   const reading1 = switch1.json<{ reading: Reading }>().reading;
   assert.equal(reading1.turns[0]?.activeRevision, 1);
+  assert.ok(Number.isInteger(reading1.turns[0]?.durationMs));
   assert.equal(reading1.turns[0]?.question, '修改后的第一个问题');
   assert.match(reading1.turns[0]?.answer ?? '', /^第 3 次回答/);
 
@@ -3172,18 +3175,22 @@ test('temporary questions use the chosen model, optional page and short history 
     calls++;
     assert.equal(input.ephemeral, true);
     assert.equal(input.model, 'demo');
+    assert.equal(input.reasoningEffort, 'high');
     assert.equal(tools, undefined);
     assert.deepEqual(images, []);
     assert.equal(context.history.length, input.livePage ? 1 : 0);
     assert.equal(context.citations.some(item => item.text.includes('光的折射')), !!input.livePage);
-    yield '回答完成';
+    yield { kind: 'thinking', text: '正在核对选文' };
+    yield '回答';
+    yield '完成';
   });
   for (const page of [true, false]) {
     const response = await call('/v1/temporary/ask', {
-      id: randomUUID(), question: '请解释', model: 'demo', includeLibrary: true,
+      id: randomUUID(), question: '请解释', model: 'demo', reasoningEffort: 'high', includeLibrary: true,
       ...(page ? { livePage: { url: article, text: '光的折射' }, temporaryHistory: [{ question:'前文', answer:'一次回答' }] } : {}),
     });
-    assert.match(response.body, /"type":"done"/);
+    assert.deepEqual(response.body.trim().split('data: ').slice(1).map(json => JSON.parse(json).type), ['thinking', 'delta', 'delta', 'done']);
+    assert.match(response.body, /"durationMs":\d+/);
   }
   assert.equal(calls, 2);
   assert.deepEqual((await call('/v1/sources')).json().sources, []);
@@ -3248,6 +3255,7 @@ test('collection research limits retrieval to selected descendants, supports thr
       assert.equal(input.reasoningEffort,'high');
       assert.equal(input.cliUsage,true);
       assert.deepEqual(context.history,[{question:'First',answer:'Earlier answer'}]);
+      yield {kind:'thinking',text:'Reviewing sources'};
       yield {kind:'usage',usage:{}};
     }
     assert.deepEqual(context.citations.map(c=>c.id),['E1','E2']);
@@ -3289,6 +3297,8 @@ test('collection research limits retrieval to selected descendants, supports thr
     if (mode==='ask') assert.match(reply.body,/"type":"usage"/);
     const event=JSON.parse(reply.body.trim().split('data: ').at(-1)!) as SynthesizeEvent;
     assert.ok(event.type==='done' && event.evidence,reply.body);
+    assert.ok(Number.isInteger(event.durationMs));
+    if (mode === 'ask') assert.match(reply.body, /"type":"thinking","text":"Reviewing sources"/);
     assert.deepEqual(event.evidence.skipped,[empty]);
     body=researchMarkdown(event.note,event.evidence.citations,false);
     assert.ok(body.startsWith('Result [E1](#pellucid-source-'+web.id+') and [E2](#pellucid-source-'+note+')'));

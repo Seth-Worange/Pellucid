@@ -430,11 +430,12 @@ export function createHub(options: HubOptions) {
   function streamAI(
     reply: FastifyReply, sourceId: string,
     run: (signal: AbortSignal) => AsyncIterable<AnswerChunk>,
-    finish: (full: string, thinking: string, extraCitations: Citation[]) => AnswerEvent | SynthesizeEvent | Promise<AnswerEvent>,
+    finish: (full: string, thinking: string, extraCitations: Citation[], durationMs: number) => AnswerEvent | SynthesizeEvent | Promise<AnswerEvent>,
     emitThinking = true,
   ) {
     if (running.has(sourceId)) throw new HttpError(409, '此来源还有 AI 任务正在进行');
     running.add(sourceId);
+    const startedAt = performance.now();
     const connection = new AbortController();
     const idle = new AbortController();
     const signal = AbortSignal.any([connection.signal, idle.signal]);
@@ -484,7 +485,7 @@ export function createHub(options: HubOptions) {
         }
         signal.throwIfAborted();
         if (!full.trim()) throw new HttpError(502, '模型没有返回文字');
-        yield sse(await finish(full, thinking.trim(), extraCitations));
+        yield sse(await finish(full, thinking.trim(), extraCitations, Math.round(performance.now() - startedAt)));
       } catch (error) {
         if (!connection.signal.aborted) {
           const message = idle.signal.aborted ? '模型连续 5 分钟没有返回进展，请重试' : error instanceof HttpError ? error.message : '请求中断，请重试';
@@ -675,7 +676,7 @@ export function createHub(options: HubOptions) {
       try {
         const {input,context,evidence}=await prepareResearch(store,task,runtime.maxContextChars,signal);
         return streamAI(reply,context.sourceId,signal=>answer(input,context,signal),
-          full=>({type:'done',note:full.trim(),evidence}),false);
+          (full,_thinking,_extra,durationMs)=>({type:'done',note:full.trim(),evidence,durationMs}));
       } finally { cleanup(); }
     });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
@@ -798,7 +799,7 @@ export function createHub(options: HubOptions) {
       const parsed = askRequest.parse(request.body);
       const livePage = parsed.livePage?.text.trim() && parsed.includeDocument !== false ? parsed.livePage : undefined;
       const input = resolveQuestion<Question>({
-        id: parsed.id, question: parsed.question, model: parsed.model, mode: 'qa', ephemeral: true,
+        id: parsed.id, question: parsed.question, model: parsed.model, reasoningEffort: parsed.reasoningEffort, mode: 'qa', ephemeral: true,
         includeDocument: !!livePage, livePage, includeLibrary: false, includeNotes: false, includeImages: false,
         temporaryHistory: parsed.temporaryHistory, interactiveVisuals: parsed.interactiveVisuals,
         selection: parsed.selection && !parsed.selection.imageAsset ? parsed.selection : undefined,
@@ -806,8 +807,8 @@ export function createHub(options: HubOptions) {
       const source = { id: randomUUID(), kind: 'web' as const, title: livePage?.title || 'Temporary chat',
         url: livePage?.url || 'about:blank', versionId: randomUUID() };
       const context = aiContext({ source, annotations: [], insights: [], turns: [], note: null, noteRevision: 0 }, input);
-      return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, []), (full, thinking) => ({
-        type: 'done', turn: { id: input.id, question: input.question, answer: normalizeMathDelimiters(full),
+      return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, []), (full, thinking, _extra, durationMs) => ({
+        type: 'done', turn: { id: input.id, durationMs, question: input.question, answer: normalizeMathDelimiters(full),
           createdAt: new Date().toISOString(), selection: input.selection ?? null, thinking: thinking || undefined,
           citations: context.citations.filter(item => full.includes('[' + item.id + ']')) },
       }));
@@ -1266,8 +1267,8 @@ export function createHub(options: HubOptions) {
               input.contextHash || input.excludeCitationIds?.length || input.question.length>4000)
             throw new HttpError(400,'请仅使用 4000 字以内的图片描述');
           // This route receives only the typed prompt. No library, tools, history or implicit attachment.
-          return streamAI(reply,sourceId,signal=>renderImage(input.question,input.model,signal,input.cliUsage),asset=>{
-            const result={question:input.question,answer:'![Pellucid](assets/'+asset+')',createdAt:new Date().toISOString(),
+          return streamAI(reply,sourceId,signal=>renderImage(input.question,input.model,signal,input.cliUsage),(asset,_thinking,_extra,durationMs)=>{
+            const result={question:input.question,durationMs,answer:'![Pellucid](assets/'+asset+')',createdAt:new Date().toISOString(),
               selection:null,citations:[]};
             const turn={...result,id:input.replaceTurnId ?? input.id,sessionId:input.sessionId};
             return {type:'done',turn:input.ephemeral ? turn : input.replaceTurnId ?
@@ -1399,7 +1400,7 @@ export function createHub(options: HubOptions) {
             };
           },
         };
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), async (full, thinking, extraCitations) => {
+        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), async (full, thinking, extraCitations, durationMs) => {
           const normalized = normalizeMathDelimiters(full);
           const allCitations = [...context.citations, ...extraCitations];
           const usedCitations = refineCitationsForAnswer(
@@ -1410,6 +1411,7 @@ export function createHub(options: HubOptions) {
           const createdAt = new Date().toISOString();
           if (input.replaceTurnId) {
             const nextRevision = {
+              durationMs,
               selection: input.selection ?? null,
               question: input.question,
               answer: normalized,
@@ -1423,6 +1425,7 @@ export function createHub(options: HubOptions) {
             return { type: 'done', turn: revisedTurn };
           }
           const turn: Turn = {
+            durationMs,
             selection: input.selection ?? null,
             ...(input.sessionId ? { sessionId: input.sessionId } : {}),
             id: input.id, question: input.question, answer: normalized,

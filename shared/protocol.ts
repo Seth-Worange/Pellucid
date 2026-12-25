@@ -259,6 +259,7 @@ export interface Citation {
 }
 
 export interface TurnRevision {
+  durationMs?: number;
   // null records a question sent without a selection. Older turns did not record this field.
   selection?: Anchor | null;
   question: string;
@@ -680,10 +681,10 @@ export type AnswerEvent =
   | { type: 'error'; message: string };
 
 export type SynthesizeEvent =
-  | Extract<AnswerEvent, { type: 'usage' }>
+  | Extract<AnswerEvent, { type: 'usage' | 'thinking' }>
   | { type: 'status'; text: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; note: string; evidence?: import('./collection-research.ts').ResearchEvidence; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
+  | { type: 'done'; note: string; durationMs?: number; evidence?: import('./collection-research.ts').ResearchEvidence; provenance?: CardProvenance; proposal?: ReadingOrganizer['proposal'] }
   | { type: 'error'; message: string };
 
 export type ReaderRequest =

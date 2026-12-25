@@ -286,7 +286,7 @@ export function HomeView({
 }: HomeViewProps) {
   const {scope, collection:collectionFilter, type} = filter;
   const inTrash = scope==='trash';
-  const showToolbar = !inTrash && (hasItems || !!collections.length || !!query || type!=='all' || scope!=='all');
+  const showToolbar = !inTrash && (hasItems || !!collections.length || !!query || type==='notes' || scope!=='all');
   const [layout, setLayout] = useState<CatalogLayout>(() => {
     try {
       return localStorage.getItem(HOME_LAYOUT_KEY) === 'list' ? 'list' : 'grid';
@@ -448,7 +448,7 @@ export function HomeView({
                 <button type="button" className="ghost" onClick={()=>onNavigate('all')}>{t(locale,'filter.all')}</button>
                 {scope!=='all' && <span>{t(locale,'filter.'+scope)}</span>}
                 {parent && <CollectionPath path={parent} locale={locale} onNavigate={onNavigate}/>}
-                {type!=='all' && <span>{type==='notes' ? L(locale,'笔记','Notes') : L(locale,'资料','Sources')}</span>}
+                <span>{type==='notes' ? L(locale,'笔记','Notes') : L(locale,'资料','Sources')}</span>
               </nav> : <>
                 <CustomSelect ariaLabel={L(locale,'当前位置','Location')} value={parent ? 'path:'+parent : scope}
                   options={[

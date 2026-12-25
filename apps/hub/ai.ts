@@ -1,3 +1,4 @@
+import { cliBursts } from './cli-output.ts';
 import type { ResearchMode } from '../../shared/collection-research.ts';
 import { selectionOnly } from '../../shared/note-assist.ts';
 import { stripTableLayouts } from '../../shared/note-table.ts';
@@ -2330,8 +2331,8 @@ async function* streamByProtocol(
       return runWorkCli(protocol,prompt,model || undefined,signal,reasoningEffort,report,launch);
     };
     try {
-      if (chat?.agent) yield* streamTextTools(chat,signal,run);
-      else yield* run('','');
+      const output = chat?.agent ? streamTextTools(chat, signal, run) : run('', '');
+      yield* (chat && !session ? cliBursts(output, signal) : output);
       if (report && Object.keys(report).length) yield {kind:'usage',usage:report};
     } finally { session?.close(); }
     return;

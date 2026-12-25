@@ -1,5 +1,6 @@
+import { chatModelOptions } from '../../../shared/chat-model.ts';
 import { useEffect, useState } from 'react';
-import { CLI_DEFAULT_MODEL_LABELS, isCliProtocol, reasoningProfile, type CliUsage, type HubStatus, type ReasoningEffort } from '../../../shared/protocol.ts';
+import { isCliProtocol, type CliUsage, type HubStatus, type ReasoningEffort } from '../../../shared/protocol.ts';
 import { useCliUsageEnabled } from './CliUsage.tsx';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api } from './hub-client.ts';
@@ -29,14 +30,9 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
         .catch(() => {});
     }
   }
-  const activeProtocol = hubStatus.aiProtocol;
-  const requestModel = isCliProtocol(activeProtocol) && activeModel === CLI_DEFAULT_MODEL_LABELS[activeProtocol] ? '' : activeModel;
-  const requestEfforts = hubStatus.aiFavoriteModels?.find(option => option.id === activeModel)?.capabilities?.reasoningEfforts
-    ?? (activeModel === hubStatus.aiModel ? hubStatus.aiModelCapabilities?.reasoningEfforts : undefined)
-    ?? reasoningProfile(activeProtocol, activeModel)?.levels;
-  const requestEffort = requestEfforts?.includes(reasoningEffort) ? reasoningEffort : 'auto';
+  const options = chatModelOptions(hubStatus, activeModel, reasoningEffort);
   return {
-    activeModel, hubStatus, reasoningEffort, requestModel, requestEffort, effortLevels: requestEfforts,
+    activeModel, hubStatus, reasoningEffort, ...options,
     usageEnabled, setCliUsage, usage: usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive' as const) : undefined,
     onSelectModel(modelId: string) {
       setActiveModel(modelId);

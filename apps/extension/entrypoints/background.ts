@@ -90,7 +90,7 @@ export default defineBackground(() => {
 
   async function sendOverlay(tabId: number, message: OverlayTabMessage): Promise<boolean> {
     try {
-      const res = await browser.tabs.sendMessage(tabId, message) as { ok?: boolean } | undefined;
+      const res = await browser.tabs.sendMessage(tabId, message, {frameId: 0}) as { ok?: boolean } | undefined;
       return Boolean(res?.ok);
     } catch {
       return false;
@@ -191,6 +191,12 @@ export default defineBackground(() => {
   }
 
   async function handle(message: BackgroundRequest, tabId?: number, page?: string) {
+    if (message.type === 'page:ask') {
+      if (tabId === undefined || !page || sourceUrl(message.url) !== sourceUrl(page)) throw Error('网页地址已变化，请重试');
+      // The selection itself needs neither a pairing token nor the desktop Hub.
+      await browser.storage.session.set({ ['selection:' + tabId]: { url: sourceUrl(page), anchor: message.selection, at: Date.now() } });
+      return { queued: false };
+    }
     await privateStorage;
     if (message.type === 'page:appearance') return loadAppearance();
     const token = await storedToken();
@@ -245,11 +251,7 @@ export default defineBackground(() => {
       return { ok: true };
     }
 
-    if (sourceUrl(message.type === 'page:ask' ? message.url : message.capture.url) !== url) throw new Error('网页地址已变化，请重试');
-    if (message.type === 'page:ask') {
-      await browser.storage.session.set({ [`selection:${tabId}`]: { url, anchor: message.selection } });
-      return { queued: false };
-    }
+    if (sourceUrl(message.capture.url) !== url) throw new Error('网页地址已变化，请重试');
     let sourceId: string | undefined;
     try {
       sourceId = (await api<{ source: Source }>('/v1/captures', token, message.capture)).source.id;
@@ -338,25 +340,22 @@ export default defineBackground(() => {
     if (!['page:annotations', 'page:appearance', 'page:translate', 'page:ask', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
     const shouldOpen = message.type === 'page:ask' || (message.type === 'page:capture' && !!message.open)
       || (message.type === 'page:annotation-action' && message.action === 'comment');
-    if (shouldOpen) {
-      const tabId = sender.tab.id;
-      if (cachedPanelMode === 'docked') {
-        void browser.sidePanel.open({ tabId }).catch(() => {});
-      } else {
-        const openFloating = () => {
-          if (cachedPanelMode === 'docked') {
-            void browser.sidePanel.open({ tabId }).catch(() => {});
-          } else {
-            void ensureOverlayAndSend(tabId, 'open').then(ok => {
-              if (!ok) void browser.sidePanel.open({ tabId }).catch(() => {});
-            });
-          }
-        };
-        if (settingsLoaded) openFloating();
-        else void settingsReady.then(openFloating);
-      }
-    }
-    return respond(handle(message, sender.tab.id, sender.url), sendResponse);
+    const tabId = sender.tab.id;
+    const task = handle(message, tabId, sender.url);
+    if (!shouldOpen) return respond(task, sendResponse);
+
+    // Keep the message channel (and the MV3 worker) alive through injection.
+    // Launch immediately while the user's click still authorizes sidePanel.open.
+    const open = async () => {
+      if (!settingsLoaded) await settingsReady;
+      if (cachedPanelMode === 'floating' && await ensureOverlayAndSend(tabId, 'open')) return true;
+      await browser.sidePanel.open({ tabId });
+      return true;
+    };
+    return respond(Promise.all([task, open().catch(() => false)]).then(([value, opened]) => {
+      if (!opened && message.type === 'page:ask') throw Error('选文已保留，请点击扩展图标打开问答');
+      return value;
+    }), sendResponse);
   });
 
   browser.tabs.onRemoved.addListener(tabId => {

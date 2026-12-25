@@ -20,7 +20,7 @@ export function useComposerPopover(offset?:number) {
     // On a narrow pane a longer effort label can also shrink the model
     // button beside it. Only reposition if the pane itself moves or resizes.
     if (offset!==undefined) {
-      const bar=button.closest('.composer-bar')?.getBoundingClientRect();
+      const bar=button.closest('.composer-bar,.chat-composer-foot')?.getBoundingClientRect();
       if (bar) {
         if (fixed.current?.left===bar.left && fixed.current.width===bar.width) center=fixed.current.x;
         else fixed.current={left:bar.left,width:bar.width,x:center};

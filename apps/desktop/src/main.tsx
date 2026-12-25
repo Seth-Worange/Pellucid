@@ -202,7 +202,7 @@ function App() {
 
   const [query, setQuery] = useState('');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
-  const [itemType, setItemType] = useState<LibraryType>('all');
+  const [itemType, setItemType] = useState<LibraryType>('sources');
   const [collectionFilter, setCollectionFilter] = useState<string>('all');
   const [showSourceInfo, setShowSourceInfo] = useState(false);
   const [sourceSort, setSourceSort] = useState<SourceSort>(() => (localStorage.getItem('pellucid-source-sort') as SourceSort) || 'recent');
@@ -608,6 +608,7 @@ function App() {
       setShowQuickUrl(false);
       setShowImport(false);
       await loadSources();
+      selectType('sources');
       setSelectedId(source.id);
       return true;
     } catch (err) {
@@ -705,6 +706,7 @@ function App() {
       const { source } = await api<{ source: Source }>(endpoint, token, { path: picked });
       setShowImport(false);
       await loadSources();
+      selectType('sources');
       setSelectedId(source.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : L(locale, '导入失败', 'Import failed'));
@@ -723,6 +725,7 @@ function App() {
         const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { title, base64: btoa(binary) });
         setShowImport(false);
         await loadSources();
+        selectType('sources');
         setSelectedId(source.id);
         return;
       }
@@ -732,6 +735,7 @@ function App() {
       const { source } = await api<{ source: Source }>('/v1/local/markdown', token, { title, markdown, plainText: /\.txt$/i.test(file.name) });
       setShowImport(false);
       await loadSources();
+      selectType('sources');
       setSelectedId(source.id);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : '导入失败');
@@ -957,7 +961,6 @@ function App() {
 
   function showLibrary() {
     selectLibraryView('all');
-    selectType('all');
   }
 
   function changeSort(next:SourceSort) {
@@ -1480,7 +1483,7 @@ function App() {
             {!inTrash && <div className="library-filter-bar">
               <LibraryTypes value={itemType} onChange={selectType} english={locale==='en'}/>
             </div>}
-            {query.trim() && (libraryScope!=='all' || collectionFilter!=='all' || itemType!=='all') &&
+            {query.trim() && (libraryScope!=='all' || collectionFilter!=='all') &&
               <button type="button" className="chat-action-btn library-full-search" onClick={showLibrary}>
                 <Search size={13}/>{L(locale,'在整个资料库中搜索','Search entire library')}
               </button>}
@@ -1515,7 +1518,7 @@ function App() {
                 <div className="empty-pad stack">
                   <p className="muted">
                     {allSources.length === 0 ? t(locale, 'sidebar.empty') : !query.trim() && itemType==='notes' ? L(locale,'这里还没有笔记','No notes here yet')
-                      : collectionFilter !== 'all' && itemType==='all' && !query.trim()
+                      : collectionFilter !== 'all' && !query.trim()
                       ? L(locale, '合集里还没有资料', 'This collection is empty') : L(locale, '当前筛选下暂无资料', 'No sources match this filter')}
                   </p>
                   {itemType==='notes' && !query.trim() ? (
@@ -1857,6 +1860,7 @@ function App() {
     {showZotero && <ZoteroLibrary locale={locale} load={loadZotero} close={()=>setShowZotero(false)} open={async (path, title)=>{
       const { source } = await api<{ source: Source }>('/v1/local/pdf', token, { path, title: title.slice(0,400), origin: 'zotero' });
       await loadSources();
+      selectType('sources');
       setSelectedId(source.id);
     }}/>}
     <Presence show={showSettings}>{showSettings && (
