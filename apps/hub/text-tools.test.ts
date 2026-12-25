@@ -55,7 +55,8 @@ test('text tool fallback respects note scopes and can stage one authorized addit
   const command='TAG{"name":"append_reading_note","input":{"markdown":"保留原文，补上结论。"}}';
   await run(command,available);
   assert.equal(notes.length,0);
-  await run(command,available,context=>assert.match(context,/ready_to_save_with_reply/),{...base.toolScope,notes:true});
+  const staged = await run(command,available,undefined,{...base.toolScope,notes:true});
+  assert.equal(staged.turns,1);
   assert.deepEqual(notes,['保留原文，补上结论。']);
 });
 test('automatic web tools reject private queries and arbitrary addresses before dispatch', async () => {
@@ -73,4 +74,26 @@ test('authorized text search yields a web citation without leaking the tool fram
     context=>assert.match(context,/example.org\/paper/),{...base.toolScope,web:true});
   assert.ok(reply.chunks.some(p=>typeof p!=='string'&&p.kind==='citation'&&p.citation.id==='W1'));
   assert.doesNotMatch(reply.text,/pellucid-call/);
+});
+
+test('direct public lookup precedes a single model call and retains a verifiable W citation', async () => {
+  let searches = 0, models = 0;
+  const answer = modelFromConfig({baseUrl:'http://localhost:9000/v1',model:'glm-5.3',fetchImpl:async(_url,init)=>{
+    models++;
+    const payload = JSON.parse(String(init?.body));
+    assert.match(JSON.stringify(payload.messages), /verified public evidence/);
+    assert.notEqual(payload.tool_choice?.function?.name, 'web_search');
+    return new Response('data: '+JSON.stringify({choices:[{delta:{content:'Result [W1]'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  }});
+  const output: AnswerChunk[] = [];
+  for await (const part of answer({id:'q',question:'联网搜索 QMSum NAACL'},{...base,toolScope:{ ...base.toolScope,web:true }},
+    AbortSignal.timeout(10000),undefined,{...tools,searchWeb:async query => {
+      searches++;
+      assert.equal(query,'QMSum NAACL');
+      return [{title:'Paper',url:'https://example.org/paper',snippet:'verified public evidence'}];
+    }})) output.push(part);
+  assert.equal(searches,1);
+  assert.equal(models,1);
+  assert.ok(output.some(c => typeof c !== 'string' && c.kind === 'citation' && c.citation.id === 'W1'));
 });

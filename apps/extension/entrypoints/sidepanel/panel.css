@@ -820,24 +820,6 @@ svg { flex-shrink: 0; }
   border-color: color-mix(in srgb, var(--sky) 58%, var(--divider));
   box-shadow: var(--chrome-rim), 0 0 0 2.5px color-mix(in srgb, var(--sky) 18%, transparent), 0 4px 16px color-mix(in srgb, var(--sky) 16%, transparent);
 }
-.chat-selection-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  background: var(--track);
-  border-left: 2.5px solid var(--amber);
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-.chat-selection-bar span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .chat-composer textarea {
   border: 0;
   background: transparent;

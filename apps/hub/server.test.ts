@@ -414,10 +414,10 @@ test('hides evidence markers in notes while preserving authored links, code and 
 const article = 'https://example.com/research';
 const selection = { exact: '中国茶叶与气候', prefix: '', suffix: '', start: 0, pageHash: '0123456789abcdef' };
 
-async function fixture(t: TestContext, answer?: HubOptions['answer']) {
+async function fixture(t: TestContext, answer?: HubOptions['answer'], options: Pick<HubOptions,'env'|'readQuota'> = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-test-'));
   const token = randomUUID();
-  const hub = createHub({ dataDir, token, settingsToken:'desktop-settings', answer, vault: dataDir, maxContextChars: 10_000 });
+  const hub = createHub({ dataDir, token, settingsToken:'desktop-settings', answer, vault: dataDir, maxContextChars: 10_000, ...options });
   t.after(async () => {
     await hub.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -437,6 +437,43 @@ async function fixture(t: TestContext, answer?: HubOptions['answer']) {
   }
   return { hub, auth, call, capture, reading };
 }
+
+test('usage refresh is desktop-only, shares concurrent quota checks and isolates context by request', async t => {
+  let calls=0, prompts=0;
+  const {hub,auth,call,capture}=await fixture(t,async function* () {
+    prompts++;
+    yield {kind:'usage',usage:{context:{used:100*prompts,limit:500}}};
+    yield 'answer';
+  },{env:{PELLUCID_AI_PROTOCOL:'codex-cli'}, readQuota:async () => {
+    calls++;
+    await new Promise(resolve=>setTimeout(resolve,20));
+    return [{remaining:90-calls}];
+  }});
+  const url='/v1/ai/cli-usage?protocol=codex-cli';
+  assert.equal((await hub.inject({method:'GET',url,headers:auth})).statusCode,403);
+  assert.equal((await call(url+'&sampleId=bad')).statusCode,400);
+  assert.equal((await call('/v1/ai/cli-usage?protocol=claude-cli')).statusCode,409);
+  assert.equal(calls,0);
+  assert.deepEqual((await call(url)).json(),{windows:[{remaining:89}]});
+  assert.equal(prompts,0);
+  const source=await capture('example');
+  async function ask() {
+    const res=await call('/v1/sources/'+source.id+'/ask',{id:randomUUID(),question:randomUUID(),cliUsage:true});
+    assert.equal(res.statusCode,200,res.body);
+    const id=/"sampleId":"([^"]+)"/.exec(res.body)?.[1];
+    assert.ok(id,res.body);
+    return url+'&sampleId='+id;
+  }
+  const first=await ask(), second=await ask();
+  const [a,b]=await Promise.all([call(first),call(second)]);
+  assert.equal(a.json().context.used,100);
+  assert.equal(b.json().context.used,200);
+  assert.equal(a.json().windows[0].remaining,88);
+  assert.equal(b.json().windows[0].remaining,88);
+  assert.equal(calls,2);
+  assert.equal((await call(first)).json().windows[0].remaining,87);
+  assert.equal(prompts,2);
+});
 
 test('note questions, previews and retrieval stay in the saved note, even for a linked article',async t=>{
   const body='# Notes\n\n'+('Background.\n'.repeat(1400))+'\n\nUniqueTerm from my own analysis.';
@@ -2073,6 +2110,158 @@ test('places new sections in context and removes old sections only when selected
   assert.equal(mergeNoteChanges(old, changes, owned, ['附言']).body.trimEnd(), next);
 });
 
+test('reading note context uses relevant persisted questions, never ephemeral chat or raw history', async t => {
+  const { call, capture } = await fixture(t, async function* (input) {
+    yield { kind: 'thinking', text: '私有推理' };
+    if (/巴黎|翻译/.test(input.question)) { yield '答复没有原文引用。'; return; }
+    yield input.ephemeral ? '临时内容不应在任何后续笔记里。' : '茶叶品质与生长期间的温度和降水密切相关。[E1]';
+  });
+  const source = await capture('中国茶叶与气候。气候会影响茶叶的生长。');
+  const path = '/v1/sources/' + source.id;
+  const ask = async (question: string, ephemeral = false) => {
+    const input = { id: randomUUID(), question, ephemeral };
+    const { hash } = (await call(path + '/context', input)).json<ContextPreview>();
+    assert.match((await call(path + '/ask', { ...input, contextHash: hash })).body, /"type":"done"/);
+  };
+  const basis = async () => (await call(path + '/organizer/basis')).json<import('../../shared/protocol.ts').ReadingOrganizer>();
+  await ask('文中气候如何影响茶叶品质？');
+  const first = await basis();
+  assert.equal(first.materials.length, 1);
+  assert.equal(first.materials[0]?.dialogue?.adjacent, false);
+  await ask('文中气候为什么会影响产量？', true);
+  await ask('谢谢');
+  await ask('不要记录这个问题，明天巴黎天气怎么样？');
+  await ask('文中气候如何影响茶叶品质？');
+  assert.equal((await basis()).basisKey, first.basisKey);
+  const input = { id: randomUUID(), question: '整理', mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: 0 } };
+  const context = (await call(path + '/context', input)).json<ContextPreview>();
+  assert.deepEqual(context.history, []);
+  const evidence = context.citations.map(c => c.text).join('\n');
+  assert.match(evidence, /气候如何影响茶叶品质/);
+  assert.match(evidence, /AI 解释（待核对）/);
+  assert.doesNotMatch(evidence, /临时内容|巴黎|谢谢|翻译|私有推理|\[E1\]/);
+  assert.ok(context.citations.some(c => c.kind === 'document'));
+});
+
+test('automatic note drafts protect personal sections, block duplicate calls and require explicit acceptance', async t => {
+  let calls = 0;
+  const { call, capture, reading } = await fixture(t, async function* () {
+    calls++;
+    yield '# 错误的新标题\n\n## 我的观点\n\n改写个人评论。\n\n## 新证据\n\n气候影响品质。';
+  });
+  const source = await capture('茶叶与气候。', { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  const body = '# 自定标题\n\n## 我的观点\n\n保留个人评论。';
+  await call(path + '/note', { baseRevision: 0, body }, 'PUT');
+  const basis = (await call(path + '/organizer/preferences', { autoPrepare: true }, 'PUT')).json();
+  assert.ok(basis.autoAfter <= Date.now());
+  const run = async (autoBasisKey: string) => {
+    const input = { id: randomUUID(), question: '整理', mode: 'synthesize',
+      organizer: { readingNote: true, materialIds: [], baseRevision: 1, autoBasisKey } };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    return call(path + '/synthesize', { ...input, contextHash: context.hash });
+  };
+  assert.match((await run('f'.repeat(64))).body, /"type":"error"/);
+  assert.equal(calls, 0);
+  assert.match((await run(basis.basisKey)).body, /"type":"done"/);
+  assert.equal((await reading()).note, body);
+  const { proposal } = (await call(path + '/organizer/basis')).json<import('../../shared/protocol.ts').ReadingOrganizer>();
+  assert.deepEqual(proposal?.changes?.map(c => c.heading), ['新证据']);
+  assert.doesNotMatch(proposal!.body, /改写个人评论|错误的新标题/);
+  assert.match((await run(basis.basisKey)).body, /"type":"error"/);
+  assert.equal((await call(path + '/organizer/apply', { proposalId: proposal!.id })).statusCode, 200);
+  assert.equal((await reading()).note, body + '\n\n## 新证据\n\n气候影响品质。');
+  assert.match((await run(basis.basisKey)).body, /"type":"error"/);
+  await call(path + '/organizer/purpose', { purpose: '新方向' }, 'PUT');
+  assert.ok((await call(path + '/organizer/basis')).json().autoAfter > Date.now());
+  assert.equal(calls, 1);
+});
+
+test('automatic note from an empty page stays pending, and deletion alone does not ask again', async t => {
+  let calls = 0;
+  const { call, capture, reading } = await fixture(t, async function* () { calls++; yield '## 证据\n\n温度会影响茶叶品质。'; });
+  const source = await capture('中国茶叶与气候。', { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  await call(path + '/organizer/materials', { kind: 'thought', text: '需要看温度变化' });
+  const { basisKey, materials } = (await call(path + '/organizer/preferences', { autoPrepare: true }, 'PUT')).json();
+  assert.equal(materials.length, 2);
+  const input = { id: randomUUID(), question: '整理', mode: 'synthesize',
+    organizer: { readingNote: true, materialIds: [], baseRevision: 0, autoBasisKey: basisKey } };
+  const context = (await call(path + '/context', input)).json<ContextPreview>();
+  const generate = () => call(path + '/synthesize', { ...input, contextHash: context.hash });
+  const responses = await Promise.all([generate(), generate()]);
+  assert.equal(calls, 1);
+  assert.equal(responses.filter(result => result.body.includes('"type":"done"')).length, 1);
+  assert.equal((await reading()).note, null);
+  const pending = (await call(path + '/organizer/basis')).json();
+  assert.equal(pending.proposal.id, input.id);
+  await call(path + '/organizer/proposal/' + input.id, undefined, 'DELETE');
+  await call(path + '/organizer/materials/' + materials[1].id, undefined, 'DELETE');
+  const after = (await call(path + '/organizer/basis')).json();
+  assert.equal(after.materials.length, 1);
+  assert.equal(after.autoAfter, undefined);
+  assert.equal(after.proposal, undefined);
+  assert.equal((await reading()).note, null);
+});
+
+test('automatic drafts with only protected changes keep untitled notes and leave no proposal', async t => {
+  const { call, capture, reading } = await fixture(t, async function* () { yield '# 我的自动标题\n\n被改写的段落。'; });
+  const source = await capture('中国茶叶与气候。', { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  await call(path + '/note', { baseRevision: 0, body: '手写段落。' }, 'PUT');
+  const { basisKey } = (await call(path + '/organizer/preferences', { autoPrepare: true }, 'PUT')).json();
+  const input = { id: randomUUID(), question: '整理', mode: 'synthesize',
+    organizer: { readingNote: true, materialIds: [], baseRevision: 1, autoBasisKey: basisKey } };
+  const context = (await call(path + '/context', input)).json<ContextPreview>();
+  const result = await call(path + '/synthesize', { ...input, contextHash: context.hash });
+  assert.match(result.body, /"type":"done"/);
+  assert.doesNotMatch(result.body, /我的自动标题|被改写的段落/);
+  const next = (await call(path + '/organizer/basis')).json();
+  assert.equal(next.proposal, undefined);
+  assert.equal(next.preparedKey, basisKey);
+  assert.equal((await reading()).note, '手写段落。');
+});
+
+test('automatic drafts never retry a billed invalid answer', async t => {
+  let calls = 0;
+  const { call, capture, reading } = await fixture(t, async function* () { calls++; yield '# 只有标题'; });
+  const source = await capture('气候。', { id: randomUUID(), anchor: selection });
+  const path = '/v1/sources/' + source.id;
+  const { basisKey } = (await call(path + '/organizer/preferences', { autoPrepare: true }, 'PUT')).json();
+  const input = { id: randomUUID(), question: '整理', mode: 'synthesize',
+    organizer: { readingNote: true, materialIds: [], baseRevision: 0, autoBasisKey: basisKey } };
+  const context = (await call(path + '/context', input)).json<ContextPreview>();
+  for (let i = 0; i < 2; i++) {
+    const response = await call(path + '/synthesize', { ...input, contextHash: context.hash });
+    assert.match(response.body, /"type":"error"/);
+  }
+  assert.equal(calls, 1);
+  assert.equal((await reading()).note, null);
+  const next = (await call(path + '/organizer/basis')).json();
+  assert.equal(next.proposal, undefined);
+  assert.equal(next.autoAfter, undefined);
+});
+
+test('automatic drafts discard stale results if the reader edits or opts out during generation', async t => {
+  for (const edit of [true, false]) {
+    const { call, capture, reading } = await fixture(t, async function* () {
+      if (edit) await call(path + '/note', { baseRevision: 0, body: '刚刚输入的文字' }, 'PUT');
+      else await call(path + '/organizer/preferences', { autoPrepare: false }, 'PUT');
+      yield '## 整理建议\n\n应该被放弃。';
+    });
+    const source = await capture('原文', { id: randomUUID(), anchor: selection });
+    const path = '/v1/sources/' + source.id;
+    const { basisKey } = (await call(path + '/organizer/preferences', { autoPrepare: true }, 'PUT')).json();
+    const input = { id: randomUUID(), question: '整理', mode: 'synthesize',
+      organizer: { readingNote: true, materialIds: [], baseRevision: 0, autoBasisKey: basisKey } };
+    const context = (await call(path + '/context', input)).json<ContextPreview>();
+    const result = await call(path + '/synthesize', { ...input, contextHash: context.hash });
+    assert.match(result.body, /"type":"error"/);
+    assert.equal((await call(path + '/organizer/basis')).json().proposal, undefined);
+    assert.equal((await reading()).note, edit ? '刚刚输入的文字' : null);
+  }
+});
+
 test('automatic note selection includes previously excluded materials and undo preserves edits made after applying', async t => {
   const { call, capture } = await fixture(t, async function* () { yield '## 总结\n\n只有一段。'; });
   const source = await capture('文章主线。', { id: randomUUID(), anchor: selection });
@@ -2081,7 +2270,7 @@ test('automatic note selection includes previously excluded materials and undo p
   const updated = await call(path + '/organizer/preferences', { autoPrepare: true, excluded: [basis.materials[0]!.id] }, 'PUT');
   assert.equal(updated.json().autoPrepare, true);
   const other = (await call('/v1/local/markdown', { markdown: '第二篇文章' })).json<{ source: Source }>().source;
-  assert.equal((await call('/v1/sources/' + other.id + '/organizer/basis')).json().autoPrepare, true);
+  assert.equal((await call('/v1/sources/' + other.id + '/organizer/basis')).json().autoPrepare, false);
   for (let i = 0; i < 2; i++) {
     const base = (await call(path)).json<{ reading: Reading }>().reading;
     const input = { id: randomUUID(), question: '整理', mode: 'synthesize', organizer: { readingNote: true, materialIds: [], baseRevision: base.noteRevision } };
@@ -3176,7 +3365,9 @@ test('temporary questions use the chosen model, optional page and short history 
     assert.equal(input.ephemeral, true);
     assert.equal(input.model, 'demo');
     assert.equal(input.reasoningEffort, 'high');
-    assert.equal(tools, undefined);
+    assert.equal(typeof tools?.searchWeb, 'function');
+    assert.equal(tools?.stageNote, undefined);
+    assert.deepEqual(context.toolScope, { web: true, document: false, library: false, notes: false });
     assert.deepEqual(images, []);
     assert.equal(context.history.length, input.livePage ? 1 : 0);
     assert.equal(context.citations.some(item => item.text.includes('光的折射')), !!input.livePage);
@@ -3346,4 +3537,93 @@ test('collection review samples long notes across their length without displacin
     const response=await call('/v1/collections/research',{collectionId,ids,...task});
     assert.match(response.body,/"type":"done"/,response.body);
   }
+});
+
+test('temporary chat keeps web citations, respects offline mode, and never grants note writes', async t => {
+  const { call } = await fixture(t, async function* (input, context, _signal, _images, tools) {
+    assert.equal(!!tools?.searchWeb, input.webSearch !== false);
+    assert.equal(!!tools?.stageNote, false);
+    if (tools) {
+      yield { kind:'citation', citation:{ id:'W1', versionId:context.versionId, kind:'web', text:'公开摘要', url:'https://example.org/paper' } };
+      yield '已核对 [W1]';
+    } else yield '离线回答';
+  });
+  for (const webSearch of [true, false]) {
+    const response = await call('/v1/temporary/ask', {id:randomUUID(),question:'联网搜索 QMSum',webSearch});
+    const done = response.body.trim().split('data: ').slice(1).map(json => JSON.parse(json)).at(-1);
+    assert.equal(done.type,'done');
+    assert.deepEqual(done.turn.citations.map((c: { id:string })=>c.id),webSearch ? ['W1'] : []);
+  }
+  assert.deepEqual((await call('/v1/sources')).json().sources, []);
+});
+
+test('chat can append a specified part of a previous answer, but never write over a newer revision', async t => {
+  let edit = false;
+  const {call, capture, reading} = await fixture(t, async function* (_input, _ctx, _signal, _images, tools) {
+    if (!tools?.stageNote) { yield '实验分为两个步骤。第二步测量延迟。'; return; }
+    assert.match(tools.readConversation?.(1,0)?.text ?? '', /第二步/);
+    tools.stageNote('第二步测量延迟。');
+    if (edit) await call(path+'/note',{baseRevision:2,body:'刚刚编辑的段落。'},'PUT');
+    yield '第二步已整理。';
+  });
+  const source=await capture('实验原文。');
+  const path='/v1/sources/'+source.id;
+  await call(path+'/note',{baseRevision:0,body:'手写内容。'},'PUT');
+  const ask=(question:string)=>call(path+'/ask',{id:randomUUID(),question});
+  await ask('解释实验。');
+  const q='帮我把上一条回复的第二步整理进入笔记里面';
+  const preview = (await call(path+'/context',{id:randomUUID(),question:'把这两种方法的区别整理进笔记'})).json<ContextPreview>();
+  assert.ok(preview.toolScope?.notes);
+  assert.match((await ask(q)).body, /"type":"done"/);
+  assert.equal((await reading()).note,'手写内容。\n\n第二步测量延迟。');
+  edit=true;
+  assert.match((await ask(q)).body, /"noteWriteDeferred":true/);
+  assert.equal((await reading()).note,'刚刚编辑的段落。');
+});
+
+test('mixed selections reach the model in order, persist without citations and survive regeneration', async t => {
+  const seen: unknown[] = [];
+  const { capture, call, reading } = await fixture(t, async function* (_input, context, _signal, images) {
+    seen.push([context.citations.filter(c => c.kind === 'selection').map(c => c.text), images]);
+    yield 'OK';
+  });
+  const path = '/v1/sources/' + (await capture('正文')).id;
+  const data = ['data:image/png;base64,iVBORw0KGgo=', 'data:image/png;base64,iVBORw0KGgoAAA=='];
+  const upload = async (dataUrl: string, label: string) => imageAttachmentAnchor((await call('/v1/assets', { dataUrl })).json().asset, label);
+  const a = await upload(data[0]!, '图一'), b = await upload(data[1]!, '图二');
+  const quote = {exact:'第一个选区', start:0, prefix:'', suffix:'', pageHash:'0'.repeat(16)};
+  const selection = {...quote, additional:[a, {...quote, exact:'第二个选区'}, b]};
+  const id = randomUUID();
+  const first = await call(path + '/ask', {id, selection});
+  assert.match(first.body, /"type":"done"/);
+  assert.deepEqual((await reading()).turns[0]?.selection, selection);
+  const retry = await call(path + '/ask', {id:randomUUID(), replaceTurnId:id, question:'对比两组图片'});
+  assert.match(retry.body, /"type":"done"/);
+  const expected = [['第一个选区', '图一', '第二个选区', '图二'], data];
+  assert.deepEqual(seen, [expected, expected]);
+  assert.deepEqual((await reading()).turns[0]?.revisions?.[0]?.selection, selection);
+  const preview = (additional: unknown[]) => call(path + '/context', {id:randomUUID(), question:'解释', selection:{...quote, additional}});
+  assert.equal((await preview([a, {...b, imageAsset: 'a'.repeat(64) + '.png'}])).statusCode, 409);
+  assert.equal((await preview(Array(5).fill(a))).statusCode, 400);
+  assert.equal((await preview(Array(8).fill(quote))).statusCode, 400);
+  const filtered = await call(path+'/context',{id:randomUUID(),question:'对比',selection,excludeCitationIds:['E2']});
+  assert.deepEqual(filtered.json().imageAssets,[b.imageAsset]);
+});
+
+test('temporary web chat accepts only supplied image bytes, never local files or persisted uploads', async t => {
+  const data = 'data:image/png;base64,iVBORw0KGgo=';
+  const asset = hash(Buffer.from('iVBORw0KGgo=', 'base64')) + '.png';
+  const { call } = await fixture(t, async function* (_input, context, _signal, images) {
+    assert.deepEqual(images,[data]);
+    assert.deepEqual(context.citations.map(c => c.text), ['上文', '插图']);
+    yield 'OK';
+  });
+  const selection = {exact:'上文',start:0,prefix:'',suffix:'',pageHash:'0'.repeat(16),additional:[imageAttachmentAnchor(asset,'插图')]};
+  const ask = (temporaryImages:string[]) => call('/v1/temporary/ask',{id:randomUUID(),question:'解释',selection,temporaryImages});
+  assert.match((await ask([data])).body, /"type":"done"/);
+  assert.equal((await call('/v1/assets/' + asset)).statusCode, 404);
+  await call('/v1/assets',{dataUrl:data});
+  assert.equal((await ask([])).statusCode, 409);
+  assert.equal((await ask(['data:image/png;base64,iVBORw0KGgoAAA=='])).statusCode, 409);
+  assert.deepEqual((await call('/v1/sources')).json().sources, []);
 });

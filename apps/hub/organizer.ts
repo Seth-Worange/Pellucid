@@ -1,7 +1,8 @@
 import { preserveTableLayouts } from '../../shared/note-table.ts';
-import { cleanGeneratedNote, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
+import { cleanGeneratedNote, mergeNoteChanges, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
-import { MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
+import { noteDialogue } from './note-dialogue.ts';
+import { isStandaloneNote, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE } from '../../shared/protocol.ts';
 import type { Anchor, Citation, ContextPreview, Question, Reading, ReadingMaterial, ReadingOrganizer } from '../../shared/protocol.ts';
 import { hash, HttpError, type Store } from './store.ts';
 
@@ -153,6 +154,13 @@ export function saveOrganizerProposal(store: Store, reading: Reading, input: Que
   return proposal;
 }
 
+// Local scheduling metadata is deliberately separate from synchronized notes.
+const AUTO_COOLDOWN = 3 * 60_000;
+function inputFingerprints(reading: Reading, basis: ReadingOrganizer) {
+  return [hash(JSON.stringify([reading.source.versionId, basis.purpose])),
+    ...basis.materials.filter(item => !item.dialogue?.adjacent).map(item => item.dialogue ? item.id : hash(JSON.stringify(item)))];
+}
+
 export function readingNoteBasis(store: Store, reading: Reading): ReadingOrganizer {
   const organizer = readOrganizer(store, reading.source.id);
   const materials: ReadingMaterial[] = reading.annotations.map(a => ({
@@ -170,12 +178,35 @@ export function readingNoteBasis(store: Store, reading: Reading): ReadingOrganiz
       : item.kind === saved.kind && item.text === saved.text)) continue;
     materials.push(saved);
   }
+  if (!isStandaloneNote(reading.source)) materials.push(...noteDialogue(reading, organizer.purpose, materials));
   const row = store.db.prepare("SELECT note_citations, excluded, prepared_key, json_extract(last_apply, '$.revision') AS undo_revision FROM reading_organizers WHERE source_id = ?").get(reading.source.id);
   const excluded: string[] = JSON.parse(String(row?.excluded ?? '[]'));
   const basisKey = hash(JSON.stringify([reading.source.versionId, organizer.purpose, materials]));
-  const preference = store.db.prepare('SELECT auto_prepare FROM note_preferences WHERE id = 1').get();
-  return { ...organizer, materials, undoRevision: row?.undo_revision === reading.noteRevision ? reading.noteRevision : undefined, excluded, basisKey, preparedKey: String(row?.prepared_key ?? ''), autoPrepare: !!preference?.auto_prepare,
+  const preference = store.db.prepare('SELECT * FROM source_note_preferences WHERE source_id = ?').get(reading.source.id);
+  const basis: ReadingOrganizer = { ...organizer, materials, undoRevision: row?.undo_revision === reading.noteRevision ? reading.noteRevision : undefined,
+    excluded, basisKey, preparedKey: String(row?.prepared_key ?? ''), autoPrepare: !!preference?.auto_prepare && !isStandaloneNote(reading.source),
     citations: JSON.parse(String(row?.note_citations ?? '[]')) };
+  if (basis.autoPrepare && !basis.proposal && materials.length && basisKey !== basis.preparedKey && basisKey !== preference?.attempt_key) {
+    const prior = new Set<string>(JSON.parse(String(preference?.prepared_inputs ?? '[]')));
+    // Deleting an excerpt alone should not trigger a rewrite.
+    if (!prior.size || inputFingerprints(reading, basis).some(key => !prior.has(key))) {
+      basis.autoAfter = Number(preference?.last_attempt ?? 0) + AUTO_COOLDOWN;
+    }
+  }
+  return basis;
+}
+
+export function claimAutoNote(store: Store, reading: Reading, input: Question) {
+  const basis = readingNoteBasis(store, reading);
+  const options = input.organizer!;
+  const now = Date.now();
+  if (options.autoBasisKey !== basis.basisKey || options.baseRevision !== reading.noteRevision ||
+      options.wholePdf || options.excludeMaterials?.length || basis.autoAfter === undefined || now < basis.autoAfter) {
+    throw new HttpError(409, '整理条件已改变，已跳过本次自动整理');
+  }
+  // Claimed synchronously before starting the model. An interrupted stream may already have been billed.
+  store.db.prepare('UPDATE source_note_preferences SET last_attempt = ?, attempt_key = ? WHERE source_id = ?')
+    .run(now, basis.basisKey!, reading.source.id);
 }
 
 export function readingNoteContext(store: Store, reading: Reading, input: Question, maxChars: number) {
@@ -184,8 +215,11 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
   const chosen = basis.materials.filter(item => !excluded.has(item.id));
   const previousNote = (reading.note ?? '').slice(0, Math.floor(maxChars / 4));
   const budget = maxChars - previousNote.length;
-  const goal = [basis.purpose, input.question, ...chosen.slice(-6).map(item => item.text.slice(0, 120))].filter(Boolean).join(' ');
-  const document = prepareContext(store, { ...reading, annotations: [], insights: [] }, { ...input, question: goal }, budget);
+  const explicit = chosen.filter(item => !item.dialogue);
+  const dialogue = chosen.filter(item => item.dialogue);
+  const goal = [basis.purpose, input.question, ...explicit.slice(-4).map(item => item.text.slice(0, 120)),
+    ...dialogue.filter(item => !item.dialogue?.adjacent).slice(-3).map(item => item.comment)].filter(Boolean).join(' ');
+  const document = prepareContext(store, { ...reading, annotations: [], insights: [], turns: [] }, { ...input, question: goal }, budget);
   const citations: Citation[] = [];
   const prior = basis.citations ?? [];
   const key = ({ id: _id, ...rest }: Citation) => JSON.stringify(rest);
@@ -197,9 +231,10 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
     known.set(identity, id);
     if (!citations.some(item => item.id === id)) citations.push({ ...c, id });
   }
-  let remaining = chosen.length ? Math.floor(budget * 0.55) : 0;
-  const perItem = Math.max(90, Math.min(1800, Math.floor(remaining / Math.max(1, chosen.length))));
-  for (const item of [...chosen].reverse()) {
+  const dialogueBudget = dialogue.length ? Math.min(3600, Math.floor(budget * (explicit.length ? 0.18 : 0.3))) : 0;
+  let remaining = Math.floor(budget * 0.55) - dialogueBudget;
+  const perItem = Math.max(90, Math.min(1800, Math.floor(remaining / Math.max(1, explicit.length))));
+  for (const item of [...explicit].reverse()) {
     if (remaining <= 0) break;
     const text = [item.comment && (item.kind === 'answer' ? '提问：' : '用户原话：') + item.comment,
       (item.citation?.anchor?.chat?.part === 'answer' ? '聊天中标注的 AI 回答：' : item.citation?.anchor?.chat?.part === 'question' ? '聊天中标注的用户提问：' : item.kind === 'thought' ? '用户原话：' : item.kind === 'answer' ? '已收录的回答：' : '') + item.text].filter(Boolean).join('\n').slice(0, Math.min(remaining, perItem));
@@ -213,6 +248,17 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
         remaining -= excerpt.length;
       }
     }
+  }
+  for (const item of dialogue) {
+    const limit = Math.floor(dialogueBudget / dialogue.length);
+    const ref = item.references?.[0];
+    const evidence = ref?.text.slice(0, Math.floor(limit * 0.32)) ?? '';
+    const prompt = item.comment!.slice(0, Math.floor(limit * 0.4));
+    const lead = '候选对话 ' + item.dialogue!.group + (item.dialogue!.adjacent ? '（相邻上下文）' : '') + ' · 提问 ' + prompt + '\nAI 解释（待核对）';
+    if (limit <= lead.length + evidence.length) continue;
+    add({ id: '', kind: 'insight', versionId: reading.source.versionId,
+      text: lead + trimToSentenceEnd(item.text, limit - lead.length - evidence.length) });
+    if (ref && evidence) add({ ...ref, text: evidence });
   }
   remaining = budget - citations.reduce((sum, item) => sum + item.text.length, 0);
   const pdf = reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
@@ -244,6 +290,11 @@ function ownedSections(store: Store, sourceId: string): string[] {
 
 export function saveNoteUpdate(store: Store, reading: Reading, input: Question, context: ContextPreview, generated: string) {
   if (store.source(reading.source.id).versionId !== reading.source.versionId) throw new HttpError(409, '原文已更新，请重新生成笔记');
+  const automatic = !!input.organizer?.autoBasisKey;
+  const currentReading = store.reading(reading.source.id);
+  const basis = readingNoteBasis(store, currentReading);
+  if (automatic && (!basis.autoPrepare || basis.proposal || currentReading.noteRevision !== input.organizer!.baseRevision ||
+    basis.basisKey !== context.basisKey)) throw new HttpError(409, '笔记或依据已改变，已放弃本次自动整理');
   const original = splitNoteTitle(generated.trim());
   const known = new Set(context.citations.map(c => c.id));
   const evidenceByHeading = new Map(noteSections(noteSectionHeadings(original.content)).map(section => {
@@ -259,26 +310,38 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
   });
   const current = splitNoteTitle(reading.note ?? '');
   const next = splitNoteTitle(draft);
-  const pendingTitle = !current.title && readOrganizer(store, reading.source.id).proposal?.noteTitle;
+  const pendingTitle = !current.title && basis.proposal?.noteTitle;
+  const keepUntitled = automatic && !current.title && !!current.content.trim();
   const noteTitle = current.title || pendingTitle || next.title || reading.source.title.replace(/\s+/g, ' ').trim() || '阅读笔记';
   const content = preserveTableLayouts(current.content, noteSectionHeadings(next.content));
-  const body = '# ' + noteTitle + '\n\n' + content;
+  let body = '# ' + noteTitle + '\n\n' + content;
   if (!next.content.trim() || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
-  const changes = noteChanges(current.content, content, ownedSections(store, reading.source.id), !!reading.note && context.previousNote === reading.note)
+  const owned = ownedSections(store, reading.source.id);
+  const changes = noteChanges(current.content, content, owned, !!reading.note && context.previousNote === reading.note)
+    .filter(change => !automatic || (!change.protected && !!change.after))
     .map(change => ({ ...change, evidenceIds: change.after ? evidenceByHeading.get(change.heading) ?? [] : [] }));
-  if (!current.title) changes.unshift({ heading: '# ' + noteTitle, before: '', after: '# ' + noteTitle, isTitle: true, evidenceIds: [] });
+  if (automatic) {
+    const preview = mergeNoteChanges(current.content, changes, owned);
+    body = keepUntitled ? preview.body : (current.prefix || '# ' + noteTitle + '\n\n') + preview.body;
+    if (body.length > MAX_NOTE_CHARS) throw new HttpError(400, '更新后笔记将超过长度限制');
+  }
+  if (!current.title && !keepUntitled && (!automatic || changes.length)) changes.unshift({ heading: '# ' + noteTitle, before: '', after: '# ' + noteTitle, isTitle: true, evidenceIds: [] });
   const used = new Set(changes.flatMap(change => change.evidenceIds ?? []));
-  const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, noteTitle, changes,
+  const proposal = { id: input.id, baseRevision: input.organizer!.baseRevision, body, noteTitle: keepUntitled ? undefined : noteTitle, changes,
     citations: context.citations.filter(c => used.has(c.id)) };
   store.db.prepare(`INSERT INTO reading_organizers (source_id, proposal, prepared_key) VALUES (?, ?, ?)
     ON CONFLICT(source_id) DO UPDATE SET proposal = excluded.proposal, prepared_key = excluded.prepared_key`)
-    .run(reading.source.id, JSON.stringify(proposal), context.basisKey ?? null);
+    .run(reading.source.id, automatic && !changes.length ? null : JSON.stringify(proposal), context.basisKey ?? null);
+  if (basis.autoPrepare && context.basisKey === basis.basisKey) {
+    store.db.prepare('UPDATE source_note_preferences SET prepared_inputs = ?, last_attempt = ? WHERE source_id = ?')
+      .run(JSON.stringify(inputFingerprints(currentReading, basis)), Date.now(), reading.source.id);
+  }
   return proposal;
 }
 
 // Buffer only the bounded note draft. One retry can fix a structural failure without publishing a partial version.
-export async function* draftReadingNote(run: (retry: boolean) => AsyncIterable<AnswerChunk>, signal: AbortSignal): AsyncIterable<AnswerChunk> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+export async function* draftReadingNote(run: (retry: boolean) => AsyncIterable<AnswerChunk>, signal: AbortSignal, allowRetry = true): AsyncIterable<AnswerChunk> {
+  for (let attempt = 0; attempt < (allowRetry ? 2 : 1); attempt++) {
     let draft = '';
     for await (const chunk of run(attempt > 0)) {
       signal.throwIfAborted();
@@ -300,7 +363,7 @@ export async function* draftReadingNote(run: (retry: boolean) => AsyncIterable<A
       yield draft;
       return;
     }
-    if (!attempt) yield { kind: 'status', text: '正在修复笔记草稿格式…' };
+    if (allowRetry && !attempt) yield { kind: 'status', text: '正在修复笔记草稿格式…' };
   }
   throw new HttpError(502, '模型未生成可用的笔记正文，请重试');
 }

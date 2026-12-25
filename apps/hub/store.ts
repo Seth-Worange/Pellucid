@@ -122,8 +122,10 @@ const schema = `
     source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
     purpose TEXT NOT NULL DEFAULT '', proposal TEXT
   );
-  CREATE TABLE IF NOT EXISTS note_preferences (
-    id INTEGER PRIMARY KEY CHECK (id = 1), auto_prepare INTEGER NOT NULL DEFAULT 0
+  CREATE TABLE IF NOT EXISTS source_note_preferences (
+    source_id TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+    auto_prepare INTEGER NOT NULL DEFAULT 0,
+    last_attempt INTEGER NOT NULL DEFAULT 0, attempt_key TEXT, prepared_inputs TEXT
   );
   CREATE TABLE IF NOT EXISTS reading_materials (
     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
@@ -308,6 +310,16 @@ function readLocalMarkdownFile(rawPath: string) {
     url: pathToFileURL(resolved).href, fallback, markdown,
     digest: hash(bytes), writable: content.length <= MAX_ARCHIVE_CHARS && Buffer.from(decoded).equals(bytes), decoded,
   };
+}
+
+export function decodeImageAsset(dataUrl: string) {
+  const match = dataUrl.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) throw new HttpError(400, '仅支持 PNG、JPEG 或 WebP 截图');
+  const ext = match[1] === 'jpeg' ? 'jpg' : match[1]!;
+  const buf = Buffer.from(match[2]!, 'base64');
+  if (!buf.length || buf.length > MAX_ASSET_BYTES) throw new HttpError(400, '截图为空或超过 5 MB 限制');
+  const name = `${createHash('sha256').update(buf).digest('hex')}.${ext}`;
+  return { name, buf };
 }
 
 export function openStore(directory: string, autoTitle = () => true, zoteroDirectory?: string) {
@@ -1131,12 +1143,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   }
 
   function saveAsset(dataUrl: string): string {
-    const match = dataUrl.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/);
-    if (!match) throw new HttpError(400, '仅支持 PNG、JPEG 或 WebP 截图');
-    const ext = match[1] === 'jpeg' ? 'jpg' : match[1]!;
-    const buf = Buffer.from(match[2]!, 'base64');
-    if (!buf.length || buf.length > MAX_ASSET_BYTES) throw new HttpError(400, '截图为空或超过 5 MB 限制');
-    const name = `${createHash('sha256').update(buf).digest('hex')}.${ext}`;
+    const { name, buf } = decodeImageAsset(dataUrl);
     const dest = join(assetsDir, name);
     if (!existsSync(dest)) writeFileSync(dest, buf, { mode: 0o600 });
     attachments.stage(name);

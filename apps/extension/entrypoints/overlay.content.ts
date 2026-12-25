@@ -266,6 +266,16 @@ export default defineContentScript({
     };
     let width = DEFAULT_OVERLAY_WIDTH;
     let open = false;
+    let lastActivity = Date.now();
+    const activity = () => { lastActivity = Date.now(); };
+    const activityEvents = ['pointerdown', 'keydown', 'input', 'scroll', 'wheel'];
+    function trackActivity(next: boolean) {
+      activity();
+      for (const event of activityEvents) {
+        if (next) window.addEventListener(event, activity, { capture: true, passive: true });
+        else window.removeEventListener(event, activity, true);
+      }
+    }
     let loadedTabId: number | null = null;
     let tipTimer: number | undefined;
 
@@ -322,6 +332,7 @@ export default defineContentScript({
       if (theme !== undefined) applyTheme(theme);
       if (next && !open && savedWidth !== undefined) applyWidth(savedWidth);
       if (next && tabId !== undefined) opening ??= ensureFrame(tabId).finally(() => { opening = undefined; });
+      if (open !== next) trackActivity(next);
       open = next;
       if (!next) hideTip();
       drawer.dataset.open = next ? 'true' : 'false';
@@ -372,7 +383,7 @@ export default defineContentScript({
     const onRuntimeMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (msg: OverlayTabMessage, _sender, sendResponse) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'overlay:ping') {
-        sendResponse({ ok: true, open });
+        sendResponse({ ok: true, open, lastActivity });
         return true;
       }
       if (msg.type === 'overlay:theme' || msg.type === 'overlay:open' || msg.type === 'overlay:toggle') {
@@ -403,6 +414,7 @@ export default defineContentScript({
     browser.runtime.onMessage.addListener(onRuntimeMessage);
 
     ctx.onInvalidated(() => {
+      trackActivity(false);
       hideTip();
       browser.runtime.onMessage.removeListener(onRuntimeMessage);
       host.remove();

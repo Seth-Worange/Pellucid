@@ -18,7 +18,7 @@
   padding: 14px 16px 6em 28px; caret-color: var(--ink); overflow-wrap: anywhere;
 }
 .center-note .live-note .cm-editor { font-size: calc(1.1rem * var(--note-scale, 1)); }
-.center-note .live-note .cm-content { max-width: 820px; padding: clamp(16px, 3vw, 46px) clamp(28px, 3vw, 46px) 8em; }
+.center-note .live-note .cm-content { max-width: var(--note-page-width, 820px); padding: clamp(16px, 3vw, 46px) clamp(28px, 3vw, 46px) 8em; }
 .live-note .cm-editor .cm-line { padding: 0; }
 .live-note .cm-editor .cm-line.live-gap { line-height: .48em; }
 .live-note .cm-placeholder { color: var(--ink-muted); }

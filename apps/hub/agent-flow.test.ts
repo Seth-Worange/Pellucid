@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type { Anchor, CliUsage } from '../../shared/protocol.ts';
-import { imageIntent, generatedAsset, selectionOnly, noteSuggestion, requestedDraft } from '../../shared/note-assist.ts';
+import { requestsNoteAddition, imageIntent, generatedAsset, selectionOnly, noteSuggestion, requestedDraft } from '../../shared/note-assist.ts';
 import { finishToolLoop, sourceChunks } from './ai.ts';
 import { readCliUsage } from './cli-usage.ts';
 import { rankPassagesByRelevance } from './store.ts';
@@ -82,4 +82,15 @@ test('image generation intent excludes questions about drawing and diagram reque
     assert.ok(!imageIntent(input),input);
   assert.equal(generatedAsset('![Pellucid](assets/'+'a'.repeat(64)+'.png)'), 'a'.repeat(64)+'.png');
   assert.equal(generatedAsset('![Pellucid](assets/../../private.png)'),undefined);
+});
+
+test('explicit requests to organize a passage append, never replace a note or authorize a question', () => {
+  for (const q of ['请把这部分精炼到笔记中','请把两种方法的区别整理进笔记','帮我把刚才回答的第二点整理进笔记里','把这一节整理进入笔记里面',
+      '整理上一轮结论到我的阅读笔记中','将选区中的公式和注意事项补充到笔记','Please summarize the selected passage into my notes']) {
+    assert.equal(requestsNoteAddition(q), true, q);
+    assert.equal(requestedDraft(q), 'append', q);
+  }
+  for (const q of ['如何整理到笔记？','请不要把任何内容整理进笔记','能否把这段加入笔记','总结我的笔记','请把这部分写入笔记，但先不要保存','Please do not append this to my notes']) {
+    assert.equal(requestsNoteAddition(q), false, q);
+  }
 });

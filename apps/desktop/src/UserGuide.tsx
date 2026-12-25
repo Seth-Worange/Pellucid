@@ -41,7 +41,7 @@ export function UserGuide({ locale }: { locale: Locale }) {
     [tr('新建笔记与切换编辑方式', 'Create a note and switch editing modes'),
       tr('选中合集，点左上角「＋」→「新建笔记」。阅读时打开右侧「笔记」记录想法。两种笔记都会自动保存，可在左侧筛选「笔记」查看。', 'Select a collection and choose + → New note in the top bar. Use Note on the right to take reading notes. Both save automatically and appear under Notes.'),
       tr('点「</>」切换到 Markdown 源码，点铅笔恢复直接编辑。也可以按 Ctrl + /（Mac 上为 ⌘ + /）切换。', 'Select </> for Markdown source or the pen for live preview. Press Ctrl + / (⌘ + / on Mac) to toggle.'),
-      tr('在笔记右上角点「⋯ → 笔记字体」。默认跟随系统，选择后应用到本机所有笔记。源码和代码块使用等宽字体。', 'Select ⋯ → Note font in the note header. The font applies to all notes on this device and defaults to the system font. Markdown source and code blocks stay monospaced.')],
+      tr('在笔记右上角「⋯」中选「全宽」可展开当前笔记。「笔记字体」默认跟随系统，应用到本机所有笔记。源码和代码块使用等宽字体。', 'Choose ⋯ → Full width for the current note or Note font for all notes. The font applies to all notes on this device and defaults to the system font. Markdown source and code blocks stay monospaced.')],
     [tr('编辑表格与正文','Edit tables and text'),
       tr('在单元格内按 Tab 换到下一格，按 Enter 换到下一行。按 Ctrl + Enter（Mac 上为 ⌘ + Enter）或点表格工具栏的转弯箭头，在表格下方输入正文。','In a cell, use Tab for the next cell or Enter for the next row. Press Ctrl + Enter (⌘ + Enter on Mac) or use the bent arrow in the table toolbar to write below the table.'),
       tr('选中文字按 Ctrl + B 加粗。引用到此结束时，在空引用行按 Enter 回到正文。用笔记工具栏左侧的箭头撤销或重做。','Select text and press Ctrl + B (⌘ + B on Mac) for bold. Press Enter on an empty quote line to return to normal text. Use the arrows on the left of the toolbar to undo and redo.')],
@@ -56,7 +56,8 @@ export function UserGuide({ locale }: { locale: Locale }) {
       tr('点击行首「＋」插入内容。选中图片、分割线或公式后按 Delete 删除。再次点击公式可修改 LaTeX。', 'Click + beside a line to insert a block. Select an image, divider or equation and press Delete to remove it. Click an equation again to edit its LaTeX.'),
       tr('点击代码块的语言标签更换语言，点击右上角复制代码。要删除整块，点击左侧的花括号，再按 Delete。', 'Click the language label to change the highlighting or the copy icon at the top right to copy the code. To delete a block, click the braces on the left and press Delete.')],
     [tr('整理与导出笔记', 'Write and export notes'),
-      tr('在「笔记」填写阅读目的，生成后检查增删，再采纳需要的内容。', 'In Note, set a reading goal, generate the note, review changes and accept what you want.'),
+      tr('在「笔记依据」填写阅读目的，查看候选问答。开启「自动整理此资料」后，可在「查看更新」核对并采纳草稿。', 'Set a goal and review candidate questions in Note sources. Turn on Auto-draft for this source to review and accept suggestions as you read.'),
+      tr('在资料问答中选中原文，发送“把这段的要点整理进笔记”，或指定上一条回答中的某一点。', 'Select a passage and ask “Add these key points to my reading note” or name a specific point from the previous answer.'),
       tr('在左侧选择「笔记」并打开一篇笔记，用右上角「⋯」导出 Markdown 或 PDF。在「设置 → 导出」配置 Notion、Obsidian 或 Typora。', 'Open Notes and use ⋯ to export Markdown or PDF. Set up Notion, Obsidian or Typora in Settings → Export.')],
     [tr('账户与云端同步', 'Account and cloud sync'),
       tr('点击右上角头像登录。同步默认关闭，在「设置 → 存储与同步 → 云端同步」选择内容并开启。', 'Sign in from the avatar at the top right. Sync is off by default. Choose what to sync in Settings → Storage & sync → Cloud sync, then enable it.'),
@@ -65,7 +66,7 @@ export function UserGuide({ locale }: { locale: Locale }) {
       tr('默认关闭窗口后，Pellucid 仍在托盘运行，扩展可以继续连接。要同时退出托盘，打开「设置 → 常规 → 关闭窗口时完全退出」。', 'Closing the window keeps Pellucid in the system tray so the extension can stay connected. To quit instead, turn on Settings → General → Quit when closing the window.')],
     [tr('使用浏览器扩展', 'Use the browser extension'),
       tr('在「设置 → 连接」打开扩展目录。在浏览器扩展页开启开发者模式，选择「加载已解压的扩展程序」。', 'Open the extension folder from Settings → Connection. Enable developer mode on the browser extensions page and choose Load unpacked.'),
-      tr('核对两端配对码。单独下载的扩展可在「连接」复制令牌手动配对。打开网页，点「启用划词」，或直接开始临时问答。', 'Match the codes, or copy the token from Connection to pair a separate extension manually. Enable selection on a web page or start a temporary chat.')],
+      tr('核对两端配对码。单独下载的扩展可在「连接」复制令牌手动配对。在网页选中文字，右键点「向 Pellucid 提问」。扩展设置中可开启自动划词。', 'Match the codes, or copy the token from Connection to pair a separate extension manually. Right-click selected text and choose 向 Pellucid 提问. Enable automatic selection tools in extension settings.')],
   ];
   return <div className="help-guide">
     <div className="section-head">

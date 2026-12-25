@@ -6,6 +6,85 @@
   min-width: 0;
 }
 
+/* Keep the question index between the text column and the native scrollbar. */
+.chat-stage[data-indexed] > .chat-stream { padding-inline-end: 29px; }
+.chat-stage .chat-turn-rail {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  pointer-events: none;
+  padding: 0 10px 0 0;
+  overflow: hidden;
+}
+.chat-turn-ticks {
+  position: relative;
+  pointer-events: auto;
+  overflow: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  max-height: calc(100% - 20px);
+}
+.chat-turn-rail .chat-turn-ticks button.chat-turn-tick {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0 3px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+.chat-turn-rail .chat-turn-tick::before {
+  content: '';
+  height: 3px;
+  width: 8px;
+  border-radius: 99px;
+  background: var(--ink-muted);
+  opacity: .56;
+  transition: width .15s ease, opacity .15s ease, background-color .15s ease;
+}
+.chat-turn-tick:is(:hover,:focus-visible)::before { width: 18px; opacity: 1; background: var(--ink); }
+.chat-turn-tick[data-live]::before { background: var(--positive, var(--sky)); opacity: 1; }
+.chat-turn-tick[aria-current]::before { width: 14px; opacity: 1; background: var(--sky); }
+.chat-turn-rail .chat-turn-tick[aria-current]:is(:hover,:focus-visible)::before { width: 18px; }
+.chat-turn-rail .chat-turn-tick:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
+.chat-turn-tooltip {
+  position: absolute;
+  right: 38px;
+  transform: translateY(-50%);
+  width: min(248px, calc(100% - 52px));
+  max-height: min(116px, 100%);
+  overflow: hidden;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--divider);
+  box-shadow: 0 6px 22px rgb(0 0 0 / .13), var(--inset-highlight, inset 0 1px rgb(255 255 255 / .12));
+  background: color-mix(in srgb, var(--card-bg) 94%, transparent);
+  backdrop-filter: blur(16px);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.chat-turn-tooltip :is(strong,span) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+.chat-turn-tooltip strong { color: var(--ink); font-size: 13px; font-weight: 600; }
+.chat-turn-tooltip span { color: var(--ink-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .chat-turn-rail .chat-turn-tick::before { transition: none; }
+}
+
 /* Minimal Liquid Glass scroll-to-bottom pill button (consistent with Apple / Glasswork UI) */
 .chat-stage button.chat-scroll-bottom-btn {
   position: absolute;

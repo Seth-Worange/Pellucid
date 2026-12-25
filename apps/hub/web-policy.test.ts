@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { publicQuery, userProvidedLink, webPolicy } from './web-policy.ts';
+import { directLookup, publicQuery, userProvidedLink, webPolicy } from './web-policy.ts';
 
 test('normal QA exposes search, and external verification is only directed on the first step', () => {
   for (const question of ['解释这篇论文的实验', 'What is the difference?', '总结一下', '这个说法有什么依据？', '推导积分']) {
@@ -40,4 +40,14 @@ test('queries keep public terms and reject private identifiers and pasted conten
     assert.equal(publicQuery(query), '', query);
   }
   assert.equal(publicQuery('  GPT   benchmarks 2026  '), 'GPT benchmarks 2026');
+});
+
+test('only a direct short public lookup skips query planning', () => {
+  const plan = (question: string) => directLookup(question, webPolicy({ question }));
+  assert.deepEqual(plan('请联网搜索 QMSum NAACL'), {query:'QMSum NAACL'});
+  assert.deepEqual(plan('search the web for Transformer XL'), {query:'Transformer XL'});
+  assert.deepEqual(plan('联网核对 https://example.org/paper'), {url:'https://example.org/paper'});
+  for (const question of ['联网搜索上文提到的理论', '请联网搜索我的笔记', '联网搜索 reader@example.org', '不要联网，联网搜索 QMSum', '联网搜索这篇论文', '联网核对 https://example.org/?key=abc']) {
+    assert.equal(plan(question), undefined, question);
+  }
 });

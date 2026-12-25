@@ -1,7 +1,8 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
-import { DEFAULT_APPEARANCE, sourceUrl } from '../../../shared/protocol.ts';
-import type { Annotation, AppearanceSettings, BackgroundRequest, Capture, ReaderRequest, Source } from '../../../shared/protocol.ts';
+import { attachReader, readerAccess, webOrigins } from '../lib/reader-access';
+import { anchorPageHash, MAX_QUOTE_CHARS, DEFAULT_APPEARANCE, sourceUrl } from '../../../shared/protocol.ts';
+import type { Anchor, Annotation, AppearanceSettings, BackgroundRequest, Capture, ReaderRequest, Source } from '../../../shared/protocol.ts';
 import { api, ApiError, respond, storedToken } from '../lib/api';
 import {
   clampOverlayWidth,
@@ -56,7 +57,6 @@ export default defineBackground(() => {
   // storage survives worker suspension and is inaccessible to page scripts.
   const checking = new Set<number>();
   const ticketKey = (tabId:number) => 'panel-ticket:' + tabId;
-  browser.tabs.onRemoved.addListener(id=>{ void browser.storage.session.remove(ticketKey(id)); });
   const translatingTabs = new Map<number, AbortController>();
   const privateStorage = browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   let cachedPanelMode: PanelMode = 'floating';
@@ -115,6 +115,7 @@ export default defineBackground(() => {
 
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (changes.readerAccessChanged) refreshAccess();
     if (changes[PANEL_MODE_KEY]) {
       cachedPanelMode = normalizePanelMode(changes[PANEL_MODE_KEY].newValue);
       syncPanelBehavior();
@@ -136,7 +137,36 @@ export default defineBackground(() => {
     }
   });
 
-  // Open through the action event so Chrome grants activeTab for the current page.
+  // Dynamic content scripts cover future navigations. For pages already open
+  // when access is granted, attach lazily on activation, never scan all tabs.
+  const allGranted = () => readerAccess().then(value => value.all, () => false);
+  let access = allGranted();
+  const refreshAccess = () => { access = allGranted(); };
+  browser.permissions.onRemoved.addListener(refreshAccess);
+  browser.tabs.onActivated.addListener(({tabId}) => {
+    void access.then(async all => {
+      if (!all) return;
+      const tab = await browser.tabs.get(tabId);
+      if (tab.status === 'complete' && isInjectableUrl(tab.url)) return attachReader(tabId);
+    }).catch(() => {});
+  });
+
+  const menuId = 'ask-pellucid';
+  browser.runtime.onInstalled.addListener(() => {
+    browser.contextMenus.create({id:menuId, title:'向 Pellucid 提问', contexts:['selection'], documentUrlPatterns:webOrigins});
+  });
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId !== menuId || tab?.id === undefined || !info.selectionText?.trim()) return;
+    const page = tab.url ?? info.pageUrl;
+    if (!page || !isInjectableUrl(page)) return;
+    const text = info.selectionText.trim();
+    const exact = text.slice(0, MAX_QUOTE_CHARS);
+    const selection = {exact, prefix:'', suffix:'', start:0, pageHash:anchorPageHash(exact)};
+    // The browser's selection command grants temporary tab access, even if
+    // no Pellucid content script has run on this site.
+    void openQuestion(tab.id, page, selection, text.length > exact.length).catch(() => {});
+  });
+
   browser.action.onClicked.addListener(tab => {
     void browser.storage.session.set({ [`invoked:${tab.windowId}`]: Date.now() });
     // Call sidePanel.open() synchronously while the user gesture is active!
@@ -190,12 +220,31 @@ export default defineBackground(() => {
     })().finally(() => { sync = undefined; });
   }
 
+  async function openPanel(tabId: number) {
+    if (!settingsLoaded) await settingsReady;
+    if (cachedPanelMode === 'docked') {
+      try { await browser.sidePanel.open({tabId}); return true; } catch { /* Fall back after a cold worker start. */ }
+      return ensureOverlayAndSend(tabId, 'open');
+    }
+    if (await ensureOverlayAndSend(tabId, 'open')) return true;
+    return browser.sidePanel.open({tabId}).then(() => true, () => false);
+  }
+
+  async function openQuestion(tabId: number, page: string, anchor: Anchor, truncated = false) {
+    const url = sourceUrl(page);
+    const key = 'selection:' + tabId;
+    const [, opened] = await Promise.all([
+      browser.storage.session.set({[key]: {url, anchor, at:Date.now(), truncated}}),
+      openPanel(tabId),
+    ]);
+    if (!opened) throw Error('选文已保留，请点击扩展图标打开问答');
+    return { queued: false };
+  }
+
   async function handle(message: BackgroundRequest, tabId?: number, page?: string) {
     if (message.type === 'page:ask') {
       if (tabId === undefined || !page || sourceUrl(message.url) !== sourceUrl(page)) throw Error('网页地址已变化，请重试');
-      // The selection itself needs neither a pairing token nor the desktop Hub.
-      await browser.storage.session.set({ ['selection:' + tabId]: { url: sourceUrl(page), anchor: message.selection, at: Date.now() } });
-      return { queued: false };
+      return openQuestion(tabId, page, message.selection);
     }
     await privateStorage;
     if (message.type === 'page:appearance') return loadAppearance();
@@ -338,28 +387,17 @@ export default defineBackground(() => {
     }
 
     if (!['page:annotations', 'page:appearance', 'page:translate', 'page:ask', 'page:capture', 'page:annotation-action'].includes(message.type) || sender.frameId !== 0 || sender.tab?.id === undefined) return;
-    const shouldOpen = message.type === 'page:ask' || (message.type === 'page:capture' && !!message.open)
+    const shouldOpen = (message.type === 'page:capture' && !!message.open)
       || (message.type === 'page:annotation-action' && message.action === 'comment');
     const tabId = sender.tab.id;
     const task = handle(message, tabId, sender.url);
     if (!shouldOpen) return respond(task, sendResponse);
 
-    // Keep the message channel (and the MV3 worker) alive through injection.
-    // Launch immediately while the user's click still authorizes sidePanel.open.
-    const open = async () => {
-      if (!settingsLoaded) await settingsReady;
-      if (cachedPanelMode === 'floating' && await ensureOverlayAndSend(tabId, 'open')) return true;
-      await browser.sidePanel.open({ tabId });
-      return true;
-    };
-    return respond(Promise.all([task, open().catch(() => false)]).then(([value, opened]) => {
-      if (!opened && message.type === 'page:ask') throw Error('选文已保留，请点击扩展图标打开问答');
-      return value;
-    }), sendResponse);
+    return respond(Promise.all([task, openPanel(tabId).catch(() => false)]).then(([value]) => value), sendResponse);
   });
 
   browser.tabs.onRemoved.addListener(tabId => {
     translatingTabs.get(tabId)?.abort();
-    void browser.storage.session.remove([`selection:${tabId}`, `focus:${tabId}`, `page:${tabId}`]);
+    void browser.storage.session.remove([ticketKey(tabId), `selection:${tabId}`, `focus:${tabId}`, `page:${tabId}`]);
   });
 });

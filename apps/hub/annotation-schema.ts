@@ -1,3 +1,4 @@
+import { MAX_ATTACHMENTS, MAX_CHAT_IMAGES, attachments } from '../../shared/chat-attachments.ts';
 import { z } from 'zod';
 import { MAX_QUOTE_CHARS } from '../../shared/protocol.ts';
 
@@ -17,6 +18,12 @@ export const anchor = z.object({
   rects: z.array(pdfRect).max(200).optional(),
   imageAsset: z.string().regex(/^[a-f0-9]{64}\.(png|jpg|webp)$/).optional(),
 });
+
+export function chatSelectionSchema(item: typeof anchor) {
+  return item.extend({ additional: z.array(item).min(1).max(MAX_ATTACHMENTS - 1).optional() })
+    .refine(value => attachments(value).filter(a => a.imageAsset).length <= MAX_CHAT_IMAGES,
+      'Too many images in one message');
+}
 
 const drawingCoord = z.number().min(-100).max(100);
 const drawingPoint = z.object({ x: drawingCoord, y: drawingCoord });

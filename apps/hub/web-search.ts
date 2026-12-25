@@ -143,9 +143,10 @@ export async function searchWeb(
   const clean = query.trim().slice(0, 180);
   if (!clean) return [];
   const fetcher = config.fetchImpl ?? smartFetch;
-  function attemptSignal(ms = 8_000) {
+  const deadline = AbortSignal.timeout(12_000);
+  function attemptSignal(ms = 4_000) {
     const timeout = AbortSignal.timeout(ms);
-    return outerSignal ? AbortSignal.any([outerSignal, timeout]) : timeout;
+    return AbortSignal.any(outerSignal ? [outerSignal, timeout, deadline] : [timeout, deadline]);
   }
   const provider = config.provider ?? 'auto';
   const apiKey = config.apiKey?.trim() || '';
@@ -154,7 +155,7 @@ export async function searchWeb(
     if (provider === 'tavily' && apiKey) {
       const res = await fetcher('https://api.tavily.com/search', {
         method: 'POST',
-        signal: attemptSignal(),
+        signal: attemptSignal(8_000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ api_key: apiKey, query: clean, max_results: 5, search_depth: 'basic' }),
       });
@@ -171,7 +172,7 @@ export async function searchWeb(
     if (provider === 'brave' && apiKey) {
       const res = await fetcher(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(clean)}&count=5`, {
         method: 'GET',
-        signal: attemptSignal(),
+        signal: attemptSignal(8_000),
         headers: { Accept: 'application/json', 'X-Subscription-Token': apiKey },
       });
       if (res.ok) {
@@ -196,7 +197,7 @@ export async function searchWeb(
         if (parsed.length) return parsed;
       }
     } catch {
-      if (outerSignal?.aborted) return [];
+      if (outerSignal?.aborted || deadline.aborted) return [];
     }
 
     try {
@@ -211,7 +212,7 @@ export async function searchWeb(
         if (parsed.length) return parsed;
       }
     } catch {
-      if (outerSignal?.aborted) return [];
+      if (outerSignal?.aborted || deadline.aborted) return [];
     }
 
     try {

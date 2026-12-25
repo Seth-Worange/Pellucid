@@ -60,5 +60,5 @@ export function useComposerPopover(offset?:number) {
     }
     return shown;
   }
-  return {popoverId,triggerRef,popoverRef,togglePopover};
+  return {popoverId,triggerRef,popoverRef,togglePopover,open};
 }

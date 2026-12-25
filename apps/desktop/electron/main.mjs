@@ -424,7 +424,7 @@ async function serveWorkbench(incoming) {
         || (incoming.method === 'POST' && /^\/v1\/(?:local\/(?:markdown|pdf)|sources\/[^/]+\/reload)$/.test(url.pathname))
         || (incoming.method === 'PUT' && /^\/v1\/sources\/[^/]+\/archive$/.test(url.pathname))
         || (incoming.method === 'POST' && url.pathname === '/v1/models/list')
-        || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/zotero'].includes(url.pathname));
+        || (incoming.method === 'GET' && ['/v1/ai/local-scan', '/v1/ai/cli-usage', '/v1/zotero'].includes(url.pathname));
       const settingsTokenPath = join(dataDir, 'settings-token');
       const settingsToken = needsSettingsToken && existsSync(settingsTokenPath)
         ? readFileSync(settingsTokenPath, 'utf8').trim()

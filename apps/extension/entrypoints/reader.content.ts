@@ -22,7 +22,7 @@ const ICON_COMMENT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none
 const ICON_AI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2c1.15 4.55 4.25 7.65 8.8 8.8-4.55 1.15-7.65 4.25-8.8 8.8-1.15-4.55-4.25-7.65-8.8-8.8 4.55-1.15 7.65-4.25 8.8-8.8Z"/><circle cx="12" cy="12" r="1.45" fill="currentColor" stroke="none"/></svg>';
 
 export default defineContentScript({
-  // Each enabled site is registered by the side panel after the browser grants access.
+  // Injected for the current tab or registered for sites the user approved.
   matches: [],
   registration: 'runtime',
   main(ctx) {
@@ -582,7 +582,7 @@ export default defineContentScript({
       if (busy || selectingWithPointer) return;
       const selection = window.getSelection();
       const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null;
-      if (!range || !range.toString().trim()) {
+      if (!range || document.activeElement?.closest('input, textarea, [contenteditable]:not([contenteditable=false])') || !range.toString().trim()) {
         updateTranslation('');
         selected = null;
         if (!activeEntry) toolbar.hidden = true;
@@ -590,7 +590,7 @@ export default defineContentScript({
       }
       setMode(null);
       selected = range.cloneRange();
-      updateTranslation(!selectingWithPointer && translateSelection && !document.activeElement?.closest('input, textarea, [contenteditable="true"]') ? range.toString().trim() : '');
+      updateTranslation(!selectingWithPointer && translateSelection ? range.toString().trim() : '');
       positionAt(range.getBoundingClientRect());
     }
 
@@ -746,6 +746,7 @@ export default defineContentScript({
       if (sender.id !== browser.runtime.id || !sender.url?.startsWith(browser.runtime.getURL('')) || !value?.type?.startsWith('reader:')) return;
       async function handle() {
         if (value.type === 'reader:status') return true;
+        if (value.type === 'reader:detach') { ctx.notifyInvalidated(); return true; }
         if (value.type === 'reader:capture') return capturePage();
         if (value.type === 'reader:refresh') return refresh();
         if (value.type === 'reader:appearance') { applyAppearance(value.appearance); return true; }

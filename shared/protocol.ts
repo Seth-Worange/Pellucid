@@ -89,6 +89,8 @@ function textChecksum(content: string) {
 export const chatVersion = (content: string) => textChecksum(content) + '-' + content.length;
 export const anchorPageHash = (text: string) => textChecksum(text).padStart(8, '0') + text.length.toString(16).padStart(8, '0');
 
+export type ChatSelection = Anchor & { additional?: Anchor[] };
+
 export interface Anchor {
   note?: true;
   chat?: ChatLocation;
@@ -261,7 +263,7 @@ export interface Citation {
 export interface TurnRevision {
   durationMs?: number;
   // null records a question sent without a selection. Older turns did not record this field.
-  selection?: Anchor | null;
+  selection?: ChatSelection | null;
   question: string;
   answer: string;
   thinking?: string;
@@ -366,12 +368,14 @@ export interface ReadingMaterial {
   citation?: Citation;
   references?: Citation[];
   automatic?: boolean;
+  dialogue?: { group: number; adjacent: boolean };
   answerVersion?: { turnId: string; createdAt?: string };
 }
 
 export interface ReadingOrganizer {
   undoRevision?: number;
   autoPrepare?: boolean;
+  autoAfter?: number;
   excluded?: string[];
   basisKey?: string;
   preparedKey?: string;
@@ -398,6 +402,7 @@ export const REASONING_LABELS: Record<ReasoningEffort, string> = {
 };
 
 export interface CliUsage {
+  sampleId?: string;
   context?: { used: number; limit?: number };
   turnInput?: number;
   windows?: Array<{ remaining: number; minutes?: number; resetsAt?: number }>;
@@ -410,9 +415,9 @@ export interface Question {
   cliUsage?: boolean;
   id: string;
   sessionId?: string;
-  organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; wholePdf?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
+  organizer?: { materialIds: string[]; baseRevision: number; readingNote?: boolean; autoBasisKey?: string; wholePdf?: boolean; excludeMaterials?: string[]; locale?: 'zh' | 'en' };
   question: string;
-  selection?: Anchor;
+  selection?: ChatSelection;
   livePage?: { url: string; title?: string; text: string };
   excludeCitationIds?: string[];
   includeHistory?: boolean;
@@ -689,6 +694,7 @@ export type SynthesizeEvent =
 
 export type ReaderRequest =
   | { type: 'reader:status' }
+  | { type: 'reader:detach' }
   | { type: 'reader:capture' }
   | { type: 'reader:refresh' }
   | { type: 'reader:locate'; anchor: Anchor }

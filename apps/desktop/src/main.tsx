@@ -1,3 +1,4 @@
+import { isNoteKey, restoreTabs, tabKey, tabSessionKey, tabSource, workspaceTabs } from './workspace-tabs.ts';
 import type { ChatRemoval, OpenSection, WorkspaceReveal } from './DocumentWorkspace.tsx';
 import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
@@ -8,7 +9,7 @@ import { PaneGrip, usePaneLayout } from './PaneLayout.tsx';
 import { LIBRARY_SOURCE, useLibraryDrop } from './library-drop.ts';
 import { useReadingSplit } from './ReadingSplit.tsx';
 import '../../../shared/note-diff.css';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { preparePaneMotion } from './pane-motion.ts';
 import type { ChangeEvent, CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -210,25 +211,20 @@ function App() {
   const startupAccount=useRef<Promise<CloudStatus|null>>(undefined);
   const [researchId,setResearchId]=useState<string>();
   const [addingToCollection, setAddingToCollection] = useState<string>();
-  const [noteTabs, setNoteTabs] = useState<Set<string>>(() => {
-    try {
-      const items: unknown = JSON.parse(localStorage.getItem('pellucid-note-tabs') || '[]');
-      if (Array.isArray(items)) return new Set(items.filter(id => typeof id === 'string'));
-    } catch { /* Invalid session cache. */ }
-    return new Set();
-  });
-  useEffect(() => { localStorage.setItem('pellucid-note-tabs', JSON.stringify([...noteTabs])); }, [noteTabs]);
-  const toggleNote = useCallback((id: string, show: boolean) => {
+  const [tabs, dispatchTab] = useReducer(workspaceTabs, localStorage, restoreTabs);
+  const { keys: tabIds, selected: selectedTab, visited } = tabs;
+  const shown = useMemo(() => new Map([...visited].map(key => [tabSource(key),key])), [visited]);
+  const selectedId = selectedTab ? tabSource(selectedTab) : null;
+  const selectedNote = !!selectedTab && isNoteKey(selectedTab);
+  const sourceLookup = useRef(new Map<string, SourceSummary>());
+  const selectTab = useCallback((key: string | null) => {
     setReaderOpen(true);
-    setNoteTabs(prev => {
-      if (prev.has(id) === show) return prev;
-      const next = new Set(prev);
-      if (show) next.add(id);
-      else next.delete(id);
-      return next;
-    });
+    dispatchTab({type:'open', key});
   }, []);
-  const [selectedId, selectId] = useState<string | null>(() => localStorage.getItem('pellucid-last-source'));
+  const toggleNote = useCallback((id: string, show: boolean) => {
+    selectTab(tabKey(id, show || isStandaloneNote(sourceLookup.current.get(id))));
+  }, [selectTab]);
+  const removeNoteTab = useCallback((id: string) => dispatchTab({type:'removeNote', id}), []);
   const [createdNote,setCreatedNote] = useState<Reading>();
   const [revealTarget,setRevealTarget]=useState<WorkspaceReveal & {id:string;handled:()=>void}>();
   useEffect(()=>{
@@ -236,9 +232,9 @@ function App() {
     if (revealTarget && revealTarget.id!==selectedId) setRevealTarget(undefined);
   },[selectedId,createdNote,revealTarget]);
   const setSelectedId = useCallback((id: string | null) => {
-    setReaderOpen(true);
-    selectId(id);
-  }, []);
+    if (id) toggleNote(id, false);
+    else selectTab(null);
+  }, [selectTab, toggleNote]);
   const showReader = !selectedId || readerOpen || panes.reader === 1;
   const fillLibrary = !showReader && panes.library === 1;
   const fillStudio = !showReader && panes.studio === 1;
@@ -291,28 +287,20 @@ function App() {
   }, [winWidth, leftRatio, rightRatio, leftWidth, rightWidth]);
   const resizeRight = useCallback((width: number) => resizePane('right', width), [resizePane]);
   const openRight = useCallback(() => setShowRight(true), []);
-  const [openTabs, setOpenTabs] = useState<string[]>(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem('pellucid-open-tabs') || '[]');
-      return Array.isArray(saved) ? [...new Set(saved.filter((id): id is string => typeof id === 'string'))] : [];
-    } catch { return []; }
-  });
-  const [visitedTabs, setVisitedTabs] = useState<string[]>(() => selectedId ? [selectedId] : []);
+  const workspaceIds = useMemo(() => [...new Set(tabIds.map(tabSource))], [tabIds]);
   const initializedTabs = useRef(false);
   const tabsCheckedAt = useRef(0);
-  const tabIds = selectedId && !openTabs.includes(selectedId) ? [...openTabs, selectedId] : openTabs;
   const split = useReadingSplit({
-    selected: selectedId, tabs: tabIds, locale, space: winWidth - leftWidth - rightWidth - 8,
-    order: panes.order, activate: setSelectedId,
+    selected: selectedId, tabs: workspaceIds, locale, space: winWidth - leftWidth - rightWidth - 8,
+    order: panes.order, activate: id => selectTab(id && (shown.get(id) ?? id)),
     open(id, note) {
-      if (note !== undefined) toggleNote(id, note);
-      setOpenTabs(items => items.includes(id) ? items : [...items, id]);
-      setSelectedId(id);
+      if (note === undefined) selectTab(shown.get(id) ?? id);
+      else toggleNote(id, note);
     },
   });
   const libraryDrop = useLibraryDrop(split.libraryDrag);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const activeIndex = selectedId ? tabIds.indexOf(selectedId) : -1;
+  const activeIndex = selectedTab ? tabIds.indexOf(selectedTab) : -1;
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
   const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
   const [renamingTab, setRenamingTab] = useState<string>();
@@ -389,12 +377,8 @@ function App() {
   useLayoutEffect(() => applyTypography(fontEn, fontZh, uiFontSize), [fontEn, fontZh, uiFontSize]);
 
   useEffect(() => {
-    if (selectedId) {
-      localStorage.setItem('pellucid-last-source', selectedId);
-      setOpenTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
-      setVisitedTabs(items => items.includes(selectedId) ? items : [...items, selectedId]);
-    } else localStorage.removeItem('pellucid-last-source');
-  }, [selectedId]);
+    localStorage.setItem(tabSessionKey, JSON.stringify({keys: tabIds, selected: selectedTab}));
+  }, [tabIds, selectedTab]);
 
   useLayoutEffect(() => {
     const strip = tabsRef.current;
@@ -444,7 +428,6 @@ function App() {
     }
   }, [connected, activeIndex, tabIds.length]);
 
-  useEffect(() => { localStorage.setItem('pellucid-open-tabs', JSON.stringify(openTabs)); }, [openTabs]);
 
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
@@ -507,10 +490,10 @@ function App() {
 
   useEffect(() => {
     if (selectedId) {
-      if (noteTabs.has(selectedId)) warmNote();
+      if (selectedNote) warmNote();
       else void DocumentWorkspace.warm().catch(()=>{});
     }
-  },[selectedId,noteTabs]);
+  },[selectedId,selectedNote]);
   useEffect(() => {
     if (token) void connect(token);
   }, [connect, token]);
@@ -553,9 +536,7 @@ function App() {
     if (initializedTabs.current && tabsCheckedAt.current===cloudReceived.current) return;
     tabsCheckedAt.current=cloudReceived.current;
     initializedTabs.current=true;
-    setOpenTabs(items => items.every(id=>sourcesById.has(id)) ? items : items.filter(id=>sourcesById.has(id)));
-    setNoteTabs(items => [...items].every(id=>sourcesById.has(id)) ? items : new Set([...items].filter(id=>sourcesById.has(id))));
-    selectId(current => current && sourcesById.has(current) ? current : null);
+    dispatchTab({type:'restore', available:sourcesById});
   }, [catalogReady, sourcesById]);
 
   async function startGuide(firstRun = false) {
@@ -570,8 +551,6 @@ function App() {
       split.reset();
       setShowLeft(true);
       setShowRight(true);
-      toggleNote(source.id, false);
-      setOpenTabs(prev => prev.includes(source.id) ? prev : [...prev, source.id]);
       setSelectedId(source.id);
       const seq = Date.now();
       setOpenSectionHint({ sourceId: source.id, section: 'annotations', seq });
@@ -589,8 +568,8 @@ function App() {
     if (emptyLibrary && connected && !selectedId && !localStorage.getItem('pellucid-reading-guide-v1')) firstGuide();
   }, [emptyLibrary, connected, selectedId]);
   useEffect(() => {
-    if (guide && (selectedId !== guide.id || !showReader || (!guide.standalone && (!showRight || noteTabs.has(guide.id))) || split.ids)) endGuide();
-  }, [guide, selectedId, noteTabs, showReader, showRight, split.ids, endGuide]);
+    if (guide && (selectedId !== guide.id || !showReader || (!guide.standalone && (!showRight || selectedNote)) || split.ids)) endGuide();
+  }, [guide, selectedId, selectedNote, showReader, showRight, split.ids, endGuide]);
 
   const importByUrl = useCallback(async (rawUrl: string, modeOverride?: 'link' | 'archive'): Promise<boolean> => {
     const target = rawUrl.trim();
@@ -820,19 +799,17 @@ function App() {
       '关闭此标签会中断正在进行的任务，未保存的更改可能丢失。仍要关闭吗？',
       'Closing this tab will stop running tasks and may discard unsaved changes. Close anyway?'));
   }
-  function closeTab(id: string, confirmed=false) {
-    const index = tabIds.indexOf(id);
-    if (index < 0 || (!confirmed && !confirmCloseTab(id))) return;
-    const neighbor = split.ids?.find(item => item !== id) ?? tabIds[index + 1] ?? tabIds[index - 1] ?? null;
+  function closeTab(key: string, whole = false) {
+    const id = tabSource(key);
+    const lastView = !tabIds.includes(tabKey(id, !isNoteKey(key)));
+    if (!whole && lastView && !confirmCloseTab(id)) return;
+    const action = {type:'close' as const, key, whole, preferred: split.ids?.find(item => item !== id)};
     if (tabsRef.current?.contains(document.activeElement)) {
-      const target = selectedId && selectedId !== id ? selectedId : neighbor;
+      const target = workspaceTabs(tabs, action).selected;
       const nextFocus = target ? document.getElementById(`source-tab-${target}`) : document.querySelector<HTMLButtonElement>('.brand-home-btn');
       nextFocus?.focus({ preventScroll: true });
     }
-    toggleNote(id, false);
-    setOpenTabs(items => items.filter(item => item !== id));
-    setVisitedTabs(items => items.filter(item => item !== id));
-    selectId(current => current === id ? neighbor : current);
+    dispatchTab(action);
   }
 
   const refreshChatProjects = useCallback(async () => {
@@ -1002,9 +979,8 @@ function App() {
       setShowRight(true);
       setOpenSectionHint({sourceId:id,section:'note',seq:Date.now()});
     }
-    setSelectedId(id);
     setShowSourceInfo(true);
-  }, [toggleNote,setSelectedId]);
+  }, [toggleNote]);
   function openRelatedItem(id:string,note:boolean,reading?:Reading,reveal?:WorkspaceReveal) {
     if (reveal) setRevealTarget({id,...reveal,handled:()=>setRevealTarget(undefined)});
     if (reading) {
@@ -1017,7 +993,6 @@ function App() {
     selectLibrarySource(id,note);
   }
   const noteItem=request && sourcesById.get(request.id);
-  const sourceLookup=useRef(sourcesById);
   useLayoutEffect(()=>{sourceLookup.current=sourcesById;},[sourcesById]);
   const noteLibrary=useMemo(()=>({editors,show:setRequest,follow:(key:string)=>{
     const entries=sourceLookup.current;
@@ -1043,7 +1018,7 @@ function App() {
   const inTrash = libraryScope === 'trash';
   const statusSource = showSourceInfo && !inTrash ? sourcesById.get(selectedId ?? '') : undefined;
   const viewTitle = collectionFilter === 'all' ? t(locale, 'filter.' + libraryScope) : collectionFilter;
-  const statusNote = statusSource && (isStandaloneNote(statusSource) || noteTabs.has(statusSource.id));
+  const statusNote = statusSource && (isStandaloneNote(statusSource) || selectedNote);
   const statusTitle = (statusNote && !isStandaloneNote(statusSource) ? statusSource?.noteTitle : undefined) ?? statusSource?.title ?? viewTitle;
   const viewCount = inTrash ? visibleTrash.length : displayedSources.length;
   const turnCount = statusSource?.turnCount ?? 0;
@@ -1062,14 +1037,12 @@ function App() {
 
   function openSourceInChat(id: string, sessionId?: string) {
     setCatalog(undefined);
-    setOpenTabs(previous => previous.includes(id) ? previous : [...previous, id]);
     setSelectedId(id);
     setShowRight(true);
     setOpenSectionHint({ sourceId: id, section: 'questions', seq: Date.now(), conversation: { id: sessionId } });
   }
 
   const projectsById = useMemo(() => new Map(chatProjects?.map(item => [item.sourceId, item])), [chatProjects]);
-  const visited = useMemo(() => new Set(visitedTabs), [visitedTabs]);
 
   useLayoutEffect(() => {
     const root = sidebarRef.current?.firstElementChild;
@@ -1271,31 +1244,32 @@ function App() {
               if (event.ctrlKey || event.deltaX || strip.scrollWidth <= strip.clientWidth) return;
               if (event.deltaY) scrollTabs(Math.sign(event.deltaY));
             }}>
-            {tabIds.map((id, index) => {
+            {tabIds.map((key, index) => {
+              const id = tabSource(key);
               const source = sourcesById.get(id);
-              const isNote = noteTabs.has(id) || isStandaloneNote(source);
+              const isNote = isNoteKey(key) || isStandaloneNote(source);
               const Icon = isNote ? PenLine : source?.kind === 'web' ? Globe : source?.kind === 'pdf' ? BookOpen : FileText;
-              const active = id === selectedId;
-              const label = (noteTabs.has(id) && !isStandaloneNote(source) ? source?.noteTitle : undefined) ?? source?.title ??
+              const active = key === selectedTab;
+              const label = (isNoteKey(key) && !isStandaloneNote(source) ? source?.noteTitle : undefined) ?? source?.title ??
                 (createdNote?.source.id===id ? createdNote.source.title : undefined) ?? projectsById.get(id)?.sourceTitle ?? L(locale, '正在加载', 'Loading');
-              return <div className={`source-tab${active ? ' active' : ''}`} key={id}>
-                {renamingTab === id ? <NoteNameInput value={label} locale={locale} save={name => renameNote(id, name)}
-                  close={() => setRenamingTab(current => current === id ? undefined : current)} /> :
-                <button id={`source-tab-${id}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
-                  draggable onDragStart={e => split.begin(e, id)}
+              return <div className={`source-tab${active ? ' active' : ''}`} key={key}>
+                {renamingTab === key ? <NoteNameInput value={label} locale={locale} save={name => renameNote(id, name)}
+                  close={() => setRenamingTab(current => current === key ? undefined : current)} /> :
+                <button id={`source-tab-${key}`} type="button" role="tab" aria-selected={active} aria-controls={`source-tab-panel-${id}`}
+                  draggable onDragStart={e => split.begin(e, id, isNote)}
                   className="source-tab-select" data-copy-title={label} title={label} tabIndex={active || (!selectedId && index === 0) ? 0 : -1}
-                  onClick={() => active && isNote && source && showReader ? setRenamingTab(id) : setSelectedId(id)} onKeyDown={event => {
-                    if (event.key === 'F2' && active && isNote && source) { event.preventDefault(); setRenamingTab(id); return; }
+                  onClick={() => active && isNote && source && showReader ? setRenamingTab(key) : selectTab(key)} onKeyDown={event => {
+                    if (event.key === 'F2' && active && isNote && source) { event.preventDefault(); setRenamingTab(key); return; }
                     const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
                     if (!offset && event.key !== 'Home' && event.key !== 'End') return;
                     event.preventDefault();
                     const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabIds.length - 1
                       : (index + offset + tabIds.length) % tabIds.length;
                     const next = tabIds[nextIndex]!;
-                    setSelectedId(next);
+                    selectTab(next);
                     document.getElementById(`source-tab-${next}`)?.focus({ preventScroll: true });
                   }}><Icon size={14} /><span>{label}</span></button>}
-                <button type="button" className="source-tab-close" onClick={() => closeTab(id)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
+                <button type="button" className="source-tab-close" onClick={() => closeTab(key)} aria-label={L(locale, `关闭 ${label}`, `Close ${label}`)}><X size={12} /></button>
               </div>;
             })}
           </div>
@@ -1542,6 +1516,7 @@ function App() {
               )}
               {displayedSources.map(row => {
                 const {item,label,linked:linkedNote,note,hits} = row;
+                const current = selectedTab === tabKey(item.id, note);
                 const isExpanded = !linkedNote && expandedSourceId === item.id;
                 const actionsId = 'source-actions-' + item.id;
                 return <div
@@ -1551,12 +1526,12 @@ function App() {
                     if (!linkedNote) e.dataTransfer.setData(LIBRARY_SOURCE, item.id);
                     split.begin(e, item.id, note);
                   }}
-                  className={`source-item${selectedId === item.id ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
+                  className={`source-item${current ? ' active' : ''}${isExpanded ? ' expanded' : ''}`}
                   onClick={() => selectLibrarySource(item.id,note)}
                 >
                   <div className="source-item-head">
                     <span className={`kind-icon kind-${note ? 'note' : item.kind}`}>{note ? <PenLine size={13}/> : kindIcon(item.kind)}</span>
-                    <button type="button" className="source-item-title source-open" aria-current={selectedId === item.id ? 'page' : undefined} title={[label, linkedNote && item.title, ...sourceCollections(item), item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{label}</button>
+                    <button type="button" className="source-item-title source-open" aria-current={current ? 'page' : undefined} title={[label, linkedNote && item.title, ...sourceCollections(item), item.kind === 'web' && item.url].filter(Boolean).join('\n')}>{label}</button>
                     {item.pinned && <Star className="source-pin" size={12} fill="currentColor" aria-label={L(locale,'已置顶','Pinned')}/>}
                     {(linkedNote || !note && item.noteTitle) && <RelatedItem row={row} locale={locale} onManageCollections={setManagingCollections} onSelectSource={selectLibrarySource} onRenameNote={renameNote}/>}
                     {!linkedNote && <>
@@ -1677,15 +1652,15 @@ function App() {
 
       {showReader && split.divider}
       {showReader && split.preview}
-      {tabIds.map(id => (id === selectedId || visited.has(id) || split.ids?.includes(id)) && (
-        <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${id}`}
+      {workspaceIds.map(id => (shown.has(id) || split.ids?.includes(id)) && (
+        <div key={id} className="source-tab-panel" role="tabpanel" id={`source-tab-panel-${id}`} aria-labelledby={`source-tab-${shown.get(id) ?? id}`}
           {...split.panel(id)} hidden={id !== selectedId && !split.ids?.includes(id)}>
         <TabGuard.Provider value={id}>
         <DocumentWorkspace
           created={createdNote?.source.id===id ? createdNote : undefined}
           guideId={guide?.id === id && !showSettings && !showSignIn && !showImport ? guide.seq : undefined}
           endGuide={endGuide}
-          splitHeader={split.header(id, (noteTabs.has(id) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
+          splitHeader={split.header(id, (shown.get(id) === tabKey(id, true) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
           sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
           sourceId={id}
           revealTarget={id===revealTarget?.id ? revealTarget : undefined}
@@ -1693,7 +1668,10 @@ function App() {
           libraryTitle={sourcesById.get(id)?.title}
           noteTitle={isStandaloneNote(sourcesById.get(id)) ? sourcesById.get(id)?.title : sourcesById.get(id)?.noteTitle}
           onRenameNote={renameNote}
-          noteTab={noteTabs.has(id)}
+          noteTab={shown.get(id) === tabKey(id, true)}
+          noteTabOpen={visited.has(tabKey(id, true))}
+          sourceTabOpen={visited.has(id)}
+          onRemoveNote={removeNoteTab}
           onToggleNote={toggleNote}
           autoSourceTitle={autoSourceTitle}
           translateSelection={translateSelection}

@@ -12,7 +12,7 @@ export default defineConfig({
     minimum_chrome_version: '116',
     icons,
     action: { default_title: '打开 Pellucid', default_icon: icons },
-    permissions: ['sidePanel', 'scripting', 'storage', 'activeTab'],
+    permissions: ['sidePanel', 'contextMenus', 'scripting', 'storage', 'activeTab'],
     host_permissions: ['http://127.0.0.1/*'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     sandbox: { pages: ['assets/reading-lab.html'] },

@@ -1,10 +1,11 @@
 import { useId, useRef, useState } from 'react';
 import { setOutlineSide, useOutlineSide } from './note-outline-side.ts';
-import { ListTree, Check, ChevronLeft, ChevronRight, Download, Ellipsis, FileText, FileType, Trash2, Type } from 'lucide-react';
+import { MoveHorizontal, ListTree, Check, ChevronLeft, ChevronRight, Download, Ellipsis, FileText, FileType, Trash2, Type } from 'lucide-react';
 import { L, type Locale } from './i18n.ts';
 import { currentNoteFont, noteFonts, setNoteFont, currentNoteScale, setNoteScale } from './typography.ts';
 
-export function NoteActions({ locale, disabled, saveFile, destination, publish, children, remove, title: noteTitle }: {
+export function NoteActions({ locale, fullWidth, toggleWidth, disabled, saveFile, destination, publish, children, remove, title: noteTitle }: {
+  fullWidth: boolean; toggleWidth?: () => void;
   locale: Locale; disabled: boolean; saveFile: (format: 'md' | 'pdf') => void;
   destination?: string; publish: () => void;
   children?: React.ReactNode; remove?: () => void; title: string;
@@ -31,7 +32,7 @@ export function NoteActions({ locale, disabled, saveFile, destination, publish, 
         if (e.newState === 'closed') setSection(undefined);
         if (e.newState !== 'open' || !trigger.current) return;
         const box = trigger.current.getBoundingClientRect();
-        e.currentTarget.style.top = Math.max(8, Math.min(box.bottom + 6, innerHeight - 368)) + 'px';
+        e.currentTarget.style.top = Math.max(8, Math.min(box.bottom + 6, innerHeight - e.currentTarget.offsetHeight - 8)) + 'px';
         e.currentTarget.style.left = Math.max(8, Math.min(box.right - 208, innerWidth - 216)) + 'px';
       }}
       onClick={e => { if ((e.target as Element).closest('button')) e.currentTarget.hidePopover(); }}>
@@ -65,6 +66,10 @@ export function NoteActions({ locale, disabled, saveFile, destination, publish, 
       <button type="button" onClick={e => { e.stopPropagation(); setSection('outline'); }}>
         <ListTree size={15}/>{outlineLabel}<ChevronRight size={14} className="note-menu-end"/>
       </button>
+      {toggleWidth && <button type="button" aria-pressed={fullWidth} onClick={toggleWidth}>
+        <MoveHorizontal size={15}/>{L(locale,'全宽','Full width')}
+        {fullWidth && <Check className="note-menu-end" size={15}/>}
+      </button>}
       <hr/>
       {children}
       <button type="button" disabled={disabled} onClick={() => saveFile('md')}><FileText size={15}/>{L(locale, '导出 Markdown', 'Export Markdown')}</button>

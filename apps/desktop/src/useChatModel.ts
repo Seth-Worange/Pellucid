@@ -23,6 +23,23 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
   const [cliUsage, setCliUsage] = useState<CliUsage>();
   useEffect(() => { setCliUsage(undefined); }, [usageEnabled, hubStatus.aiProtocol, activeModel]);
 
+  async function refreshUsage(signal: AbortSignal) {
+    const protocol = hubStatus.aiProtocol;
+    if (!usageEnabled || !isCliProtocol(protocol)) return;
+    if (!cliUsage?.sampleId && protocol !== 'codex-cli') return true;
+    const params = new URLSearchParams({protocol});
+    if (cliUsage?.sampleId) params.set('sampleId', cliUsage.sampleId);
+    const update = await api<CliUsage>('/v1/ai/cli-usage?' + params, token, undefined, 'GET', signal);
+    signal.throwIfAborted();
+    // A newer stream event, new question or conversation switch wins over an older read.
+    if (update.context?.used !== undefined && (update.context.used !== cliUsage?.context?.used || update.context.limit !== cliUsage?.context?.limit)
+      || update.turnInput !== undefined && update.turnInput !== cliUsage?.turnInput
+      || update.windows && JSON.stringify(update.windows) !== JSON.stringify(cliUsage?.windows)) {
+      setCliUsage(current => current === cliUsage ? {...current, ...update} : current);
+    }
+    return protocol !== 'codex-cli' || !!update.windows?.length;
+  }
+
   function persist(change: {aiModel?: string; aiReasoningEffort?: ReasoningEffort}) {
     if (desktopBridge) {
       void api<{ status: HubStatus }>('/v1/settings', token, change, 'PUT')
@@ -33,7 +50,7 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
   const options = chatModelOptions(hubStatus, activeModel, reasoningEffort);
   return {
     activeModel, hubStatus, reasoningEffort, ...options,
-    usageEnabled, setCliUsage, usage: usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive' as const) : undefined,
+    usageEnabled, setCliUsage, refreshUsage, usage: usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive' as const) : undefined,
     onSelectModel(modelId: string) {
       setActiveModel(modelId);
       persist({ aiModel: modelId });

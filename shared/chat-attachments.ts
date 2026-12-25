@@ -1,0 +1,45 @@
+import type { Anchor, ChatSelection } from './protocol.ts';
+
+export const MAX_ATTACHMENTS = 8;
+export const MAX_CHAT_IMAGES = 4;
+
+// Keep a single attachment identical to a legacy chat selection. Only the
+// message carries siblings, never an individual citation or annotation.
+export function attachments(selection?: ChatSelection | null): Anchor[] {
+  if (!selection) return [];
+  if (!selection.additional) return [selection];
+  const { additional, ...first } = selection;
+  return [first, ...additional];
+}
+
+export function packAttachments(items: Anchor[]): ChatSelection | undefined {
+  const [first, ...additional] = items;
+  return first && additional.length ? { ...first, additional } : first;
+}
+
+export function attachmentKey(a: Anchor) {
+  return a.imageAsset || JSON.stringify([a.pageHash, a.pageUrl, a.page, a.note, a.chat?.turnId,
+    a.chat?.part, a.chat?.version, a.start, a.exact]);
+}
+
+export function attachmentLimit(items: Anchor[], image: boolean, english = false) {
+  if (items.length >= MAX_ATTACHMENTS) return english
+    ? `Attach up to ${MAX_ATTACHMENTS} items per message.` : `每条消息最多附带 ${MAX_ATTACHMENTS} 项内容`;
+  if (image && items.filter(a => a.imageAsset).length >= MAX_CHAT_IMAGES) return english
+    ? `Attach up to ${MAX_CHAT_IMAGES} images per message.` : `每条消息最多附带 ${MAX_CHAT_IMAGES} 张图片`;
+}
+
+export function addAttachment(current: ChatSelection | undefined, item: Anchor, english = false) {
+  const items = attachments(current);
+  if (items.some(a => attachmentKey(a) === attachmentKey(item))) return current;
+  const issue = attachmentLimit(items, !!item.imageAsset, english);
+  if (issue) throw new Error(issue);
+  return packAttachments([...items, item]);
+}
+
+export function imageQuestion(selection?: ChatSelection, english = false) {
+  if (!attachments(selection).some(item => item.imageAsset)) return '';
+  return selection?.additional?.length
+    ? (english ? 'Explain these attachments together.' : '请结合这些内容进行解读。')
+    : (english ? 'Explain this image.' : '请解读这张图片的内容。');
+}

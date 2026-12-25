@@ -84,7 +84,7 @@ export default function CollectionResearch({
       <div className="research-grid">
         <ResearchSources sources={sources} ids={ids} locale={locale} disabled={busy} onChange={changeSelection}/>
         <section className="chat-shell research-work" aria-label={title}>
-          <ChatStage locale={locale} scroll={scroll}>
+          <ChatStage locale={locale} scroll={scroll} turns={turns} pending={running ? pending : undefined}>
             {!running && (!turns.length || !status.aiEnabled) && (
               <ChatWelcome locale={locale} aiEnabled={status.aiEnabled} onOpenModelSettings={configure}
                 prompts={prompts} busy={!canAsk} triggerSend={send}/>

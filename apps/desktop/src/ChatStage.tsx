@@ -1,29 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUpRight, Check, Copy, Settings2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowUpRight, Check, Copy, Settings2 } from 'lucide-react';
 import { writeClipboardText } from '../../../shared/clipboard.ts';
-import type { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { L, type Locale } from './i18n.ts';
 
-export function ChatStage({ locale, scroll, children }: {
-  locale: Locale; scroll: ReturnType<typeof useChatScroll>; children: ReactNode;
-}) {
-  const { bodyRef, jumpRef, showJump, jump } = scroll;
-  return (
-    <div className="chat-stage">
-      <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">{children}</div></div>
-      <button
-        ref={jumpRef}
-        type="button"
-        data-liquid-glass="chip" className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
-        onClick={jump}
-        aria-label={L(locale, '回到底部', 'Jump to bottom')}
-        title={L(locale, '回到底部继续跟随', 'Jump to bottom')}
-      >
-        <ArrowDown size={15.5} strokeWidth={2} aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
+export { ChatStage } from '../../../shared/ChatStage.tsx';
 
 export function ChatWelcome({ locale, aiEnabled, onOpenModelSettings, prompts, busy, triggerSend }: {
   locale: Locale; aiEnabled: boolean; onOpenModelSettings: () => void; prompts: string[];

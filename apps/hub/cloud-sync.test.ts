@@ -2568,3 +2568,18 @@ test('concurrent parent moves that create a cycle stop for review and either dec
     assert.deepEqual(a.store.library.collections(),decision==='local'?['A','A › B']:['B','B › A']);
   }
 });
+
+test('sync preserves every image and excerpt attached to a question even without answer citations',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const {id}=a.store.createNote('Attachments');
+  const image='c'.repeat(64)+'.png';
+  const quote={exact:'quote',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16)};
+  const selection={...quote,additional:[{...quote,exact:'photo',imageAsset:image},{...quote,exact:'next'}]};
+  a.store.saveTurn(id,{id:randomUUID(),question:'Compare',answer:'Done',selection,citations:[]});
+  a.store.db.prepare("INSERT INTO sync_files VALUES(?,'uploaded')").run(image.slice(0,64));
+  for (const side of [a,b]) side.sync.enable('one',false,true,true);
+  await a.sync.sync(rpc);
+  assert.equal(rows.get(id)?.body['image:'+image],'1');
+  await b.sync.sync(rpc);
+  assert.deepEqual(b.store.reading(id).turns[0]?.selection,selection);
+});

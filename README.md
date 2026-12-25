@@ -92,6 +92,10 @@ Follow a citation back to the source. You can keep separate chats for methods an
 
 In **Note**, enter an optional reading goal such as “Can I use this method with my dataset?” and choose **Generate reading note**.
 
+In a source chat, select a passage and ask “Add the experimental conditions to my reading note” or “Append the second point of your last answer to my notes.” The addition preserves your writing and can be undone. Temporary chats cannot append automatically. To check public facts, try “Search the web for QMSum NAACL” or supply a public URL. Ask to “use only the paper” to keep the search local.
+
+Open **Note sources** to review candidate questions. **Auto-draft for this source** is off by default and applies to one source on this device. With new evidence and an idle reader, the model prepares a draft using the source, annotations and relevant saved exchanges. Temporary chats are excluded. Review changes before accepting them.
+
 Later, choose **Update note** to compare additions and deletions. **Changes to your own writing and whole-section deletions require individual approval.** The **Select all** button skips them.
 
 Choose a destination in **Settings → Export**. For Notion, supply the integration token and give the integration access to the target page or database. For Obsidian, choose a vault. For Typora, choose a Markdown folder. Subsequent updates preserve text outside the section Pellucid manages.
@@ -103,7 +107,7 @@ Save highlights, comments, and chats from a web page to your desktop library. Th
 1. The **Windows installer** includes extension files by default. Go to **Settings → Connection → Browser extension** and open the folder and the Chrome or Edge extensions page. For portable or macOS builds, extract the extension ZIP and open `chrome://extensions` (Chrome 116+) or `edge://extensions`.
 2. Turn on **Developer mode**, choose **Load unpacked**, and select `ChromeExtension` or the extracted folder containing `manifest.json`.
 3. Keep the desktop app running. In the bundled extension, select **连接桌面端** (Connect to desktop) and approve the matching code on your desktop. For the standalone ZIP, copy the token from **Settings → Connection** and paste it under **手动配对** (Manual pairing).
-4. Open the extension on a web page, select **启用划词** (Enable selection) and grant access to that site.
+4. On a web page, select text and right-click **向 Pellucid 提问** to open a question with the passage attached. Opening the extension also enables selection tools for the current page. For automatic activation, grant access to the current site or all sites in extension settings.
 
 Existing standalone installations can keep their original folder and pairing. Enable only one copy. If your browser still shows an older version after a desktop update, select **Reload** on the extensions page.
 

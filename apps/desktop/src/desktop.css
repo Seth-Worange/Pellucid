@@ -1800,18 +1800,6 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   transition: border-color var(--dur-base) var(--ease);
 }
 .chat-composer:focus-within { border-color: var(--ink-muted); }
-.composer-attachment {
-  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 9px;
-  background: var(--sidebar-bg); border: 1px solid var(--divider);
-}
-.attachment-thumb { width: 42px; height: 32px; border-radius: 5px; overflow: hidden; flex-shrink: 0; }
-.attachment-thumb .asset-thumb { width: 100%; height: 100%; object-fit: cover; border: 0; }
-.attachment-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
-.attachment-label { font-size: 0.7857rem; font-weight: 600; color: var(--sky); }
-.attachment-text {
-  font-size: 0.8571rem; color: var(--ink-secondary);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 .composer-input {
   width: 100%; border: 0; background: transparent; padding: 2px 3px; resize: none;
   font-size: 0.9643rem; line-height: 1.55; max-height: 136px; overflow-y: auto;
@@ -3612,8 +3600,6 @@ select:focus-visible {
 /* Composer polish */
 .chat-composer { padding: 12px 14px; }
 .composer-input::placeholder { color: var(--ink-muted); }
-.composer-attachment { border-radius: var(--radius-control); background: color-mix(in srgb, var(--sky) 5%, var(--sidebar-bg)); }
-.attachment-thumb { border-radius: 7px; box-shadow: var(--shadow-xs); }
 .queued-chip { border-radius: var(--radius-control); box-shadow: var(--shadow-xs); }
 
 /* ---- Clippings: annotation & saved cards ---- */
@@ -4254,6 +4240,8 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 .home-trash .source-item-title { flex:1; }
 .home-trash .trash-bar { justify-content:flex-end; }
 .center-note { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.center-note[hidden] { display: none; }
+.center-note[data-wide=true] { --note-page-width: none; }
 .center-note .organizer-draft { flex: 1; border: 0; border-radius: 0; background: var(--reader-bg); }
 .center-note .organizer-header, .studio-header,
 .inspector[data-standalone] .chat-header {
@@ -4266,7 +4254,7 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 .center-note .organizer-header h2 { flex: 1; }
 .center-note .organizer-header .actions { flex: none; }
 .center-note .organizer-draft-scroll .organizer-paper.prose {
-  margin: 0 auto; width: 100%; max-width: 820px; padding: clamp(16px, 3vw, 46px);
+  margin: 0 auto; width: 100%; max-width: var(--note-page-width, 820px); padding: clamp(16px, 3vw, 46px);
   font-size: 1.1rem; line-height: 1.85; box-shadow: none;
 }
 .organizer-header button.note-name:disabled { opacity: 1; cursor: default; }

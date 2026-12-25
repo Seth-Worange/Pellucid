@@ -1,16 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-
-function firstVisibleRow(body: Element, top: number) {
-  const rows = body.children;
-  let low = 0, high = rows.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (rows[mid]!.getBoundingClientRect().bottom <= top) low = mid + 1;
-    else high = mid;
-  }
-  return rows[low];
-}
+import { firstVisibleTurn } from '../../../shared/chat-navigation.ts';
 
 // A single observer per conversation. Only historical, non-interactive turns
 // participate. Retain their last measured heights when unloading rich content.
@@ -24,7 +14,7 @@ export function createTurnObserver() {
       if (observer !== source || !view?.clientHeight || !body) return;
       // A newly rendered answer above the viewport can be much taller than
       // its placeholder. Measure once per batch and compensate before paint.
-      const anchor = firstVisibleRow(body, view.getBoundingClientRect().top);
+      const anchor = body.children[firstVisibleTurn(body.children, view.getBoundingClientRect().top)];
       const before = anchor?.getBoundingClientRect().top;
       flushSync(() => {
         for (const entry of entries) listeners.get(entry.target)?.(entry);

@@ -528,6 +528,24 @@ let legacyCodex: { bin: string; until: number } | undefined;
 // configuration before accepting a prompt.
 let codexOverrides: {bin: string; keys: string[]} | undefined;
 
+function codexAppArgs(image=false) {
+  return ['app-server','--disable','shell_tool','--disable','hooks','--disable','multi_agent',
+    '--disable','apps','--disable','plugins','-c','features.view_image=false',
+    '-c','features.goals=false','-c','features.memories=false',image?'--enable':'--disable','image_generation',
+    '-c','mcp_servers={}','-c','notify=[]','-c',"web_search='disabled'",'-c',"model_provider='openai'",
+    '-c',"sandbox_mode='read-only'",'-c',"approval_policy='never'"];
+}
+
+export async function readCodexQuota() {
+  const signal=AbortSignal.timeout(10_000);
+  const {bin,env}=await resolveCliLaunch('codex-cli');
+  if (!bin || signal.aborted) return;
+  const cwd=tmpdir();
+  const child=spawnCli(bin,codexAppArgs(),{cwd,env});
+  return codexSession(child,{cwd,home:env.CODEX_HOME || join(homedir(),'.codex'),files:[],version:desktop.version},
+    signal,()=>stopCli(child)).readQuota();
+}
+
 export async function openCodex(model:string | undefined, signal:AbortSignal,
   images?:string[], effort?:ReasoningEffort, usage=false, image=false, launch?:CliLaunch) {
   const clean=model?.trim();
@@ -541,11 +559,7 @@ export async function openCodex(model:string | undefined, signal:AbortSignal,
   let session:ReturnType<typeof codexSession>|undefined;
   try {
     const files=writeTempImages(cwd,images);
-    const args=['app-server','--disable','shell_tool','--disable','hooks','--disable','multi_agent',
-      '--disable','apps','--disable','plugins','-c','features.view_image=false',
-      '-c','features.goals=false','-c','features.memories=false',image?'--enable':'--disable','image_generation',
-      '-c','mcp_servers={}','-c','notify=[]','-c',"web_search='disabled'",'-c',"model_provider='openai'",
-      '-c',"sandbox_mode='read-only'",'-c',"approval_policy='never'"];
+    const args=codexAppArgs(image);
     const catalog = recentCodexCatalog(bin);
     const options = catalog?.models.find(m => m.id === (clean || catalog.defaultModel));
     const levels = options?.capabilities?.reasoningEfforts;

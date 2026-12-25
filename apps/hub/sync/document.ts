@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { HIGHLIGHT_COLORS, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, sourceUrl, WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 import { hash, type Store } from '../store.ts';
 import { transaction } from '../library.ts';
-import { anchor, drawing } from '../annotation-schema.ts';
+import { anchor, chatSelectionSchema, drawing } from '../annotation-schema.ts';
 
 export const chunkSize = 4 * 1024 * 1024;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -27,6 +27,7 @@ const webUrl = text.max(8192).refine(value => {
   try { sourceUrl(value); return true; } catch { return false; }
 });
 const wireAnchor = anchor.extend({ pageUrl: webUrl.max(2048).optional() });
+const wireSelection = chatSelectionSchema(wireAnchor);
 // Preserve the serialized form for fingerprints, while checking all the fields
 // that callers subsequently deserialize from the database.
 function serialized(schema: z.ZodType) {
@@ -43,7 +44,7 @@ const citation = z.object({ id: text.max(64), sourceId: id.optional(), versionId
   anchor: wireAnchor.optional(), url: webUrl.optional(), title: text.max(400).optional() });
 const citations = z.array(citation).max(1000);
 const revision = z.object({ question: text.max(4000), answer: reply, thinking: reply.optional(), durationMs: z.int().nonnegative().optional(),
-  citations, createdAt: timestamp.optional(), selection: wireAnchor.nullable().optional() });
+  citations, createdAt: timestamp.optional(), selection: wireSelection.nullable().optional() });
 const provenance = z.object({ turnIds: z.array(id).max(100), questions: z.array(text.max(4000)).max(100).optional(),
   revisionKeys: z.array(digest).max(100).optional(), citations });
 const evidence = z.object({ turnId: id, question: text.max(4000).optional(), answer: reply.optional(), citations });
@@ -53,7 +54,7 @@ const material = z.object({ id: digest, kind: z.enum(['excerpt', 'annotation', '
 const children = {
   annotations: z.object({ id, versionId: id, anchor: serialized(wireAnchor), color: z.enum(HIGHLIGHT_COLORS), comment: text.max(8000) }),
   chat_sessions: z.object({ id, title: shortTitle, auto_title: shortTitle, created_at: timestamp.nullable() }),
-  turns: z.object({ id, question: text.max(4000), answer: reply, thinking: reply.nullable(), duration_ms: z.int().nonnegative().optional(), citations: serialized(citations), selection: serialized(wireAnchor.nullable()).nullable(),
+  turns: z.object({ id, question: text.max(4000), answer: reply, thinking: reply.nullable(), duration_ms: z.int().nonnegative().optional(), citations: serialized(citations), selection: serialized(wireSelection.nullable()).nullable(),
     revisions: serialized(z.array(revision).max(20)).nullable(), active_revision: z.number().int().min(0).max(19).nullable(), created_at: timestamp.nullable(), session_id: id.nullable() }),
   insights: z.object({ id, turnId: id, text: reply, answer_snapshot: serialized(revision.pick({ question: true, citations: true, createdAt: true }).nullable()).nullable() }),
   knowledge_cards: z.object({ id, text: reply, provenance: serialized(provenance), evidence: serialized(z.array(evidence).max(100)).nullable() }),

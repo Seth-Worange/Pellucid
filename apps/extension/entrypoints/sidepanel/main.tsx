@@ -1,6 +1,11 @@
+import { PanelImages, usePanelImages } from '../../lib/panel-attachments';
+import { AttachImages, ComposerAttachments, imageFiles } from '../../../../shared/ComposerAttachments.tsx';
+import { useChatAttachments } from '../../../../shared/use-chat-attachments.ts';
+import { attachmentKey, attachments, imageQuestion } from '../../../../shared/chat-attachments.ts';
+import { allowAllSites, allowSite, attachReader, readerAccess } from '../../lib/reader-access';
 import { ReasoningMenu } from '../../../../shared/ReasoningMenu.tsx';
 import { chatModelOptions } from '../../../../shared/chat-model.ts';
-import type { ReasoningEffort } from '../../../../shared/protocol.ts';
+import type { ChatSelection, ReasoningEffort } from '../../../../shared/protocol.ts';
 import { QuestionSelection, ReplyDuration, WaitTime } from '../../../../shared/TurnContext.tsx';
 import { CustomSelect } from '../../../../shared/CustomSelect.tsx';
 import { GlassAdjustments } from '../../../../shared/GlassAdjustments.tsx';
@@ -8,6 +13,7 @@ import { createChatPreview, type ChatPreview } from '../../../../shared/chat-pre
 import { canRecoverChatScene, sceneSource } from '../../../../shared/chat-recovery.ts';
 import { ChatRecoveryAction } from '../../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../../shared/use-chat-scroll.ts';
+import { ChatStage } from '../../../../shared/ChatStage.tsx';
 import { parseChatFlow } from '../../../../shared/chat-flow.ts';
 import { renderAnswerFigures } from '../../../../shared/AnswerFigures.tsx';
 import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
@@ -19,12 +25,14 @@ import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions, hasNoteSelec
 import { NoteSources } from '../../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../../shared/NoteUpdateView.tsx';
 import '../../../../shared/note-diff.css';
+import { AutoNoteSettings } from '../../../../shared/AutoNoteSettings.tsx';
+import { NOTE_IDLE_MS, useAutoNote } from '../../../../shared/use-auto-note.ts';
 import { refineChatExcerpt, generateReadingNote, acceptNoteUpdate } from '../../../../shared/reading-note-client.ts';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Copy,
+  ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Copy,
   ExternalLink, Eye, FileText, Highlighter, Layers, Library, ListPlus, MapPin, MessageSquare,
   Monitor, Moon, PanelRight, Pencil, PenLine, RefreshCw, Search, Settings2, Sparkles, Square, Sun, Trash2, X,
 } from 'lucide-react';
@@ -105,20 +113,43 @@ async function readCurrentPage(page: ActivePage, enabled: boolean): Promise<Capt
   return capture;
 }
 
-async function enableReader(page: ActivePage) {
-  const url = new URL(page.url);
-  const site = `${url.protocol}//${url.hostname}/*`;
-  if (!await browser.permissions.request({ origins: [site] })) throw new Error('需要站点权限才能启用划词');
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(site));
-  const id = `reader-${Array.from(new Uint8Array(bytes).slice(0, 12), byte => byte.toString(16).padStart(2, '0')).join('')}`;
-  const script = '/content-scripts/reader.js';
-  if (!(await browser.scripting.getRegisteredContentScripts({ ids: [id] })).length) {
-    await browser.scripting.registerContentScripts([{ id, matches: [site], js: [script.slice(1)], runAt: 'document_idle' }]);
+function SelectionAccess({page, onNotice}: {page: ActivePage | null; onNotice: (text: string) => void}) {
+  const [access, setAccess] = useState<{all:boolean; here:boolean}>();
+  const [changing, setChanging] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void readerAccess(page?.url).then(value => {if (current) setAccess(value);}).catch(() => onNotice('无法读取网站权限'));
+    return () => {current=false;};
+  }, [page,onNotice]);
+  async function change(all: boolean) {
+    if (!access || changing) return;
+    setChanging(true);
+    try {
+      const enable = all ? !access.all : !access.here;
+      const granted = all ? await allowAllSites(enable) : page && await allowSite(page.url, enable);
+      if (!granted) return;
+      setAccess(await readerAccess(page?.url));
+      if (page && enable) await attachReader(page.id);
+      await browser.storage.local.set({readerAccessChanged: Date.now()});
+    } catch { onNotice('无法更新划词权限，请检查浏览器的网站访问设置'); }
+    finally { setChanging(false); }
   }
-  await browser.scripting.executeScript({ target: { tabId: page.id }, files: [script] });
-  if (!await reader<boolean>(page.id, { type: 'reader:status' }).catch(() => false)) {
-    throw new Error('划词工具未加载，请刷新网页后重试');
-  }
+  return <>
+    <div className="section-head">
+      <label htmlFor="all-site-selection" title="允许在普通网页自动加载划词工具并向本机查询批注">所有网站自动划词</label>
+      <button id="all-site-selection" type="button" role="switch" className="toggle-switch"
+        aria-checked={access?.all ?? false} disabled={!access || changing} onClick={()=>void change(true)}>
+        <span className="toggle-knob"/>
+      </button>
+    </div>
+    {page && access && !access.all && <div className="section-head">
+      <label htmlFor="site-selection" title={new URL(page.url).hostname}>本站自动划词</label>
+      <button id="site-selection" type="button" role="switch" className="toggle-switch"
+        aria-checked={access.here} disabled={changing} onClick={()=>void change(false)}>
+        <span className="toggle-knob"/>
+      </button>
+    </div>}
+  </>;
 }
 
 async function consumeSSE<T>(response: Response, onEvent: (event: T) => void | false) {
@@ -339,7 +370,7 @@ function Panel() {
     };
     const activated = () => { if (BOUND_TAB_ID === undefined) void readTab(); };
     const invoked: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
-      if (BOUND_TAB_ID === undefined && area === 'session' && Object.keys(changes).some(key => key.startsWith('invoked:'))) void readTab();
+      if (BOUND_TAB_ID === undefined && area === 'session' && Object.keys(changes).some(key => key.startsWith('invoked:') || key.startsWith('selection:'))) void readTab();
       if (area === 'local') {
         if (changes.appearance?.newValue) {
           setAppearance({ ...DEFAULT_APPEARANCE, ...(changes.appearance.newValue as Partial<AppearanceSettings>) });
@@ -501,6 +532,7 @@ function Panel() {
             <PanelRight size={13} /> 侧边分栏
           </button>
         </div>
+        <SelectionAccess key={page?.url} page={page} onNotice={setModeNotice}/>
         <div className="section-head" style={{ paddingTop: 2 }}>
           <label htmlFor="translate-selection" title="使用桌面端「常规」中选定的翻译服务商">划词翻译 · 中英互译</label>
           <button
@@ -716,7 +748,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const [temporaryTurns, setTemporaryTurns] = useState<Turn[]>([]);
   const [usePage, setUsePage] = useState(!!page && !sourceId);
   const quick = temporary || !reading;
-  const [enabled, setEnabled] = useState(false);
+  const [enabled, setEnabled] = useState<boolean>();
   const [section, setSection] = useState<Section>(pinned?.note ? 'note' : 'annotations');
   useEffect(()=>{
     if (pinned) {
@@ -728,11 +760,10 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   useEffect(() => () => excerptRequest.current?.abort(), [reading?.source.id]);
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
-  const [selection, setSelection] = useState<Anchor>();
   const [question, setQuestion] = useState('');
   const [pendingQuestion, setPendingQuestion] = useState('');
   const [replacingTurnId, setReplacingTurnId] = useState<string>();
-  const [pendingSelection, setPendingSelection] = useState<Anchor>();
+  const [pendingSelection, setPendingSelection] = useState<ChatSelection>();
   const [askStatus, setAskStatus] = useState('');
   const [preview] = useState(createChatPreview);
   useEffect(() => { preview.finish(); }, [preview, reading?.source.id]);
@@ -741,7 +772,6 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [notePreview, setNotePreview] = useState(false);
   const [reviewingUpdate, setReviewingUpdate] = useState(false);
-  const autoAttempt = useRef('');
   const noteStream = useRef<AbortController | null>(null);
   useEffect(() => () => noteStream.current?.abort(), []);
   const [update, setUpdate] = useState<ReadingOrganizer['proposal']>();
@@ -753,7 +783,14 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const [notice, setNotice] = useState('');
   const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const { bodyRef, jumpRef, showJump, jump, follow } = useChatScroll(quick || section === 'questions', Boolean(replacingTurnId));
+  const { selection, attach, removeAttachment, setSelection, attaching, current: draftAttachments } = useChatAttachments(setError);
+  const images = usePanelImages(token, selection, pendingSelection, temporaryTurns, attaching);
+  const addFile = (file: File) => {
+    attach(() => images.preview(file));
+    chatInputRef.current?.focus();
+  };
+  const canSend = !attaching && Boolean(question.trim() || imageQuestion(selection));
+  const scroll = useChatScroll(quick || section === 'questions', Boolean(replacingTurnId));
 
   const pendingStream = useRef<AbortController | null>(null);
   const latestLoad = useRef(0);
@@ -818,25 +855,38 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     let request = 0;
     const check = async () => {
       const current = ++request;
-      const active = await reader<boolean>(page.id, { type: 'reader:status' }).catch(() => false);
+      const active = await attachReader(page.id).catch(() => false);
       if (current === request) setEnabled(active);
     };
     const updated: Parameters<typeof browser.tabs.onUpdated.addListener>[0] = (id, change) => {
       if (id === page.id && change.status === 'complete') void check();
     };
+    const accessChanged: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area === 'local' && changes.readerAccessChanged) {
+        const current = ++request;
+        void reader<boolean>(page.id, {type:'reader:status'}).catch(()=>false)
+          .then(active => { if (current === request) setEnabled(active); });
+      }
+    };
     void check();
     browser.tabs.onUpdated.addListener(updated);
-    return () => { request++; browser.tabs.onUpdated.removeListener(updated); };
+    browser.storage.onChanged.addListener(accessChanged);
+    return () => {
+      request++;
+      browser.tabs.onUpdated.removeListener(updated);
+      browser.storage.onChanged.removeListener(accessChanged);
+    };
   }, [page, sourceId]);
 
   useEffect(() => {
     function refresh() { void load().catch(failure => setError(errorMessage(failure))).finally(() => setLoaded(true)); }
-    function acceptSelection(value: { url: string; anchor: Anchor } | undefined) {
+    function acceptSelection(value: { url: string; anchor: Anchor; truncated?: boolean } | undefined) {
       if (page && value?.url === page.url) {
-        setSelection(value.anchor);
+        attach(value.anchor);
+        if (value.truncated) setNotice('已截取选文前 3,000 字');
         setSection('questions');
         requestAnimationFrame(() => chatInputRef.current?.focus());
-      } else setSelection(undefined);
+      }
     }
     function acceptFocus(value: { url: string; annotationId: string } | undefined) {
       if (page && value?.url === page.url) {
@@ -870,7 +920,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       browser.storage.onChanged.removeListener(changed);
       pendingStream.current?.abort();
     };
-  }, [focusKey, isLiveTab, load, page, selectionKey]);
+  }, [attach, focusKey, isLiveTab, load, page, selectionKey]);
 
   const wasVisible = useRef(visible);
   useEffect(() => {
@@ -1004,13 +1054,13 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer) } : {}) });
   }
 
-  function sendQuestion(overrideText?: string, overrideSelection?: Anchor,
+  function sendQuestion(overrideText?: string, overrideSelection?: ChatSelection,
     revision?: Pick<Question, 'replaceTurnId' | 'sessionId' | 'presentation' | 'sceneSource'>) {
-    const clean = (overrideText ?? question).trim();
-    const askedSourceId = reading?.source.id;
-    if (chatBusy || pendingStream.current || !clean || !ai || (!quick && !askedSourceId)) return;
-    if (quick) setTemporary(true);
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
+    const clean = (overrideText ?? question).trim() || imageQuestion(usedSelection);
+    const askedSourceId = reading?.source.id;
+    if (attaching || chatBusy || pendingStream.current || !clean || !ai || (!quick && !askedSourceId)) return;
+    if (quick) setTemporary(true);
     const input: Question = {
       id: crypto.randomUUID(),
       question: clean,
@@ -1023,7 +1073,11 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       })) } : activeSessionId ? { sessionId: activeSessionId } : {}),
       ...revision,
     };
-    if (!revision) { follow(); setQuestion(''); }
+    if (!revision) {
+      scroll.follow();
+      setQuestion('');
+      setSelection(undefined);
+    }
     setReplacingTurnId(revision?.replaceTurnId);
     setPendingQuestion(clean);
     setPendingSelection(usedSelection);
@@ -1038,12 +1092,13 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       let finished = false;
       try {
         if (quick && usePage && page && isLiveTab) {
-          const live = await readCurrentPage(page, enabled);
+          const live = await readCurrentPage(page, !!enabled);
           controller.signal.throwIfAborted();
           input.livePage = { url: live.url, title: live.title, text: live.markdown.slice(0, 160000) };
         }
+        const payload = { ...input, ...await images.prepare(usedSelection, quick, controller.signal) };
         const response = await request(quick ? '/v1/temporary/ask' : `${path}/ask`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify(input),
+          method: 'POST', signal: controller.signal, body: JSON.stringify(payload),
         });
         await consumeSSE<AnswerEvent>(response, event => {
           controller.signal.throwIfAborted();
@@ -1063,7 +1118,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
               finished = true;
               return false;
             }
-            if (event.noteWriteDeferred) setNotice('回答已保存，笔记暂不可写，未追加内容');
+            if (event.noteWriteDeferred) setNotice('回答已保存，未写入笔记。请核对后重试。');
             if (event.note) {
               const saved = event.note;
               noteEditor.load(saved);
@@ -1081,18 +1136,19 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
           }
         });
         if (!finished) throw new Error('连接中断，请重试发送');
-        if (overrideText === undefined) {
-          setSelection(current => current === usedSelection ? undefined : current);
-          if (selectionKey && usedSelection) {
-            const values = await browser.storage.session.get(selectionKey).catch(() => null);
-            const stored = values?.[selectionKey] as { url?: string; anchor?: Anchor } | undefined;
-            if (stored?.url === page?.url && JSON.stringify(stored?.anchor) === JSON.stringify(usedSelection)) {
-              await browser.storage.session.remove(selectionKey).catch(() => {});
-            }
+        if (!revision && selectionKey && usedSelection) {
+          const values = await browser.storage.session.get(selectionKey).catch(() => null);
+          const stored = values?.[selectionKey] as { url?: string; anchor?: Anchor } | undefined;
+          const anchor = stored?.anchor;
+          if (anchor && stored.url === page?.url && attachments(usedSelection).some(a => attachmentKey(a) === attachmentKey(anchor))) {
+            await browser.storage.session.remove(selectionKey).catch(() => {});
           }
         }
       } catch (failure) {
-        if (overrideText === undefined) setQuestion(current => current.trim() ? current : clean);
+        if (!revision && !draftAttachments.current) {
+          setQuestion(current => current.trim() ? current : clean);
+          setSelection(usedSelection);
+        }
         if (!controller.signal.aborted) {
           setError(errorMessage(failure));
         }
@@ -1128,7 +1184,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       }
     }).catch(err => { if (current) setError(errorMessage(err)); });
     return () => { current = false; };
-  }, [noteSourceId, path, token, reading?.annotations, reading?.insights, reading?.noteRevision]);
+  }, [noteSourceId, path, token, reading?.annotations, reading?.insights, reading?.turns, reading?.noteRevision, reading?.source.versionId]);
 
   useEffect(() => {
     setSkipped(defaultOmissions(update?.changes));
@@ -1144,55 +1200,59 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token));
   }
 
-  function prepareNote(background = false) {
+  function prepareNote(background?: ReadingOrganizer) {
     const run = async () => {
       if (noteStream.current) return;
       const controller = new AbortController();
       noteStream.current = controller;
       setGenerating(true);
       try {
-        const base = await noteEditor.save();
-        const latestBasis = await api<ReadingOrganizer>(path + '/organizer/basis', token);
-        if (background && (!latestBasis.autoPrepare || latestBasis.preparedKey === latestBasis.basisKey || latestBasis.proposal)) return;
+        const base = background ? { body: note, revision: noteEditor.revision()! } : await noteEditor.save();
+        const latestBasis = background ?? await api<ReadingOrganizer>(path + '/organizer/basis', token);
         const input: Question = {
           id: crypto.randomUUID(),
           question: latestBasis.purpose || '整理这篇文章的阅读笔记',
           mode: 'synthesize',
-          organizer: { readingNote: true, materialIds: [], baseRevision: base.revision, locale: 'zh' },
+          organizer: { readingNote: true, materialIds: [], baseRevision: base.revision, locale: 'zh', autoBasisKey: background?.basisKey },
         };
         const proposal = await generateReadingNote(path, token, input, controller.signal, api, request, consumeSSE);
-        if (!base.body && !noteEditor.getSnapshot().body && proposal.changes?.length) {
+        if (!background && !base.body && !noteEditor.getSnapshot().body && proposal.changes?.length) {
           await applyUpdate(proposal);
         } else if (!proposal.changes?.length) {
-          await api(path + '/organizer/proposal/' + proposal.id, token, undefined, 'DELETE');
+          if (!background) await api(path + '/organizer/proposal/' + proposal.id, token, undefined, 'DELETE');
           setUpdate(undefined);
           setReviewingUpdate(false);
           setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token));
           if (!background) setNotice('没有可更新的章节，已保留现有笔记');
         } else {
           setUpdate(proposal);
-          setReviewingUpdate(true);
+          if (!background) setReviewingUpdate(true);
           setSkipped(defaultOmissions(proposal.changes));
         }
       } catch (err) { if (!controller.signal.aborted) throw err; }
       finally { noteStream.current = null; setGenerating(false); }
     };
-    if (background) void run().catch(err => setError(errorMessage(err)));
+    if (background) void run().catch(async () => {
+      const current = await api<ReadingOrganizer>(path + '/organizer/basis', token).catch(() => background);
+      setBasis(current);
+      setUpdate(current.proposal);
+    });
     else void perform(run);
   }
 
-  const prepareRef = useRef(prepareNote);
-  prepareRef.current = prepareNote;
-  useEffect(() => {
-    if (!visible || !basis?.autoPrepare || !basis.materials.length || !basis.basisKey || basis.preparedKey === basis.basisKey || update || chatBusy || generating || !ai || !canEditNote || noteView.conflict) return;
-    const key = basis.basisKey;
-    const timer = window.setTimeout(() => {
-      if (autoAttempt.current === key) return;
-      autoAttempt.current = key;
-      prepareRef.current(true);
-    }, 25_000);
-    return () => window.clearTimeout(timer);
-  }, [visible, basis, update, chatBusy, generating, ai, canEditNote, noteView.conflict]);
+  useAutoNote({
+    sourceId: noteSourceId, basis,
+    enabled: !!noteSourceId && visible && !selection && !attaching && !quick && !update && !chatBusy && !generating && !!ai && canEditNote
+      && !question.trim() && noteView.status === 'saved',
+    pageIdle: IS_FLOATING ? async () => {
+      if (BOUND_TAB_ID === undefined) return false;
+      const state = await browser.tabs.sendMessage(BOUND_TAB_ID, { type: 'overlay:ping' }, { frameId: 0 });
+      return !!state?.open && Date.now() - state.lastActivity >= NOTE_IDLE_MS;
+    } : undefined,
+    refresh: () => api<ReadingOrganizer>(path + '/organizer/basis', token),
+    receive: fresh => { setBasis(fresh); setUpdate(fresh.proposal); },
+    prepare: prepareNote,
+  });
 
   const chatActions = {
     open: (id: string) => { setSection('annotations'); setFocusAnnotationId(id); },
@@ -1205,7 +1265,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       }
     }),
     ask: (anchor: Anchor) => {
-      setSelection(anchor);
+      attach(anchor);
       setSection('questions');
       requestAnimationFrame(() => chatInputRef.current?.focus());
     },
@@ -1277,7 +1337,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
         onClick={() => { setTemporary(false); setEvidence(undefined); setSection('questions'); }}>返回问答</button>}
       {!reading && loaded && page && isLiveTab && <button type="button" className="ghost" disabled={chatBusy}
         onClick={() => void perform(async () => {
-          const capture = await readCurrentPage(page, enabled);
+          const capture = await readCurrentPage(page, !!enabled);
           await api('/v1/captures', token, capture);
           await load();
           setTemporary(false);
@@ -1352,7 +1412,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                       autoFocus={focusAnnotationId === item.id}
                       canAsk={ai}
                       onAsk={() => {
-                        setSelection(item.anchor);
+                        attach(item.anchor);
                         setSection('questions');
                         requestAnimationFrame(() => chatInputRef.current?.focus());
                       }}
@@ -1387,7 +1447,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
             </div>
           )}
 
-          {/* 2. Chat Pane (Always mounted, zero-reflow visibility toggle) */}
+          <PanelImages.Provider value={images.files}>
           <div
             className="inspector-pane is-chat"
             data-active={quick || section === 'questions'}
@@ -1435,8 +1495,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                 </div>
               )}
 
-              <div className="chat-stage">
-                <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">
+              <ChatStage scroll={scroll} turns={visibleTurns} replacing={replacingTurnId}
+                pending={streaming ? pendingQuestion : undefined}>
                   {!ai && (
                     <div className="empty-inline">
                       <Sparkles size={19} strokeWidth={1.6} aria-hidden />
@@ -1490,58 +1550,48 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
 
                   {!replacingTurnId && <PanelLiveReply preview={preview} streaming={streaming} pendingQuestion={pendingQuestion}
                     pendingSelection={pendingSelection} askStatus={askStatus} token={token} onCite={stableCite} />}
-                </div></div>
-
-                  <button
-                    ref={jumpRef}
-                    type="button"
-                    data-liquid-glass="chip" className="chat-scroll-bottom-btn" data-visible={showJump} disabled={!showJump}
-                    aria-label="滚动到底部"
-                    onClick={jump}
-                  >
-                    <ArrowDown size={15.5} strokeWidth={2} aria-hidden="true" />
-                  </button>
-              </div>
+              </ChatStage>
 
               {ai && (
                 <div className="chat-composer-wrap">
-                  <form data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}`} onSubmit={ask}>
-                    {selection && (
-                      <div className="chat-selection-bar">
-                        <span title={selection.exact}>{selection.exact}</span>
-                        <button
-                          type="button"
-                          className="icon-btn xs"
-                          aria-label="清除引用选区"
-                          disabled={busy}
-                          onClick={() => {
-                            setSelection(undefined);
-                            if (selectionKey) void browser.storage.session.remove(selectionKey);
-                          }}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    )}
+                  <form data-liquid-glass="navigation" className={`chat-composer${streaming ? ' is-streaming' : ''}`} onSubmit={ask}
+                    onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+                    onDrop={e => {
+                      if (!e.dataTransfer.files.length) return;
+                      e.preventDefault();
+                      imageFiles(e.dataTransfer.files).forEach(addFile);
+                    }}>
+                    <ComposerAttachments selection={selection} attaching={attaching}
+                      renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片" />}
+                      remove={index => {
+                        removeAttachment(index);
+                        if (selectionKey) void browser.storage.session.remove(selectionKey);
+                      }} />
                     <textarea
                       ref={chatInputRef}
+                      onPaste={e => {
+                        const files = imageFiles(e.clipboardData.files);
+                        if (files.length && !e.clipboardData.getData('text/plain')) e.preventDefault();
+                        files.forEach(addFile);
+                      }}
                       id="question"
                       aria-label="提问输入框"
                       rows={1}
                       maxLength={4000}
-                      placeholder={selection ? '围绕选区提问…' : quick ? '发送临时消息…' : '针对当前资料提问…'}
+                      placeholder={selection ? '围绕这些内容提问…' : quick ? '发送临时消息…' : '针对当前资料提问…'}
                       value={question}
                       disabled={busy && !streaming}
                       onChange={event => setQuestion(event.target.value)}
                       onKeyDown={event => {
                         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                           event.preventDefault();
-                          if (!streaming && question.trim()) sendQuestion();
+                          if (!streaming && canSend) sendQuestion();
                         }
                       }}
                     />
                     <div className="chat-composer-foot">
                       {modelPicker}
+                      <AttachImages onFile={addFile} />
                       {quick && isLiveTab && <button className="chat-page-toggle" type="button" disabled={streaming} aria-pressed={usePage}
                         onClick={() => setUsePage(v => !v)} title="随消息发送当前网页正文">当前网页</button>}
                       {streaming ? (
@@ -1556,7 +1606,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                         <button
                           type="submit"
                           className="primary chat-send-btn"
-                          disabled={chatBusy || !question.trim()}
+                          disabled={chatBusy || !canSend}
                           aria-label="发送"
                         >
                           <ArrowUp size={15} />
@@ -1568,6 +1618,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
               )}
             </div>
           </div>
+
+          </PanelImages.Provider>
 
           {/* 3. Note Workbench Pane */}
           {reading && !temporary && section === 'note' && (
@@ -1602,21 +1654,11 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
 
                   {materialsOpen && (
                     <div className="organizer-material-body">
-                      <div className="note-preparation-row">
-                        <label htmlFor="auto-note">阅读时自动整理</label>
-                        <button
-                          id="auto-note"
-                          type="button"
-                          role="switch"
-                          className="toggle-switch"
-                          aria-checked={!!basis?.autoPrepare}
-                          disabled={!basis || busy}
-                          onClick={() => void perform(async () =>
-                            setBasis(await api<ReadingOrganizer>(path + '/organizer/preferences', token, { autoPrepare: !basis?.autoPrepare }, 'PUT')))}
-                        >
-                          <span className="toggle-knob" />
-                        </button>
-                      </div>
+                      <AutoNoteSettings id="auto-note" basis={basis} busy={busy} change={autoPrepare => void perform(async () => {
+                        const fresh = await api<ReadingOrganizer>(path + '/organizer/preferences', token, { autoPrepare }, 'PUT');
+                        setBasis(fresh);
+                        setUpdate(fresh.proposal);
+                      })} />
 
                       {reading.insights.length > 0 && (
                         <div className="stack">
@@ -1793,6 +1835,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                         onClick={() => void perform(async () => {
                             if (!await confirmPanel('忽略这次建议的更新？','忽略',true)) return;
                             await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
+                            setBasis(await api<ReadingOrganizer>(path + '/organizer/basis', token));
                             setUpdate(undefined);
                             setReviewingUpdate(false);
                           })}
@@ -1885,12 +1928,16 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
 
     <footer className="footer">
       <div className="footer-status">
-        {isLiveTab && page && !enabled ? (
+        {isLiveTab && page && enabled === false ? (
           <button
             type="button"
             className="enable-pill"
             disabled={busy}
-            onClick={() => void perform(async () => { await enableReader(page); setEnabled(true); })}
+            onClick={() => void perform(async () => {
+              if (!await allowSite(page.url)) return;
+              if (!await attachReader(page.id)) throw Error('划词工具未加载，请刷新网页后重试');
+              setEnabled(true);
+            })}
           >
             <span className="switch-dot" /> 启用划词
           </button>
@@ -2196,11 +2243,13 @@ function MathSpan({ expr, display }: { expr: string; display: boolean }) {
 const panelAssetCache = new Map<string, Blob>();
 
 function PanelAssetImage({ asset, token, alt }: { asset: string; token?: string; alt?: string }) {
+  const inline = useContext(PanelImages)?.get(asset);
   const [src, setSrc] = useState('');
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    if (inline) { setSrc(inline); return; }
     setSrc('');
     if (!token) { setFailed(true); return; }
     const cached = panelAssetCache.get(asset);
@@ -2236,7 +2285,7 @@ function PanelAssetImage({ asset, token, alt }: { asset: string; token?: string;
       controller.abort();
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
-  }, [asset, token]);
+  }, [asset, token, inline]);
 
   if (failed) return <span className="muted">[{alt || '图片加载失败'}]</span>;
   if (!src) return <span className="muted">加载图片中…</span>;

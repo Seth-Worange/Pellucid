@@ -1,3 +1,6 @@
+import { useChatAttachments } from '../../../shared/use-chat-attachments.ts';
+import { attachments, imageQuestion } from '../../../shared/chat-attachments.ts';
+import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestedDraft, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
@@ -17,6 +20,8 @@ import { ChatPassages, confirmChatAnnotationRemoval, saveChatAnnotation } from '
 import { cleanGeneratedNote, cleanNoteReferences, defaultOmissions, hasNoteSelection } from '../../../shared/note-sections.ts';
 import { NoteSources } from '../../../shared/NoteSources.tsx';
 import { NoteUpdateView } from '../../../shared/NoteUpdateView.tsx';
+import { AutoNoteSettings } from '../../../shared/AutoNoteSettings.tsx';
+import { useAutoNote } from '../../../shared/use-auto-note.ts';
 import { refineChatExcerpt, acceptNoteUpdate, generateReadingNote } from '../../../shared/reading-note-client.ts';
 import {
   lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState,
@@ -62,7 +67,7 @@ type Section = 'annotations' | 'questions' | 'note';
 export type WorkspaceReveal = {revision:number;from:number} | {citation:Citation};
 export type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
 export type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
-type ChatComposerDraft = { imageChoice?: boolean; question: string; selection?: Anchor; queue: QueuedQuestion[] };
+type ChatComposerDraft = { imageChoice?: boolean; question: string; selection?: ChatSelection; queue: QueuedQuestion[] };
 const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
 
 function tightRect(range: Range) {
@@ -93,7 +98,7 @@ function extractHeadings(markdown: string) {
   return items;
 }
 
-export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, onToggleNote, revealTarget, zoteroLocal, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, noteTabOpen, sourceTabOpen, onRemoveNote, onToggleNote, revealTarget, zoteroLocal, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
   created?: Reading;
   onReviewNote: (id:string) => void;
   guideId?: number;
@@ -110,6 +115,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   sourceId: string; active: boolean; token: string; locale: Locale; hubStatus: HubStatus;
   revealTarget?:WorkspaceReveal & {handled:()=>void};
   zoteroLocal?:boolean;
+  noteTabOpen: boolean; sourceTabOpen: boolean; onRemoveNote: (id: string) => void;
   noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
   showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
@@ -185,7 +191,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     window.getSelection()?.removeAllRanges();
     requestAnimationFrame(() => document.getElementById('annotation-' + id)?.scrollIntoView({ block: 'center' }));
   }, [onOpenRight]);
-  const [selection, setSelection] = useState<Anchor>();
+  const [error, setError] = useState('');
+  const { selection, setSelection, attach, attaching, removeAttachment } = useChatAttachments(setError, locale === 'en');
   const [toolbar, setToolbar] = useState<FloatingToolbarState | null>(null);
   const [pdfCiteFlash, setPdfCiteFlash] = useState<PdfCiteFlash | null>(null);
 
@@ -198,7 +205,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const lastChatRemoval = useRef<ChatRemoval>(undefined);
   const [omittedSections, setOmittedSections] = useState<Set<string>>(new Set());
   const noteGeneration = useRef<AbortController | null>(null);
-  const autoAttempt = useRef('');
   useEffect(() => () => noteGeneration.current?.abort(), []);
   const [organizer, setOrganizer] = useState<ReadingOrganizer>();
   const [materialsExpanded, setMaterialsExpanded] = useState(false);
@@ -218,7 +224,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [streamStatus, setStreamStatus] = useState('');
   const [streamSteps, setStreamSteps] = useState<string[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string>();
-  const [pendingSelection, setPendingSelection] = useState<Anchor>();
+  const [pendingSelection, setPendingSelection] = useState<ChatSelection>();
   const [chatPreview] = useState(createChatPreview);
   const [queuedQuestions, setQueuedQuestions] = useState<QueuedQuestion[]>([]);
   const queuedRef = useRef<QueuedQuestion[]>([]);
@@ -234,7 +240,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [pdfIndex, setPdfIndex] = useState<PdfIndexStatus | null>(null);
   const [evidence, setEvidence] = useState<Citation>();
   const [chatError, setChatError] = useState<{ message: string; retryItem?: QueuedQuestion } | null>(null);
-  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -251,11 +256,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const pendingStream = useRef<AbortController | null>(null);
   const path = `/v1/sources/${sourceId}`;
 
-  const attachImageToChat = useCallback(async (
+  const attachImageToChat = useCallback((
     payload: DraggedImagePayload & { file?: File; label?: string; pageUrl?: string },
   ) => {
-    try {
-      setError('');
+    setError('');
+    onOpenRight();
+    setSection('questions');
+    setFocusComposerSeq(n => n + 1);
+    attach(async () => {
       let asset = payload.asset;
       if (!asset) {
         const src = payload.dataUrl || payload.src;
@@ -269,15 +277,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         asset = await uploadImageAsset(dataUrl, token);
       }
       const cleanLabel = (payload.label || payload.alt || '').trim();
-      setSelection(imageAttachmentAnchor(asset, cleanLabel || L(locale, '图片', 'Image'), payload.pageUrl));
-      onOpenRight();
-      setSection('questions');
-      setFocusComposerSeq(n => n + 1);
-      setNotice(L(locale, '已附带图片到对话框', 'Image attached to chat'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : L(locale, '图片附带失败', 'Failed to attach image'));
-    }
-  }, [locale, onOpenRight, reading?.source.url, token]);
+      return imageAttachmentAnchor(asset, cleanLabel || L(locale, '图片', 'Image'), payload.pageUrl);
+    });
+  }, [attach, locale, onOpenRight, reading?.source.url, token]);
 
   const handleCaptureViewportRect = useCallback((rect: CaptureViewportRect, pageUrl?: string) => {
     if (!desktopBridge?.captureRect) return;
@@ -313,8 +315,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   },[library,sourceId,noteEditor]);
   const noteView = useSyncExternalStore(noteEditor.subscribe, noteEditor.getSnapshot);
   useUpdateGuard(() => {
-    const unsent = (draft?: ChatComposerDraft) => !!(draft?.question.trim() || draft?.queue.length || draft?.selection?.imageAsset);
-    return chatBusy || buildingCandidate || savingSnapshot || adoptingProposal || showNotionPublish ||
+    const unsent = (draft?: ChatComposerDraft) => !!(draft?.question.trim() || draft?.queue.length || draft?.selection);
+    return chatBusy || attaching || buildingCandidate || savingSnapshot || adoptingProposal || showNotionPublish ||
       !!pendingStream.current || unsent(saveChatComposer()) || (!ephemeralMode && unsent(temporaryDraft.current)) ||
       [...chatDrafts.current].some(([id, draft]) => (ephemeralMode || id !== chatSessionId) && unsent(draft)) ||
       editBody !== markdown || annotationEdits.hasPending() ||
@@ -332,9 +334,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [acceptPending,setAcceptPending]=useState(false);
   useEffect(()=>{ setSuggestion(undefined); setAcceptPending(false); },[ephemeralMode,chatSessionId,sourceId]);
   const noteVisible=!!reading && (centerNote || (active && showRight && section==='note'));
+  const widthKey = 'pellucid-note-full-width:' + sourceId;
+  const [fullWidth, setFullWidth] = useState(() => localStorage.getItem(widthKey) === '1');
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
     onReview:desktopBridge ? ()=>onReviewNote(sourceId) : undefined,
-    visible:noteVisible, resume:active && (centerNote ? showReader : showRight)});
+    visible:noteVisible || (!!reading && noteTabOpen), resume:noteVisible && active && (centerNote ? showReader : showRight)});
   const noteReady = noteView.status !== 'loading' && noteView.status !== 'unavailable';
   const canEditNote = noteReady && !noteAccess.readOnly;
   const [noteSource, setNoteSource] = useState(false);
@@ -493,7 +497,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       if (!organizer) setPurpose(value.purpose);
     }).catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : '整理素材加载失败'); });
     return () => controller.abort();
-  }, [path, token, reading?.annotations, reading?.insights, reading?.noteRevision]);
+  }, [path, token, reading?.annotations, reading?.insights, reading?.turns, reading?.noteRevision, reading?.source.versionId]);
 
   const isPdf = reading?.source.kind === 'pdf';
   const isWeb = reading?.source.kind === 'web';
@@ -702,8 +706,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setSection('questions');
     setFocusComposerSeq(n => n + 1);
     if (draft.mode === 'create' && draft.resolveImage) {
-      void runAnnotationAction(async () => setSelection(await draft.resolveImage!()));
-    } else setSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
+      attach(draft.resolveImage);
+    } else attach(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
   }
 
   function insertAnnotation(anchor: Anchor, comment: string) {
@@ -916,7 +920,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         setStreamStatus('');
         setStreamSteps([]);
         deliveryKey = event.deliveryKey;
-        if (event.noteWriteDeferred) setNotice(L(locale,'回答已保存，笔记暂不可写，未追加内容','Answer saved. The note was unavailable and remains unchanged.'));
+        if (event.noteWriteDeferred) setNotice(L(locale,'回答已保存，未写入笔记。请核对后重试。','Answer saved. The note was unchanged. Review and retry.'));
         if (event.note) {
           const saved = event.note;
           noteEditor.load(saved);
@@ -1042,7 +1046,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         return;
       }
       const draftMode=desktopBridge && centerNote && !effectiveInput.replaceTurnId && !effectiveInput.presentation &&
-        !effectiveInput.selection?.imageAsset && !effectiveInput.excludeCitationIds?.length && effectiveInput.includeNotes!==false
+        !effectiveInput.selection?.additional && !effectiveInput.selection?.imageAsset && !effectiveInput.excludeCitationIds?.length && effectiveInput.includeNotes!==false
         ? requestedDraft(effectiveInput.question,effectiveInput.selection,!note.trim()) : undefined;
       const saved=effectiveInput.noteContext || draftMode ? await noteEditor.save() : undefined;
       setSuggestion(undefined);
@@ -1195,14 +1199,16 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setFocusComposerSeq(n=>n+1);
   }
 
-  function targetsNote(text:string, anchor?:Anchor|null) {
+  function targetsNote(text:string, anchor?:ChatSelection|null) {
     if (standalone) return true;
-    if (anchor && !anchor.note && !anchor.chat && !anchor.imageAsset) return false;
-    return (centerNote || !!anchor?.note) && !/(?:根据|对照|结合|查阅|参考|查看|回到|检索|引用|阅读)(?:这篇)?(?:原文|论文|文章)|原文(?:中|里|是|怎么|如何)|\b(?:refer to|according to|check|compare with|cite) (?:the )?(?:original|article|paper)\b/i.test(text);
+    const items = attachments(anchor);
+    if (items.some(item => !item.note && !item.chat && !item.imageAsset)) return false;
+    return (centerNote || items.some(item => item.note)) && !/(?:根据|对照|结合|查阅|参考|查看|回到|检索|引用|阅读)(?:这篇)?(?:原文|论文|文章)|原文(?:中|里|是|怎么|如何)|\b(?:refer to|according to|check|compare with|cite) (?:the )?(?:original|article|paper)\b/i.test(text);
   }
 
   function submitQuestion(text: string) {
-    const clean = text.trim() || (selection?.imageAsset ? L(locale, '请解读这张图片的内容。', 'Explain this image.') : '');
+    if (attaching) return;
+    const clean = text.trim() || imageQuestion(selection, locale === 'en');
     if (!clean ||  (busy && !streaming)) return;
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa', noteContext:targetsNote(clean,selection),
@@ -1319,7 +1325,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   async function saveOrganizerPurpose() {
     if (!organizer || organizer.purpose === purpose) return;
     await api(`${path}/organizer/purpose`, token, { purpose }, 'PUT');
-    setOrganizer(value => value && { ...value, purpose });
+    setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
   }
 
   async function applyUpdate(proposal: NonNullable<ReadingOrganizer['proposal']>, selected?: string[]) {
@@ -1331,7 +1337,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setReviewingProposal(false);
   }
 
-  async function generateNote(background = false, wholePdf = false) {
+  async function generateNote(background?: ReadingOrganizer, wholePdf = false) {
     if (noteGeneration.current || !reading || !organizer) return;
     const controller = new AbortController();
     noteGeneration.current = controller;
@@ -1339,23 +1345,20 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setNoteProgress('');
     if (!background) setError('');
     try {
-      if (background) {
-        const fresh = await api<ReadingOrganizer>(path + '/organizer/basis', token);
-        if (!fresh.autoPrepare || fresh.preparedKey === fresh.basisKey || fresh.proposal) { setOrganizer(fresh); return; }
-      }
-      await saveOrganizerPurpose();
-      const base = await noteEditor.save();
+      if (!background) await saveOrganizerPurpose();
+      const base = background ? { body: note, revision: noteEditor.revision()! } : await noteEditor.save();
       const snap = inLiveWeb ? await webLiveRef.current?.extractPage() : undefined;
+      if (background && (document.hidden || noteEditor.getSnapshot().status !== 'saved' || noteEditor.revision() !== base.revision)) return;
       const input: Question = {
         id: crypto.randomUUID(), mode: 'synthesize', question: purpose.trim() || L(locale, '整理这篇文章的阅读笔记', 'Write my reading note in English'),
-        organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale, ...(wholePdf ? { wholePdf: true } : {}) },
+        organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale, autoBasisKey: background?.basisKey, ...(wholePdf ? { wholePdf: true } : {}) },
         ...(snap?.text.trim() ? { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } } : {}),
       };
       const update = await generateReadingNote(path, token, input, controller.signal, api, hubRequest, consumeSSE, setNoteProgress);
-      if (!base.body && !noteEditor.getSnapshot().body && update.changes?.length) {
+      if (!background && !base.body && !noteEditor.getSnapshot().body && update.changes?.length) {
         await applyUpdate(update);
       } else if (!update.changes?.length) {
-        await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
+        if (!background) await api(path + '/organizer/proposal/' + update.id, token, undefined, 'DELETE');
         setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token));
         if (!background) setNotice(L(locale, '没有可更新的章节，已保留现有笔记', 'No changes to apply'));
       } else {
@@ -1364,26 +1367,22 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       }
       return true;
     } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '笔记生成失败');
+      if (!controller.signal.aborted && !background) setError(err instanceof Error ? err.message : '笔记生成失败');
+      if (background) setOrganizer(await api<ReadingOrganizer>(path + '/organizer/basis', token).catch(() => background));
     } finally {
       noteGeneration.current = null;
       setBuildingCandidate(false);
       setNoteProgress('');
     }
   }
-  const generateRef = useRef(generateNote);
-  generateRef.current = generateNote;
-  const basisKey = organizer?.basisKey;
-  useEffect(() => {
-    if (!active || !organizer?.autoPrepare || !ai || chatBusy || buildingCandidate || !canEditNote || noteView.conflict || !organizer.materials.length || proposal
-      || !basisKey || basisKey === organizer.preparedKey) return;
-    const timer = window.setTimeout(() => {
-      if (autoAttempt.current === basisKey) return;
-      autoAttempt.current = basisKey;
-      void generateRef.current(true);
-    }, 25_000);
-    return () => window.clearTimeout(timer);
-  }, [active, ai, organizer, chatBusy, buildingCandidate, canEditNote, noteView.conflict, proposal, basisKey, sourceId]);
+  useAutoNote({
+    sourceId, basis: organizer,
+    enabled: active && canRefresh && !standalone && !ephemeralMode && !!ai && canEditNote && !question.trim()
+      && !renamingNote && !suggestion && purpose === organizer?.purpose,
+    refresh: () => api<ReadingOrganizer>(path + '/organizer/basis', token),
+    receive: setOrganizer,
+    prepare: fresh => void generateNote(fresh),
+  });
 
   function adoptProposal(proposal: NonNullable<ReadingOrganizer['proposal']>) {
     void perform(async () => {
@@ -1467,7 +1466,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       onChanged();
       if (change.action === 'create' && change.openComment) openAnnotation(change.id);
     }),
-    ask: (anchor: Anchor) => { setSelection(anchor); setFocusComposerSeq(n => n + 1); },
+    ask: (anchor: Anchor) => { attach(anchor); setFocusComposerSeq(n => n + 1); },
     insert: (text: string, part: 'question' | 'answer') => void perform(async () => {
       if (excerptRequest.current || !text.trim()) return;
       const controller = new AbortController();
@@ -1533,7 +1532,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       setOrganizer(undefined);
       setReviewingProposal(false);
       setMaterialsExpanded(false);
-      onToggleNote(sourceId, false);
+      onRemoveNote(sourceId);
       onOpenRight();
       setSection('note');
       notifyLibraryChanged();
@@ -1558,12 +1557,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               </p>}
               <div id={`organizer-materials-${sourceId}`} className="organizer-material-body" hidden={!materialsExpanded}>
                 <div className="organizer-material-scroll" tabIndex={0} role="region" aria-label={L(locale, '笔记依据', 'Note sources')}>
-                    <div className="note-preparation-row">
-                      <label htmlFor={`auto-note-${sourceId}`}>{L(locale, '阅读时自动整理', 'Prepare notes as I read')}</label>
-                      <button id={`auto-note-${sourceId}`} type="button" role="switch" className="toggle-switch"
-                        aria-checked={!!organizer?.autoPrepare} disabled={busy || !organizer}
-                        onClick={() => saveNotePreferences({ autoPrepare: !organizer?.autoPrepare })}><span className="toggle-knob" /></button>
-                    </div>
+                    <AutoNoteSettings id={`auto-note-${sourceId}`} basis={organizer} busy={busy} en={locale === 'en'}
+                      change={autoPrepare => saveNotePreferences({ autoPrepare })} />
                     <label className="organizer-field">
                       <span>{L(locale, '阅读目的', 'Reading goal')}</span>
                       <textarea rows={1} maxLength={1_000} value={purpose} disabled={busy || !organizer} onChange={event => setPurpose(event.target.value)}
@@ -1574,7 +1569,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                       <button type="button" className="tool-btn organizer-whole-pdf"
                         disabled={pdfIndex.indexedPages !== pdfIndex.totalPages || busy || buildingCandidate || !organizer || !canEditNote || !!noteView.conflict}
                         title={L(locale, '按章节整理全文，耗时取决于页数和模型', 'Summarizes the full PDF by section. Time depends on its length and the model.')}
-                        onClick={() => ai ? void generateNote(false, true) : onOpenSettings()}>
+                        onClick={() => ai ? void generateNote(undefined, true) : onOpenSettings()}>
                         {L(locale, '整理整份 PDF', 'Summarize full PDF')}
                       </button>}
                   </div>
@@ -1582,7 +1577,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             </section>
   );
 
-  const draftPanel = reading && (centerNote || section === 'note') && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
+  // Keep visited views mounted for scroll and undo, but never mount two editors.
+  const mountNote = centerNote || (noteTabOpen && section !== 'note');
+  const mountSource = !reading || !centerNote || (sourceTabOpen && !standalone);
+  const draftPanel = reading && (mountNote || section === 'note') && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
               <header className="organizer-header">
                 {centerNote && <PaneGrip pane="reader" title={L(locale, '拖动笔记栏', 'Move note pane')} />}
                 {centerNote && !visibleProposal ? (renamingNote
@@ -1619,7 +1617,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                     title={centerNote ? L(locale,'返回原文','Back to source') : L(locale,'在主栏打开','Open in reader')}
                     onClick={() => { if (centerNote) setSection('note'); onToggleNote(sourceId, !centerNote); }}>
                     {centerNote ? <BookOpen size={15} /> : <PanelLeft size={15} />}</button>}
-                  <NoteActions locale={locale} disabled={!canPublishDraft || buildingCandidate} saveFile={saveNoteAs}
+                  <NoteActions locale={locale} fullWidth={fullWidth} toggleWidth={centerNote ? () => {
+                    if (fullWidth) localStorage.removeItem(widthKey);
+                    else localStorage.setItem(widthKey, '1');
+                    setFullWidth(!fullWidth);
+                  } : undefined} disabled={!canPublishDraft || buildingCandidate} saveFile={saveNoteAs}
                     publish={publishDraft} destination={noteDestination === 'local' ? undefined : publishLabel}
                     title={noteTitle || libraryTitle || reading.source.title} remove={canEditNote && !standalone && note.trim() ? removeReadingNote : undefined}>
                     {standalone ? <button type="button" onClick={()=>library?.show({id:sourceId})}>
@@ -1755,18 +1757,20 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           <h2 data-copy-title={libraryTitle || reading.source.title} title={libraryTitle || reading.source.title}>{libraryTitle || reading.source.title}</h2>
         </header>
       )}
-      {!reading || (!centerNote && !archiveVersion) ? (
+      {reading && mountNote && <div className="center-note" hidden={!centerNote} data-wide={fullWidth}>{draftPanel}</div>}
+      {mountSource && <div style={{display: reading && centerNote ? 'none' : 'contents'}}>
+      {!reading || !archiveVersion ? (
         <div className="reader-load-message" role="status">
           <span>{loadError || L(locale, '正在打开资料…', 'Opening source…')}</span>
           {loadError && <button type="button" className="tool-btn" onClick={openReading}><RefreshCw size={14} /> {L(locale, '重试', 'Retry')}</button>}
         </div>
-      ) : centerNote ? <div className="center-note">{draftPanel}</div> : isPdf ? (
+      ) : isPdf ? (
         <Suspense fallback={<div className="muted" aria-busy="true">{L(locale, '加载 PDF…', 'Loading PDF…')}</div>}>
         <PdfViewer
           sideBySide={sideBySide}
           stacked={!!splitHeader && !sideBySide}
-          visible={showReader && (active || !!splitHeader)}
-          active={active}
+          visible={!centerNote && showReader && (active || !!splitHeader)}
+          active={!centerNote && active}
           locale={locale}
           sourceId={sourceId}
           token={token}
@@ -1944,6 +1948,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           </div>
         </div>
       )}
+      </div>}
     </main>
 
     {guideId && active && reading && (readingArticle || standalone) && <Suspense fallback={null}>
@@ -2041,7 +2046,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                   ? comment=>library?.show({id:sourceId,annotationId:item.id,comment}) : undefined}
                 ocrEnabled={hubStatus.ocrEnabled}
                 autoFocus={focusAnnotationId === item.id} locate={() => locateAnchor(item.anchor)}
-                askAbout={() => { setSelection(item.anchor); setSection('questions'); setFocusComposerSeq(n => n + 1); }}
+                askAbout={() => { attach(item.anchor); setSection('questions'); setFocusComposerSeq(n => n + 1); }}
                 ocrAsset={async asset => {
                   const res = await api<{ text: string }>('/v1/ocr/formula', token, { asset, kind: 'formula' });
                   return res.text;
@@ -2123,7 +2128,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               noteContext={centerNote}
               models={models}
               imageMode={wantsImage(question)}
-              onGenerateImage={canGenerate && !selection ? () => {
+              onGenerateImage={canGenerate && !attaching && !selection ? () => {
                 setImageChoice(!wantsImage(question));setFocusComposerSeq(n=>n+1);
               } : undefined}
               key={chatSessionId ?? 'original'}
@@ -2198,13 +2203,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               onSelectCitation={handleSelectCitation}
               onOpenWebCitationUrl={openExternalHref}
               onImportWebCitation={onImportWebUrl}
-              onAttachImage={img => void attachImageToChat(img)}
+              onAttachImage={attachImageToChat}
               onCloseEvidence={() => {
                 setEvidence(undefined);
                 setPdfCiteFlash(null);
                 citationCleanup.current?.();
               }}
-              onClearSelection={() => setSelection(undefined)}
+              attaching={attaching} onClearSelection={removeAttachment}
               onSubmitQuestion={submitQuestion}
               onStopStream={() => pendingStream.current?.abort()}
               onSaveInsight={(turn, text) => void perform(async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Anchor } from './protocol.ts';
+import { attachments, attachmentKey } from './chat-attachments.ts';
+import type { Anchor, ChatSelection } from './protocol.ts';
 import './turn-context.css';
 
 // Keep ticking even when a local CLI buffers its next message. Only this span repaints.
@@ -26,19 +27,28 @@ export function ReplyDuration({ms, english}: {ms?: number; english?: boolean}) {
 }
 
 export function QuestionSelection({selection, renderImage, english}: {
-  selection?: Anchor | null;
+  selection?: ChatSelection | null;
   renderImage: (asset: string) => ReactNode;
   english?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
   if (!selection) return null;
+  return <div className="question-selection">
+    {attachments(selection).map(item => <QuestionExcerpt key={attachmentKey(item)} selection={item}
+      english={english} renderImage={renderImage} />)}
+  </div>;
+}
+
+function QuestionExcerpt({ selection, renderImage, english }: {
+  selection: Anchor; renderImage: (asset: string) => ReactNode; english?: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
   const text = selection.exact.trim();
   const long = text.length > 100 || /\n.*\n/.test(text);
   const excerpt = long && !expanded ? Array.from(text.slice(0, 202).replace(/\s+/g, ' ')).slice(0, 100).join('') : text;
   const page = selection.page ? 'p. ' + selection.page + ' · ' : '';
-  return <div className="question-selection">
+  return <div className="question-part">
     {selection.imageAsset && renderImage(selection.imageAsset)}
-    {text && <div className="question-excerpt" data-expanded={expanded || !long}>
+    {text && !(selection.imageAsset && /^(图片|image(?:\d*\.png)?)$/i.test(text)) && <div className="question-excerpt" data-expanded={expanded || !long}>
       {page}{excerpt}{excerpt !== text && '…'}
     </div>}
     {long && <button type="button" className="chat-action-btn" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>

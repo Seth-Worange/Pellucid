@@ -1,5 +1,5 @@
 import { useComposerPopover } from '../../../shared/useComposerPopover.ts';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
 import type { CliUsage } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 import './cli-usage.css';
@@ -37,8 +37,49 @@ function Ring({ percent }: { percent?: number }) {
   </svg>;
 }
 
-export function CliUsageButton({usage,locale,streaming,model}:{usage:CliUsage|null|'inactive';locale:Locale;streaming:boolean;model:string}) {
-  const {popoverId,triggerRef,popoverRef,togglePopover}=useComposerPopover();
+type Refresh = (signal: AbortSignal) => Promise<boolean | undefined>;
+
+function useUsageRefresh(enabled: boolean, open: boolean, refresh: Refresh) {
+  const [state,setState]=useState<'idle'|'checking'|'failed'>('idle');
+  const read=useEffectEvent(refresh);
+  useEffect(()=>{
+    if (!enabled) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let pending: AbortController | undefined;
+    function schedule() { timer=setTimeout(check,open ? 30_000 : 120_000); }
+    async function check() {
+      if (document.hidden || pending) return;
+      const request=new AbortController();
+      pending=request;
+      if (open) setState('checking');
+      const ok=await read(AbortSignal.any([request.signal,AbortSignal.timeout(12_000)])).catch(()=>false);
+      if (request.signal.aborted) return;
+      pending=undefined;
+      setState(ok===false?'failed':'idle');
+      schedule();
+    }
+    function pause() {
+      clearTimeout(timer);
+      pending?.abort();
+      pending=undefined;
+    }
+    function visible() {
+      pause();
+      if (!document.hidden) void check();
+    }
+    if (open) void check();
+    else if (!document.hidden) schedule();
+    document.addEventListener('visibilitychange',visible);
+    return ()=>{pause();document.removeEventListener('visibilitychange',visible);};
+  },[enabled,open]);
+  return state;
+}
+
+export function CliUsageButton({usage,locale,streaming,model,enabled,refresh}:{
+  usage:CliUsage|null|'inactive';locale:Locale;streaming:boolean;model:string;enabled:boolean;refresh:Refresh;
+}) {
+  const {popoverId,triggerRef,popoverRef,togglePopover,open}=useComposerPopover();
+  const state=useUsageRefresh(enabled,open,refresh);
   const [,update]=useState(0);
   const now=Date.now();
   const {context,windows,turnInput}=usage==='inactive' ? {} : usage ?? {};
@@ -70,12 +111,16 @@ export function CliUsageButton({usage,locale,streaming,model}:{usage:CliUsage|nu
           <div className="cli-row"><span>{l('可用','Free')}</span>{number(Math.max(0,context.limit-context.used))}</div>
         </> : context || turnInput!==undefined ?
           <div className="cli-row"><span>{context ? used : l('本轮输入','Turn input')}</span><strong>{number(context?.used ?? turnInput!)} tokens</strong></div>
-          : <span>{unavailable}</span>}
+          : <span>{!streaming && usage && usage!=='inactive' && windows && !usage.sampleId
+            ? l('发送消息后获取','Available after sending') : unavailable}</span>}
       </section>
       <section>
-        <header>{l('剩余额度','Quota remaining')}</header>
+        <header className="cli-row">{l('剩余额度','Quota remaining')}
+          <small role="status">{state==='checking' ? l('刷新中…','Refreshing…') : state==='failed' && active.length ? l('上次结果','Last known') : ''}</small>
+        </header>
         <strong>{model}</strong>
-        {!active.length && <span>{windows?.length ? l('等待刷新','Awaiting refresh') : unavailable}</span>}
+        {!active.length && state!=='checking' && <span>{state==='failed' ? l('暂时无法获取','Currently unavailable')
+          : windows?.length ? l('等待刷新','Awaiting refresh') : unavailable}</span>}
         {active.map(({minutes,remaining,resetsAt},i)=>{
           const duration=minutes===10080 ? l('每周','Weekly') : !minutes ? l('当前额度','Current quota') :
             minutes%1440===0 ? minutes/1440+l(' 天',' days') : minutes%60===0 ? minutes/60+l(' 小时',' hours') : minutes+l(' 分钟',' min');

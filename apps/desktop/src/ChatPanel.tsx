@@ -1,3 +1,6 @@
+import { ComposerAttachments, imageFiles } from '../../../shared/ComposerAttachments.tsx';
+import { attachments } from '../../../shared/chat-attachments.ts';
+import type { ChatSelection } from '../../../shared/protocol.ts';
 import { ThinkingBlock, InterruptedReply, StreamingReplyBody } from './LiveReply.tsx';
 import { QuestionSelection, ReplyDuration } from '../../../shared/TurnContext.tsx';
 import { ChatComposer } from './ChatComposer.tsx';
@@ -145,12 +148,13 @@ interface ChatPanelProps {
   onWithdrawPending?: () => void;
   onDeleteTurn: (turnId: string) => void;
   onClearTurns: () => void;
-  selection?: Anchor;
+  selection?: ChatSelection;
+  attaching: boolean;
   question: string;
   setQuestion: (v: string) => void;
   streaming: boolean;
   pendingQuestion?: string;
-  pendingSelection?: Anchor;
+  pendingSelection?: ChatSelection;
   preview: ChatPreview;
   queuedQuestions: QueuedQuestion[];
   onRemoveQueued: (id: string) => void;
@@ -163,7 +167,7 @@ interface ChatPanelProps {
   onDismissError?: () => void;
   onSelectCitation: (c: Citation) => void;
   onCloseEvidence: () => void;
-  onClearSelection: () => void;
+  onClearSelection: (index: number) => void;
   onSubmitQuestion: (text: string) => void;
   onStopStream: () => void;
   onSaveInsight: (turn: Turn, text: string) => void;
@@ -190,7 +194,7 @@ export function ChatPanel({
   sessionTitle, onNewSession, onOpenHistory,
   ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
-  selection, question, setQuestion, streaming, pendingQuestion, pendingSelection,
+  selection, attaching, question, setQuestion, streaming, pendingQuestion, pendingSelection,
   preview, queuedQuestions, onRemoveQueued, onStartQueued,
   distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
@@ -258,9 +262,10 @@ export function ChatPanel({
   const stableDelete = useCallback((turnId: string) => turnActionsRef.current.onDeleteTurn(turnId), []);
   const stableOpenSaved = useCallback(() => turnActionsRef.current.onOpenSavedTab(), []);
 
+  const hasImage = attachments(selection).some(item => item.imageAsset);
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
-    if ((!text && !selection?.imageAsset) || !hubStatus.aiEnabled || (busy && !streaming)) return;
+    if (attaching || (!text && !hasImage) || !hubStatus.aiEnabled || (busy && !streaming)) return;
     follow();
     onSubmitQuestion(text);
   };
@@ -316,7 +321,7 @@ export function ChatPanel({
     stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
 
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
-  const canSendInput = (Boolean(question.trim()) || Boolean(selection?.imageAsset)) && (!busy || streaming);
+  const canSendInput = !attaching && (Boolean(question.trim()) || hasImage) && (!busy || streaming);
   const displayedTitle = ephemeralMode ? undefined : sessionTitle;
 
   return (
@@ -337,15 +342,15 @@ export function ChatPanel({
       }}
       onDrop={e => {
         if (!onAttachImage) return;
-        const imgFile = Array.from(e.dataTransfer.files || []).find(f => f.type.startsWith('image/'));
+        const files = imageFiles(e.dataTransfer.files);
         const parsed = parseImageDragData(e.dataTransfer);
         setImageDropActive(false);
         setInternalDragActive(false);
         setWebviewImageDrag(null);
-        if (imgFile) {
+        if (files.length) {
           e.preventDefault();
           e.stopPropagation();
-          onAttachImage({ file: imgFile, alt: imgFile.name });
+          files.forEach(file => onAttachImage({ file, alt: file.name }));
           return;
         }
         if (parsed) {
@@ -511,7 +516,8 @@ export function ChatPanel({
         </div>
       )}
 
-      <ChatStage locale={locale} scroll={scroll}>
+      <ChatStage locale={locale} scroll={scroll} turns={turns} replacing={replacement}
+        pending={streaming ? pendingQuestion ?? '' : undefined}>
           {(!aiEnabled || (turns.length === 0 && !streaming)) && (
             <ChatWelcome locale={locale} aiEnabled={aiEnabled} onOpenModelSettings={onOpenModelSettings}
               prompts={prompts} busy={busy} triggerSend={triggerSend} />
@@ -653,37 +659,9 @@ export function ChatPanel({
                 <span>{L(locale, '松开以附带图片提问', 'Drop image to attach')}</span>
               </div>
             )}
-            {selection && (
-              <div className="composer-attachment">
-                {selection.imageAsset && (
-                  <div className="attachment-thumb">
-                    <AssetImage asset={selection.imageAsset} token={token} locale={locale} />
-                  </div>
-                )}
-                <div className="attachment-copy">
-                  <span className="attachment-label">
-                    {selection.page
-                      ? L(locale, `第 ${selection.page} 页选区`, `Page ${selection.page} selection`)
-                      : selection.imageAsset
-                        ? L(locale, '已附带图片', 'Attached image')
-                        : L(locale, '已附带选区', 'Attached selection')}
-                  </span>
-                  <span className="attachment-text">{selection.exact}</span>
-                </div>
-                {onCollectSelection && <button type="button" className="icon-btn xs" disabled={busy}
-                  title={L(locale, '加入整理', 'Add to materials')} aria-label={L(locale, '加入整理', 'Add to materials')}
-                  onClick={() => onCollectSelection(selection)}><ListPlus size={14} /></button>}
-                <button
-                  type="button"
-                  className="icon-btn xs"
-                  onClick={onClearSelection}
-                  title={L(locale, '移除附带选区', 'Remove selection')}
-                  aria-label={L(locale, '移除附带选区', 'Remove selection')}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            )}
+            <ComposerAttachments selection={selection} attaching={attaching} english={locale === 'en'}
+              remove={onClearSelection} collect={busy ? undefined : onCollectSelection}
+              renderImage={asset => <AssetImage asset={asset} token={token} locale={locale} alt={L(locale, '提问图片', 'Attached image')} />} />
           </ChatComposer>
         </div>
       )}

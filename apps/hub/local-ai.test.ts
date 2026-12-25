@@ -54,7 +54,9 @@ if (process.argv[2] === 'app-server') {
       || !args.includes('shell_tool') || !args.includes('hooks') || !args.includes('model_reasoning_effort=low')) process.exit(4);
     if (input.includes('CLI_FIXTURE')) {
       const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
-      const reply = input.includes('CLI_FIXTURE_LOOKUP') ?
+      const reply = input.includes('CLI_FIXTURE_REPAIR') && !input.includes('未收到有效检索请求') ? '我无法联网。' :
+        input.includes('CLI_FIXTURE_NOTE') ? tag + JSON.stringify({name:'append_reading_note',input:{markdown:'提炼后的实验条件。'}}) :
+        input.includes('CLI_FIXTURE_LOOKUP') ?
         (input.includes('unique public evidence') ? 'Web answer [W1]' :
           input.includes('请先调用 web_search') ? tag + JSON.stringify({ name:'web_search', input:{query:'public paper'} }) : 'No lookup') :
         input.includes('unique page content') ? 'Answer [E1]' :
@@ -125,6 +127,25 @@ if (process.argv[2] === 'app-server') {
   })) webChunks.push(part);
   assert.ok(webChunks.some(c=>typeof c!=='string' && c.kind==='citation' && c.citation.id==='W1'));
   assert.equal(webChunks.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Web answer [W1]');
+  const webTools = {
+    searchDocument:async()=>[],readPageRange:async()=>[],
+    getNotesAndAnnotations:async()=>({annotations:[],note:'',insightCount:0}),searchLibrary:async()=>[],fetchWebpage:async()=>null,
+    searchWeb:async(query:string)=>[{title:'Paper',url:'https://example.org/paper',snippet:'unique public evidence '+query}],
+  };
+  const cliContext={title:'PDF',sourceId:'s',versionId:'v',hash:'h',history:[],imageAssets:[],citations:[],
+    toolScope:{document:true,notes:true,web:true,library:false}};
+  for (const question of ['CLI_FIXTURE_LOOKUP CLI_FIXTURE_REPAIR 有后续研究吗？','联网搜索 CLI_FIXTURE_LOOKUP']) {
+    let text='';
+    for await (const part of ask({id:'lookup',question},cliContext,AbortSignal.timeout(15000),undefined,webTools)) {
+      text+=typeof part==='string'?part:part.kind==='text'?part.text:'';
+    }
+    assert.equal(text,'Web answer [W1]');
+  }
+  const additions:string[]=[];
+  const selection={exact:'实验条件',prefix:'',suffix:'',start:0,pageHash:'0123456789abcdef'};
+  for await (const _ of ask({id:'note',question:'请把 CLI_FIXTURE_NOTE 整理到笔记',selection},cliContext,
+      AbortSignal.timeout(15000),undefined,{...webTools,stageNote:text=>additions.push(text)})) { /* consume */ }
+  assert.deepEqual(additions, ['提炼后的实验条件。']);
   for await (const _ of runCodexCli('answer', undefined, AbortSignal.timeout(15_000), undefined, 'low')) { /* CLI default also supports low */ }
   await assert.rejects(async () => {
     for await (const _ of runCodexCli('fail', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) { /* consume */ }

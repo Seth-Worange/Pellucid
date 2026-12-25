@@ -13,7 +13,7 @@ async function collect<T>(stream: AsyncIterable<T>) {
 }
 
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-function mock(options: Partial<CodexOptions> = {}, config = {}) {
+function mock(options: Partial<CodexOptions> = {}, config = {}, limits?: object) {
   const stdout = new PassThrough(), stdin = new PassThrough(), stderr = new PassThrough();
   const child = Object.assign(new EventEmitter(), { stdout, stdin, stderr });
   const controller = new AbortController();
@@ -26,6 +26,7 @@ function mock(options: Partial<CodexOptions> = {}, config = {}) {
     requests.push({method, params});
     if (method === 'initialize') send({ id, result: { userAgent: 'test' } });
     if (method === 'config/read') send({ id, result: { config } });
+    if (method === 'account/rateLimits/read' && limits) send({id, result: limits});
     if (method === 'modelProvider/capabilities/read') send({ id, result: { imageGeneration: true } });
     if (method === 'thread/start') send({ id, result: { thread: { id: 'test', ephemeral: true }, modelProvider: 'openai',
       sandbox: { type:'readOnly', networkAccess: false }, approvalPolicy:'never' } });
@@ -36,6 +37,25 @@ function mock(options: Partial<CodexOptions> = {}, config = {}) {
   const complete = () => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } });
   return { session, controller, requests, notify, complete, stopped: () => stopped };
 }
+
+test('checking quota uses the account endpoint only and closes its client', async () => {
+  const limits = {rateLimitsByLimitId:{codex:{primary:{usedPercent:13},secondary:null}},
+    rateLimits:{limitId:'another-product',primary:{usedPercent:89},secondary:null}};
+  const query = mock({}, {chatgpt_base_url:'https://chatgpt.com/backend-api/',mcp_servers:{work:{}}}, limits);
+  assert.deepEqual(await query.session.readQuota(), [{remaining:87}]);
+  assert.deepEqual(query.requests.map(r => r.method), ['initialize','initialized','config/read','account/rateLimits/read']);
+  assert.equal(query.stopped(), 1);
+  const unsafe = mock({}, {chatgpt_base_url:'https://chatgpt.com.example.org/'}, limits);
+  assert.equal(await unsafe.session.readQuota(), undefined);
+  assert.equal(unsafe.requests.length, 3);
+  const other = mock({}, {}, {rateLimits:limits.rateLimits});
+  assert.equal(await other.session.readQuota(), undefined);
+  const waiting = mock();
+  const read = waiting.session.readQuota();
+  waiting.controller.abort();
+  assert.equal(await read, undefined);
+  assert.equal(waiting.stopped(), 1);
+});
 
 test('Codex streams before completion and does not repeat snapshots, images, or prior prompts on tool follow-ups', async () => {
   const { session, requests, notify, complete, stopped } = mock({ files: ['sample.png'] });

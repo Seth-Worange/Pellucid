@@ -23,6 +23,11 @@ export function usageWindows(raw:unknown):CliUsage['windows'] {
   }] : []);
   return windows.length ? windows : undefined;
 }
+function codexWindows(result: { rateLimitsByLimitId?: {codex?: unknown}; rateLimits?: unknown } | undefined) {
+  const snapshot = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
+  if (snapshot && typeof snapshot === 'object' && 'limitId' in snapshot && snapshot.limitId && snapshot.limitId !== 'codex') return;
+  return usageWindows(snapshot);
+}
 const tokenUsage=z.object({last:z.object({totalTokens:z.int().nonnegative()}),modelContextWindow:z.int().positive().nullish()});
 const limit=5*1024*1024;
 
@@ -75,12 +80,40 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
   const send=(id:number|undefined,method:string,params:object={})=>{
     if (!disposed) child.stdin.write(JSON.stringify({id,method,params})+'\n');
   };
-  // A compatibility fallback is safe only before a prompt has been sent.
-  async function start() {
+  function initialize() {
     signal.throwIfAborted();
-    abortTimer=setTimeout(close,4500);
     send(1,'initialize',{clientInfo:{name:'pellucid',version:options.version},
       ...(options.image && { capabilities: { experimentalApi: true } })});
+  }
+  // This one-shot client never creates a thread or sends a model prompt.
+  async function readQuota() {
+    try {
+      initialize();
+      let expected=1;
+      for await (const line of stream) {
+        const {id,result,error,method}=parseEvent(line);
+        if (id===undefined) continue;
+        if (method || error || id!==expected) return;
+        if (id===1 && result?.userAgent) {
+          send(undefined,'initialized');
+          expected=2;
+          send(expected,'config/read',{includeLayers:false});
+        } else if (id===2) {
+          const config=result?.config;
+          if (!config || config.openai_base_url || config.model_providers?.openai) return;
+          // Some releases include the default ChatGPT backend in config/read.
+          if (config.chatgpt_base_url && !/^https:\/\/chatgpt\.com(?:\/backend-api)?\/?$/.test(config.chatgpt_base_url)) return;
+          expected=5;
+          send(expected,'account/rateLimits/read');
+        } else if (id===5) return codexWindows(result);
+        else return;
+      }
+    } finally { close(); }
+  }
+  // A compatibility fallback is safe only before a prompt has been sent.
+  async function start() {
+    initialize();
+    abortTimer=setTimeout(close,4500);
     let configOK=false, imageOK=!options.image, starting=false;
     while (!disposed) {
       const {value,done}=await stream.next();
@@ -166,8 +199,7 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
         turnId=result?.turn?.id;
       }
       if (options.usage && (id===5 || method==='account/rateLimits/updated')) {
-        const snapshot = id === 5 ? result?.rateLimitsByLimitId?.codex ?? result?.rateLimits : p?.rateLimits;
-        const windows = !snapshot?.limitId || snapshot.limitId === 'codex' ? usageWindows(snapshot) : undefined;
+        const windows = codexWindows(id===5 ? result : {rateLimits:p?.rateLimits});
         if (windows && JSON.stringify(windows) !== lastWindow) {
           lastWindow = JSON.stringify(windows);
           yield {kind:'usage',usage:{windows}};
@@ -230,5 +262,5 @@ export function codexSession(child:ChildProcessWithoutNullStreams, options:Codex
     signal.throwIfAborted();
     throw new HttpError(502,'Codex 连接中断，未自动重复发送');
   }
-  return { start, run, close, get disableServers() { return disableServers; } };
+  return { start, run, readQuota, close, get disableServers() { return disableServers; } };
 }
