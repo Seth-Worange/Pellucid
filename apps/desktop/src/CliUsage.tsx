@@ -29,11 +29,28 @@ export function CliUsageSetting({ locale }: { locale: Locale }) {
   </div></div>;
 }
 
-function Ring({ percent }: { percent?: number }) {
-  return <svg className="cli-ring" aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.5">
-    <circle cx="10" cy="10" r="8" opacity={percent===undefined ? .58 : .24}/>
-    {percent!==undefined && <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray={percent+' 100'} transform="rotate(-90 10 10)"/>}
+function UsageRings({used,remaining}:{used?:number;remaining?:number}) {
+  const dual=used!==undefined && remaining!==undefined;
+  function ring(metric:'context'|'quota',value:number,radius:number) {
+    return <g className={'cli-'+metric} data-alert={metric==='context' ? value>=90 : value<=10}>
+      <circle r={radius} opacity=".22"/>
+      {value>0 && <circle r={radius} pathLength="100" strokeDasharray={value+' 100'} />}
+    </g>;
+  }
+  return <svg className="cli-rings" aria-hidden="true" viewBox="-11 -11 22 22" fill="none"
+    stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+    <g transform="rotate(-90)">
+      {used!==undefined && ring('context',used,9)}
+      {remaining!==undefined && ring('quota',remaining,dual ? 5.1 : 9)}
+      {used===undefined && remaining===undefined && <circle r="9" pathLength="100" strokeDasharray="5 5" opacity=".72"/>}
+    </g>
   </svg>;
+}
+
+function compact(n:number) {
+  if (n<1000) return String(n);
+  const scale=n>=1_000_000 ? 1_000_000 : 1000;
+  return Number((n/scale).toFixed(1))+(scale===1000?'k':'M');
 }
 
 type Refresh = (signal: AbortSignal) => Promise<boolean | undefined>;
@@ -74,16 +91,16 @@ function useUsageRefresh(enabled: boolean, open: boolean, refresh: Refresh) {
   return state;
 }
 
-export function CliUsageButton({usage,locale,streaming,model,enabled,refresh}:{
-  usage:CliUsage|null|'inactive';locale:Locale;streaming:boolean;model:string;enabled:boolean;refresh:Refresh;
+export function CliUsageButton({usage,locale,streaming,model,active,cli,refresh}:{
+  usage:CliUsage|null;locale:Locale;streaming:boolean;model:string;active:boolean;cli:boolean;refresh:Refresh;
 }) {
   const {popoverId,triggerRef,popoverRef,togglePopover,open}=useComposerPopover();
-  const state=useUsageRefresh(enabled,open,refresh);
+  const state=useUsageRefresh(active && cli,open,refresh);
   const [,update]=useState(0);
   const now=Date.now();
-  const {context,windows,turnInput}=usage==='inactive' ? {} : usage ?? {};
-  const active=windows?.filter(w=>!w.resetsAt || w.resetsAt*1000>now) ?? [];
-  const next=Math.min(...active.map(w=>w.resetsAt ? w.resetsAt*1000 : Infinity));
+  const {context,windows,turnInput}=usage ?? {};
+  const quotas=windows?.filter(w=>!w.resetsAt || w.resetsAt*1000>now) ?? [];
+  const next=Math.min(...quotas.map(w=>w.resetsAt ? w.resetsAt*1000 : Infinity));
   useEffect(()=>{
     if (!Number.isFinite(next)) return;
     const timer=setTimeout(()=>update(Date.now()),Math.min(2147483647,Math.max(0,next-Date.now())));
@@ -91,44 +108,50 @@ export function CliUsageButton({usage,locale,streaming,model,enabled,refresh}:{
   },[next]);
   const l=(zh:string,en:string)=>L(locale,zh,en);
   const label=l('上下文与额度','Context and quota');
-  const unavailable=usage==='inactive' ? l('需选择本机 CLI 模型','Select a local CLI model') : streaming ? l('获取中…','Checking…') : usage===null ? l('发送消息后获取','Available after sending') : l('CLI 未提供','Unavailable from CLI');
-  const percent=context?.limit ? Math.min(100,Math.round(context.used/context.limit*100)) : undefined;
-  const used=percent!==undefined ? percent+'% '+l('已用','used') : l('已用','Used');
   const number=(n:number)=>n.toLocaleString(locale);
+  const tokens=context?.used ?? turnInput;
+  const ratio=context?.limit ? Math.min(100,context.used/context.limit*100) : undefined;
+  const percent=ratio===undefined ? undefined : Math.round(ratio);
+  const remaining=quotas.length ? Math.min(...quotas.map(w=>w.remaining)) : undefined;
+  const contextLabel=cli ? context ? l('上下文占用','Context used') : l('本轮输入','Turn input') : l('上次请求输入','Last request input');
+  const share=percent===undefined ? undefined : percent===0 && tokens ? '<1%' : percent+'%';
+  const quotaLabel=l('剩余额度','Quota remaining');
+  const unavailable=streaming ? l('获取中…','Checking…') : !usage || (cli && windows && !usage.sampleId)
+    ? l('发送消息后获取','Available after sending') : cli ? l('CLI 未提供用量','No usage reported by CLI') : l('API 未返回用量','No usage reported by API');
+  const tooltip=[
+    tokens!==undefined && contextLabel+' '+(share ?? number(tokens)+' tokens'),
+    remaining!==undefined && quotaLabel+' '+remaining+'%',
+  ].filter(Boolean).join(' · ') || unavailable;
   return <>
-    <button type="button" ref={triggerRef} popoverTarget={popoverId} className="icon-btn sm cli-trigger" aria-label={label}
-      data-level={percent!==undefined && percent>=90?'high':context || active.length || turnInput!==undefined?'normal':'empty'}
-      title={label+' · '+(context ? percent!==undefined ? used : number(context.used)+' tokens' : turnInput!==undefined ? l('本轮输入 ','Turn input ')+number(turnInput)+' tokens' : active.length ? l('剩余额度','Quota remaining') : unavailable)}>
-      <Ring percent={percent}/>
+    <button type="button" ref={triggerRef} popoverTarget={popoverId} className="icon-btn sm cli-trigger"
+      aria-label={label} aria-description={tooltip} aria-expanded={open} title={tooltip}>
+      <UsageRings used={ratio} remaining={remaining}/>
+      {tokens!==undefined && ratio===undefined && compact(tokens)}
     </button>
     <div popover="auto" id={popoverId} ref={popoverRef} onToggle={togglePopover} role="group" aria-label={label} data-liquid-glass="popover" className="cli-detail">
       <section>
-        <header>{l('上下文窗口','Context window')}</header>
-        {context?.limit ? <>
-          <div className="cli-row"><strong>{used}</strong><span>{number(context.used)} / {number(context.limit)} tokens</span></div>
-          <div className="cli-scale"><i style={{width:percent+'%'}}/></div>
-          <div className="cli-row"><span>{l('可用','Free')}</span>{number(Math.max(0,context.limit-context.used))}</div>
-        </> : context || turnInput!==undefined ?
-          <div className="cli-row"><span>{context ? used : l('本轮输入','Turn input')}</span><strong>{number(context?.used ?? turnInput!)} tokens</strong></div>
-          : <span>{!streaming && usage && usage!=='inactive' && windows && !usage.sampleId
-            ? l('发送消息后获取','Available after sending') : unavailable}</span>}
-      </section>
-      <section>
-        <header className="cli-row">{l('剩余额度','Quota remaining')}
-          <small role="status">{state==='checking' ? l('刷新中…','Refreshing…') : state==='failed' && active.length ? l('上次结果','Last known') : ''}</small>
+        <header className="cli-row"><strong>{model}</strong>
+          {cli && <small role="status">{state==='checking' ? l('刷新中…','Refreshing…') :
+            state==='failed' ? quotas.length ? l('上次结果','Last known') : l('刷新失败','Refresh failed') : ''}</small>}
         </header>
-        <strong>{model}</strong>
-        {!active.length && state!=='checking' && <span>{state==='failed' ? l('暂时无法获取','Currently unavailable')
-          : windows?.length ? l('等待刷新','Awaiting refresh') : unavailable}</span>}
-        {active.map(({minutes,remaining,resetsAt},i)=>{
+        {tokens!==undefined ? <>
+          <div className="cli-row"><span>{contextLabel}</span>
+            <strong className="cli-metric">{share ?? number(tokens)+' tokens'}{ratio!==undefined && <UsageRings used={ratio}/>}</strong>
+          </div>
+          {context?.limit ? <small>{number(tokens)} / {number(context.limit)} tokens</small> : null}
+        </> : !quotas.length && state!=='checking' && <span>{unavailable}</span>}
+      </section>
+      {!!quotas.length && <section>
+        <header>{quotaLabel}</header>
+        {quotas.map(({minutes,remaining,resetsAt},i)=>{
           const duration=minutes===10080 ? l('每周','Weekly') : !minutes ? l('当前额度','Current quota') :
             minutes%1440===0 ? minutes/1440+l(' 天',' days') : minutes%60===0 ? minutes/60+l(' 小时',' hours') : minutes+l(' 分钟',' min');
           return <div key={i}>
-            <div className="cli-row"><span>{duration}</span><b data-low={remaining<=10}>{remaining}% <Ring percent={remaining}/></b></div>
+            <div className="cli-row"><span>{duration}</span><b className="cli-metric">{remaining}% <UsageRings remaining={remaining}/></b></div>
             {resetsAt && <small>{l('重置于 ','Resets ')}{new Date(resetsAt*1000).toLocaleString(locale,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</small>}
           </div>;
         })}
-      </section>
+      </section>}
     </div>
   </>;
 }

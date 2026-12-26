@@ -1410,6 +1410,7 @@ export function SettingsModal({
                       )}
                     </div>
                   </div>
+                  {hasDesktopBridge && <CliUsageSetting locale={locale} />}
                 </form>
               )}
 

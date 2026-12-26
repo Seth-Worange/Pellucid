@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseChatNoteCommand as parse, runChatNoteCommand as run } from '../src/chat-note-command.ts';
+import { currentNoteEdit, editNeedsSource, parseChatNoteCommand as parse, runChatNoteCommand as run } from '../src/chat-note-command.ts';
 
 const options = {token:'test',locale:'zh',ephemeral:false};
 const solo = {id:'one',url:'local://note/one',title:'Plan',noteTitle:'First heading',noteRevision:3};
 const linked = {id:'two',url:'https://example.org',title:'Article',noteTitle:'阅读计划',noteRevision:6};
+
+test('a reading note beside its source can be revised without a text selection',()=>{
+  const question='这个笔记标题改成CS336 Learning，然后重新组织整理笔记，只整理2，3章的内容';
+  const request={question,noteContext:false};
+  assert.equal(parse(question),undefined);
+  assert.equal(currentNoteEdit(request),'replace');
+  assert.equal(currentNoteEdit({...request,replaceTurnId:'old-answer'}),'replace');
+  assert.equal(editNeedsSource(request),true);
+  assert.equal(editNeedsSource({...request,includeDocument:false}),false);
+  assert.equal(editNeedsSource({question:'这个笔记标题改成 CS336 Learning'}),false);
+  for (const command of ['修改阅读笔记标题为 CS336 Learning','请修改笔记标题为「试验记录」']) {
+    assert.equal(parse(command),undefined);
+    assert.equal(currentNoteEdit({question:command}),'replace');
+  }
+  assert.equal(currentNoteEdit({question:'改写第一段'}),undefined);
+  assert.equal(currentNoteEdit({question:'改写第一段',noteContext:true}),'replace');
+  assert.equal(currentNoteEdit({question:'这篇笔记是怎么组织的？'}),undefined);
+});
+
+test('note edits follow the question and keep the draft scope when regenerated',()=>{
+  const request={question:'改写第一段',replaceTurnId:'previous'};
+  assert.equal(currentNoteEdit(request,false,'replace'),'replace');
+  assert.equal(currentNoteEdit({question:'请起草一段摘要',noteContext:true},true),'append');
+  assert.equal(currentNoteEdit({question:'润色选中的内容',selection:{note:true,exact:'summary',start:0}}),'selection');
+  assert.equal(currentNoteEdit({question:'润色选中的内容',selection:{exact:'article',start:0}}),undefined);
+  for (const scope of [{includeNotes:false},{presentation:'slides'},
+    {generateImage:true},{excludeCitationIds:['E1']},{selection:{imageAsset:'foo.png'}}]) {
+    assert.equal(currentNoteEdit({...request,...scope},false,'replace'),undefined);
+  }
+});
 
 test('explicit Chinese and English titles are separate from any draft instructions',()=>{
   for (const [text,title] of [

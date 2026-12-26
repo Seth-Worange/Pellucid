@@ -22,33 +22,99 @@ export function requestsNoteAddition(question: string) {
     || /^(?:(?:please|can you|could you)\s+)*(?:add|append|write|save|put|summari[sz]e)\b.{1,140}\b(?:to|into|in)\s+(?:(?:my|the|this|current|reading) )*notes?\b/i.test(first);
 }
 
-// This only chooses a preview. A model response can never authorize a write.
-export function requestedDraft(question:string, selection?:Anchor, empty=false): DraftMode | undefined {
+const revision = /^(?:润色|修改|编辑|更新|改写|改短|改长|改一下|重写|修订|修正|优化|校对|精简|翻译|改成|改为|更改|改|替换|扩写|重整|整理|组织|重排|调整|重构|重组|重命名|只保留|仅保留|(?:edit|modify|update|rewrite|revise|improve|replace|polish|proofread|translate|shorten|reorgani[sz]e|restructure|rename|change)\b)/i;
+const addition = /^(?:增加|新增|添加|追加|加入|补充|插入|写入|写|生成|填入|续写|[加补](?=一|几|个|点)|(?:add|write|append|draft|insert|extend)\b)/i;
+const noteObject = /^(?:当前的?|我的)?(?:这[篇份个本条](?:新建的)?|本篇)?(?:(?:文章|网页|资料)(?:对应)?的)?(?:阅读|独立)?[笔筆][记記](?:本)?/;
+const sourcePrefix = /^(?:按照?|结合|参考|根据|对照)(?:这篇|当前)?(?:原文|文章|网页|论文|资料|文档)的?(?:内容|章节|结构|顺序|大纲)*来?[,，\s]*/;
+const notePart = /^(?:里面|[中里])?的?(?:标题|名字|名称|目录|正文|全文|内容|结构|末尾|最后|开头|第[一二三四五六七八九十\d]+[段章节]|(?=选区|选文|选中|所选|这段))/;
+const selectionObject = /^(?:选区|选文|选中|所选|这段|这一段|this (?:passage|selection|paragraph)|the select(?:ion|ed))/i;
+// “修改笔记标题为 X” names the new heading. “修改标题为 X 的笔记”
+// instead resolves another note by its existing title.
+export const changeHeading = /^(?:修改|更改|改写|改)(?:一下)?\s*(?:我的|当前的?)?(?:这[个份篇本条]的?)?(?:阅读|独立)?笔记的?(?:标题|名称|名字)为\s*\S/;
+function reviseSelection(text:string) {
+  return selectionObject.test(text) && revision.test(text.replace(selectionObject,'').replace(/^的?(?:内容|文字|段落)?[,，\s]*/,''));
+}
+
+// Match an imperative and its object, not a pair of words somewhere in a
+// question, example, quoted instruction or description of another note.
+function previewMode(question:string, selection:Anchor|undefined, editor:boolean, empty=false): DraftMode | undefined {
   const input=question.trim();
-  if (namedNoteDestination(input)) return;
-  if (/^(?:如何|怎么|为什么)|不要|别写|无需|禁止|不用|能否|是否|[?？]$|\b(?:never|without|do not|don’t|don't|how to|can i)\b/i.test(input)) return;
-  if (requestsNoteAddition(input)) return 'append';
-  const first=input.split(/[\n。！!]/,1)[0]!.slice(0,180);
-  const revise=/润色|修改|改写|改短|改长|改一下|重写|修订|修正|优化|校对|精简|翻译|改成|改为|替换|扩写|整理|\b(?:edit|rewrite|revise|improve|replace|polish|proofread|translate|shorten)\b/i.test(first);
-  if (selection?.note && !selection.imageAsset && revise) return 'selection';
-  if (/写了什么|写的什么|怎么写|如何写|如何修改|怎么修改|什么是|如何整理|解释一下|是什么|有哪些|分析一下|总结一下|\b(?:how (?:can|do|would)|what|explain)\b/i.test(first)) return;
-  if (revise && !selection && !/原文|文章|论文|article|paper/i.test(first) &&
-      /(?:第[一二三四五六七八九十\d]+段|正文|this (?:paragraph|draft))/i.test(first)) return 'replace';
-  if (empty && /^(?:请|麻烦|帮我|给我|请帮我|请给我)?(?:写|起草|生成)(?:一|几|个|点)|^(?:please )?(?:write|draft) (?:an? |some )/i.test(first)) return 'append';
-  if (!/笔记|筆記|\bnotes?\b/i.test(first)) return;
-  if (revise && !/追加|加入|写入|添加到|附到|\bappend\b/i.test(first)) return 'replace';
-  if (/写|添加|追加|加入|插入|记入|补充|生成|填入|放入|记录到|创作|\b(?:add|write|append|create|draft|insert|put|save|generate)\b/i.test(first)) return 'append';
+  if (!input || namedNoteDestination(input) || selection?.imageAsset) return;
+  if (/不要|不用|无需|不必|不需要|不想|禁止|暂时?不|先不|先别|(?<![区區分差性特])[別别](?:帮|给|动|改|写|编辑|整理|更新|操作|添加|替换)|\b(?:not|never|without|don['’]t|whether)\b/i.test(input)) return;
+  if (/[?？]|[吗呢][。！!]*$|能否|是否|可否|能不能|可不可以|如何|怎么|什么|哪些|几次|(?:修改|编辑|整理|笔记)的?(?:方法|建议|步骤|教程|记录|示例)|\b(?:how to|can i)\b/i.test(input)) return;
+  if (requestsNoteAddition(input)) {
+    // Keep the article's ordinary "save this passage to notes" tool path.
+    if (editor || /(?:当前|这[篇份个本条])(?:的)?(?:阅读)?笔记|\b(?:current|this) (?:reading )?note\b/i.test(input)) return 'append';
+    return;
+  }
+  const first=input.split(/[\n。！!]/,1)[0]!.slice(0,360)
+    .replace(/^(?:(?:请|你|帮我|给我(?!的)|为我|麻烦你?|我(?:现在)?希望你能?|现在|直接|重新|再|please\b)\s*)+/i,'')
+    .replace(sourcePrefix,'').replace(/^(?:重新|直接|帮我)/,'');
+  if (changeHeading.test(first)) return 'replace';
+  const action=revision.exec(first) ?? addition.exec(first);
+  const object=first.slice(action?.[0].length ?? 0).replace(/^(?:一下)?\s*(?:把|将|给|向|对|在|为)?\s*/,'');
+  const mode=revision.test(first) ? 'replace' : action ? 'append' : undefined;
+  const selected=selection?.note && !!selection.exact?.trim();
+  if (selected && mode==='replace' && (!object || selectionObject.test(object) || /^(?:成|为|得)/.test(object))) return 'selection';
+  if (reviseSelection(object)) return selected ? 'selection' : undefined;
+  const note=noteObject.exec(object);
+  if (note) {
+    const rest=object.slice(note[0].length);
+    if (/^(?:[，,：:\s]*)(?:[「『《【“‘"']|(?:标题|名字|名称)(?:为|是|叫)|命名为|名为|叫|和|以及|、)/.test(rest)) return;
+    const tail=rest.replace(notePart,'').replace(/^[,，：:\s]*/,'').replace(sourcePrefix,'').replace(/^(?:重新|直接|进行|帮我|再)/,'');
+    if (selectionObject.test(tail)) return selected && (mode==='replace' || reviseSelection(tail)) ? 'selection' : undefined;
+    if (/^(?:编辑器|(?:修改|编辑|写|新增|更新|增加|补充|添加|追加|整理)(?:了|过|得|的|情况|时间|历史))/.test(tail)) return;
+    if (mode && (!tail || /^[，,：:\s]/.test(rest) || notePart.test(rest) || revision.test(tail))) return mode;
+    if (revision.test(tail)) return 'replace';
+    if (addition.test(tail)) return 'append';
+    return;
+  }
+  if (mode && /^(?:(?:the )?title of )?(?:(?:my|the|this|current|reading) )*notes?\b(?!\s*(?:named\b|called\b|titled\b|with (?:the )?title\b|[“‘"']))/i.test(object)) return mode;
+  if (!editor) return;
+  if (!selection && mode==='replace' && /^(?:第[一二三四五六七八九十\d]+段|正文|this (?:paragraph|draft)\b)/i.test(object)) return 'replace';
+  if (empty && /^(?:(?:写|起草|生成)(?:一|几|个|点)|(?:write|draft) (?:an? |some ))/i.test(first)) return 'append';
+}
+
+// Article views need an explicit note target even when its pane is hidden.
+export function requestedCurrentNoteDraft(question:string, selection?:Anchor): DraftMode | undefined {
+  return previewMode(question,selection,false);
+}
+
+// Inside an editor the user can also refer directly to a paragraph or start
+// writing into an empty note. Both paths produce a preview only.
+export function requestedDraft(question:string, selection?:Anchor, empty=false): DraftMode | undefined {
+  return previewMode(question,selection,true,empty);
 }
 
 export type NoteSuggestion = { mode:DraftMode; revision:number; before:string; from:number; to:number; insert:string };
+// Keep refusals visible in chat without offering them as replacement text.
+function unusableReply(text:string) {
+  if (!text.replace(/[\s\u200b-\u200d\ufeff`]/g,'')) return true;
+  // Some assistants first describe the draft and only then disclaim access.
+  // Inspect the preamble, not a discussion of access inside a Markdown section.
+  const opening=text.trimStart().slice(0,480).split(/\n#{1,6}\s/,1)[0]!.replace(/^[*_>\s]+/,'');
+  if (/^(?:请(?:你|您)?先(?:提供|选择|打开|粘贴|发送|上传)|(?:你|您)(?:还|尚)?没(?:有)?提供|(?:笔记)?(?:修改|编辑|写入|更新)失败)/.test(opening)) return true;
+  if (/^(?:我|很?抱歉|对不起|不好意思|很遗憾|作为|由于|当前|目前|现在|暂时|系统|助手|无法|不能|没有权限)/.test(opening)
+      && /无法|不能|不支持|没(?:有)?(?:[^。，\n]{0,25}权限|能力|办法|收到|看到|找到|获取|读取|访问)|未(?:能|收到|找到|获取)|不具备|无权|未被覆盖/.test(opening)) return true;
+  return /\b(?:i|we|this (?:assistant|chat|session))\s*(?:(?:currently|still|unfortunately)\s+)*(?:can(?:not|['’]t| not)|(?:am |['’]m |are )?unable|do not have|don['’]t have|have no|won['’]t)\b/i.test(opening);
+}
 export function noteSuggestion(mode:DraftMode, revision:number, body:string, reply:string, selection?:Anchor): NoteSuggestion|undefined {
-  const clean=reply.trim().replace(/^\x60{3}(?:markdown|md)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i,'$1').replace(/\r\n?/g,'\n');
-  if (!clean.trim()) return;
+  // Trim only the outer wrapper. Indent and hard line breaks are Markdown.
+  const raw=reply.replace(/\r\n?/g,'\n');
+  const wrapped=/^\x60{3}(?:markdown|md)?[ \t]*\n(?:([\s\S]*?)\n)?\x60{3}$/i.exec(raw.trim());
+  const clean=wrapped ? wrapped[1] ?? '' : raw;
+  if (unusableReply(clean)) return;
   const from=mode==='selection' ? selection?.start : mode==='append' ? body.length : 0;
   if (from===undefined || from<0 || from>body.length) return;
   const to=mode==='selection' ? from+(selection?.exact.length ?? 0) : body.length;
   if (mode==='selection' && (!selection?.note || !selection.exact || body.slice(from,to)!==selection.exact)) return;
-  const insert=mode==='append' && body ? '\n\n'+clean : clean;
+  let insert=mode==='append' && body ? '\n\n'+clean : clean;
+  if (mode==='selection' && selection) {
+    // A selection may include indentation and the newline before the next
+    // paragraph. Models often omit those boundaries when returning a phrase.
+    if (!/^\s/.test(insert)) insert=(selection.exact.match(/^\s+/)?.[0] ?? '')+insert;
+    if (!/\s$/.test(insert)) insert+=selection.exact.match(/\s+$/)?.[0] ?? '';
+  }
   if (insert===body.slice(from,to)) return;
   return {mode,revision,before:body,from,to,insert};
 }

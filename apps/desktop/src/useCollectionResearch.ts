@@ -20,6 +20,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
   const [saving, setSaving] = useState(false);
   const active = useRef<AbortController>(undefined);
   const scope = useMemo(() => ids.slice().sort().join(','), [ids]);
+  useEffect(models.clearUsage,[scope,models.clearUsage]);
   // Only reuse evidence and follow-ups for the exact same selection, even after a library refresh.
   useEffect(() => () => active.current?.abort(), [scope]);
   const turns = thread?.scope === scope ? thread.turns : [];
@@ -40,8 +41,8 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     const fromDraft = text === question;
     if (fromDraft) setQuestion('');
     const history = turns.slice(-2).map(({question, answer}) => ({question, answer: answer.slice(0, 2400)}));
-    const { requestModel, requestEffort, usageEnabled, setCliUsage } = models;
-    setCliUsage(undefined);
+    const { requestModel, requestEffort, usageEnabled } = models;
+    const recordUsage=models.beginUsage();
     let thinking = '', done = false, showingStatus = false;
     try {
       const response = await hubRequest('/v1/collections/research', token, {
@@ -54,7 +55,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
       await consumeSSE<SynthesizeEvent>(response, event => {
         if (controller.signal.aborted) return false;
         if (event.type === 'error') throw Error(event.message);
-        if (event.type === 'usage' && usageEnabled) setCliUsage(prev => ({ ...prev, ...event.usage }));
+        if (event.type === 'usage') recordUsage(event.usage);
         if (event.type === 'status') { showingStatus = true; setStreamStatus(event.text); }
         if (event.type === 'thinking' || event.type === 'delta') {
           if (event.type === 'thinking') thinking += event.text;
@@ -64,7 +65,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
         if (event.type === 'done' && event.evidence) {
           const result = { ...event.evidence, answer: event.note, question: prompt, thinking, durationMs: event.durationMs };
           setThread({ scope, turns: [...turns, result] });
-          if (usageEnabled) setCliUsage(prev => prev ?? {});
+          recordUsage();
           done = true;
           return false;
         }

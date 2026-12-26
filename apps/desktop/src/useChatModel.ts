@@ -1,5 +1,5 @@
 import { chatModelOptions } from '../../../shared/chat-model.ts';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isCliProtocol, type CliUsage, type HubStatus, type ReasoningEffort } from '../../../shared/protocol.ts';
 import { useCliUsageEnabled } from './CliUsage.tsx';
 import { desktopBridge } from './desktop-bridge.ts';
@@ -19,18 +19,36 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
     if (hubStatus.aiReasoningEffort) setReasoningEffort(hubStatus.aiReasoningEffort);
   }, [hubStatus.aiReasoningEffort]);
   const usageChoice = useCliUsageEnabled();
-  const usageEnabled = isCliProtocol(hubStatus.aiProtocol) && usageChoice;
+  const usageEnabled = usageChoice && !!hubStatus.aiEnabled;
   const [cliUsage, setCliUsage] = useState<CliUsage>();
-  useEffect(() => { setCliUsage(undefined); }, [usageEnabled, hubStatus.aiProtocol, activeModel]);
+  const generation=useRef(0);
+  const clearUsage=useCallback(()=>{
+    generation.current++;
+    setCliUsage(undefined);
+  },[]);
+  useLayoutEffect(clearUsage,[clearUsage,usageEnabled,hubStatus.aiProtocol,activeModel]);
+
+  // A stream may finish after the user changes provider, model or conversation.
+  // Keep a still-valid CLI quota while replacing only the per-request reading.
+  function beginUsage() {
+    const id=++generation.current;
+    if (usageEnabled) setCliUsage(previous=>previous?.windows ? {windows:previous.windows} : undefined);
+    return (update?:CliUsage)=>{
+      if (usageEnabled && generation.current===id)
+        setCliUsage(previous=>update ? {...previous,...update} : previous ?? {});
+    };
+  }
 
   async function refreshUsage(signal: AbortSignal) {
     const protocol = hubStatus.aiProtocol;
     if (!usageEnabled || !isCliProtocol(protocol)) return;
     if (!cliUsage?.sampleId && protocol !== 'codex-cli') return true;
     const params = new URLSearchParams({protocol});
+    const id=generation.current;
     if (cliUsage?.sampleId) params.set('sampleId', cliUsage.sampleId);
     const update = await api<CliUsage>('/v1/ai/cli-usage?' + params, token, undefined, 'GET', signal);
     signal.throwIfAborted();
+    if (generation.current!==id) return;
     // A newer stream event, new question or conversation switch wins over an older read.
     if (update.context?.used !== undefined && (update.context.used !== cliUsage?.context?.used || update.context.limit !== cliUsage?.context?.limit)
       || update.turnInput !== undefined && update.turnInput !== cliUsage?.turnInput
@@ -50,7 +68,7 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
   const options = chatModelOptions(hubStatus, activeModel, reasoningEffort);
   return {
     activeModel, hubStatus, reasoningEffort, ...options,
-    usageEnabled, setCliUsage, refreshUsage, usage: usageChoice ? (usageEnabled ? cliUsage ?? null : 'inactive' as const) : undefined,
+    usageEnabled, beginUsage, clearUsage, refreshUsage, usage: usageEnabled ? cliUsage ?? null : undefined,
     onSelectModel(modelId: string) {
       setActiveModel(modelId);
       persist({ aiModel: modelId });

@@ -182,6 +182,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
             protocol: cfg.aiProtocol,
             baseUrl: cfg.aiBaseUrl,
             openCodeModels: catalog,
+            contextWindow,
             model: cfg.aiModel,
             visionModel: cfg.aiVisionModel,
             reasoningEffort: cfg.aiReasoningEffort,
@@ -259,6 +260,17 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   let active = build(stored);
   // Live CLI limits belong to one provider and model, never to another service.
   const observedWindows = new Map<string, { size: number; at: number }>();
+
+  function contextWindow(requested?: string, images = false) {
+    const id = answerModel({ model: active.modelId, visionModel: active.aiVisionModel, openCodeModels: active.catalog },
+      requested?.trim() === active.aiModel ? undefined : requested, images);
+    const observed = observedWindows.get(id);
+    if (observed && Date.now() - observed.at < 10 * 60_000) return observed.size;
+    if (active.aiProtocol === 'codex-cli') return knownCodexContextWindow(id);
+    const model = active.catalog?.find(item => item.id === id)
+      ?? (id === active.modelId ? undefined : active.aiFavoriteModels.find(item => item.id === id));
+    return (id === active.modelId ? active.aiModelCapabilities : model?.capabilities)?.contextWindow;
+  }
 
   function view(): HubSettingsView {
     const cfg = effective();
@@ -435,16 +447,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     get vault() { return active.vault; },
     get typoraDirectory() { return active.typoraDirectory; },
     get noteDestination() { return active.noteDestination; },
-    contextWindow(requested?: string, images = false) {
-      const id = answerModel({ model: active.modelId, visionModel: active.aiVisionModel, openCodeModels: active.catalog },
-        requested?.trim() === active.aiModel ? undefined : requested, images);
-      const observed = observedWindows.get(id);
-      if (observed && Date.now() - observed.at < 10 * 60_000) return observed.size;
-      if (active.aiProtocol === 'codex-cli') return knownCodexContextWindow(id);
-      const model = active.catalog?.find(item => item.id === id)
-        ?? (id === active.modelId ? undefined : active.aiFavoriteModels.find(item => item.id === id));
-      return (id === active.modelId ? active.aiModelCapabilities : model?.capabilities)?.contextWindow;
-    },
+    contextWindow,
     observeWindow(scope: string, requested: string | undefined, size: number | undefined) {
       if (scope !== active.modelScope || !isCliProtocol(active.aiProtocol) || !size || !Number.isSafeInteger(size) || size <= 0) return;
       // A usage event alone cannot establish which vision override actually ran.

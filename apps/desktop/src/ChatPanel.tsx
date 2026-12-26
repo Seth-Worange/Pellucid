@@ -14,7 +14,7 @@ import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
 import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle, ArrowUp, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Trash2, X,
@@ -121,6 +121,7 @@ export interface QueuedQuestion {
 
 interface ChatPanelProps {
   noteContext?: boolean;
+  noteAction?: ReactNode;
   models: ChatModel;
   imageMode?: boolean;
   onGenerateImage?: () => void;
@@ -188,7 +189,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  noteContext, models, imageMode, onGenerateImage,
+  noteContext, noteAction, models, imageMode, onGenerateImage,
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
@@ -642,6 +643,7 @@ export function ChatPanel({
             </div>
           )}
 
+          {noteAction}
           <ChatComposer locale={locale} models={models} active={active} busy={busy} streaming={streaming}
             question={question} setQuestion={setQuestion} canSendInput={canSendInput} triggerSend={triggerSend}
             onStopStream={onStopStream} onOpenModelSettings={onOpenModelSettings} focusComposerSeq={focusComposerSeq}

@@ -55,6 +55,8 @@ if (process.argv[2] === 'app-server') {
     if (input.includes('CLI_FIXTURE')) {
       const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
       const reply = input.includes('CLI_FIXTURE_REPAIR') && !input.includes('未收到有效检索请求') ? '我无法联网。' :
+        input.includes('CLI_FIXTURE_DRAFT') && !tag && input.includes('"previousNote":"原始笔记"') &&
+          input.includes('"answer":"上次建议"') ? '# CLI 修改稿' :
         input.includes('CLI_FIXTURE_NOTE') ? tag + JSON.stringify({name:'append_reading_note',input:{markdown:'提炼后的实验条件。'}}) :
         input.includes('CLI_FIXTURE_LOOKUP') ?
         (input.includes('unique public evidence') ? 'Web answer [W1]' :
@@ -146,6 +148,12 @@ if (process.argv[2] === 'app-server') {
   for await (const _ of ask({id:'note',question:'请把 CLI_FIXTURE_NOTE 整理到笔记',selection},cliContext,
       AbortSignal.timeout(15000),undefined,{...webTools,stageNote:text=>additions.push(text)})) { /* consume */ }
   assert.deepEqual(additions, ['提炼后的实验条件。']);
+  let draft = '';
+  for await (const part of ask({id:'draft',question:'CLI_FIXTURE_DRAFT',noteDraft:{mode:'replace',revision:1}},
+      {...cliContext,previousNote:'原始笔记',history:[{question:'之前的问题',answer:'上次建议'}]},AbortSignal.timeout(15000))) {
+    draft += typeof part==='string' ? part : part.kind==='text' ? part.text : '';
+  }
+  assert.equal(draft, '# CLI 修改稿');
   for await (const _ of runCodexCli('answer', undefined, AbortSignal.timeout(15_000), undefined, 'low')) { /* CLI default also supports low */ }
   await assert.rejects(async () => {
     for await (const _ of runCodexCli('fail', 'codex-actual-a', AbortSignal.timeout(15_000), undefined, 'low')) { /* consume */ }

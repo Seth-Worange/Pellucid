@@ -1,7 +1,7 @@
-import { AttachImages, imageFiles } from '../../../shared/ComposerAttachments.tsx';
+import { imageFiles } from '../../../shared/ComposerAttachments.tsx';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, Brain, Check, ChevronDown, Image as ImageIcon, Settings2, Square, WandSparkles } from 'lucide-react';
-import { type AiProtocol, type ModelCapabilities, type ModelOption } from '../../../shared/protocol.ts';
+import { isCliProtocol, type AiProtocol, type ModelCapabilities, type ModelOption } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 import type { DraggedImagePayload } from './imageUtils.ts';
 import type { ChatModel } from './useChatModel.ts';
@@ -52,7 +52,6 @@ export function ChatComposer({
 }: Props) {
   const { hubStatus, activeModel, onSelectModel, reasoningEffort, onChangeReasoningEffort, effortLevels, usage } = models;
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const addFile = (file: File) => onAttachImage?.({ file, alt: file.name });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
@@ -127,7 +126,7 @@ export function ChatComposer({
           const files = imageFiles(e.clipboardData.files);
           if (!files.length) return;
           if (!e.clipboardData.getData('text/plain')) e.preventDefault();
-          files.forEach(addFile);
+          files.forEach(file => onAttachImage({ file, alt: file.name }));
         }}
         onKeyDown={e => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -220,13 +219,12 @@ export function ChatComposer({
         </div>
 
         <div className="composer-right-btns">
-          {onAttachImage && <AttachImages english={locale === 'en'} onFile={addFile} />}
           {onGenerateImage && <button type="button" className="icon-btn sm composer-image"
             aria-pressed={imageMode} aria-label={L(locale, '生成图片', 'Generate image')}
             title={L(locale,'生成图片 · 使用模型额度','Generate image · Uses model quota')}
             onClick={onGenerateImage}><WandSparkles size={16}/></button>}
           {usage!==undefined && <CliUsageButton key={hubStatus.aiProtocol + ':' + activeModel}
-            enabled={active && usage !== 'inactive'} refresh={models.refreshUsage}
+            active={active} cli={isCliProtocol(hubStatus.aiProtocol)} refresh={models.refreshUsage}
             usage={usage} locale={locale} streaming={streaming} model={modelLabel}/>}
           {streaming && canSendInput && (
             <button

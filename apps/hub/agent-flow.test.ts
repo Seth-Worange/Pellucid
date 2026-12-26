@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type { Anchor, CliUsage } from '../../shared/protocol.ts';
-import { requestsNoteAddition, imageIntent, generatedAsset, selectionOnly, noteSuggestion, requestedDraft } from '../../shared/note-assist.ts';
+import { requestsNoteAddition, imageIntent, generatedAsset, selectionOnly, noteSuggestion, requestedDraft, requestedCurrentNoteDraft } from '../../shared/note-assist.ts';
 import { finishToolLoop, sourceChunks } from './ai.ts';
 import { readCliUsage } from './cli-usage.ts';
 import { rankPassagesByRelevance } from './store.ts';
@@ -21,6 +21,69 @@ test('draft mode requires a request and exact selection before applying edits',(
   const fence='\x60\x60\x60';
   assert.equal(noteSuggestion('append',0,'',fence+'markdown\n# test\n'+fence)?.insert,'# test');
   assert.equal(noteSuggestion('append',2,'abc','def')?.insert,'\n\ndef');
+  const exact='  - cat  \n';
+  const change=noteSuggestion('selection',2,exact+'next','- dog',{...selection,exact,start:0});
+  assert.equal(change?.insert,'  - dog  \n');
+  assert.equal(noteSuggestion('replace',2,'old',exact)?.insert,exact);
+});
+
+test('explicit current-note edits work from a reader even if its note pane is hidden',()=>{
+  const edits=[
+    '这个笔记标题改成CS336 Learning，然后重新组织整理笔记，只整理2，3章的内容',
+    '把当前笔记的标题改为 CS336 Learning，只保留第 2、3 章，按原文整理',
+    '请帮我直接修改当前笔记','现在这份笔记按文章内容重新整理一遍',
+    '请按原文章节重新整理当前的阅读笔记，只保留第二章和第三章',
+    '将这篇文章对应的阅读笔记重新整理','当前笔记只保留第二章',
+    'Please rewrite this note based on the article', 'Change the title of the current note to CS336 Learning',
+  ];
+  for (const q of edits) {
+    assert.equal(requestedCurrentNoteDraft(q),'replace',q);
+    assert.equal(requestedDraft(q),'replace',q);
+    assert.equal(requestsNoteAddition(q),false,q);
+  }
+  for (const q of ['给当前笔记增加一节','请在这份阅读笔记末尾补充三点','Add a section to the current note']) {
+    assert.equal(requestedCurrentNoteDraft(q),'append',q);
+    assert.equal(requestedDraft(q),'append',q);
+  }
+  // The reader still has a direct tool for collecting passages, and only the
+  // editor treats bare paragraphs or a new draft as referring to a note.
+  for (const q of ['把选文整理进笔记','改写第一段','请起草一段摘要']) assert.equal(requestedCurrentNoteDraft(q),undefined,q);
+  assert.equal(requestedDraft('改写第一段'),'replace');
+  assert.equal(requestedDraft('请起草一段摘要',undefined,true),'append');
+  const selection={note:true,exact:'a',start:0} as Anchor;
+  for (const q of ['润色选中的内容','请将选区改写成英文','翻译成英文','润色当前笔记中的选文']) {
+    assert.equal(requestedCurrentNoteDraft(q,selection),'selection',q);
+    assert.equal(requestedCurrentNoteDraft(q,{...selection,note:undefined}),undefined,q);
+  }
+});
+
+test('questions, quotations, negation and other destinations do not edit the current note',()=>{
+  for (const q of [
+    '请解释一下应该怎样修改当前笔记','当前笔记修改了几次','请给我修改当前笔记的建议','如何修改当前笔记？',
+    '请帮我看看当前笔记有哪些修改建议','请不要改写当前笔记','请帮我直接修改当前笔记，但先别动',
+    '修改当前笔记的正确方式','当前笔记写了三个公式','当前笔记编辑器支持 Markdown','当前笔记修改过',
+    '“请帮我直接修改当前笔记”','文章中说「把当前笔记重写」','请翻译“请直接修改当前笔记”',
+    '修改标题为周报的笔记，重写第一段','请重写笔记《周报》','修改另一份笔记','帮我新建一个标题为 CS336 的笔记',
+    '请把本段整理进笔记「周报」','Edit the note titled Plan','Do not rewrite this note','Explain how to edit this note',
+  ]) {
+    assert.equal(requestedCurrentNoteDraft(q),undefined,q);
+    assert.equal(requestedDraft(q),undefined,q);
+  }
+});
+
+test('empty results and assistant refusals never become note replacements',()=>{
+  const fence='\x60\x60\x60';
+  for (const reply of [' ','\u200b',fence+'md\n'+fence,fence+'markdown\r\n \r\n'+fence,
+    '我把替换稿的标题设为 CS336 Learning，正文只保留《Diy-LLM》第2、3章。当前无法直接修改已保存的笔记，原笔记未被覆盖；下面是可直接粘贴的版本。',
+    '抱歉，我目前无法直接修改当前笔记。','我没有权限写入你的笔记。','请先提供笔记正文。',
+    '我目前没有直接修改笔记的权限。','我只能提供建议，但无法直接写入。','I am sorry, but I cannot edit that note.',
+    'I’m sorry, I can’t edit your note directly.','I do not have access to your notes.',
+    fence+'markdown\n我暂时不能替您编辑笔记。\n'+fence]) {
+    assert.equal(noteSuggestion('replace',3,'原文',reply),undefined,reply);
+    assert.equal(noteSuggestion('append',3,'原文',reply),undefined,reply);
+  }
+  const body='# CS336 Learning\n\n## 第 2 章\n\n模型无法读取未授权的文件。\n\n## 第 3 章';
+  assert.equal(noteSuggestion('replace',3,'原文',body)?.insert,body);
 });
 
 test('CLI telemetry accepts reported windows only and ignores unknown counters',()=>{

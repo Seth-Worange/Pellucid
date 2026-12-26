@@ -1,11 +1,26 @@
-import { isStandaloneNote, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
-import { namedNoteDestination } from '../../../shared/note-assist.ts';
+import { isStandaloneNote, type Question, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
+import { changeHeading, namedNoteDestination, requestedCurrentNoteDraft, requestedDraft, type DraftMode } from '../../../shared/note-assist.ts';
 import { api } from './hub-client.ts';
 import { L, type Locale } from './i18n.ts';
 
 type Draft = {mode:'append'|'replace';question:string};
 export type ChatNoteCommand = {kind:'create'|'edit';title:string;draft?:Draft};
 export type ChatNoteResult = {reading:Reading;draft?:Draft & {revision:number}};
+
+// A note beside a source still needs an explicit edit request. Regenerating
+// an existing preview keeps its original scope, even if the layout changed.
+export function currentNoteEdit(input:Question, empty=false, retryDraft?:DraftMode): DraftMode | undefined {
+  const {question,selection}=input;
+  if (input.generateImage || input.presentation || input.excludeCitationIds?.length ||
+      input.includeNotes===false || (input.mode ?? 'qa')!=='qa' || selection?.additional?.length || selection?.imageAsset) return;
+  if (input.replaceTurnId && retryDraft) return retryDraft;
+  return input.noteContext ? requestedDraft(question,selection,empty) : requestedCurrentNoteDraft(question,selection);
+}
+
+export function editNeedsSource(input:Question) {
+  return input.includeDocument!==false &&
+    /原文|文章|论文|这份资料|资料中|网页|章节|[零一二三四五六七八九十百\d]\s*[章节]|(?:article|paper|document|chapter|web\s?page)\b/i.test(input.question);
+}
 
 const quotes: Record<string,string> = {'「':'」','『':'』','《':'》','【':'】','“':'”','‘':'’','"':'"',"'":"'"};
 const chineseNote = /^(?:的|[这那][篇份个])?(?:独立|阅读)?笔记(?:本)?/;
@@ -66,6 +81,7 @@ export function parseChatNoteCommand(question:string):ChatNoteCommand | undefine
   const en = !zh && /^(?:please\s+)?(create|make|edit|modify|update|rewrite|revise|polish|improve|shorten)\s+/i.exec(input);
   const action = zh || en;
   if (!action) return;
+  if (zh && changeHeading.test(zh[1]+input.slice(zh[0].length))) return;
   const target = namedNote(input.slice(action[0].length).trim(), !!en);
   if (!target) return;
   const {title,detail} = target;

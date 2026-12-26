@@ -112,6 +112,8 @@ const collectionQuestion = researchRequest.safeExtend(questionFields.pick({
 }).shape);
 
 function resolveQuestion<T extends Question>(input: T): T {
+  // Editing the note alone does not request its source text or a live tab.
+  if (input.noteDraft && input.includeDocument !== true) input={...input,includeDocument:false,livePage:undefined};
   if (input.question) return input;
   if (input.includeImages !== false && attachments(input.selection).some((a,i) => a.imageAsset && !input.excludeCitationIds?.includes('E' + (i + 1))) && (input.mode ?? 'qa') === 'qa') {
     return { ...input, question: imageQuestion(input.selection) };
@@ -1312,6 +1314,20 @@ export function createHub(options: HubOptions) {
         const reading = store.readingForQuestion(sourceId, parsed);
         const input = resolveQuestion(restoreTurnSelection(parsed, reading));
         if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
+        // Retries can return an existing turn. Check the draft's target even
+        // on that path so an old answer cannot be offered for a newer note.
+        const draft=input.noteDraft;
+        if (draft) {
+          const selection=input.selection;
+          if (input.includeNotes===false || input.excludeCitationIds?.length || (input.mode??'qa')!=='qa' ||
+              input.generateImage || input.presentation || selection?.imageAsset || selection?.additional?.length)
+            throw new HttpError(400,'当前范围不支持修改笔记');
+          if (reading.noteRevision!==draft.revision) throw new HttpError(409,'笔记已更改，请重新发送');
+          // Regeneration can restore an anchor from a previous revision.
+          if ((draft.mode==='selection' || selection?.note) && (!selection?.note || selection.chat || !selection.exact.trim() ||
+            reading.note?.slice(selection.start,selection.start+selection.exact.length)!==selection.exact))
+            throw new HttpError(409,'选区已更改，请重新选择');
+        }
         const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
         const existing = store.existingTurn(sourceId, input);
         if (existing?.question === input.question && !input.replaceTurnId) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
@@ -1342,15 +1358,6 @@ export function createHub(options: HubOptions) {
           archive: () => archive ??= noteFocus ? reading.note ?? '' : store.archive(sourceId, reading.source.versionId),
           index: !noteFocus && !selectionOnly(input) && input.includeDocument !== false && reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined,
         };
-        const draft=input.noteDraft;
-        if (draft) {
-          if (input.replaceTurnId || input.includeNotes===false || input.excludeCitationIds?.length || (input.mode??'qa')!=='qa')
-            throw new HttpError(400,'当前范围不支持修改笔记');
-          if (reading.noteRevision!==draft.revision) throw new HttpError(409,'笔记已更改，请重新发送');
-          if (draft.mode==='selection' && (!input.selection?.note || input.selection.additional?.length || !input.selection.exact ||
-            reading.note?.slice(input.selection.start,input.selection.start+input.selection.exact.length)!==input.selection.exact))
-            throw new HttpError(409,'选区已更改，请重新选择');
-        }
         const { context } = aiContext(reading, input, document);
         if (input.contextHash && context.hash !== input.contextHash) throw new HttpError(409, '资料已更新，请重新发送');
         const images = context.imageAssets.map(name => {
@@ -1369,7 +1376,7 @@ export function createHub(options: HubOptions) {
         if (!noteFocus && activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
-        const previous = !input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length
+        const previous = !draft && !input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length
           ? store.conversationReader(sourceId, input.sessionId, priorTurns) : undefined;
         const agentTools: AgentTools = {
           ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
@@ -1443,9 +1450,18 @@ export function createHub(options: HubOptions) {
           ...webTools,
         };
         return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), async (full, thinking, extraCitations, durationMs) => {
-          const normalized = normalizeMathDelimiters(full);
+          // The streamed text stays available to copy on failure. Never replace
+          // a prior turn with a draft based on an obsolete note.
+          if (draft) {
+            const current = store.noteVersion(sourceId);
+            if (current.revision !== draft.revision || current.body !== (reading.note ?? ''))
+              throw new HttpError(409, '笔记已更改，未应用修改。请复制修改稿或重新发送');
+          }
+          // Preserve untouched Markdown. Existing [E1] markers refer to the
+          // note's own evidence, not a newly supplied page with the same ID.
+          const normalized = draft ? full : normalizeMathDelimiters(full);
           const allCitations = [...context.citations, ...extraCitations];
-          const usedCitations = refineCitationsForAnswer(
+          const usedCitations = draft ? [] : refineCitationsForAnswer(
             normalized,
             allCitations.filter(citation => normalized.includes(`[${citation.id}]`)),
           );
