@@ -1,11 +1,64 @@
-import { addAttachment, attachments, imageQuestion, packAttachments } from '../../../shared/chat-attachments.ts';
+import { addAttachment, attachments, imageQuestion, packAttachments, temporaryHistory } from '../../../shared/chat-attachments.ts';
 import { selectionOnly } from '../../../shared/note-assist.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deliverSelection } from '../../extension/lib/selection-delivery.ts';
+import { createPanelDrafts } from '../../extension/lib/panel-drafts.ts';
 import { chatModelOptions } from '../../../shared/chat-model.ts';
 import { firstVisibleTurn, questionIndex } from '../../../shared/chat-navigation.ts';
 import { CLI_DEFAULT_MODEL_LABELS } from '../../../shared/protocol.ts';
+
+test('temporary history marks selections without sending earlier attachments or cutting off comparison turns', () => {
+  const turns = [
+    { id: 'a', question: '讲解一下', answer: '剪枝', selection: { exact: '旧图', imageAsset: 'old.png' } },
+    { id: 'b', question: '讲解一下', answer: '转置', selection: { exact: 'x.transpose(0, 1)', additional: [{ imageAsset: 'data.png' }] } },
+    { id: 'c', question: '为什么？', answer: '原因', selection: null, citations: [{ text: '引用' }] },
+  ];
+  const history = [
+    { question: '讲解一下', answer: '剪枝', hasSelection: true },
+    { question: '讲解一下', answer: '转置', hasSelection: true },
+    { question: '为什么？', answer: '原因' },
+  ];
+  assert.deepEqual(temporaryHistory(turns), history);
+  assert.deepEqual(temporaryHistory(turns, 'b'), history.slice(0, 1));
+  assert.deepEqual(temporaryHistory(turns, 'a'), []);
+});
+
+test('regeneration takes the last six preceding exchanges and respects temporary text limits', () => {
+  const turns = Array.from({ length: 12 }, (_, i) => ({ id: String(i), question: 'q'.repeat(510), answer: i + 'a'.repeat(1300) }));
+  const context = temporaryHistory(turns, '8');
+  assert.deepEqual(context.map(t => t.answer[0]), ['2', '3', '4', '5', '6', '7']);
+  assert.ok(context.every(t => t.question.length === 500 && t.answer.length === 1200));
+  assert.deepEqual(temporaryHistory(turns, 'missing'), temporaryHistory(turns));
+});
+
+test('panel keeps saved drafts separate, including attachments and edits in temporary chat', () => {
+  const drafts = createPanelDrafts();
+  const first = { question: 'A', selection: { exact: 'first', imageAsset: 'first.png' } };
+  const second = { question: 'B', selection: { exact: 'second' } };
+  const temporary = { question: 'private', selection: { exact: 'local', imageAsset: 'temp.png' } };
+  assert.equal(drafts.switchTo('source:a', first), undefined, 'keep selections arriving before the page loads');
+  assert.equal(drafts.switchTo('source:a', first), undefined, 'a refresh keeps the draft');
+  assert.deepEqual(drafts.switchTo('source:b', first), { question: '' });
+  assert.equal(drafts.parked.get('source:a'), first);
+  assert.equal(drafts.switchTo('temporary', second), second);
+  assert.equal(drafts.switchTo('source:b', temporary), second);
+  assert.equal(drafts.switchTo('source:a', second), first);
+  assert.equal(drafts.switchTo('temporary', first), temporary);
+  assert.ok(drafts.retainSaved(new Set(['source:a'])));
+  assert.deepEqual([...drafts.parked.keys()], ['source:a']);
+  assert.deepEqual(drafts.switchTo('source:b', temporary), { question: '' });
+});
+
+test('a stopped or failed panel reply can restore its question and attachment only to its own empty composer', () => {
+  const drafts = createPanelDrafts();
+  drafts.switchTo('source:a', { question: '' });
+  assert.equal(drafts.canRestore('source:a', '', false), true);
+  assert.equal(drafts.canRestore('source:a', 'new question', false), false);
+  assert.equal(drafts.canRestore('source:a', '', true), false, 'an image may still be decoding');
+  drafts.switchTo('source:b', { question: '' });
+  assert.equal(drafts.canRestore('source:a', '', false), false);
+});
 
 test('question navigation keeps one marker per turn across streaming, edits and deletion', () => {
   const turns = [

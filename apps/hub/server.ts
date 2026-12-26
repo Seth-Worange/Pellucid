@@ -10,6 +10,7 @@ import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import cors from '@fastify/cors';
 import Fastify, { type FastifyReply } from 'fastify';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { anchor, chatSelectionSchema, drawing } from './annotation-schema.ts';
 import { ASSET_NAME } from './asset-cleanup.ts';
@@ -104,7 +105,9 @@ const questionFields = z.object({
   model: z.string().trim().max(160).optional(),
   reasoningEffort: reasoningEffort.optional(),
   ephemeral: z.boolean().optional(),
-  temporaryHistory: z.array(z.object({ question: z.string().max(500), answer: z.string().max(1_200) })).max(6).optional(),
+  temporaryHistory: z.array(z.object({
+    question: z.string().max(500), answer: z.string().max(1_200), hasSelection: z.boolean().optional(),
+  })).max(6).optional(),
   replaceTurnId: uuid.optional(),
 });
 const collectionQuestion = researchRequest.safeExtend(questionFields.pick({
@@ -152,6 +155,19 @@ const askRequest = questionFields.extend({
 const temporaryAskRequest = askRequest.extend({
   temporaryImages: z.array(z.string().max(8 * 1024 * 1024)).max(MAX_CHAT_IMAGES).optional(),
 });
+
+// A new selection leaves prior answers out of the initial prompt. Comparisons
+// in temporary chats can still use the text supplied by this request alone.
+function temporaryReader(input: Question): AgentTools['readConversation'] {
+  const prior = input.temporaryHistory;
+  if (!input.ephemeral || !input.selection || !prior?.length || input.noteDraft ||
+      input.includeHistory === false || input.excludeCitationIds?.length || selectionOnly(input)) return;
+  return (turnsBack, offset) => {
+    const turn = prior.at(-turnsBack);
+    if (turn) return conversationPage({ ...turn, citations: [] }, offset);
+  };
+}
+
 function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T {
   if (!input.replaceTurnId || input.selection || input.ephemeral) return input;
   const turns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
@@ -850,7 +866,9 @@ export function createHub(options: HubOptions) {
       const livePage = parsed.livePage?.text.trim() && parsed.includeDocument !== false ? parsed.livePage : undefined;
       const input = resolveQuestion<Question>({
         id: parsed.id, question: parsed.question, model: parsed.model, reasoningEffort: parsed.reasoningEffort, mode: 'qa', ephemeral: true,
-        includeDocument: !!livePage, livePage, includeLibrary: false, includeNotes: false, includeImages: true,
+        includeDocument: !!livePage, livePage, includeLibrary: false, includeNotes: false,
+        includeImages: parsed.includeImages, excludeCitationIds: parsed.excludeCitationIds,
+        includeHistory: parsed.excludeCitationIds?.length ? false : parsed.includeHistory,
         temporaryHistory: parsed.temporaryHistory, interactiveVisuals: parsed.interactiveVisuals,
         webSearch: parsed.excludeCitationIds?.length ? false : parsed.webSearch,
         selection: parsed.selection,
@@ -860,8 +878,9 @@ export function createHub(options: HubOptions) {
       const { context } = aiContext({ source, annotations: [], insights: [], turns: [], note: null, noteRevision: 0 }, input, undefined, name => supplied.has(name));
       const web = !!context.toolScope?.web;
       context.toolScope = { web, document: false, library: false, notes: false };
-      const tools: AgentTools | undefined = web ? {
-        ...webTools, searchDocument: async () => [], readPageRange: async () => [], searchLibrary: async () => [],
+      const readConversation = temporaryReader(input);
+      const tools: AgentTools | undefined = web || readConversation ? {
+        ...webTools, readConversation, searchDocument: async () => [], readPageRange: async () => [], searchLibrary: async () => [],
         getNotesAndAnnotations: async () => ({ annotations: [], note: '', insightCount: 0 }),
       } : undefined;
       return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, context.imageAssets.map(name => supplied.get(name)!), tools), (full, thinking, extra, durationMs) => ({
@@ -1330,7 +1349,10 @@ export function createHub(options: HubOptions) {
         }
         const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
         const existing = store.existingTurn(sourceId, input);
-        if (existing?.question === input.question && !input.replaceTurnId) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
+        if (existing?.question === input.question && !input.replaceTurnId &&
+            isDeepStrictEqual(existing.selection ?? null, input.selection ?? null)) {
+          return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
+        }
         if (existing) throw new HttpError(409, '该问答标识已被使用');
         if (input.replaceTurnId && !input.ephemeral && !sessionTurns.some(turn => turn.id === input.replaceTurnId)) {
           throw new HttpError(404, '找不到要更新的问答记录');
@@ -1382,13 +1404,10 @@ export function createHub(options: HubOptions) {
           ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
             stageNote(markdown: string) { noteAddition ??= markdown; },
           } : {}),
-          ...(previous ? {
-            readConversation(turnsBack: number, offset: number) {
-              const turn = previous(turnsBack);
-              if (!turn) return;
-              return conversationPage(turn, offset);
-            },
-          } : {}),
+          readConversation: previous ? (turnsBack, offset) => {
+            const turn = previous(turnsBack);
+            if (turn) return conversationPage(turn, offset);
+          } : temporaryReader(input),
           runtimeMeta: {
             kind: noteFocus ? 'markdown' : reading.source.kind,
             title: context.title,

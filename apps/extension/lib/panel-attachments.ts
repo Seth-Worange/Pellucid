@@ -9,14 +9,15 @@ export const PanelImages = createContext<ReadonlyMap<string, string> | null>(nul
 // Keep local file previews scoped to this panel. Only a saved conversation
 // commits files to the Hub. Temporary messages carry their own image bytes.
 export function usePanelImages(token: string, draft: ChatSelection | undefined,
-  pending: ChatSelection | undefined, temporary: Turn[], attaching: boolean) {
+  pending: ChatSelection | undefined, temporary: Turn[], attaching: boolean,
+  parked: (ChatSelection | undefined)[]) {
   const files = useRef(new Map<string, string>()).current;
   useEffect(() => {
     if (attaching || !files.size) return;
-    const used = new Set([draft, pending, ...temporary.map(t => t.selection)]
+    const used = new Set([draft, pending, ...temporary.map(t => t.selection), ...parked]
       .flatMap(attachments).map(a => a.imageAsset));
     for (const name of files.keys()) if (!used.has(name)) files.delete(name);
-  }, [draft, pending, temporary, attaching, files]);
+  }, [draft, pending, temporary, attaching, files, parked]);
 
   async function preview(file: File) {
     const data = await blobToUploadableDataUrl(file);

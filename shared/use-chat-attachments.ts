@@ -52,5 +52,7 @@ export function useChatAttachments(report: (error: string) => void, english = fa
       }
     });
   }, [english, report, update]);
-  return { selection, setSelection, attach, attaching, removeAttachment, current };
+  // An interrupted reply can finish while the next image is still decoding.
+  const hasAttachments = useCallback(() => !!(current.current || batch.current), []);
+  return { selection, setSelection, attach, attaching, removeAttachment, current, hasAttachments };
 }

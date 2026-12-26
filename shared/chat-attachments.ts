@@ -1,7 +1,19 @@
-import type { Anchor, ChatSelection } from './protocol.ts';
+import { RECENT_CHAT_TURNS, type Anchor, type ChatSelection, type Turn } from './protocol.ts';
 
 export const MAX_ATTACHMENTS = 8;
 export const MAX_CHAT_IMAGES = 4;
+
+// Keep the subject boundary for follow-ups without uploading earlier attachments.
+// Regeneration can only look back at exchanges preceding the replaced answer.
+export function temporaryHistory(turns: readonly Turn[], replaceTurnId?: string) {
+  const index = replaceTurnId ? turns.findIndex(turn => turn.id === replaceTurnId) : -1;
+  const end = index < 0 ? turns.length : index;
+  return turns.slice(Math.max(0, end - RECENT_CHAT_TURNS), end).map(turn => ({
+    question: turn.question.slice(0, 500),
+    answer: turn.answer.slice(0, 1_200),
+    ...(turn.selection && { hasSelection: true }),
+  }));
+}
 
 // Keep a single attachment identical to a legacy chat selection. Only the
 // message carries siblings, never an individual citation or annotation.

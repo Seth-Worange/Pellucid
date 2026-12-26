@@ -1,7 +1,8 @@
 import { PanelImages, usePanelImages } from '../../lib/panel-attachments';
+import { createPanelDrafts } from '../../lib/panel-drafts';
 import { AttachImages, ComposerAttachments, imageFiles } from '../../../../shared/ComposerAttachments.tsx';
 import { useChatAttachments } from '../../../../shared/use-chat-attachments.ts';
-import { attachmentKey, attachments, imageQuestion } from '../../../../shared/chat-attachments.ts';
+import { attachmentKey, attachments, imageQuestion, temporaryHistory } from '../../../../shared/chat-attachments.ts';
 import { allowAllSites, allowSite, attachReader, readerAccess } from '../../lib/reader-access';
 import { ReasoningMenu } from '../../../../shared/ReasoningMenu.tsx';
 import { chatModelOptions } from '../../../../shared/chat-model.ts';
@@ -29,7 +30,7 @@ import '../../../../shared/note-diff.css';
 import { AutoNoteSettings } from '../../../../shared/AutoNoteSettings.tsx';
 import { NOTE_IDLE_MS, useAutoNote } from '../../../../shared/use-auto-note.ts';
 import { refineChatExcerpt, generateReadingNote, acceptNoteUpdate } from '../../../../shared/reading-note-client.ts';
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -761,7 +762,14 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   useEffect(() => () => excerptRequest.current?.abort(), [reading?.source.id]);
   const [chatTarget, setChatTarget] = useState<Anchor>();
   const [focusAnnotationId, setFocusAnnotationId] = useState<string>();
-  const [question, setQuestion] = useState('');
+  const [drafts] = useState(createPanelDrafts);
+  const [parkedSelections, setParkedSelections] = useState<(ChatSelection | undefined)[]>([]);
+  const [question, displayQuestion] = useState('');
+  const draftQuestion = useRef('');
+  function setQuestion(text: string) {
+    draftQuestion.current = text;
+    displayQuestion(text);
+  }
   const [pendingQuestion, setPendingQuestion] = useState('');
   const [replacingTurnId, setReplacingTurnId] = useState<string>();
   const [pendingSelection, setPendingSelection] = useState<ChatSelection>();
@@ -784,8 +792,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const [notice, setNotice] = useState('');
   const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const { selection, attach, removeAttachment, setSelection, attaching, current: draftAttachments } = useChatAttachments(setError);
-  const images = usePanelImages(token, selection, pendingSelection, temporaryTurns, attaching);
+  const { selection, attach, removeAttachment, setSelection, attaching, hasAttachments, current: draftAttachments } = useChatAttachments(setError);
+  const images = usePanelImages(token, selection, pendingSelection, temporaryTurns, attaching, parkedSelections);
   const addFile = (file: File) => {
     attach(() => images.preview(file));
     chatInputRef.current?.focus();
@@ -800,6 +808,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const isLiveTab = Boolean(!sourceId && page);
   const matchesActiveTab = Boolean(page && (!sourceId || reading?.source.url === page.url));
   const selectionKey = page ? `selection:${page.id}` : '';
+  const deliveredAt = useRef<number>(undefined);
   const focusKey = page ? `focus:${page.id}` : '';
   const path = `/v1/sources/${reading?.source.id}`;
   const noteField = useRef<HTMLTextAreaElement>(null);
@@ -882,8 +891,9 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
 
   useEffect(() => {
     function refresh() { void load().catch(failure => setError(errorMessage(failure))).finally(() => setLoaded(true)); }
-    function acceptSelection(value: { url: string; anchor: Anchor; truncated?: boolean } | undefined) {
+    function acceptSelection(value: { url: string; anchor: Anchor; at?: number; truncated?: boolean } | undefined) {
       if (page && value?.url === page.url) {
+        deliveredAt.current = value.at;
         attach(value.anchor);
         if (value.truncated) setNotice('已截取选文前 3,000 字');
         setSection('questions');
@@ -954,6 +964,22 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     ? selectedSessionId : reading?.turns.at(-1)?.sessionId ?? '';
   const visibleTurns = useMemo(() => quick ? temporaryTurns : (reading?.turns ?? []).filter(turn =>
     (turn.sessionId ?? '') === activeSessionId), [reading?.turns, activeSessionId, quick, temporaryTurns]);
+
+  const draftScope = quick ? 'temporary' : reading.source.id + ':' + activeSessionId;
+  const savedScopes = useMemo(() => new Set(noteSourceId
+    ? [noteSourceId + ':', ...sessionGroups.map(group => noteSourceId + ':' + group.id)] : []), [sessionGroups, noteSourceId]);
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    const next = drafts.switchTo(draftScope, { question: draftQuestion.current, selection: draftAttachments.current });
+    const removed = drafts.retainSaved(savedScopes);
+    if (next || removed) setParkedSelections(Array.from(drafts.parked.values(), draft => draft.selection));
+    if (!next) return;
+    void forgetSelection(draftAttachments.current, deliveredAt.current);
+    setQuestion(next.question);
+    setSelection(next.selection);
+    setEvidence(undefined);
+    preview.finish();
+  }, [draftScope, drafts, loaded, savedScopes, draftAttachments, setSelection, preview]);
 
   function selectSession(id: string, target?: Anchor) {
     setSelectedSessionId(id);
@@ -1056,9 +1082,20 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer) } : {}) });
   }
 
+  async function forgetSelection(used: ChatSelection | undefined, at: number | undefined) {
+    if (!isLiveTab || !used || !selectionKey) return;
+    const values = await browser.storage.session.get(selectionKey).catch(() => null);
+    const stored = values?.[selectionKey] as { url?: string; anchor?: Anchor; at?: number } | undefined;
+    const anchor = stored?.anchor;
+    if (anchor && stored.at === at && stored.url === page?.url && attachments(used).some(a => attachmentKey(a) === attachmentKey(anchor))) {
+      await browser.storage.session.remove(selectionKey).catch(() => {});
+    }
+  }
+
   function sendQuestion(overrideText?: string, overrideSelection?: ChatSelection,
     revision?: Pick<Question, 'replaceTurnId' | 'sessionId' | 'presentation' | 'sceneSource'>) {
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
+    const sentAt = deliveredAt.current;
     const clean = (overrideText ?? question).trim() || imageQuestion(usedSelection);
     const askedSourceId = reading?.source.id;
     if (attaching || chatBusy || pendingStream.current || !clean || !ai || (!quick && !askedSourceId)) return;
@@ -1070,9 +1107,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       mode: 'qa',
       interactiveVisuals,
       model: model || undefined, reasoningEffort,
-      ...(quick ? { ephemeral: true, temporaryHistory: temporaryTurns.slice(-6).map(turn => ({
-        question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1200),
-      })) } : activeSessionId ? { sessionId: activeSessionId } : {}),
+      ...(quick ? { ephemeral: true, temporaryHistory: temporaryHistory(temporaryTurns, revision?.replaceTurnId) }
+        : activeSessionId ? { sessionId: activeSessionId } : {}),
       ...revision,
     };
     if (!revision) {
@@ -1138,19 +1174,12 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
           }
         });
         if (!finished) throw new Error('连接中断，请重试发送');
-        if (!revision && selectionKey && usedSelection) {
-          const values = await browser.storage.session.get(selectionKey).catch(() => null);
-          const stored = values?.[selectionKey] as { url?: string; anchor?: Anchor } | undefined;
-          const anchor = stored?.anchor;
-          if (anchor && stored.url === page?.url && attachments(usedSelection).some(a => attachmentKey(a) === attachmentKey(anchor))) {
-            await browser.storage.session.remove(selectionKey).catch(() => {});
-          }
-        }
+        if (!revision) await forgetSelection(usedSelection, sentAt);
       } catch (failure) {
-        if (!revision && !draftAttachments.current) {
-          setQuestion(current => current.trim() ? current : clean);
+        if (!revision && drafts.canRestore(draftScope, draftQuestion.current, hasAttachments())) {
+          setQuestion(clean);
           setSelection(usedSelection);
-        }
+        } else if (!revision) void forgetSelection(usedSelection, sentAt);
         if (!controller.signal.aborted) {
           setError(errorMessage(failure));
         }
@@ -1359,7 +1388,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
         {reading?.source.title || hostname || 'Pellucid'}
       </span>
       {quick && loaded && <span className="quick-label" title="不会保存到资料库或历史会话">临时聊天</span>}
-      {reading && temporary && <button type="button" className="ghost" disabled={streaming}
+      {reading && temporary && <button type="button" className="ghost" disabled={streaming || attaching}
         onClick={() => { setTemporary(false); setEvidence(undefined); setSection('questions'); }}>返回问答</button>}
       {!reading && loaded && page && isLiveTab && <button type="button" className="ghost" disabled={chatBusy}
         onClick={() => void perform(async () => {
@@ -1515,7 +1544,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
 
               {!quick && sessionGroups.length > 1 && (
                 <div className="chat-session-bar">
-                  <CustomSelect ariaLabel="切换对话会话" size="sm" value={activeSessionId} disabled={chatBusy}
+                  <CustomSelect ariaLabel="切换对话会话" size="sm" value={activeSessionId} disabled={chatBusy || attaching}
                     onChange={selectSession}
                     options={sessionGroups.map((group, idx) => ({ value: group.id, label: `${idx + 1}. ${group.label}` }))}/>
                 </div>
@@ -1567,8 +1596,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                     <ComposerAttachments selection={selection} attaching={attaching}
                       renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片" />}
                       remove={index => {
+                        void forgetSelection(attachments(selection)[index], deliveredAt.current);
                         removeAttachment(index);
-                        if (selectionKey) void browser.storage.session.remove(selectionKey);
                       }} />
                     <textarea
                       ref={chatInputRef}

@@ -434,7 +434,7 @@ export interface Question {
   model?: string;
   reasoningEffort?: ReasoningEffort;
   ephemeral?: boolean;
-  temporaryHistory?: Pick<Turn, 'question' | 'answer'>[];
+  temporaryHistory?: Array<Pick<Turn, 'question' | 'answer'> & { hasSelection?: boolean }>;
   replaceTurnId?: string;
 }
 

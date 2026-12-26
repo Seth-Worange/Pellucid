@@ -55,6 +55,8 @@ if (process.argv[2] === 'app-server') {
     if (input.includes('CLI_FIXTURE')) {
       const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
       const reply = input.includes('CLI_FIXTURE_REPAIR') && !input.includes('未收到有效检索请求') ? '我无法联网。' :
+        input.includes('CLI_FIXTURE_SELECTION') && input.includes('本轮用户选中或附带的材料是 [E1]、[E3]') &&
+          input.includes('"instruction":"讲解一下"') && input.includes('"text":"x.transpose(1, 0)"') ? '转置 [E3]' :
         input.includes('CLI_FIXTURE_DRAFT') && !tag && input.includes('"previousNote":"原始笔记"') &&
           input.includes('"answer":"上次建议"') ? '# CLI 修改稿' :
         input.includes('CLI_FIXTURE_NOTE') ? tag + JSON.stringify({name:'append_reading_note',input:{markdown:'提炼后的实验条件。'}}) :
@@ -145,6 +147,17 @@ if (process.argv[2] === 'app-server') {
   }
   const additions:string[]=[];
   const selection={exact:'实验条件',prefix:'',suffix:'',start:0,pageHash:'0123456789abcdef'};
+  const code = { ...selection, exact: 'x.transpose(1, 0)' };
+  const selected = { ...selection, exact: 'CLI_FIXTURE_SELECTION', additional: [selection, code] };
+  const context = { ...cliContext, citations: [selected, code].map((a, i) => ({
+    id: i ? 'E3' : 'E1', kind: 'selection' as const, versionId: 'v', text: a.exact,
+  })) };
+  let explanation = '';
+  for await (const part of ask({id:'selection',question:'讲解一下',selection:selected,excludeCitationIds:['E2']},
+    context,AbortSignal.timeout(15000))) {
+    explanation += typeof part === 'string' ? part : part.kind === 'text' ? part.text : '';
+  }
+  assert.equal(explanation, '转置 [E3]');
   for await (const _ of ask({id:'note',question:'请把 CLI_FIXTURE_NOTE 整理到笔记',selection},cliContext,
       AbortSignal.timeout(15000),undefined,{...webTools,stageNote:text=>additions.push(text)})) { /* consume */ }
   assert.deepEqual(additions, ['提炼后的实验条件。']);

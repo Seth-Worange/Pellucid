@@ -1,5 +1,5 @@
 import { useChatAttachments } from '../../../shared/use-chat-attachments.ts';
-import { attachments, imageQuestion } from '../../../shared/chat-attachments.ts';
+import { attachments, imageQuestion, temporaryHistory } from '../../../shared/chat-attachments.ts';
 import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestsNoteAddition, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
@@ -198,7 +198,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     requestAnimationFrame(() => document.getElementById('annotation-' + id)?.scrollIntoView({ block: 'center' }));
   }, [onOpenRight]);
   const [error, setError] = useState('');
-  const { selection, setSelection, attach, attaching, removeAttachment } = useChatAttachments(setError, locale === 'en');
+  const { selection, setSelection, attach, attaching, removeAttachment, hasAttachments } = useChatAttachments(setError, locale === 'en');
   const [toolbar, setToolbar] = useState<FloatingToolbarState | null>(null);
   const [pdfCiteFlash, setPdfCiteFlash] = useState<PdfCiteFlash | null>(null);
 
@@ -1039,7 +1039,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   function restoreQuestion(item: QueuedQuestion) {
-    if (!composerRef.current.question.trim() && !composerRef.current.selection) {
+    if (!composerRef.current.question.trim() && !hasAttachments()) {
       composerRef.current = { question: item.input.question, selection: item.input.selection };
       setQuestion(item.input.question);
       setImageChoice(!!item.input.generateImage);
@@ -1124,10 +1124,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
           includeNotes:true,includeLibrary:false,webSearch:false};
       }
       if (effectiveInput.ephemeral) {
-        const turns = temporaryTurns.current;
-        const index = turns.findIndex(turn => turn.id === effectiveInput.replaceTurnId);
-        effectiveInput = { ...effectiveInput, temporaryHistory: (index < 0 ? turns : turns.slice(0, index)).slice(-6)
-          .map(turn => ({ question: turn.question.slice(0, 500), answer: turn.answer.slice(0, 1_200) })) };
+        effectiveInput = { ...effectiveInput, temporaryHistory: temporaryHistory(temporaryTurns.current, effectiveInput.replaceTurnId) };
       }
       if (inLiveWeb && (!effectiveInput.noteContext || draftMode) && !selectionOnly(effectiveInput) && effectiveInput.includeDocument!==false && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
         const snap = await webLiveRef.current.extractPage();
@@ -2292,7 +2289,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               distillPartial={distillPartial}
               evidence={evidence}
               chatError={chatError?.message || (showChat ? error : '')}
-              onRetryError={chatError?.retryItem && composerRef.current.question === chatError.retryItem.input.question &&
+              onRetryError={!attaching && chatError?.retryItem && composerRef.current.question === chatError.retryItem.input.question &&
                 composerRef.current.selection === chatError.retryItem.input.selection ? () => {
                 const retry = chatError.retryItem!;
                 setChatError(null);

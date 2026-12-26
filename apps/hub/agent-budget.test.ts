@@ -39,6 +39,41 @@ test('annotation ranking preserves relevance and newest-first ties', () => {
   assert.deepEqual(result.citations.map(c => c.text), ['term value 0', 'term 2', '9', '8', '7', '6']);
 });
 
+test('legacy replies cannot pass an unrelated selection on to another turn', () => {
+  const code = { start: 0, prefix: '', suffix: '', pageHash: 'hash', exact: 'x.transpose(1, 0)' };
+  const old = { ...code, exact: '剪枝图', imageAsset: 'old.png' };
+  const reading: Reading = {
+    source: { url: 'https://example.org', id: 's', versionId: 'v', kind: 'web', title: 'A' },
+    annotations: [], insights: [], note: null, noteRevision: 0,
+    turns: [{ id: 'wrong', question: '讲解一下', selection: code, answer: '旧回答 [E3]',
+      citations: [{ id: 'E3', kind: 'selection', versionId: 'v', anchor: old, text: old.exact }] }],
+  };
+  const store = { archive: () => '', hasAsset: () => true } as unknown as Store;
+  for (const extra of [{}, { includeHistory: true, selection: { ...code, exact: '逐元素操作' } }]) {
+    const next = prepareContext(store, reading, { id: 'next', question: '为什么？', ...extra });
+    assert.deepEqual(next.imageAssets, []);
+    assert.equal(next.history[0]?.answer.trim(), '旧回答');
+    assert.ok(!next.citations.some(c => c.anchor?.imageAsset));
+  }
+});
+
+test('repeated follow-ups share one selection without crowding out the original document', () => {
+  const anchor = { start: 0, prefix: '', suffix: '', pageHash: 'hash', exact: 'x'.repeat(3000) };
+  const reading: Reading = {
+    source: { url: 'https://example.org', id: 's', versionId: 'v', kind: 'web', title: 'A' },
+    annotations: [], insights: [], note: null, noteRevision: 0,
+    turns: Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), question: 'Explain', selection: i ? null : anchor, answer: 'answer [E' + (i + 1) + ']',
+      citations: [{ id: 'E' + (i + 1), kind: 'selection', versionId: 'v', anchor, text: anchor.exact }],
+    })),
+  };
+  const store = { archive: () => 'Surrounding passage' } as unknown as Store;
+  const result = prepareContext(store, reading, { id: 'next', question: 'Why?' });
+  assert.deepEqual(result.citations.map(c => c.text), [anchor.exact, 'Surrounding passage']);
+  assert.equal(result.history.length, 6);
+  assert.ok(result.history.every(turn => turn.answer === 'answer [E1]'));
+});
+
 test('a multi-page PDF question reads the index once and preserves both requested pages', () => {
   let reads = 0;
   const store = {

@@ -3581,6 +3581,119 @@ test('chat can append a specified part of a previous answer, but never write ove
   assert.equal((await reading()).note,'刚刚编辑的段落。');
 });
 
+test('a new selection starts a fresh question, including regeneration and follow-ups after an image', async t => {
+  const question = '讲解一下';
+  const code = { ...selection, exact: '    y = x.transpose(1, 0)\n    y.view(2, 3)' };
+  const seen: ContextPreview[] = [];
+  const { capture, call, reading } = await fixture(t, async function* (input, context, _signal, images, tools) {
+    seen.push(context);
+    if (seen.length === 1) {
+      assert.equal(images?.length, 1);
+      yield '剪枝 [E1][E2]';
+      return;
+    }
+    assert.deepEqual(images, []);
+    assert.equal(tools?.readConversation?.(1, 0)?.question, question);
+    yield '转置 [E1]';
+  });
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const image = imageAttachmentAnchor((await call('/v1/assets', { dataUrl: png })).json().asset, '旧图');
+  const path = '/v1/sources/' + (await capture('PyTorch 张量操作')).id;
+  const ask = async (data: Record<string, unknown>) => {
+    const response = await call(path + '/ask', { id: randomUUID(), question, ...data });
+    assert.match(response.body, /"type":"done"/);
+  };
+  await ask({ selection: { ...selection, exact: '稀疏权重', additional: [image] } });
+  const id = randomUUID();
+  const request = { id, question, selection: code };
+  const preview = (await call(path + '/context', request)).json<ContextPreview>();
+  assert.deepEqual(preview.imageAssets, []);
+  assert.deepEqual(preview.history, []);
+  assert.doesNotMatch(JSON.stringify(preview.citations), /稀疏权重|旧图/);
+  await ask({ ...request, contextHash: preview.hash });
+  // A retry has to match the selection as well as the question.
+  assert.match((await call(path + '/ask', request)).body, /"type":"done"/);
+  assert.equal((await call(path + '/ask', { ...request, selection: image })).statusCode, 409);
+  await ask({ replaceTurnId: id });
+  await ask({ question: '为什么会报错？' });
+  assert.deepEqual(seen.slice(1).map(c => c.history.length), [0, 0, 1]);
+  for (const context of seen.slice(1)) {
+    assert.equal(context.citations[0]?.text, code.exact);
+    assert.doesNotMatch(JSON.stringify(context), /稀疏权重|旧图|剪枝/);
+  }
+  assert.equal((await reading()).turns[0]?.selection?.additional?.[0]?.imageAsset, image.imageAsset);
+});
+
+test('a new text selection drops historical images and screenshot annotations before API model routing', async t => {
+  const sent: { model: string; messages: { role: string; content: unknown }[] }[] = [];
+  const answer = modelFromConfig({ protocol: 'openai', model: 'text-model', visionModel: 'vision-model',
+    baseUrl: 'http://localhost:9000/v1', fetchImpl: async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      const content = sent.length === 1 ? '剪枝图 [E1]' : '逐元素操作 [E1]';
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) +
+        '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  const { capture, call } = await fixture(t, answer);
+  const image = imageAttachmentAnchor((await call('/v1/assets', { dataUrl: 'data:image/png;base64,iVBORw0KGgo=' })).json().asset, '无关截图');
+  const path = '/v1/sources/' + (await capture('张量操作', { id: randomUUID(), anchor: image })).id;
+  const request = { id: randomUUID(), question: 'Explain this', selection: { ...selection, exact: 'x.transpose(1, 0)' }, includeHistory: false };
+  const response = await call(path + '/context', request);
+  assert.equal(response.statusCode, 200, response.body);
+  const preview = response.json<ContextPreview>();
+  assert.deepEqual(preview.imageAssets, []);
+  assert.ok(preview.citations.every(c => c.kind !== 'annotation'));
+  assert.equal(preview.citations[0]?.text, request.selection.exact);
+  const ask = async (data: Record<string, unknown>) => {
+    const reply = await call(path + '/ask', { id: randomUUID(), question: '讲解一下', ...data });
+    assert.match(reply.body, /"type":"done"/);
+  };
+  await ask({ selection: image });
+  const title = { ...selection, exact: '逐元素操作（Element-wise Operations）' };
+  await ask({ question: '讲解一下这一部分', selection: title });
+  assert.deepEqual(sent.map(r => r.model), ['vision-model', 'text-model']);
+  assert.deepEqual(sent[1]!.messages.map(m => m.role), ['system', 'user']);
+  assert.match(String(sent[1]!.messages[0]!.content), /本轮用户选中或附带的材料是 \[E1\]/);
+  assert.ok(String(sent[1]!.messages[1]!.content).includes(title.exact));
+  assert.doesNotMatch(JSON.stringify(sent[1]!.messages), /剪枝图|无关截图|image_url|x\.transpose/);
+});
+
+test('temporary chats can compare earlier text on demand without replaying an earlier topic', async t => {
+  const seen: unknown[] = [];
+  const { capture, call } = await fixture(t, async function* (_input, context, _signal, _images, tools) {
+    seen.push([context.history, tools?.readConversation?.(1, 0)?.text.trim(), tools?.readConversation?.(2, 0)]);
+    yield 'OK';
+  });
+  const request = { question: '和之前的做法相比呢？', ephemeral: true, selection, webSearch: false,
+    temporaryHistory: [{ question: '旧问题', answer: '剪枝 [E1]' }] };
+  for (const path of ['/v1/temporary/ask', '/v1/sources/' + (await capture('文档')).id + '/ask']) {
+    for (const includeHistory of [undefined, false]) {
+      const response = await call(path, { ...request, id: randomUUID(), includeHistory });
+      assert.match(response.body, /"type":"done"/);
+      assert.deepEqual(seen.pop(), [[], includeHistory === false ? undefined : '剪枝', undefined]);
+    }
+  }
+});
+
+test('temporary follow-ups respect the last attachment boundary and excluded images', async t => {
+  const seen: ContextPreview[] = [];
+  const { call } = await fixture(t, async function* (_input, context) { seen.push(context); yield 'OK'; });
+  const page = '/v1/temporary/ask';
+  const prior = { question: '讲解一下', answer: '剪枝', hasSelection: true };
+  const latest = { question: '讲解一下', answer: '张量转置', hasSelection: true };
+  const request = { id: randomUUID(), question: '为什么', temporaryHistory: [prior, latest] };
+  assert.match((await call(page, request)).body, /"type":"done"/);
+  assert.deepEqual(seen[0]?.history, [{ question: latest.question, answer: latest.answer }]);
+  const image = imageAttachmentAnchor('a'.repeat(64) + '.png', 'excluded');
+  const selected = { ...selection, additional: [image] };
+  for (const extra of [{ excludeCitationIds: ['E2'] }, { includeImages: false }]) {
+    const result = await call(page, { ...request, id: randomUUID(), selection: selected, ...extra });
+    assert.match(result.body, /"type":"done"/);
+    assert.deepEqual(seen.at(-1)?.imageAssets, []);
+    assert.deepEqual(seen.at(-1)?.history, []);
+    if ('excludeCitationIds' in extra) assert.deepEqual(seen.at(-1)?.citations.map(c => c.id), ['E1']);
+  }
+});
+
 test('mixed selections reach the model in order, persist without citations and survive regeneration', async t => {
   const seen: unknown[] = [];
   const { capture, call, reading } = await fixture(t, async function* (_input, context, _signal, images) {
