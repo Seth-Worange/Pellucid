@@ -16,7 +16,7 @@ import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, Source, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
-import { isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
+import { RECENT_CHAT_TURNS, isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
 
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -145,6 +145,8 @@ const schema = `
   ${notionExportSchema}
   CREATE INDEX IF NOT EXISTS annotations_source ON annotations(source_id);
   CREATE INDEX IF NOT EXISTS turns_source ON turns(source_id);
+  -- Catalog insight counts join by turn ID without fetching answers or revisions.
+  CREATE INDEX IF NOT EXISTS turns_source_id ON turns(source_id, id);
   CREATE INDEX IF NOT EXISTS chat_sessions_source ON chat_sessions(source_id);
 `;
 
@@ -375,6 +377,8 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   ensureColumn(db, 'turns', 'session_id', 'TEXT REFERENCES chat_sessions(id)');
+  // Keep rowid as the tie-breaker so each session streams in insertion order.
+  db.exec('CREATE INDEX IF NOT EXISTS turns_session ON turns(source_id, session_id)');
   ensureColumn(db, 'sources', 'chat_project_title', 'TEXT');
   ensureColumn(db, 'sources', 'chat_project_auto_title', 'TEXT');
   ensureColumn(db, 'sources', 'original_chat_title', 'TEXT');
@@ -572,9 +576,20 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     }
   }
 
-  function turns(id: string, turnIds?: string[]): Turn[] {
-    const filter = turnIds ? ` AND id IN (${turnIds.map(() => '?').join(',')})` : '';
-    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, duration_ms, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid`).all(id, ...(turnIds ?? []));
+  function turns(id: string, scope?: { turnIds: string[] } | { sessionId: string | null; recent: boolean }): Turn[] {
+    const params: (string | null)[] = [id];
+    let filter = '';
+    if (scope && 'sessionId' in scope) {
+      filter = ' AND session_id IS ?';
+      params.push(scope.sessionId);
+    } else if (scope) {
+      filter = ` AND id IN (${scope.turnIds.map(() => '?').join(',')})`;
+      params.push(...scope.turnIds);
+    }
+    const recent = scope && 'recent' in scope && scope.recent;
+    const order = recent ? 'DESC LIMIT ' + RECENT_CHAT_TURNS : 'ASC';
+    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, duration_ms, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid ${order}`).all(...params);
+    if (recent) rows.reverse();
     return rows.map(row => {
       const revisions = parseRevisions(row.revisions);
       const hasMulti = revisions && revisions.length > 1;
@@ -596,8 +611,21 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     });
   }
 
-  function reading(id: string): Reading {
+  function readingBase(id: string) {
+    const item = source(id);
     const draft = noteVersion(id);
+    return { source: item, annotations: annotations(id), note: draft.revision ? draft.body : null, noteRevision: draft.revision };
+  }
+
+  function readingForQuestion(id: string, input: Pick<Question, 'mode' | 'sessionId' | 'replaceTurnId'>): Reading {
+    // Synthesis can cite cards and answers across sessions. QA and distillation
+    // only use the selected conversation, including its earlier revisions.
+    if (input.mode === 'synthesize') return reading(id);
+    return { ...readingBase(id), turns: turns(id, { sessionId: input.sessionId ?? null, recent: !input.replaceTurnId }), insights: [] };
+  }
+
+  function reading(id: string): Reading {
+    const base = readingBase(id);
     const insights: Insight[] = db.prepare(`SELECT insights.id, turnId, text, answer_snapshot FROM insights JOIN turns ON turnId = turns.id
       WHERE turns.source_id = ? ORDER BY insights.rowid`).all(id).map(row => ({
         id: String(row.id), turnId: String(row.turnId), text: String(row.text),
@@ -606,11 +634,9 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     const cards = db.prepare('SELECT id, text, provenance FROM knowledge_cards WHERE source_id = ? ORDER BY rowid').all(id)
       .map(row => ({ id: String(row.id), text: String(row.text), provenance: JSON.parse(String(row.provenance)) as CardProvenance }));
     return {
-      source: source(id), annotations: annotations(id), turns: turns(id),
+      ...base, turns: turns(id),
       chatSessionIds: db.prepare('SELECT id FROM chat_sessions WHERE source_id = ? ORDER BY rowid DESC').all(id).map(row => String(row.id)),
       insights: [...insights, ...cards],
-      note: draft.revision ? draft.body : null,
-      noteRevision: draft.revision,
     };
   }
 
@@ -630,11 +656,13 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   function listChatProjects(sourceId?: string): ChatProject[] {
     const filter = sourceId ? 'AND s.id = ?' : '';
     const parameters = sourceId ? [sourceId] : [];
+    // Preserve the previous live-version scan order when activity timestamps tie.
     const sources = db.prepare(`SELECT s.id, s.title, s.kind, s.updated_at, s.chat_project_title, s.chat_project_auto_title, s.original_chat_title, s.original_chat_auto_title
       FROM sources s WHERE s.deleted_at IS NULL ${filter}
         AND (EXISTS (SELECT 1 FROM chat_sessions c WHERE c.source_id = s.id)
           OR EXISTS (SELECT 1 FROM turns t WHERE t.source_id = s.id)
-          OR s.chat_project_title IS NOT NULL OR s.original_chat_title IS NOT NULL)`).all(...parameters);
+          OR s.chat_project_title IS NOT NULL OR s.original_chat_title IS NOT NULL)
+      ORDER BY s.versionId, s.rowid`).all(...parameters);
     const projects = new Map(sources.map(row => {
       const sourceTitle = String(row.title);
       const project: ChatProject = {
@@ -1736,8 +1764,36 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return reading(sourceId);
   }
 
-  function hasTurn(id: string) {
-    return Boolean(db.prepare('SELECT id FROM turns WHERE id = ?').get(id));
+  // A replay may refer to an answer older than the initial context window.
+  function existingTurn(sourceId: string, input: Question) {
+    const row = db.prepare('SELECT source_id, session_id FROM turns WHERE id = ?').get(input.id);
+    if (!row) return;
+    if (input.replaceTurnId || input.ephemeral || row.source_id !== sourceId || row.session_id !== (input.sessionId ?? null))
+      throw new HttpError(409, '该问答标识已被使用');
+    return turns(sourceId, { turnIds: [input.id] })[0];
+  }
+
+  // The session index covers rowid, not the UUID. Snapshot positions without
+  // loading overflow pages from every old answer. The first recent turn is
+  // the high-water mark: if it goes away, fail closed on recycled positions.
+  function conversationReader(sourceId: string, sessionId: string | undefined, recent: Turn[]) {
+    const older = recent.length === RECENT_CHAT_TURNS
+      ? db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
+          AND rowid < (SELECT rowid FROM turns WHERE id = ?) ORDER BY rowid DESC`)
+        .all(sourceId, sessionId ?? null, recent[0]!.id)
+      : [];
+    return (turnsBack: number) => {
+      if (turnsBack <= recent.length) return recent.at(-turnsBack);
+      const slot = older[turnsBack - recent.length - 1];
+      if (!slot) return;
+      const row = db.prepare(`SELECT id, question, answer, citations FROM turns
+        WHERE rowid = ? AND source_id = ? AND session_id IS ?
+        AND rowid < (SELECT rowid FROM turns WHERE id = ?)`)
+        .get(slot.rowid, sourceId, sessionId ?? null, recent[0]!.id);
+      if (!row) return;
+      return { id: String(row.id), question: String(row.question), answer: String(row.answer),
+        citations: JSON.parse(String(row.citations)) as Citation[] };
+    };
   }
 
   function insight(sourceId: string, turnId: string, text: string, createdAt?: string) {
@@ -1777,12 +1833,12 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     if (!row) throw new HttpError(404, '找不到这张知识卡');
     if (row.evidence) return JSON.parse(String(row.evidence));
     const provenance: CardProvenance = JSON.parse(String(row.provenance));
-    return resolveCardEvidence(provenance, turns(sourceId, provenance.turnIds));
+    return resolveCardEvidence(provenance, turns(sourceId, { turnIds: provenance.turnIds }));
   }
 
   function saveKnowledgeCard(sourceId: string, text: string, provenance: CardProvenance) {
     source(sourceId);
-    const history = turns(sourceId, provenance.turnIds);
+    const history = turns(sourceId, { turnIds: provenance.turnIds });
     const hasVersion = db.prepare('SELECT 1 FROM versions WHERE source_id = ? AND id = ?');
     if ((provenance.questions && provenance.questions.length !== provenance.turnIds.length) ||
         history.length !== provenance.turnIds.length ||
@@ -1963,11 +2019,11 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   configureZotero(zoteroDirectory);
   return {
     sweepAttachments: attachments.sweep,
-    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
-    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, hasTurn, createChatSession, requireChatSession, listChatProjects,
+    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, existingTurn, conversationReader, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
     insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate, openWelcome,
   };

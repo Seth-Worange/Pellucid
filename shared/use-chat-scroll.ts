@@ -105,6 +105,8 @@ export function useChatScroll(active: boolean, holdPosition = false) {
     view.addEventListener('wheel', wheel, { passive: true });
     view.addEventListener('pointerdown', pointer);
     view.addEventListener('keydown', key);
+    // Native find-in-page may originate outside an embedded chat frame.
+    view.addEventListener('beforematch', detach, true);
     resize();
     return () => {
       stop();
@@ -114,6 +116,7 @@ export function useChatScroll(active: boolean, holdPosition = false) {
       view.removeEventListener('wheel', wheel);
       view.removeEventListener('pointerdown', pointer);
       view.removeEventListener('keydown', key);
+      view.removeEventListener('beforematch', detach, true);
     };
   }, [active, body, holdPosition, follow]);
   return { bodyRef: setBody, body: active ? body : null, jumpRef, showJump, jump, jumpToTurn, follow };

@@ -3,6 +3,78 @@ import { test } from 'node:test';
 import { createAnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { findReaderMatches } from '../../../shared/text-anchor.ts';
 import { reconcileChatProjects } from '../src/catalog.ts';
+import { createWorkspaceUpdates } from '../src/useWorkspaceRefresh.ts';
+
+test('only ready workspaces refresh and hidden tabs catch up once', async () => {
+  const updates = createWorkspaceUpdates();
+  const readers = Array.from({length: 50}, () => updates.track());
+  const calls = [];
+  const watch = index => readers[index](async () => { calls.push(index); });
+  const hide = watch(0);
+  const leaveSplit = watch(1);
+  for (let i = 0; i < 10; i++) {
+    updates.invalidate();
+    await Promise.resolve();
+  }
+  assert.deepEqual(calls, Array(10).fill([0, 1]).flat());
+  hide();
+  leaveSplit();
+  const close = watch(2);
+  await Promise.resolve();
+  close();
+  watch(2)();
+  updates.track()(async () => { calls.push('new'); })();
+  assert.deepEqual(calls.slice(20), [2]);
+});
+
+test('workspace refresh coalesces changes during a read and retries an interrupted read', async () => {
+  const updates = createWorkspaceUpdates();
+  const subscribe = updates.track();
+  const reads = [];
+  const refresh = signal => new Promise(resolve => { reads.push({signal, resolve}); });
+  const hide = subscribe(refresh);
+  updates.invalidate();
+  updates.invalidate();
+  updates.invalidate();
+  assert.equal(reads.length, 1);
+  reads[0].resolve();
+  await Promise.resolve();
+  assert.equal(reads.length, 2);
+  hide();
+  assert.equal(reads[1].signal.aborted, true);
+  const close = subscribe(refresh);
+  assert.equal(reads.length, 3);
+  reads[1].resolve();
+  reads[2].resolve();
+  await Promise.resolve();
+  close();
+  subscribe(refresh)();
+  assert.equal(reads.length, 3);
+});
+
+test('failed cloud refresh stays pending, retries once and pauses on hide', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const updates = createWorkspaceUpdates();
+  const watch = updates.track();
+  let reads = 0;
+  const hide = watch(async () => { reads++; return false; });
+  updates.invalidate();
+  await Promise.resolve();
+  t.mock.timers.tick(1500);
+  await Promise.resolve();
+  t.mock.timers.tick(10000);
+  assert.equal(reads, 2);
+  updates.invalidate();
+  await Promise.resolve();
+  hide();
+  t.mock.timers.tick(2000);
+  assert.equal(reads, 3);
+  const stop = watch(async () => { reads++; });
+  await Promise.resolve();
+  stop();
+  watch(async () => { reads++; })();
+  assert.equal(reads, 4);
+});
 
 function textIndex(parts) {
   let text = '';

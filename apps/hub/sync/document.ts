@@ -17,6 +17,9 @@ export const manifest = z.strictObject({ hash: digest, size:z.number().int().pos
 // columns listed here can leave this machine. Indexes, exports, CLI settings,
 // secrets, local paths and pending AI edits never come from a remote client.
 export type Parts = Record<string, string>;
+// Placeholders contain no failed payload, which may include excluded data.
+export const invalidDocument = JSON.stringify({invalid:''});
+export const unsupportedDocument = JSON.stringify({unsupported:''});
 const id = z.uuid();
 const text = z.string();
 const documentLimit = 32 * 1024 * 1024;
@@ -304,6 +307,31 @@ export function delta(parts: Parts, base: Parts) {
   };
 }
 
+// Different models may summarize the same conversation independently. Keep the
+// first published summary. A manual title can fill a slot only if we can prove
+// it was empty, since a null on the other side can also be an explicit reset.
+export function mergeChatTitles(local:string, remote:string, base?:string, prefer?:'local'|'cloud') {
+  const left:Record<string,string|null>=JSON.parse(local), right:typeof left=JSON.parse(remote);
+  const prior={...left};
+  let manual=false;
+  for (const name of Object.keys(left)) {
+    if (left[name]===right[name]) continue;
+    if (!name.endsWith('auto_title')) {
+      if (name!=='title' && name!=='chat_project_title' && name!=='original_chat_title') return null;
+      if (!prefer && left[name]!==null && right[name]!==null) return null;
+      manual=true;
+    }
+    prior[name]=null;
+    left[name]=prefer==='local' ? left[name] ?? right[name] : right[name] ?? left[name];
+  }
+  if (manual && base && hash(JSON.stringify(prior))!==base) {
+    // Both devices may have independently generated the same summary.
+    for (const name of Object.keys(prior)) if (name.endsWith('auto_title')) prior[name]=null;
+    if (hash(JSON.stringify(prior))!==base) return null;
+  }
+  return JSON.stringify(left);
+}
+
 // A null result means both sides changed the same content, or an edit raced
 // a deletion. Neither version is discarded. Reading position is advisory.
 export function merge(key: string, local: Parts, remote: Parts, base: Parts, prefer?: 'local' | 'cloud'): Parts | null {
@@ -350,6 +378,12 @@ export function merge(key: string, local: Parts, remote: Parts, base: Parts, pre
     if (decideTrash && k === 'trash') continue;
     if (right[k] === base[k] || right[k] === left[k]) continue;
     if (left[k] !== base[k]) {
+      if (!prefer && (k==='chat' || k.startsWith('chat_sessions:')) && local[k] && remote[k]) {
+        const titles=mergeChatTitles(local[k],remote[k],base[k]);
+        if (!titles) return null;
+        result[k]=titles;
+        continue;
+      }
       if (!prefer) return null;
       if (prefer === 'local') continue;
     }

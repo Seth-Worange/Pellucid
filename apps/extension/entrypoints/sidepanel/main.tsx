@@ -14,6 +14,7 @@ import { canRecoverChatScene, sceneSource } from '../../../../shared/chat-recove
 import { ChatRecoveryAction } from '../../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../../shared/use-chat-scroll.ts';
 import { ChatStage } from '../../../../shared/ChatStage.tsx';
+import { ChatTurnSlot, createTurnObserver } from '../../../../shared/chat-turn-slot.tsx';
 import { parseChatFlow } from '../../../../shared/chat-flow.ts';
 import { renderAnswerFigures } from '../../../../shared/AnswerFigures.tsx';
 import { ChatFlowView } from '../../../../shared/ChatFlowView.tsx';
@@ -790,7 +791,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     chatInputRef.current?.focus();
   };
   const canSend = !attaching && Boolean(question.trim() || imageQuestion(selection));
-  const scroll = useChatScroll(quick || section === 'questions', Boolean(replacingTurnId));
+  const chatActive = visible && (quick || section === 'questions');
+  const scroll = useChatScroll(chatActive, Boolean(replacingTurnId));
 
   const pendingStream = useRef<AbortController | null>(null);
   const latestLoad = useRef(0);
@@ -1213,6 +1215,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
           id: crypto.randomUUID(),
           question: latestBasis.purpose || '整理这篇文章的阅读笔记',
           mode: 'synthesize',
+          model: model || undefined, reasoningEffort,
           organizer: { readingNote: true, materialIds: [], baseRevision: base.revision, locale: 'zh', autoBasisKey: background?.basisKey },
         };
         const proposal = await generateReadingNote(path, token, input, controller.signal, api, request, consumeSSE);
@@ -1315,8 +1318,31 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const stableSave = useCallback((turn: Turn, text: string) => chatActionRef.current.saveInsight(turn, text), []);
   const stableInsert = useCallback((text: string) => chatActionRef.current.insert(text, 'answer'), []);
   const stableDelete = useCallback((turnId: string) => chatActionRef.current.deleteTurn(turnId), []);
+  const deleteTemporary = useCallback((id: string) => setTemporaryTurns(turns => turns.filter(turn => turn.id !== id)), []);
   const stableRegenerate = useCallback((turn: Turn, presentation?: Question['presentation']) => chatActionRef.current.regenerate(turn, presentation), []);
   const stableSwitchRevision = useCallback((turnId: string, index: number) => chatActionRef.current.switchRevision(turnId, index), []);
+
+  // Typing and incoming tokens must not rebuild historical questions.
+  const [observeTurn] = useState(createTurnObserver);
+  const targetTurnId = chatTarget?.chat?.turnId;
+  const replacementActive = !!replacingTurnId && chatActive;
+  const replacementStatus = replacementActive ? askStatus : '';
+  const replacementSelection = replacingTurnId ? pendingSelection : undefined;
+  const history = useMemo(() => visibleTurns.map((turn, index) => {
+    const replacing = replacingTurnId === turn.id;
+    return <ChatTurnSlot key={turn.id} observe={observeTurn} question={turn.question} searchable={turn}
+      defer={index < visibleTurns.length - 2 && !replacing && targetTurnId !== turn.id}>
+      {replacing
+        ? <PanelLiveReply active={replacementActive} preview={preview} streaming pendingQuestion={turn.question}
+          pendingSelection={replacementSelection} askStatus={replacementStatus} token={token} onCite={stableCite} />
+        : <ChatTurnCard turn={turn} token={token} savedCount={savedCountByTurnId.get(turn.id) ?? 0}
+          busy={chatBusy} canInsert={!quick && canInsertNote} canRegenerate={!quick && ai} temporary={quick}
+          onCite={stableCite} onSave={stableSave} onInsert={stableInsert} onRegenerate={stableRegenerate}
+          onSwitchRevision={stableSwitchRevision} onDelete={quick ? deleteTemporary : stableDelete} />}
+    </ChatTurnSlot>;
+  }), [visibleTurns, observeTurn, targetTurnId, replacingTurnId, replacementActive, replacementStatus, replacementSelection,
+    preview, token, savedCountByTurnId, chatBusy, canInsertNote, quick, ai, stableCite, stableSave, stableInsert,
+    stableRegenerate, stableSwitchRevision, deleteTemporary, stableDelete]);
 
   const activeUrl = reading?.source.url ?? page?.url ?? '';
   const hostname = (() => { try { return new URL(activeUrl).hostname; } catch { return activeUrl; } })();
@@ -1523,33 +1549,10 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                     </div>
                   )}
 
-                  <ChatPassages.Provider value={quick ? null : chatPassagesValue}>
-                    {visibleTurns.map(turn => (
-                      <div key={turn.id} className="chat-turn-slot">
-                        {replacingTurnId === turn.id
-                          ? <PanelLiveReply preview={preview} streaming={streaming} pendingQuestion={turn.question}
-                            pendingSelection={pendingSelection} askStatus={askStatus} token={token} onCite={stableCite} />
-                          : <ChatTurnCard
-                          turn={turn}
-                          token={token}
-                          savedCount={savedCountByTurnId.get(turn.id) ?? 0}
-                          busy={chatBusy}
-                          canInsert={!quick && canInsertNote}
-                          canRegenerate={!quick && ai}
-                          temporary={quick}
-                          onCite={stableCite}
-                          onSave={stableSave}
-                          onInsert={stableInsert}
-                          onRegenerate={stableRegenerate}
-                          onSwitchRevision={stableSwitchRevision}
-                          onDelete={quick ? id => setTemporaryTurns(turns => turns.filter(turn => turn.id !== id)) : stableDelete}
-                        />}
-                      </div>
-                    ))}
-                  </ChatPassages.Provider>
+                  <ChatPassages.Provider value={quick ? null : chatPassagesValue}>{history}</ChatPassages.Provider>
 
-                  {!replacingTurnId && <PanelLiveReply preview={preview} streaming={streaming} pendingQuestion={pendingQuestion}
-                    pendingSelection={pendingSelection} askStatus={askStatus} token={token} onCite={stableCite} />}
+                  {!replacingTurnId && <PanelLiveReply active={chatActive} preview={preview} streaming={streaming} pendingQuestion={pendingQuestion}
+                    pendingSelection={pendingSelection} askStatus={chatActive ? askStatus : ''} token={token} onCite={stableCite} />}
               </ChatStage>
 
               {ai && (
@@ -2346,12 +2349,14 @@ function renderInline(line: string, citations: Citation[], onCite: (item: Citati
 }
 
 const liveCitations: Citation[] = [];
+const pausedSubscription = () => () => {};
 
-function PanelLiveReply({ preview, streaming, pendingQuestion, pendingSelection, askStatus, token, onCite }: {
-  preview: ChatPreview; streaming: boolean; pendingQuestion: string; pendingSelection?: Anchor;
+// Preserve the row height and the reader's scroll position while another tab is active.
+const PanelLiveReply = memo(function PanelLiveReply({ active, preview, streaming, pendingQuestion, pendingSelection, askStatus, token, onCite }: {
+  active: boolean; preview: ChatPreview; streaming: boolean; pendingQuestion: string; pendingSelection?: Anchor;
   askStatus: string; token: string; onCite: (item: Citation) => void;
 }) {
-  const { text: partial, thinking: partialThinking } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  const { text: partial, thinking: partialThinking } = useSyncExternalStore(active ? preview.subscribe : pausedSubscription, preview.getSnapshot);
   if (!streaming && !partial && !partialThinking) return null;
   return <div className="chat-turn">
     {pendingQuestion && (
@@ -2378,7 +2383,7 @@ function PanelLiveReply({ preview, streaming, pendingQuestion, pendingSelection,
       {partial && <MarkdownText text={partial} citations={liveCitations} token={token} onCite={onCite} figures streaming />}
     </div>
   </div>;
-}
+});
 
 const MarkdownText = memo(function MarkdownText({ text, citations, token, onCite, figures = false, streaming = false }: {
   text: string;

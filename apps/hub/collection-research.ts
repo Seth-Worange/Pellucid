@@ -39,9 +39,25 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   const path=store.library.nodes().find(n=>n.id===collectionId)?.path;
   const stale=()=>new HttpError(409,english?'Collection changed. Reopen it to refresh.':'合集已变更，请重新打开。');
   if (!path) throw stale();
-  const budget=Math.floor(maxChars/ids.length);
+  const minimum=220*ids.length;
+  if (maxChars<minimum) throw new HttpError(400,english
+    ? 'Select fewer items or choose a model with a larger context window.'
+    : '请减少勾选的资料，或换用上下文窗口更大的模型');
+  // Keep complete recent exchanges only when every selected item still has room.
+  const history:Request['history']=[];
+  let availableChars=maxChars;
+  if (mode==='ask') {
+    for (let i=request.history.length-1;i>=0;i--) {
+      const turn=request.history[i]!;
+      if (!turn.question.trim() || !turn.answer.trim()) continue;
+      const size=turn.question.length+turn.answer.length;
+      if (availableChars-size<minimum) break;
+      history.unshift(turn);
+      availableChars-=size;
+    }
+  }
+  const budget=Math.floor(availableChars/ids.length);
   const overview=mode!=='ask' || /综述|总结|概括|归纳|核心观点|对比|比较|\b(?:overview|summar\w+|review|compar\w+|key points)\b/i.test(question);
-  if (budget<220) throw new HttpError(400,english?'Select fewer items or increase the context limit.':'请减少勾选的资料，或调高上下文上限。');
   const citations:Citation[]=[], skipped:string[]=[];
   const revision=store.library.revision();
   for (const id of ids) {
@@ -77,7 +93,7 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   };
   const context:Parameters<Answer>[1]={
     sourceId:'collection:'+collectionId,versionId:input.id,hash:'',title:'',imageAssets:[],
-    research:mode,citations,history:mode==='ask' ? request.history : [],
+    research:mode,citations,history,
   };
   return {input,context,evidence:{citations,skipped}};
 }

@@ -3,7 +3,7 @@ import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, Brain, Cable, Check, Cpu, Eye, FileOutput, FileText, FolderOpen,
+  AlertCircle, Brain, Cable, Check, ChevronDown, Cpu, Eye, FileOutput, FileText, FolderOpen,
   Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
@@ -138,6 +138,7 @@ const REASONING_EN: Record<ReasoningEffort, string> = {
   auto: 'Auto', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max',
 };
 
+const EMPTY_MODELS: ModelOption[] = [];
 const PROVIDER_PRESETS: Array<{
   label: string;
   protocol: AiProtocol;
@@ -261,7 +262,8 @@ export function SettingsModal({
 
   const [aiProtocol, setAiProtocol] = useState<AiProtocol>('openai');
   const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
-  const [savedBaseUrl, setSavedBaseUrl] = useState('https://api.openai.com/v1');
+  const [savedSettings, setSavedSettings] = useState<HubSettingsView>();
+  const savedBaseUrl = savedSettings?.aiBaseUrl ?? 'https://api.openai.com/v1';
   const [aiModel, setAiModel] = useState('');
   const [aiVisionModel, setAiVisionModel] = useState('');
   const [aiFavoriteModels, setAiFavoriteModels] = useState<ModelOption[]>([]);
@@ -269,7 +271,6 @@ export function SettingsModal({
   const [aiKey, setAiKey] = useState('');
   const [clearAiKey, setClearAiKey] = useState(false);
   const [hasAiKey, setHasAiKey] = useState(false);
-  const [aiContextChars, setAiContextChars] = useState(24_000);
   const [searchProvider, setSearchProvider] = useState<WebSearchProvider>('auto');
   const [searchApiKey, setSearchApiKey] = useState('');
   const [clearSearchApiKey, setClearSearchApiKey] = useState(false);
@@ -282,11 +283,10 @@ export function SettingsModal({
   const [catalogPlan, setCatalogPlan] = useState<OpenCodePlan>('opencode');
   const [manualConnection, setManualConnection] = useState(true);
   const showProtocol = !configuredPlan || (manualConnection && !catalog);
-  const [savedGroup, setSavedGroup] = useState<HubSettingsView['aiOpenCodeModels']>();
-  const [manualModels, setModels] = useState<ModelOption[]>([]);
+  const [manualModels, setModels] = useState<ModelOption[]>();
   const group = catalog?.[catalogPlan];
-  const available = group ?? (configuredPlan && configuredPlan === openCodePlan(savedBaseUrl) && !aiKey.trim() && !clearAiKey ? savedGroup : undefined);
-  const models = group ?? manualModels;
+  const available = group ?? (configuredPlan && configuredPlan === openCodePlan(savedBaseUrl) && !aiKey.trim() && !clearAiKey ? savedSettings?.aiOpenCodeModels : undefined);
+  const models = group ?? manualModels ?? EMPTY_MODELS;
   const selectedEntry = available?.find(m => m.id === aiModel.trim());
   const visibleFavorites = available ? aiFavoriteModels.flatMap(f => available.find(m => m.id === f.id) ?? []) : aiFavoriteModels;
   const picker = useRef<HTMLDivElement>(null);
@@ -322,7 +322,7 @@ export function SettingsModal({
     setLoadingModels(false);
     setCatalog(undefined);
     setCatalogPlan(configuredPlan ?? 'opencode');
-    setModels(previous => previous.length ? [] : previous);
+    setModels(undefined);
     setModelPickerOpen(false);
     setCapHover(null);
     setModelFilter('');
@@ -348,16 +348,14 @@ export function SettingsModal({
     setAiProtocol(settings.aiProtocol || 'openai');
     setAiBaseUrl(settings.aiBaseUrl);
     setManualConnection(!openCodePlan(settings.aiBaseUrl));
-    setSavedBaseUrl(settings.aiBaseUrl);
+    setSavedSettings(settings);
     setAiModel(settings.aiModel);
     setAiVisionModel(settings.aiVisionModel);
     setAiFavoriteModels(settings.aiFavoriteModels ?? []);
-    setSavedGroup(settings.aiOpenCodeModels);
     setCatalog(undefined);
     setModelPickerOpen(false);
     setAiReasoningEffort(settings.aiReasoningEffort ?? 'auto');
     setHasAiKey(settings.hasAiKey);
-    setAiContextChars(settings.aiContextChars);
     setVault(settings.vault);
     setTyporaDirectory(settings.typoraDirectory ?? '');
     setNoteDestination(settings.noteDestination ?? (settings.hasNotionToken && settings.notionParentId ? 'notion' : settings.vault ? 'obsidian' : 'local'));
@@ -483,7 +481,7 @@ export function SettingsModal({
     setLoadingModels(true);
     setModelPickerOpen(false);
     setCapHover(null);
-    setModels([]);
+    setModels(undefined);
     setErrMsg('');
     setSavedMsg('');
     try {
@@ -525,6 +523,28 @@ export function SettingsModal({
   const isCliMode = isCliProtocol(aiProtocol);
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && !sameOpenCodeService(aiBaseUrl, savedBaseUrl) && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
+  function modelWindowPatch() {
+    if (isCliMode || configuredPlan) return { aiFavoriteModels };
+    const changed = endpointChanged || clearAiKey || !!aiKey.trim() || aiProtocol !== savedSettings?.aiProtocol;
+    const previous = changed ? undefined : savedSettings?.aiFavoriteModels;
+    function listedWindow(id: string, fallback?: ModelOption[]) {
+      if (!id || clearAiKey) return;
+      const item = manualModels?.find(m => m.id === id) ?? fallback?.find(m => m.id === id);
+      const size = item?.capabilities?.contextWindow;
+      return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : undefined;
+    }
+    const id = aiModel.trim();
+    const keepWindow = !manualModels && !changed && id && id === savedSettings?.aiModel;
+    return {
+      ...(keepWindow ? {} : { aiModelContextWindow: listedWindow(id) ?? null }),
+      // IDs can overlap across services. Never copy another provider's window.
+      aiFavoriteModels: aiFavoriteModels.map(item => {
+        const contextWindow = listedWindow(item.id, previous);
+        if (item.capabilities?.contextWindow === contextWindow) return item;
+        return { ...item, capabilities: { ...item.capabilities, contextWindow } };
+      }),
+    };
+  }
   const cloudAvailable=hasDesktopBridge && !!status.cloudConfigured;
   const [cloudStorage,setCloudStorage]=useState(!!reviewNote);
   const tabs = NAV_ITEMS.filter(item => item.id==='storage' ? hasStorage || cloudAvailable : item.id!=='cloud' || cloudAvailable)
@@ -659,6 +679,12 @@ export function SettingsModal({
                     <button type="button" className="primary" onClick={onGuide}>{L(locale, '开始引导', 'Start walkthrough')}</button>
                   </div>
                   <UserGuide locale={locale} />
+                  <details className="help-licenses">
+                    <summary><FileText size={17}/>{L(locale,'许可与声明','Licenses and notices')}<ChevronDown size={14}/></summary>
+                    <a className="tool-btn" href={new URL('./fonts/MiSans-License.pdf', import.meta.url).href} download="MiSans-License.pdf">
+                      {L(locale,'MiSans 字体许可协议','MiSans font license')}<FileOutput size={14}/>
+                    </a>
+                  </details>
                 </section>
                 <section className="settings-card settings-stack">
                   <strong><Keyboard size={17}/>{L(locale,'常用快捷键','Keyboard shortcuts')}</strong>
@@ -668,12 +694,6 @@ export function SettingsModal({
                     <div className="section-head" key={key}>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl'} + {key}</kbd></div>)}
                 </section>
                 <UpdateSettings locale={locale} />
-                <small className="muted">
-                  {L(locale,'Pellucid 使用 MiSans 字体。','Pellucid uses the MiSans font.')}{' '}
-                  <a href={new URL('./fonts/MiSans-License.pdf', import.meta.url).href} download="MiSans-License.pdf">
-                    {L(locale,'字体许可协议','Font license')}
-                  </a>
-                </small>
               </div>}
               {tab === 'general' && <div className="settings-stack general-settings">
                   <div className="settings-card settings-rows">
@@ -892,10 +912,9 @@ export function SettingsModal({
                       ...(!isCliMode ? { aiBaseUrl: group && selectedEntry ? openCodeBase(catalogPlan, selectedEntry.protocol) : aiBaseUrl } : {}),
                       ...(group ? { aiOpenCodeModels: group } : {}),
                       aiModel,
+                      ...modelWindowPatch(),
                       aiVisionModel: trimmedVision,
-                      aiFavoriteModels,
                       aiReasoningEffort,
-                      aiContextChars,
                       searchProvider,
                       ...(clearSearchApiKey ? { searchApiKey: '' } : searchApiKey.trim() ? { searchApiKey: searchApiKey.trim() } : {}),
                       ...(!isCliMode
@@ -1041,8 +1060,7 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  <div className="settings-card settings-stack">
-                    {aiProtocol !== 'dsh-cli' && <>
+                  {aiProtocol !== 'dsh-cli' && <div className="settings-card settings-stack">
                     <div className="section-head">
                       <span className="field-title">{L(locale, '模型选择', 'Model Selection')}</span>
                       {aiProtocol !== 'codebuddy-cli' && <button
@@ -1340,19 +1358,7 @@ export function SettingsModal({
                       </div>
                     )}
                     {capHover && <CapabilityPopover model={capHover.model} rect={capHover.rect} locale={locale} />}
-                    </>}
-
-                    <div className="setting-slider">
-                      <div className="section-head">
-                        <label htmlFor="document-context-budget" className="field-title">{L(locale, '每次发送的资料字数上限', 'Document characters per request')}</label>
-                        <span className="mono tabular pill-readout">{aiContextChars.toLocaleString()} {L(locale, '字符', 'chars')}</span>
-                      </div>
-                      <input
-                        id="document-context-budget" type="range" min={4_000} max={120_000} step={2_000} value={aiContextChars}
-                        onChange={e => setAiContextChars(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
+                  </div>}
 
                   <div className="settings-card settings-stack">
                     <div className="section-head">

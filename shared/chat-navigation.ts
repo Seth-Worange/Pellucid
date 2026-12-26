@@ -10,6 +10,17 @@ export function firstVisibleTurn(rows: ArrayLike<Pick<Element, 'getBoundingClien
   return low;
 }
 
+// Keep the roving tab stop in sync without reconciling the entire rail on scroll.
+export function activateTurnTick(previous: HTMLButtonElement | null, next: HTMLButtonElement) {
+  if (previous === next) return;
+  if (previous) {
+    previous.tabIndex = -1;
+    previous.removeAttribute('aria-current');
+  }
+  next.tabIndex = 0;
+  next.setAttribute('aria-current', 'location');
+}
+
 export type NavTurn = {id?: string; question: string; answer: string; createdAt?: string};
 
 export function questionIndex(turns: readonly NavTurn[], pending?: string, replacing?: string) {

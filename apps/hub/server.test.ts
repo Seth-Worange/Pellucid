@@ -417,7 +417,7 @@ const selection = { exact: '中国茶叶与气候', prefix: '', suffix: '', star
 async function fixture(t: TestContext, answer?: HubOptions['answer'], options: Pick<HubOptions,'env'|'readQuota'> = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'pellucid-test-'));
   const token = randomUUID();
-  const hub = createHub({ dataDir, token, settingsToken:'desktop-settings', answer, vault: dataDir, maxContextChars: 10_000, ...options });
+  const hub = createHub({ dataDir, token, settingsToken:'desktop-settings', answer, vault: dataDir, ...options });
   t.after(async () => {
     await hub.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -2721,7 +2721,7 @@ test('reading agent invokes read_document_page and get_annotations_and_notes too
 
   const settingsToken = 's'.repeat(48);
   const token = 't'.repeat(48);
-  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch, maxContextChars: 4_000 });
+  const hub = createHub({ token, settingsToken, dataDir: dir, aiFetch: mockFetch });
   t.after(async () => { await hub.close(); await rm(dir, { recursive: true, force: true }); });
   const call = (url: string, payload?: Record<string, unknown>, method = payload === undefined ? 'GET' : 'POST') => hub.inject({
     method, url, payload, headers: { host: '127.0.0.1:37741', authorization: `Bearer ${token}`, 'x-pellucid-settings-token': settingsToken },

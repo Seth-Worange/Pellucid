@@ -1,3 +1,4 @@
+import { citationChars, metadataChars } from './context-budget.ts';
 import { preserveTableLayouts } from '../../shared/note-table.ts';
 import { cleanGeneratedNote, mergeNoteChanges, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
@@ -98,8 +99,10 @@ export function organizerContext(store: Store, reading: Reading, input: Question
     text: (item.kind === 'thought' ? '用户原话\n' : item.kind === 'answer' ? '已收录的 AI 回答\n' : '阅读素材\n')
       + item.text + (item.comment ? '\n' + (item.kind === 'answer' ? '提问：' : '用户原话：') + item.comment : ''),
   }));
-  if (citations.reduce((length, item) => length + item.text.length, 0) > maxChars) {
-    throw new HttpError(400, '所选素材超过模型上下文设置，请减少素材或调大上下文上限');
+  if (citations.reduce((length, item) => length + citationChars(item), 0) > maxChars) {
+    throw new HttpError(400, selection.locale === 'en'
+      ? 'Select fewer materials or choose a model with a larger context window.'
+      : '请减少所选素材，或换用上下文窗口更大的模型');
   }
   const imageAssets = [...new Set(chosen.flatMap(item => item.citation?.anchor?.imageAsset ?? []))];
   if (imageAssets.length > 4) throw new HttpError(400, '一次最多整理 4 张图片');
@@ -224,43 +227,49 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
   const prior = basis.citations ?? [];
   const key = ({ id: _id, ...rest }: Citation) => JSON.stringify(rest);
   const known = new Map(prior.map(c => [key(c), c.id]));
+  const included = new Set<string>();
   let next = Math.max(0, ...prior.map(c => Number(c.id.slice(1)) || 0));
   function add(c: Citation) {
     const identity = key(c);
     const id = known.get(identity) ?? 'E' + (++next);
     known.set(identity, id);
-    if (!citations.some(item => item.id === id)) citations.push({ ...c, id });
+    if (included.has(id)) return 0;
+    included.add(id);
+    citations.push({ ...c, id });
+    return citationChars(c);
   }
   const dialogueBudget = dialogue.length ? Math.min(3600, Math.floor(budget * (explicit.length ? 0.18 : 0.3))) : 0;
   let remaining = Math.floor(budget * 0.55) - dialogueBudget;
   const perItem = Math.max(90, Math.min(1800, Math.floor(remaining / Math.max(1, explicit.length))));
   for (const item of [...explicit].reverse()) {
     if (remaining <= 0) break;
+    const available = remaining - metadataChars(item.citation);
+    if (available <= 0) continue;
     const text = [item.comment && (item.kind === 'answer' ? '提问：' : '用户原话：') + item.comment,
-      (item.citation?.anchor?.chat?.part === 'answer' ? '聊天中标注的 AI 回答：' : item.citation?.anchor?.chat?.part === 'question' ? '聊天中标注的用户提问：' : item.kind === 'thought' ? '用户原话：' : item.kind === 'answer' ? '已收录的回答：' : '') + item.text].filter(Boolean).join('\n').slice(0, Math.min(remaining, perItem));
-    add({ ...(item.citation ?? { kind: 'insight', versionId: reading.source.versionId }), id: '', text });
-    remaining -= text.length;
+      (item.citation?.anchor?.chat?.part === 'answer' ? '聊天中标注的 AI 回答：' : item.citation?.anchor?.chat?.part === 'question' ? '聊天中标注的用户提问：' : item.kind === 'thought' ? '用户原话：' : item.kind === 'answer' ? '已收录的回答：' : '') + item.text].filter(Boolean).join('\n').slice(0, Math.min(available, perItem));
+    remaining -= add({ ...(item.citation ?? { kind: 'insight', versionId: reading.source.versionId }), id: '', text });
     if (item.kind === 'answer') {
       for (const ref of item.references?.slice(0, 3) ?? []) {
         if (remaining < 80) break;
-        const excerpt = ref.text.slice(0, Math.min(remaining, 280));
-        add({ ...ref, text: excerpt });
-        remaining -= excerpt.length;
+        const available = remaining - metadataChars(ref);
+        if (available <= 0) continue;
+        remaining -= add({ ...ref, text: ref.text.slice(0, Math.min(available, 280)) });
       }
     }
   }
   for (const item of dialogue) {
     const limit = Math.floor(dialogueBudget / dialogue.length);
     const ref = item.references?.[0];
-    const evidence = ref?.text.slice(0, Math.floor(limit * 0.32)) ?? '';
+    const evidence = ref?.text.slice(0, Math.max(0, Math.floor(limit * 0.32) - metadataChars(ref))) ?? '';
     const prompt = item.comment!.slice(0, Math.floor(limit * 0.4));
     const lead = '候选对话 ' + item.dialogue!.group + (item.dialogue!.adjacent ? '（相邻上下文）' : '') + ' · 提问 ' + prompt + '\nAI 解释（待核对）';
-    if (limit <= lead.length + evidence.length) continue;
+    const answerChars = limit - lead.length - evidence.length - (evidence ? metadataChars(ref) : 0);
+    if (answerChars <= 0) continue;
     add({ id: '', kind: 'insight', versionId: reading.source.versionId,
-      text: lead + trimToSentenceEnd(item.text, limit - lead.length - evidence.length) });
+      text: lead + trimToSentenceEnd(item.text, answerChars) });
     if (ref && evidence) add({ ...ref, text: evidence });
   }
-  remaining = budget - citations.reduce((sum, item) => sum + item.text.length, 0);
+  remaining = budget - citations.reduce((sum, item) => sum + citationChars(item), 0);
   const pdf = reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
   const documentCitations = [...document.citations];
   if (pdf && pdf.indexedPages > 60 && !input.organizer?.wholePdf) {
@@ -272,10 +281,11 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
   for (const c of documentCitations) {
     if (remaining <= 0) break;
     if (c.text.trim() === WEB_LIVE_ARCHIVE || c.text.trim() === PDF_PENDING_ARCHIVE) continue;
-    const text = c.text.slice(0, remaining);
+    const available = remaining - metadataChars(c);
+    if (available <= 0) continue;
+    const text = c.text.slice(0, available);
     const asset = /!\[[^\]\n]*\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "(?:width=\d{1,3}%)?(?: ?align=(?:left|center|right))?")?\)/.exec(text)?.[1];
-    add({ ...c, text, ...(asset && c.anchor && store.hasAsset(asset) ? { anchor: { ...c.anchor, imageAsset: asset } } : {}) });
-    remaining -= text.length;
+    remaining -= add({ ...c, text, ...(asset && c.anchor && store.hasAsset(asset) ? { anchor: { ...c.anchor, imageAsset: asset } } : {}) });
   }
   const imageAssets = [...new Set(citations.flatMap(c => c.anchor?.imageAsset ?? []))].slice(0, 4);
   if (!citations.length) throw new HttpError(400, '还没有可整理的正文，请先保存网页正文或添加批注');

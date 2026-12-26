@@ -658,6 +658,8 @@ svg { flex-shrink: 0; }
   content-visibility: auto;
   contain-intrinsic-size: auto 160px;
 }
+.chat-turn-slot[data-windowed] { content-visibility: visible; }
+.chat-turn-find { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-turn {
   display: flex;
   flex-direction: column;

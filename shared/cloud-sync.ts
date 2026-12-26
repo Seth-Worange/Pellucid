@@ -1,6 +1,24 @@
 import type { Plan } from './account.ts';
 
 export type OAuthProvider = 'google' | 'github';
+export type ConflictSide = {
+  text: string;
+  deleted: boolean;
+  purged?: boolean;
+  missing?: boolean;
+  collection?: string;
+};
+export type ConflictField = 'title' | 'note' | 'version' | 'annotations' | 'turns' | 'chat' |
+  'insights' | 'knowledge_cards' | 'reading_materials' | 'organizer' | 'collection' | 'position' |
+  'pinned' | 'meta' | 'drawing' | 'pdf' | 'image' | 'trash';
+export type ConflictChange = { field: ConflictField; local?: string; cloud?: string };
+export type ConflictPreview = {
+  local: ConflictSide;
+  cloud: ConflictSide & { invalid?: boolean };
+  changes?: ConflictChange[];
+  total?: number;
+  issue?: 'incomplete' | 'unsupported';
+};
 export type LoginIdentity = {
   provider: OAuthProvider;
   emailHint?: string;
@@ -113,6 +131,6 @@ export interface CloudStatus {
   includeWeb?: boolean;
   lastSync?: number;
   error?: 'network' | 'login' | 'configuration' | 'binding' | 'file' | 'paused' | 'credential' | 'textLimit' | 'rateLimit';
-  conflicts: { key:string; title:string; rev:number; generation:number; sourceRev?:number }[];
+  conflicts: { key:string; title:string; rev:number; generation:number; sourceRev?:number; unreadable?:0|1 }[];
   received: number;
 }

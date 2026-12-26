@@ -17,13 +17,15 @@ import { openCodePlan } from '../../shared/opencode.ts';
 import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { requestsNoteAddition, selectionOnly } from '../../shared/note-assist.ts';
+import { conversationPage } from './evidence-text.ts';
 import { readingNoteFocus, indexNote, sourceChunks, extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { exportMarkdown } from './export.ts';
 import { openCodex, readCodexQuota, scanLocalAiProviders } from './local-ai.ts';
 import { createUsageReader } from './cli-usage.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, claimAutoNote, draftReadingNote, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
-import { writeWholePdfNote } from './pdf-note.ts';
+import { citationChars, imageCount, materialBudget } from './context-budget.ts';
+import { pdfNoteBudget, writeWholePdfNote } from './pdf-note.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, cleanChatTitle, decodeImageAsset, hash, HttpError, openStore } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
@@ -201,7 +203,7 @@ const settingsPatch = z.object({
   })).max(500).optional(),
   aiReasoningEffort: reasoningEffort.optional(),
   aiKey: z.string().max(512).optional(),
-  aiContextChars: z.number().int().min(4_000).max(120_000).optional(),
+  aiModelContextWindow: z.number().int().positive().nullable().optional(),
   vault: z.string().max(2_048).optional(),
   typoraDirectory: z.string().max(2_048).optional(),
   noteDestination: z.enum(NOTE_DESTINATIONS).optional(),
@@ -270,7 +272,6 @@ export interface HubOptions {
   vault?: string;
   answer?: Answer;
   ocr?: OcrFormula;
-  maxContextChars?: number;
   workbenchDir?: string;
   notion?: NotionConfig;
   parserUrl?: string;
@@ -307,23 +308,43 @@ export function createHub(options: HubOptions) {
       || !pdf?.textPages || pdf.indexedPages !== pdf.totalPages)) {
       throw new HttpError(409, '整份整理需要等待 PDF 索引完成，且至少有一页可检索文字');
     }
-    const canRetrieve = (input.mode ?? 'qa') === 'qa' && input.includeDocument !== false
-      && !input.excludeCitationIds?.length;
-    // This is an evidence budget in characters, not a tokenizer. Keep the
-    // original ceiling for unknown models and leave room for tools on small ones.
-    const window=runtime.contextWindow(input.model?.trim());
-    const focused=input.selection?.exact && /翻译|润色|改写|translate|rephrase|proofread/iu.test(input.question);
-    const initialBudget = canRetrieve ? Math.min(runtime.maxContextChars, focused ? 6_000 : 12_000,
-      window && window<=16_384 ? Math.max(4000,Math.floor(window/2)) : 12_000) : runtime.maxContextChars;
-    const context = input.mode === 'synthesize' && input.organizer
-      ? (input.organizer.readingNote ? readingNoteContext(store, reading, input, runtime.maxContextChars) : organizerContext(store, reading, input, runtime.maxContextChars).context)
-      : prepareContext(store, reading, input, initialBudget, undefined, document, hasImage);
+    const draft = input.noteDraft;
+    const note = reading.note ?? '';
+    const reserve = draft?.mode === 'replace' ? note.length : draft?.mode === 'append' ? Math.min(2500, note.length) : 0;
+    function budget(images: number) {
+      const capacity = materialBudget(runtime.contextWindow(input.model, images > 0), input.question, images);
+      if (draft?.mode === 'replace' && reserve > capacity)
+        throw new HttpError(400, '笔记较长，请选中要修改的部分再发送');
+      return pdf ? pdfNoteBudget(capacity, input.organizer?.locale === 'en') : capacity;
+    }
+    function plan(maxChars: number) {
+      if (input.mode === 'synthesize' && input.organizer && !input.organizer.readingNote) {
+        return { ...organizerContext(store, reading, input, maxChars), maxChars };
+      }
+      const context = input.mode === 'synthesize' && input.organizer?.readingNote
+        ? readingNoteContext(store, reading, input, maxChars)
+        : prepareContext(store, reading, input, Math.max(0, maxChars - reserve), undefined, document, hasImage);
+      return { context, maxChars, materials: undefined };
+    }
+    const images = imageCount(input);
+    let result = plan(budget(images));
+    // History and organizer materials can supply implicit images. Only rebuild
+    // when that changes the available capacity and the current plan won't fit.
+    if (result.context.imageAssets.length > images) {
+      const reduced = budget(result.context.imageAssets.length);
+      const { citations, history, previousNote } = result.context;
+      const used = reserve + (previousNote?.length ?? 0) + citations.reduce((n, c) => n + citationChars(c), 0)
+        + history.reduce((n, h) => n + h.question.length + h.answer.length, 0);
+      if (reduced < result.maxChars && (used > reduced || pdf)) result = plan(reduced);
+    }
+    const { context, materials, maxChars } = result;
+    if (draft && draft.mode !== 'selection') context.previousNote = draft.mode === 'replace' ? note : note.slice(-Math.min(2500, maxChars));
     const { key, ...delivery } = runtime.delivery;
     const livePageKey = !readingNoteFocus(reading,input) && input.includeDocument !== false && reading.source.kind === 'web' && input.livePage?.text.trim() ? hash(sourceUrl(input.livePage.url)) : undefined;
-    return {
+    return { materials, maxChars, pdf, context: {
       ...context, delivery: { ...delivery, key: hash(key), livePageKey },
       hash: hash(JSON.stringify([context.hash, runtime.modelScope, input.model, input.reasoningEffort, pdf?.digest])),
-    };
+    } };
   }
 
   app.addHook('onClose', async () => { await cloud.close(); store.db.close(); });
@@ -470,6 +491,7 @@ export function createHub(options: HubOptions) {
           clearTimeout(timer);
           timer = setTimeout(expire, STREAM_IDLE_MS);
           if (typeof rawChunk !== 'string' && rawChunk.kind === 'usage') {
+            if (sampleId) runtime.observeWindow(scope, (reply.request.body as Question).model, rawChunk.usage.context?.limit);
             const usage = sampleId ? cliUsage.record(sampleId, scope, rawChunk.usage) : rawChunk.usage;
             yield sse({ type: 'usage', usage });
             continue;
@@ -697,7 +719,7 @@ export function createHub(options: HubOptions) {
       const task=collectionQuestion.parse(request.body);
       const {signal,cleanup}=requestAbortSignal(reply);
       try {
-        const {input,context,evidence}=await prepareResearch(store,task,runtime.maxContextChars,signal);
+        const {input,context,evidence}=await prepareResearch(store,task,materialBudget(runtime.contextWindow(task.model),task.question),signal);
         return streamAI(reply,context.sourceId,signal=>answer(input,context,signal),
           (full,_thinking,_extra,durationMs)=>({type:'done',note:full.trim(),evidence,durationMs}));
       } finally { cleanup(); }
@@ -833,7 +855,7 @@ export function createHub(options: HubOptions) {
       });
       const source = { id: randomUUID(), kind: 'web' as const, title: livePage?.title || 'Temporary chat',
         url: livePage?.url || 'about:blank', versionId: randomUUID() };
-      const context = aiContext({ source, annotations: [], insights: [], turns: [], note: null, noteRevision: 0 }, input, undefined, name => supplied.has(name));
+      const { context } = aiContext({ source, annotations: [], insights: [], turns: [], note: null, noteRevision: 0 }, input, undefined, name => supplied.has(name));
       const web = !!context.toolScope?.web;
       context.toolScope = { web, document: false, library: false, notes: false };
       const tools: AgentTools | undefined = web ? {
@@ -1277,8 +1299,9 @@ export function createHub(options: HubOptions) {
       api.post('/context', request => {
         if (!runtime.answer) throw new HttpError(503, '请先在设置中配置模型');
         const sourceId = id(request);
-        const reading = store.reading(sourceId);
-        return aiContext(reading, resolveQuestion(restoreTurnSelection(questionFields.parse(request.body), reading)));
+        const parsed = questionFields.parse(request.body);
+        const reading = store.readingForQuestion(sourceId, parsed);
+        return aiContext(reading, resolveQuestion(restoreTurnSelection(parsed, reading))).context;
       });
       api.post('/ask', (request, reply) => {
         const answer = runtime.answer;
@@ -1286,13 +1309,13 @@ export function createHub(options: HubOptions) {
         const parsed = askRequest.parse(request.body);
         if (parsed.cliUsage || parsed.noteDraft || parsed.generateImage) requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const sourceId = id(request);
-        const reading = store.reading(sourceId);
+        const reading = store.readingForQuestion(sourceId, parsed);
         const input = resolveQuestion(restoreTurnSelection(parsed, reading));
         if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
         const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
-        const existing = sessionTurns.find(turn => turn.id === input.id);
+        const existing = store.existingTurn(sourceId, input);
         if (existing?.question === input.question && !input.replaceTurnId) return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
-        if (existing || store.hasTurn(input.id)) throw new HttpError(409, '该问答标识已被使用');
+        if (existing) throw new HttpError(409, '该问答标识已被使用');
         if (input.replaceTurnId && !input.ephemeral && !sessionTurns.some(turn => turn.id === input.replaceTurnId)) {
           throw new HttpError(404, '找不到要更新的问答记录');
         }
@@ -1327,12 +1350,8 @@ export function createHub(options: HubOptions) {
           if (draft.mode==='selection' && (!input.selection?.note || input.selection.additional?.length || !input.selection.exact ||
             reading.note?.slice(input.selection.start,input.selection.start+input.selection.exact.length)!==input.selection.exact))
             throw new HttpError(409,'选区已更改，请重新选择');
-          if (draft.mode==='replace' && (reading.note?.length ?? 0)>runtime.maxContextChars)
-            throw new HttpError(400,'笔记较长，请选中要修改的部分再发送');
         }
-        const context = aiContext(reading, input, document);
-        if (draft && draft.mode!=='selection') context.previousNote=draft.mode==='replace'
-          ? reading.note ?? '' : (reading.note ?? '').slice(-2500);
+        const { context } = aiContext(reading, input, document);
         if (input.contextHash && context.hash !== input.contextHash) throw new HttpError(409, '资料已更新，请重新发送');
         const images = context.imageAssets.map(name => {
           const image = store.readAssetDataUrl(name);
@@ -1350,19 +1369,17 @@ export function createHub(options: HubOptions) {
         if (!noteFocus && activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
+        const previous = !input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length
+          ? store.conversationReader(sourceId, input.sessionId, priorTurns) : undefined;
         const agentTools: AgentTools = {
           ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
             stageNote(markdown: string) { noteAddition ??= markdown; },
           } : {}),
-          ...(!input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length ? {
+          ...(previous ? {
             readConversation(turnsBack: number, offset: number) {
-              const turn = priorTurns.at(-turnsBack);
+              const turn = previous(turnsBack);
               if (!turn) return;
-              const text = turn.answer.slice(offset, offset + 5000).replace(/\[([EW]\d+)\]/g, (_ref, key: string) => {
-                const c = turn.citations.find(item => item.id === key);
-                return c?.url ? ' (' + c.url + ')' : c?.anchor?.page ? '（第 ' + c.anchor.page + ' 页）' : '';
-              });
-              return { question: turn.question, text, more: offset + 5000 < turn.answer.length };
+              return conversationPage(turn, offset);
             },
           } : {}),
           runtimeMeta: {
@@ -1493,6 +1510,8 @@ export function createHub(options: HubOptions) {
         }).parse(request.body);
         const source=store.source(id(request)), answer=runtime.answer;
         if (!answer) throw new HttpError(503,'请先配置模型');
+        if (text.length > materialBudget(runtime.contextWindow(model), instruction))
+          throw new HttpError(400, '选文超出当前模型的上下文容量，请缩短选文或切换模型');
         const input:Question={id:randomUUID(),question:instruction,model,reasoningEffort,
           selection:{exact:text,start:0,prefix:'',suffix:'',pageHash:'0000000000000000',note:true}};
         return streamAI(reply,source.id+':note-ai',signal=>answer(input,{
@@ -1517,6 +1536,8 @@ export function createHub(options: HubOptions) {
         const input: Question = { id: randomUUID(), mode: 'synthesize', question: locale === 'en'
           ? 'Condense only the supplied chat excerpt into a short standalone note in English. Preserve useful details. Omit a title, preamble and citation markers.'
           : '把这段聊天选文整理成可直接插入笔记的一小段。保留关键判断、数字和条件，不扩写整篇文章，省去标题、开场白和引用位置。' };
+        if (text.length > materialBudget(runtime.contextWindow(), input.question))
+          throw new HttpError(400, '选文超出当前模型的上下文容量，请缩短选文或切换模型');
         return streamAI(reply, source.id + ':note-excerpt', signal => answer(input, {
           sourceId: source.id, versionId: source.versionId, title: source.title, hash: '', history: [], imageAssets: [],
           citations: [{ id: 'E1', kind: 'selection', versionId: source.versionId, text }],
@@ -1529,20 +1550,16 @@ export function createHub(options: HubOptions) {
         const mode = parsed.mode === 'distill' ? 'distill' as const : 'synthesize' as const;
         const input = { ...parsed, mode };
         const sourceId = id(request);
-        const reading = store.reading(sourceId);
-        const context = aiContext(reading, input);
+        const reading = store.readingForQuestion(sourceId, input);
+        const { context, maxChars, materials: selected, pdf: wholePdf } = aiContext(reading, input);
         if (mode === 'distill' && !context.turnIds?.length) throw new HttpError(400, '请先完成问答再提炼知识卡');
         if (context.hash !== input.contextHash) throw new HttpError(409, '上下文已更新，请重新预览');
-        const selected = mode === 'synthesize' && input.organizer && !input.organizer.readingNote
-          ? organizerContext(store, reading, input, runtime.maxContextChars).materials : undefined;
         const images = selected || input.organizer?.readingNote ? context.imageAssets.map(asset => {
           const data = store.readAssetDataUrl(asset);
           if (!data) throw new HttpError(409, '找不到所选图片，请重新选择素材');
           return data;
         }) : undefined;
-        const wholePdf = input.organizer?.wholePdf ? store.pdfIndex(reading.source.versionId) : undefined;
         const isReadingNote = mode === 'synthesize' && input.organizer?.readingNote;
-        const maxChars = runtime.maxContextChars;
         const modelScope = runtime.modelScope;
         return streamAI(reply, isReadingNote ? sourceId + ':reading-note' : sourceId, signal => {
           if (!isReadingNote) return answer(input, context, signal, images);

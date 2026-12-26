@@ -17,7 +17,15 @@ export function createChatPreview() {
   return {
     subscribe(listener: () => void) {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+        // A hidden panel can resume before its last buffered paint was due.
+        if (!listeners.size && timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+          published = current;
+        }
+      };
     },
     getSnapshot: () => published,
     append(kind: 'thinking' | 'delta', token: string) {

@@ -286,6 +286,207 @@ test('new libraries exclude conversations in both directions without deleting ex
   assert.equal(a.store.db.prepare('SELECT 1 FROM sync_conflicts').get(),undefined);
 });
 
+test('different AI titles do not strand concurrent conversations or override manual edits',async t=>{
+  const a=library(t), b=library(t), {rpc,rows}=service();
+  const {id}=a.store.createNote('Shared');
+  const session=a.store.createChatSession(id);
+  const other=a.store.createChatSession(id);
+  a.store.saveTurn(id,{id:randomUUID(),sessionId:other,question:'Existing question',answer:'Reply',citations:[]});
+  for (const side of [a,b]) {
+    side.sync.enable('one',false,true);
+    await side.sync.sync(rpc);
+  }
+  for (const [side,label] of [[a,'A'],[b,'B']] as const) {
+    side.store.saveAutomaticProjectTitle(id,'Project '+label);
+    side.store.saveAutomaticChatTitle(id,other,'Same summary');
+    for (const sessionId of [undefined,session]) {
+      const turn={id:randomUUID(),sessionId,question:label,answer:'Answer '+label,citations:[],
+        model:'device-model-'+label,apiKey:'device-key-'+label,createdAt:'2026-10-01T00:00:0'+(side===a?'1':'2')+'.000Z'};
+      side.store.saveTurn(id,turn);
+      side.store.saveAutomaticChatTitle(id,sessionId,'Summary '+label);
+    }
+  }
+  b.store.renameChatSession(id,session,'My title');
+  b.store.renameChatSession(id,other,'Other title');
+  await a.sync.sync(rpc); await b.sync.sync(rpc); await a.sync.sync(rpc);
+  assert.doesNotMatch(JSON.stringify(rows.get(id)),/device-model-|device-key-/);
+  for (const side of [a,b]) {
+    assert.equal(side.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+    assert.equal(side.store.reading(id).turns.length,5);
+    const [project]=side.store.listChatProjects(id);
+    assert.equal(project.title,'Project A');
+    assert.equal(project.conversations.find(c=>c.id===session)?.title,'My title');
+    assert.equal(project.conversations.find(c=>c.id===other)?.title,'Other title');
+    assert.equal(project.conversations.find(c=>!c.id)?.title,'Summary A');
+  }
+  a.store.renameChatSession(id,session,'User A');
+  b.store.renameChatSession(id,session,'User B');
+  await a.sync.sync(rpc); await b.sync.sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT key FROM sync_conflicts').get()?.key,id);
+  assert.equal(b.store.listChatProjects(id)[0].conversations.find(c=>c.id===session)?.title,'User B');
+});
+
+test('independent captures backfill conversations even with different automatic titles on the same URL',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/paper',title:'Shared',markdown:'Document'};
+  for (const [side,label] of [[a,'A'],[b,'B']] as const) {
+    const {id,versionId}=side.store.capture(item);
+    side.store.saveTurn(id,{id:randomUUID(),question:label,answer:'Answer [E12]',
+      citations:[{id:'E12',kind:'document',text:'Document',versionId}]});
+    side.store.saveAutomaticChatTitle(id,undefined,'Summary '+label);
+    side.store.saveAutomaticProjectTitle(id,'Project '+label);
+    side.sync.enable('one',false,true);
+    await side.sync.sync(rpc);
+  }
+  await a.sync.sync(rpc);
+  assert.equal([...rows.values()].filter(r=>r.body.meta).length,1);
+  for (const side of [a,b]) {
+    assert.equal(side.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+    const [project]=side.store.listChatProjects();
+    const reading=side.store.reading(project.sourceId);
+    assert.deepEqual(reading.turns.map(row=>row.question).sort(),['A','B']);
+    for (const turn of reading.turns) assert.equal(turn.citations[0].versionId,reading.source.versionId);
+  }
+});
+
+test('an upgrade retries a rejected conversation past the cursor without losing later local edits',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const {id,versionId}=a.store.capture({url:'https://example.org/chat',title:'Shared',markdown:'Private archive'});
+  for (const side of [a,b]) {
+    side.sync.enable('one',true,true,side===a);
+    await side.sync.sync(rpc);
+  }
+  const anchor={exact:'Text',prefix:'',suffix:'',start:0,pageHash:'0'.repeat(16)};
+  const turnId=randomUUID();
+  a.store.saveTurn(id,{id:turnId,question:'Question',answer:'Answer [E12]',durationMs:600,
+    selection:{...anchor,additional:[anchor]},citations:[{id:'E12',kind:'document',text:'Text',versionId}]});
+  a.store.reviseTurn(id,turnId,{question:'Follow-up',answer:'Answer [E21] [E23]',durationMs:320,
+    citations:['E21','E23'].map(id=>({id,kind:'document',text:'Text',versionId}))});
+  await a.sync.sync(rpc);
+  const {rev}=rows.get(id)!;
+  // A client that did not recognize multiple attachments kept no unprojected content.
+  b.store.db.prepare('INSERT INTO sync_conflicts(key,rev,remote) VALUES(?,?,?)').run(id,rev,JSON.stringify({invalid:''}));
+  b.store.db.prepare('UPDATE sync_state SET cursor=?').run(rev);
+  b.store.saveNote(id,'My offline edit',0);
+  const upgraded=replica(b.store);
+  let reads=0;
+  rpc.readDelta=async ([request],chats,web)=>{
+    assert.equal(request.key,id);
+    assert.equal(chats,true);
+    assert.equal(web,false);
+    reads++;
+    const body={...rows.get(id)!.body};
+    const version='version:'+versionId;
+    delete body[version];
+    return [{key:id,rev,body,same:[],hidden:[version],total:Object.keys(body).length+1}];
+  };
+  await upgraded.sync(rpc);
+  await upgraded.sync(rpc);
+  assert.equal(reads,1);
+  assert.equal(b.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+  assert.deepEqual(b.store.reading(id).turns,a.store.reading(id).turns);
+  assert.equal(b.store.archive(id,versionId),WEB_LIVE_ARCHIVE);
+  assert.equal(rows.get(id)?.body['version:'+versionId],'Private archive');
+  assert.equal(rows.get(id)?.body.note,'My offline edit');
+  assert.equal(upgraded.pending(),0);
+});
+
+test('a legacy read failure catches up a partially synced conversation without rewriting its cloud copy',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const {id}=a.store.capture({url:'https://example.org/article',title:'Article',markdown:'Archive'});
+  const append=(start:number,end:number)=>{
+    for (let i=start;i<end;i++) a.store.saveTurn(id,{id:randomUUID(),question:'Question '+i,
+      answer:'Answer '+i,citations:[],...(i>=11 ? {durationMs:100+i} : {})});
+  };
+  append(0,8);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false,true,false);
+    await side.sync.sync(rpc);
+  }
+  assert.equal(b.store.reading(id).turns.length,8);
+  append(8,27);
+  a.store.saveNote(id,'New cloud note',0);
+  await a.sync.sync(rpc);
+  const {rev,body}=rows.get(id)!;
+  b.store.db.prepare('INSERT INTO sync_conflicts(key,rev,remote) VALUES(?,?,?)').run(id,rev,'{"invalid":""}');
+  b.store.db.prepare('UPDATE sync_state SET cursor=?').run(rev);
+  const upgraded=replica(b.store);
+  const reads:Rpc=async(op,args)=>{
+    assert.notEqual(op,'push');
+    return rpc(op,args);
+  };
+  await upgraded.sync(reads);
+  assert.equal(b.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+  const turns=b.store.reading(id).turns;
+  assert.equal(turns.length,27);
+  assert.equal(turns.filter(t=>t.durationMs!==undefined).length,16);
+  assert.deepEqual(new Set(turns.map(t=>t.id)),new Set(a.store.reading(id).turns.map(t=>t.id)));
+  assert.equal(b.store.noteVersion(id).body,body.note);
+  assert.equal(upgraded.pending(),0);
+});
+
+test('recovering a rejected conversation follows the shared URL while keeping local citation targets',async t=>{
+  const a=library(t),b=library(t),{rpc,rows}=service();
+  const item={url:'https://example.org/mapped',title:'Article',markdown:'Text'};
+  const left=a.store.capture(item),right=b.store.capture(item);
+  for (const side of [a,b]) {
+    side.sync.enable('one',false,true);
+    await side.sync.sync(rpc);
+  }
+  a.store.saveTurn(left.id,{id:randomUUID(),question:'Question',answer:'Reply [E1]',
+    citations:[{id:'E1',kind:'document',text:'Text',sourceId:left.id,versionId:left.versionId}]});
+  await a.sync.sync(rpc);
+  const {rev}=rows.get(left.id)!;
+  b.store.db.prepare('INSERT INTO sync_conflicts(key,rev,remote) VALUES(?,?,?)').run(right.id,rev,JSON.stringify({invalid:''}));
+  b.store.db.prepare('UPDATE sync_state SET cursor=?').run(rev);
+  await replica(b.store).sync(rpc);
+  assert.equal(b.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+  assert.equal(rows.has(right.id),false);
+  const [citation]=b.store.reading(right.id).turns[0].citations;
+  assert.equal(citation.sourceId,right.id);
+  assert.equal(citation.versionId,right.versionId);
+});
+
+test('invalid cloud turns cannot be applied or overwritten and are retried only on request',async t=>{
+  for (const web of [false,true]) {
+    const a=library(t),b=library(t),{rpc,rows}=service();
+    const {id}=a.store.createNote('Shared');
+    for (const side of [a,b]) {
+      side.sync.enable('one',false,true,web);
+      await side.sync.sync(rpc);
+    }
+    const turn=randomUUID();
+    a.store.saveTurn(id,{id:turn,question:'Question',answer:'Reply',citations:[]});
+    await a.sync.sync(rpc);
+    const {body,rev}=rows.get(id)!;
+    const key='turns:'+turn, valid=body[key];
+    body[key]=JSON.stringify({...JSON.parse(valid),unknownProviderConfig:'untrusted field'});
+    let reads=0;
+    const observe:Rpc=async(op,args)=>{
+      if (op==='read') reads++;
+      return rpc(op,args);
+    };
+    await b.sync.sync(observe,undefined,undefined,true);
+    b.store.saveNote(id,'My note',0);
+    await b.sync.sync(observe);
+    assert.equal(reads,1);
+    assert.deepEqual(b.store.reading(id).turns,[]);
+    assert.equal(b.store.db.prepare('SELECT remote FROM sync_conflicts WHERE key=?').get(id)?.remote,'{"unsupported":""}');
+    assert.equal(rows.get(id)?.body.note,undefined);
+    const generation=Number(b.store.db.prepare('SELECT generation FROM sync_outbox WHERE key=?').get(id)?.generation);
+    for (const choice of ['local','cloud'] as const) {
+      assert.throws(()=>b.sync.resolve(id,rev,generation,choice),/云端数据格式异常/);
+    }
+    // The same revision can become readable after a protocol upgrade.
+    body[key]=valid;
+    await b.sync.sync(observe,undefined,undefined,true);
+    assert.equal(reads,2);
+    assert.deepEqual(b.store.reading(id).turns,a.store.reading(id).turns);
+    assert.equal(rows.get(id)?.body.note,'My note');
+    assert.equal(b.store.db.prepare('SELECT key FROM sync_conflicts').get(),undefined);
+  }
+});
+
 test('a reading-only device preserves shared images and hidden annotation versions, and purges the whole document',async t=>{
   const a=library(t), b=library(t), c=library(t), {rpc,rows}=service();
   const image='d'.repeat(64)+'.png';

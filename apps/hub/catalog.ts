@@ -31,6 +31,8 @@ const summaryColumns = `s.id, s.kind, s.url, s.title, s.versionId, s.parse_statu
 export function openCatalog(db: DatabaseSync) {
   // FTS returns version IDs. Without this index every hit scans the library.
   db.exec('CREATE INDEX IF NOT EXISTS sources_live_version ON sources(versionId) WHERE deleted_at IS NULL');
+  // SQLite scans this index backwards, including rowid, and can stop after the first page.
+  db.exec('CREATE INDEX IF NOT EXISTS sources_live_order ON sources(pinned, updated_at) WHERE deleted_at IS NULL');
   const count = db.prepare('SELECT COUNT(*) AS n FROM sources WHERE deleted_at IS NULL');
 
   function listSources(query?: string, kind?: string, fullLibrary = false): SourceSummary[] {
@@ -110,12 +112,14 @@ export function openCatalog(db: DatabaseSync) {
     if (type === 'sources') where += " AND s.url NOT LIKE 'local://note/%'";
     const anchorFilter = type === 'notes' ? " AND (s.url LIKE 'local://note/%' OR json_extract(a.anchor, '$.note') = 1)"
       : type === 'sources' ? " AND coalesce(json_extract(a.anchor, '$.note'), 0) = 0" : '';
+    // Keep recency first and break ties in catalog order before limiting matches.
+    const sourceOrder = 's.updated_at DESC, s.pinned DESC, s.rowid DESC';
 
     const annRows = db.prepare(`
       SELECT a.id AS annotationId, a.source_id AS sourceId, a.anchor, a.comment, s.title, s.kind
       FROM annotations a JOIN sources s ON s.id = a.source_id
       WHERE ${where}${anchorFilter} AND (json_extract(a.anchor, '$.exact') LIKE ? ESCAPE '\\' OR a.comment LIKE ? ESCAPE '\\')
-      ORDER BY s.updated_at DESC LIMIT 12
+      ORDER BY ${sourceOrder}, a.rowid ASC LIMIT 12
     `).all(...params, like, like) as Array<{ annotationId: string; sourceId: string; anchor: string; comment: string; title: string; kind: Source['kind'] }>;
     for (const row of annRows) {
       const anchor = JSON.parse(row.anchor);
@@ -130,7 +134,7 @@ export function openCatalog(db: DatabaseSync) {
       SELECT n.source_id AS sourceId, n.body, s.title, s.kind
       FROM notes n JOIN sources s ON s.id = n.source_id
       WHERE ${where} AND n.body LIKE ? ESCAPE '\\'
-      ORDER BY s.updated_at DESC LIMIT 8
+      ORDER BY ${sourceOrder} LIMIT 8
     `).all(...params, like) as Array<{ sourceId: string; body: string; title: string; kind: Source['kind'] }>;
     for (const row of noteRows) {
       hits.push({ sourceId: row.sourceId, title: row.title, kind: row.kind, hitKind: 'note', snippet: excerptAround(row.body, term) });

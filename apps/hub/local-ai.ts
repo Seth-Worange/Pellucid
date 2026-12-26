@@ -5,6 +5,7 @@ import { codexSession } from './codex-session.ts';
 import { execFile, spawn } from 'node:child_process';
 import desktop from '../desktop/package.json' with { type: 'json' };
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -163,13 +164,56 @@ export function knownCodexModels(): ModelOption[] | undefined {
   return recentCodexCatalog()?.models;
 }
 
+export function knownCodexContextWindow(model?: string): number | undefined {
+  const catalog = recentCodexCatalog();
+  const id = model?.trim() || catalog?.defaultModel;
+  return id ? catalog?.models.find(item => item.id === id)?.capabilities?.contextWindow : undefined;
+}
+
+function codexWindow(item: Record<string, unknown>) {
+  const size = item.contextWindow ?? item.context_window;
+  const percent = item.effectiveContextWindowPercent ?? item.effective_context_window_percent ?? 100;
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 ||
+      typeof percent !== 'number' || !Number.isInteger(percent) || percent <= 0 || percent > 100) return;
+  return Math.floor(size * percent / 100) || undefined;
+}
+
+// Some app-server versions omit window sizes from model/list. Only supplement
+// those exact, visible models after discovery. Never use the cache as a catalog.
+async function supplementCodexWindows(models: ModelOption[], home: string) {
+  const missing = new Map(models.filter(m => !m.capabilities?.contextWindow).map(m => [m.id, m]));
+  if (!missing.size) return;
+  try {
+    const path = join(home, 'models_cache.json');
+    const info = await lstat(path);
+    if (!info.isFile() || !info.size || info.size > 4 * 1024 * 1024) return;
+    // Keep the read bounded even if Codex is replacing its cache during discovery.
+    const file = await open(path, 'r');
+    const data = Buffer.alloc(info.size + 1);
+    try {
+      if ((await file.read(data)).bytesRead !== info.size) return;
+    } finally { await file.close(); }
+    const entries = JSON.parse(data.toString('utf8', 0, info.size))?.models;
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      const model = missing.get(entry?.slug);
+      if (!model?.capabilities) continue;
+      const window = codexWindow(entry);
+      if (window) {
+        model.capabilities.contextWindow = window;
+        missing.delete(model.id);
+      }
+    }
+  } catch { /* A missing or incomplete cache must not invalidate model/list. */ }
+}
+
 async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<CodexCatalog> {
   const env = await cliEnv();
   signal.throwIfAborted();
   const child = spawnCli(bin, ['app-server'], { cwd: homedir(), env });
   const lines = createInterface({ input: child.stdout });
   child.stderr.resume();
-  return new Promise((resolve, reject) => {
+  const catalog = await new Promise<CodexCatalog>((resolve, reject) => {
     const models = new Map<string, ModelOption>();
     const cursors = new Set<string>();
     let defaultModel: string | undefined;
@@ -234,8 +278,10 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
           const supported = item.supportedReasoningEfforts as Array<{ reasoningEffort?: unknown } | null> | undefined;
           const efforts = Array.isArray(supported) ? readEfforts(supported.map(value => value?.reasoningEffort)) : undefined;
           const modalities = Array.isArray(item.inputModalities) ? item.inputModalities : ['text', 'image'];
+          const contextWindow = codexWindow(item);
           models.set(id, { id, label: typeof item.displayName === 'string' ? item.displayName : id, capabilities: {
             text: modalities.includes('text'), vision: modalities.includes('image'),
+            ...(contextWindow && { contextWindow }),
             ...(efforts ? { reasoning: Boolean(efforts.length), reasoningEfforts: efforts } : {}),
           } });
           if (item.isDefault === true) defaultModel = id;
@@ -254,6 +300,9 @@ async function queryCodexCatalog(bin: string, signal: AbortSignal): Promise<Code
     });
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pellucid', title: 'Pellucid', version: desktop.version } } });
   });
+  await supplementCodexWindows(catalog.models, env.CODEX_HOME || join(homedir(), '.codex'));
+  signal.throwIfAborted();
+  return catalog;
 }
 
 async function codexCatalog(bin: string, signal: AbortSignal) {

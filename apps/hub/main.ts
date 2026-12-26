@@ -25,7 +25,6 @@ const settingsToken = loadToken('settings-token');
 const preview = Boolean(process.send) && process.argv.includes('--pellucid-preview');
 const hub = new URL(preview ? PREVIEW_HUB_URL : HUB_URL);
 const vault = process.env.PELLUCID_VAULT?.trim();
-const maxContextChars = Number(process.env.PELLUCID_AI_CONTEXT_CHARS) || undefined;
 const workbenchDir = process.env.PELLUCID_WORKBENCH_DIR
   ? resolve(process.env.PELLUCID_WORKBENCH_DIR)
   : resolve(import.meta.dirname, '../desktop/dist');
@@ -63,7 +62,6 @@ const app = createHub({
   settingsToken,
   dataDir,
   vault: vault ? resolve(vault) : undefined,
-  maxContextChars,
   workbenchDir,
   env: process.env,
 });

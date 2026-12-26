@@ -5,8 +5,8 @@ import {
   AI_PROTOCOLS, CLI_DEFAULT_MODEL_LABELS, CLI_PROVIDER_LABELS, NOTE_DESTINATIONS, isCliProtocol, translatorNeedsKey,
   type TranslatorProvider, type AiProtocol, type HubSettingsPatch, type HubSettingsView, type HubStatus, type ModelOption, type NoteDestination, type ReasoningEffort, type WebSearchProvider,
 } from '../../shared/protocol.ts';
-import { defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
-import { knownCodexModels, knownDoubaoModels } from './local-ai.ts';
+import { answerModel, defaultBaseUrlForProtocol, inferModelCapabilities, modelFromConfig, ocrFromConfig, type Answer, type OcrFormula } from './ai.ts';
+import { knownCodexContextWindow, knownCodexModels, knownDoubaoModels } from './local-ai.ts';
 import type { NotionConfig } from './notion.ts';
 import { zoteroRoot } from './zotero.ts';
 import { HttpError, replaceFile } from './store.ts';
@@ -28,7 +28,7 @@ interface StoredSettings {
   aiReasoningEffort?: ReasoningEffort;
   aiKey?: string;
   aiKeyEndpoint?: string;
-  aiContextChars?: number;
+  aiModelContextWindow?: number;
   vault?: string;
   typoraDirectory?: string;
   noteDestination?: NoteDestination;
@@ -46,7 +46,6 @@ export interface RuntimeDefaults {
   vault?: string;
   answer?: Answer;
   ocr?: OcrFormula;
-  maxContextChars?: number;
   notion?: NotionConfig;
   parserUrl?: string;
   env?: NodeJS.ProcessEnv;
@@ -93,7 +92,11 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   if (existsSync(filePath)) {
     try {
       const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-      if (parsed && typeof parsed === 'object') stored = parsed as StoredSettings;
+      if (parsed && typeof parsed === 'object') {
+        // Drop the legacy manual budget on the next normal settings save.
+        delete parsed.aiContextChars;
+        stored = parsed as StoredSettings;
+      }
     } catch {
       stored = {};
     }
@@ -125,7 +128,6 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const aiKey = settings.aiKey !== undefined
       ? settings.aiKeyEndpoint === selectedEndpoint ? settings.aiKey.trim() : ''
       : selectedEndpoint === endpointKey(envEndpoint) || sameOpenCodeService(selectedEndpoint, envEndpoint) ? (env.PELLUCID_AI_KEY || '').trim() : '';
-    const aiContextChars = settings.aiContextChars ?? defaults.maxContextChars ?? (Number(env.PELLUCID_AI_CONTEXT_CHARS) || 24_000);
     const rawVault = (settings.vault ?? defaults.vault ?? env.PELLUCID_VAULT ?? '').trim();
     const rawTyporaDirectory = (settings.typoraDirectory ?? '').trim();
     const notionToken = (settings.notionToken ?? defaults.notion?.token ?? env.PELLUCID_NOTION_TOKEN ?? '').trim();
@@ -139,7 +141,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const searchApiKey = (settings.searchApiKey ?? '').trim();
     const interactiveVisuals = settings.interactiveVisuals ?? true;
     return {
-      aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey, aiContextChars,
+      aiProtocol, aiBaseUrl, aiModel, aiVisionModel, aiFavoriteModels, aiReasoningEffort, aiKey,
       rawVault, rawTyporaDirectory, notionToken, notionParentId, notionParentType, rawParser, searchProvider, searchApiKey,
       interactiveVisuals,
     };
@@ -214,7 +216,6 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const noteDestination: NoteDestination = settings.noteDestination && NOTE_DESTINATIONS.includes(settings.noteDestination)
       ? settings.noteDestination
       : notion ? 'notion' : vault ? 'obsidian' : 'local';
-    const maxContextChars = Math.max(4_000, Math.min(120_000, Math.round(cfg.aiContextChars || 24_000)));
     if (cfg.rawParser) {
       try {
         parserUrl = validateEndpointUrl(cfg.rawParser, '外部解析服务地址');
@@ -237,11 +238,15 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     const activeModelId = cfg.aiModel || (cli ? CLI_DEFAULT_MODEL_LABELS[protocol] : '');
     const favorites = catalog ? cfg.aiFavoriteModels.flatMap(f => catalog.find(m => m.id === f.id) ?? []) : cfg.aiFavoriteModels;
     const favMatch = (catalog ?? favorites).find(m => m.id === cfg.aiModel);
+    const capabilities = cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined;
+    const window = settings.aiModelContextWindow;
+    const primary = !cli && !catalog && capabilities && window && Number.isSafeInteger(window) && window > 0
+      ? { ...capabilities, contextWindow: window } : capabilities;
     return {
-      answer, ocr, notion, vault, typoraDirectory, noteDestination, maxContextChars, parserUrl, modelScope, delivery,
-      aiModel: activeModelId,
+      answer, ocr, notion, vault, typoraDirectory, noteDestination, parserUrl, modelScope, delivery,
+      aiModel: activeModelId, modelId: cfg.aiModel, catalog,
       aiProtocol: cfg.aiProtocol,
-      aiModelCapabilities: cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined,
+      aiModelCapabilities: primary,
       aiReasoningEffort: cfg.aiReasoningEffort,
       aiVisionModel: cfg.aiVisionModel,
       aiFavoriteModels: favorites,
@@ -252,6 +257,8 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   }
 
   let active = build(stored);
+  // Live CLI limits belong to one provider and model, never to another service.
+  const observedWindows = new Map<string, { size: number; at: number }>();
 
   function view(): HubSettingsView {
     const cfg = effective();
@@ -270,7 +277,6 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiFavoriteModels: cfg.aiFavoriteModels,
       aiOpenCodeModels: stored.aiOpenCodeModels,
       aiReasoningEffort: cfg.aiReasoningEffort,
-      aiContextChars: active.maxContextChars,
       hasAiKey: Boolean(cfg.aiKey),
       vault: cfg.rawVault,
       typoraDirectory: cfg.rawTyporaDirectory,
@@ -373,7 +379,15 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       delete next.aiKey;
       delete next.aiKeyEndpoint;
     }
-    if (patch.aiContextChars !== undefined) next.aiContextChars = Math.max(4_000, Math.min(120_000, Math.round(patch.aiContextChars)));
+    const serviceChanged = previousEndpoint !== nextEndpoint || patch.aiKey !== undefined || draft.aiProtocol !== active.aiProtocol;
+    if (serviceChanged && !patch.aiFavoriteModels) {
+      next.aiFavoriteModels = next.aiFavoriteModels?.map(item => !item.capabilities?.contextWindow ? item
+        : { ...item, capabilities: { ...item.capabilities, contextWindow: undefined } });
+    }
+    if (serviceChanged || patch.aiModelContextWindow === null || draft.aiModel !== active.modelId) delete next.aiModelContextWindow;
+    if (patch.aiModelContextWindow && !plan && !isCliProtocol(draft.aiProtocol) && draft.aiModel) {
+      next.aiModelContextWindow = patch.aiModelContextWindow;
+    }
     if (patch.vault !== undefined) next.vault = patch.vault.trim();
     if (patch.typoraDirectory !== undefined) next.typoraDirectory = patch.typoraDirectory.trim();
     if (patch.noteDestination !== undefined) next.noteDestination = patch.noteDestination;
@@ -401,6 +415,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     if (patch.noteDestination === 'notion' && !updated.notion) throw new HttpError(400, '请填写 Notion 页面 ID 和令牌，或选择其他导出方式');
     replaceFile(filePath, JSON.stringify(next, null, 2));
     stored = next;
+    if (active.modelScope !== updated.modelScope || patch.aiKey !== undefined) observedWindows.clear();
     active = updated;
     return { settings: view(), status: status() };
   }
@@ -420,10 +435,23 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     get vault() { return active.vault; },
     get typoraDirectory() { return active.typoraDirectory; },
     get noteDestination() { return active.noteDestination; },
-    get maxContextChars() { return active.maxContextChars; },
-    contextWindow(model?:string) {
-      return !model || model===active.aiModel ? active.aiModelCapabilities?.contextWindow
-        : active.aiFavoriteModels.find(item=>item.id===model)?.capabilities?.contextWindow;
+    contextWindow(requested?: string, images = false) {
+      const id = answerModel({ model: active.modelId, visionModel: active.aiVisionModel, openCodeModels: active.catalog },
+        requested?.trim() === active.aiModel ? undefined : requested, images);
+      const observed = observedWindows.get(id);
+      if (observed && Date.now() - observed.at < 10 * 60_000) return observed.size;
+      if (active.aiProtocol === 'codex-cli') return knownCodexContextWindow(id);
+      const model = active.catalog?.find(item => item.id === id)
+        ?? (id === active.modelId ? undefined : active.aiFavoriteModels.find(item => item.id === id));
+      return (id === active.modelId ? active.aiModelCapabilities : model?.capabilities)?.contextWindow;
+    },
+    observeWindow(scope: string, requested: string | undefined, size: number | undefined) {
+      if (scope !== active.modelScope || !isCliProtocol(active.aiProtocol) || !size || !Number.isSafeInteger(size) || size <= 0) return;
+      // A usage event alone cannot establish which vision override actually ran.
+      if (active.aiVisionModel && active.aiVisionModel !== active.modelId) return;
+      const id = requested?.trim() || active.modelId;
+      if (id !== active.modelId && !active.aiFavoriteModels.some(model => model.id === id)) return;
+      observedWindows.set(id, { size, at: Date.now() });
     },
     get parserUrl() { return active.parserUrl; },
     get modelScope() { return active.modelScope; },

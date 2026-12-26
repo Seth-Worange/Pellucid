@@ -1,6 +1,6 @@
 import { sourceUrl, WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 import { hash, type Store } from '../store.ts';
-import { fingerprints, type Parts } from './document.ts';
+import { fingerprints, mergeChatTitles, type Parts } from './document.ts';
 
 // A URL is unique in a library, but two devices can have captured it before
 // either signed in. Keep local IDs stable for open readers, exports and notes.
@@ -118,13 +118,9 @@ export function joinWeb(local:Parts,incoming:Parts,previous:Parts,from:string,to
       if (!local[name]) { result[name]=value;continue; }
     }
     if (name==='chat') {
-      const titles=JSON.parse(local.chat);
-      for (const [k,v] of Object.entries(JSON.parse(value))) {
-        if (v===null || titles[k]===v) continue;
-        if (titles[k]!==null && !prefer) throw Error('different chat titles');
-        if (titles[k]===null || prefer==='cloud') titles[k]=v;
-      }
-      result.chat=JSON.stringify(titles);
+      const titles=mergeChatTitles(local.chat,value,undefined,prefer);
+      if (!titles) throw Error('different chat titles');
+      result.chat=titles;
       continue;
     }
     if (!prefer && previous[name]!==hash(local[name])) throw Error('different edits');

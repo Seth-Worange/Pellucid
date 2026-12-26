@@ -4,7 +4,7 @@ import { WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 import { hash, HttpError, type Store } from '../store.ts';
 import { transaction } from '../library.ts';
 import { joinWeb, translate, translateName, webRoutes } from './web.ts';
-import { applyRemote, conversationField, delta, fingerprints, hasPrivateContent, merge, projectedParts, snapshot, validateParts, type Parts } from './document.ts';
+import { applyRemote, conversationField, delta, fingerprints, hasPrivateContent, invalidDocument, merge, projectedParts, snapshot, unsupportedDocument, validateParts, type Parts } from './document.ts';
 
 export type Rpc = {
   (op: string, args: Record<string,unknown>): Promise<unknown>;
@@ -112,7 +112,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
   // try stored matches once. Genuine disagreements still require a choice.
   const retryJoins=new Set(db.prepare('SELECT key FROM sync_conflicts WHERE related IS NOT NULL')
     .all().map(row=>String(row.key)));
-  let legacyReads = false, legacyDelta = false;
+  let legacyReads = false, legacyDelta = false, firstPull = true;
   const state = () => db.prepare('SELECT * FROM sync_state').get()!;
   const base = (key: string) => {
     const row = db.prepare('SELECT rev,hashes FROM sync_base WHERE key=?').get(key);
@@ -127,10 +127,10 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
   };
   function project(key:string,remote:Remote):Remote {
     const options=state();
+    validateParts(key,remote.body);
     // A full replay releases any fields protected by the previous projection.
     // An omitted keep argument is reserved for acknowledgements of local edits.
     if (options.include_chats && options.include_web) return {...remote,keep:new Set<string>()};
-    validateParts(key,remote.body);
     const keep=new Set(remote.keep);
     return {rev:remote.rev,body:projectedParts(remote.body,!!options.include_chats,!!options.include_web,keep),keep};
   }
@@ -274,7 +274,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
 
   function conflict(key:string,rev:number,remote?:Remote,related?:string) {
     db.prepare('INSERT OR REPLACE INTO sync_conflicts(key,rev,remote,omitted,related) VALUES(?,?,?,?,?)')
-      .run(key,rev,JSON.stringify(remote?.body ?? {invalid:''}),remote?.keep ? JSON.stringify([...remote.keep]) : null,related??null);
+      .run(key,rev,remote ? JSON.stringify(remote.body) : unsupportedDocument,remote?.keep ? JSON.stringify([...remote.keep]) : null,related??null);
   }
 
   function seen(key:string) {
@@ -296,8 +296,9 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     let related=copy ? String(copy.local_id) : waiting?.related ? String(waiting.related) :
       web.remoteKey(wire)!==wire ? wire : undefined;
     try {
-      remote=project(key,raw);
-      validateParts(key,remote.body);
+      const projected=project(key,raw);
+      if (projected.body!==raw.body) validateParts(key,projected.body);
+      remote=projected;
       if (related && web.remoteKey(related)!==wire && !remote.body.meta) {
         // A tombstone for a folded copy never deletes the surviving document.
         const target=related;
@@ -389,9 +390,7 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       // An explicit decision on deletion overrides the usual unchanged-side
       // shortcut, including when the first acknowledgement was lost.
       if (!!local.meta===!!remote.body.meta) combined = merge(key,local,remote.body,base(key).hashes,use);
-    } catch {
-      if (key==='collections' || use==='cloud' || !state().include_chats || !state().include_web) throw new HttpError(409,'云端数据格式异常，无法安全合并');
-    }
+    } catch { throw new HttpError(409,'云端数据格式异常，无法安全合并'); }
     if (use==='cloud' && !local.meta && !dirty(key)) {
       const related=web.match(remote.body);
       if (related) {
@@ -415,8 +414,12 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
     }
   }
 
-  async function sync(rpc: Rpc, files?: Files, focus?:{key:string;rev?:number}) {
+  async function sync(rpc: Rpc, files?: Files, focus?:{key:string;rev?:number}, retryInvalid=false) {
     let cursor = Number(state().cursor);
+    // A rejected revision is already behind the cursor. Only revisit conflicts
+    // that predate this pull, never fetch a just-received bad document twice.
+    const revisit=!focus && (firstPull || retryInvalid) ? db.prepare(`SELECT key,rev FROM sync_conflicts
+      WHERE rev<=? AND (length(key)=36 OR related IS NOT NULL)`).all(cursor) : [];
     let received = false, fileFailure = false, quotaFailure = false;
     let rejectedBytes=Infinity, storageDenials=0;
     async function readFields(keys:string[]) {
@@ -501,6 +504,36 @@ export function replica(store: Store, busy:(key:string)=>boolean=()=>false) {
       if (page.length < 64) break;
     }
     if (!focus) {
+      const upgrading=firstPull;
+      firstPull=false;
+      for (const {key,rev} of revisit) {
+        // A newer revision in the normal feed may already have fixed it.
+        const row=db.prepare('SELECT * FROM sync_conflicts WHERE key=? AND rev=?').get(key,rev);
+        if (!row) continue;
+        const wire=row.related ? String(key).slice(4) : web.remoteKey(String(key));
+        if (!z.uuid().safeParse(wire).success || seen(wire)>=Number(rev) || store.library.isZotero(web.localKey(wire))) continue;
+        if (row.remote!==invalidDocument && row.remote!==unsupportedDocument) {
+          // Older full-scope clients retained the body. Recheck it locally.
+          const body=JSON.parse(String(row.remote)) as Parts;
+          let valid=true;
+          try { validateParts(wire,body); } catch { valid=false; }
+          if (valid) {
+            // Valid routed conflicts already carry translated IDs or have a join retry.
+            if (upgrading && !row.related && wire===key && body.meta && !body.trash && Object.keys(body).some(k=>k.startsWith('turns:'))) {
+              await receive(wire,{rev:Number(rev),body,keep:new Set(JSON.parse(String(row.omitted??'[]')))});
+            }
+            continue;
+          }
+          if (!retryInvalid) continue;
+        }
+        // An older client may have seen an unknown field (e.g. a second
+        // attachment) and kept only a marker to avoid storing excluded data.
+        // Use the current scope and the usual validation and merge path.
+        const batch=await readFields([wire]);
+        const remote=batch?.[0] ?? remoteDoc.parse(await rpc('read',{key:wire}));
+        if (remote.rev<Number(rev)) throw Error('invalid revision');
+        await receive(wire,remote);
+      }
       for (const id of [...retryJoins]) {
         const row=db.prepare('SELECT * FROM sync_conflicts WHERE key=? AND related IS NOT NULL').get(id);
         if (row && busy(String(row.related))) continue;

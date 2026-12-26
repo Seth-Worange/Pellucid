@@ -8,7 +8,7 @@ import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
 import type { ChatModel } from './useChatModel.ts';
 import { generatedAsset } from '../../../shared/note-assist.ts';
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
-import { ChatTurnSlot, createTurnObserver } from './ChatTurnSlot.tsx';
+import { ChatTurnSlot, createTurnObserver } from '../../../shared/chat-turn-slot.tsx';
 import { canRecoverChatScene } from '../../../shared/chat-recovery.ts';
 import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';

@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { firstVisibleTurn } from '../../../shared/chat-navigation.ts';
+import { firstVisibleTurn } from './chat-navigation.ts';
+import type { Turn } from './protocol.ts';
 
 // A single observer per conversation. Only historical, non-interactive turns
 // participate. Retain their last measured heights when unloading rich content.
@@ -37,17 +38,38 @@ export function createTurnObserver() {
   };
 }
 
-export function ChatTurnSlot({ observe, defer, question, children }: {
+export function ChatTurnSlot({ observe, defer, question, searchable, children }: {
   observe: ReturnType<typeof createTurnObserver>;
   defer: boolean;
   question: string;
+  searchable?: Pick<Turn, 'answer' | 'thinking'>;
   children: ReactNode;
 }) {
   const slot = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(!defer);
+  const [matching, setMatching] = useState(false);
   const [retained, setRetained] = useState(false);
   const height = useRef(180);
   const deferred = defer && !retained;
+  const mounted = !deferred || (near && !matching);
+  const canSearch = !!searchable;
+  // Replacing the native find result makes "Find next" repeat the same answer.
+  // Keep the text node until the user returns to the panel or scrolls away.
+  const makeFindable = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    node.setAttribute('hidden', 'until-found'); // React treats hidden as a boolean.
+    node.onbeforematch = () => setMatching(true);
+    return () => { node.onbeforematch = null; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!matching) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, capture: true, passive: true };
+    const resume = () => setMatching(false);
+    for (const type of ['focus', 'pointerdown', 'keydown', 'wheel']) window.addEventListener(type, resume, options);
+    return () => controller.abort();
+  }, [matching]);
+
   useLayoutEffect(() => {
     const el = slot.current;
     if (!el || !deferred) return;
@@ -57,13 +79,13 @@ export function ChatTurnSlot({ observe, defer, question, children }: {
       if (!entry.isIntersecting) {
         const selection = window.getSelection();
         if (selection && !selection.isCollapsed && selection.containsNode(el, true)) return;
+        if (canSearch) setMatching(false);
         height.current = entry.boundingClientRect.height;
       }
       setNear(entry.isIntersecting);
     });
-  }, [deferred, observe]);
+  }, [deferred, observe, canSearch]);
 
-  const mounted = !deferred || near;
   // Preserve local editor, disclosure and widget state after interaction.
   return <div className="chat-turn-slot" ref={slot} data-windowed={defer || undefined}
     onFocusCapture={() => setRetained(true)}
@@ -72,7 +94,9 @@ export function ChatTurnSlot({ observe, defer, question, children }: {
     }}
     tabIndex={mounted ? undefined : 0}
     aria-label={mounted ? undefined : question}
-    style={mounted ? undefined : { height: height.current }}>
-    {mounted && children}
+    style={mounted || matching ? undefined : { height: height.current }}>
+    {mounted ? children : searchable && <div className="chat-turn-find" hidden={!matching} ref={matching ? undefined : makeFindable}>
+      {question}{'\n'}{searchable.thinking}{'\n'}{searchable.answer}
+    </div>}
   </div>;
 }

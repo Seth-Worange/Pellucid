@@ -1,6 +1,7 @@
 import { isNoteKey, restoreTabs, tabKey, tabSessionKey, tabSource, workspaceTabs } from './workspace-tabs.ts';
 import type { ChatRemoval, OpenSection, WorkspaceReveal } from './DocumentWorkspace.tsx';
 import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
+import { invalidateWorkspaces } from './useWorkspaceRefresh.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge, type ThemeMode } from './desktop-bridge.ts';
 import { api, readHub } from './hub-client.ts';
@@ -11,6 +12,7 @@ import { useReadingSplit } from './ReadingSplit.tsx';
 import '../../../shared/note-diff.css';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { preparePaneMotion } from './pane-motion.ts';
+import { useTabStrip } from './useTabStrip.ts';
 import type { ChangeEvent, CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -286,6 +288,11 @@ function App() {
     save(side, width);
   }, [winWidth, leftRatio, rightRatio, leftWidth, rightWidth]);
   const resizeRight = useCallback((width: number) => resizePane('right', width), [resizePane]);
+  // Only the selected workspace owns the inspector, even in split view.
+  const inspector = useMemo(() => ({
+    showRight, fillStudio, swapInspector, rightWidth, rightMax,
+    rightDefault: Math.round(winWidth * 0.28), onRightWidthChange: resizeRight,
+  }), [showRight, fillStudio, swapInspector, rightWidth, rightMax, winWidth, resizeRight]);
   const openRight = useCallback(() => setShowRight(true), []);
   const workspaceIds = useMemo(() => [...new Set(tabIds.map(tabSource))], [tabIds]);
   const initializedTabs = useRef(false);
@@ -299,8 +306,8 @@ function App() {
     },
   });
   const libraryDrop = useLibraryDrop(split.libraryDrag);
-  const tabsRef = useRef<HTMLDivElement>(null);
   const activeIndex = selectedTab ? tabIds.indexOf(selectedTab) : -1;
+  const tabsRef = useTabStrip(connected, tabIds.length, activeIndex);
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
   const [editSourceTitle, setEditSourceTitle] = useState<string | null>(null);
   const [renamingTab, setRenamingTab] = useState<string>();
@@ -380,55 +387,6 @@ function App() {
     localStorage.setItem(tabSessionKey, JSON.stringify({keys: tabIds, selected: selectedTab}));
   }, [tabIds, selectedTab]);
 
-  useLayoutEffect(() => {
-    const strip = tabsRef.current;
-    const bar = strip?.parentElement;
-    if (!strip || !bar) return;
-    const [back, forward] = bar.querySelectorAll<HTMLButtonElement>('.tab-scroll');
-    const syncArrows = () => {
-      if (back) back.disabled = strip.scrollLeft <= 1;
-      if (forward) forward.disabled = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
-    };
-    const layout = () => {
-      strip.removeAttribute('data-slide');
-      const tabWidth = 140;
-      const capacity = Math.max(1, Math.floor((bar.clientWidth - 4) / tabWidth));
-      const overflow = strip.childElementCount > capacity;
-      bar.toggleAttribute('data-overflow', overflow);
-      const slots = overflow ? Math.max(1, Math.floor((strip.clientWidth + 2) / tabWidth)) : strip.childElementCount;
-      strip.style.setProperty('--slots', String(slots));
-      if (overflow) strip.querySelector('.source-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      syncArrows();
-    };
-    layout();
-    const observer = new ResizeObserver(layout);
-    observer.observe(bar);
-    strip.addEventListener('scroll', syncArrows, { passive: true });
-    return () => {
-      observer.disconnect();
-      strip.removeEventListener('scroll', syncArrows);
-    };
-  }, [connected, tabIds.length]);
-
-  // Move a single highlight within the scroll strip. A resize or a long jump
-  // should settle immediately instead of sweeping across unrelated tabs.
-  useLayoutEffect(() => {
-    const strip = tabsRef.current;
-    if (!strip) return;
-    const previous = strip.style.getPropertyValue('--tab-index');
-    const slots = Number(strip.style.getPropertyValue('--slots'));
-    const distance = Math.abs(activeIndex - Number(previous));
-    strip.toggleAttribute('data-slide', !!previous && activeIndex >= 0 && distance > 0 && distance < slots && distance <= 3);
-    if (activeIndex < 0) strip.style.removeProperty('--tab-index');
-    else {
-      strip.style.setProperty('--tab-index', String(activeIndex));
-      if (strip.parentElement?.hasAttribute('data-overflow')) {
-        strip.children[activeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-    }
-  }, [connected, activeIndex, tabIds.length]);
-
-
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
     if (showSignIn) return;
@@ -494,9 +452,9 @@ function App() {
       else void DocumentWorkspace.warm().catch(()=>{});
     }
   },[selectedId,selectedNote]);
-  useEffect(() => {
-    if (token) void connect(token);
-  }, [connect, token]);
+  // A successful manual connection sets token itself. Only auto-connect on mount.
+  const connectOnMount = useEffectEvent(() => { if (token) void connect(token); });
+  useEffect(() => { connectOnMount(); }, []);
 
   const [purge,setPurge]=useState<{id:string;title:string}|{count:number;stamp:string}>();
   const [purging,setPurging]=useState(false);
@@ -834,6 +792,7 @@ function App() {
   const refreshLibrary = useEffectEvent(() => {
     void loadSources();
     void refreshChatProjects();
+    invalidateWorkspaces();
     window.dispatchEvent(new Event('pellucid-cloud-received'));
   });
   useEffect(() => {
@@ -1205,7 +1164,7 @@ function App() {
         <div data-liquid-glass="navigation" className="titlebar-tools">
           {edgeButton(true)}
           <button type="button" className="icon-btn sm" aria-haspopup="dialog" title={L(locale, '历史会话', 'Conversations')}
-            aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) ?? undefined : undefined)}>
+            aria-label={L(locale, '历史会话', 'Conversations')} onClick={() => openChatCatalog(selectedId ?? undefined, selectedId ? localStorage.getItem(`pellucid-chat-session:${selectedId}`) || undefined : undefined)}>
             <History size={16} strokeWidth={1.8} />
           </button>
           <button ref={addButton} type="button" className="icon-btn sm add-trigger" aria-label={L(locale,'新建或导入','New or import')}
@@ -1661,7 +1620,7 @@ function App() {
           guideId={guide?.id === id && !showSettings && !showSignIn && !showImport ? guide.seq : undefined}
           endGuide={endGuide}
           splitHeader={split.header(id, (shown.get(id) === tabKey(id, true) && sourcesById.get(id)?.noteTitle) || sourcesById.get(id)?.title || '')}
-          sideBySide={split.capture['data-comparing'] === 'side' && split.ids?.includes(id)}
+          sideBySide={split.capture['data-comparing'] === 'side' && !!split.ids?.includes(id)}
           sourceId={id}
           revealTarget={id===revealTarget?.id ? revealTarget : undefined}
           zoteroLocal={sourcesById.get(id)?.zoteroLocal}
@@ -1682,14 +1641,8 @@ function App() {
           chatProject={projectsById.get(id)}
           chatRemoval={chatRemoval?.sourceId === id ? chatRemoval : undefined}
           openSectionHint={id === openSectionHint?.sourceId ? openSectionHint : undefined}
-          showRight={showRight && (!split.ids || id === selectedId)}
-          fillStudio={fillStudio}
-          showReader={showReader}
-          swapInspector={swapInspector}
-          rightWidth={rightWidth}
-          rightMax={rightMax}
-          rightDefault={Math.round(winWidth * 0.28)}
-          onRightWidthChange={resizeRight}
+          inspector={id === selectedId ? inspector : undefined}
+          showReader={showReader && (id === selectedId || !!split.ids?.includes(id))}
           onOpenRight={openRight}
           onOpenHistory={openChatCatalog}
           onOpenSource={setSelectedId}

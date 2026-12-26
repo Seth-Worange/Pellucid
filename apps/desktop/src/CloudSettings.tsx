@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, Cloud, CloudCheck, FileText, Globe, LogOut, MessagesSquare } from 'lucide-react';
 import { AccountSecurity } from './AccountSecurity.tsx';
+import { ConflictReview } from './ConflictReview.tsx';
+import type { ConflictPreview } from '../../../shared/cloud-sync.ts';
 import { hubUnavailable } from './hub-client.ts';
 import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } from '../../../shared/cloud-sync.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
@@ -16,15 +18,13 @@ type Connection = {locale:Locale;token:string;api:Api};
 type Props = Connection & {view:'account'|'sync';reviewNote?:string;navigate:()=>void;onSignIn:()=>void};
 type LoginProps = Connection & {close:()=>void;openAccount:()=>void};
 type Command = {op:string; [key:string]:unknown};
-type Version = {text:string;collection?:string;deleted:boolean;purged?:boolean;missing?:boolean};
-type Versions = {local:Version;cloud:Version & {invalid?:boolean}};
 
 function sameAccount(a?:CloudStatus,b?:CloudStatus) {
   return a?.authSession===b?.authSession && a?.profileSession===b?.profileSession && a?.email===b?.email;
 }
 
 function matchesConflict(status:CloudStatus|undefined,row:CloudStatus['conflicts'][number]) {
-  return status?.conflicts.some(c=>c.key===row.key && c.rev===row.rev && c.generation===row.generation && c.sourceRev===row.sourceRev);
+  return status?.conflicts.some(c=>c.key===row.key && c.rev===row.rev && c.generation===row.generation && c.sourceRev===row.sourceRev && c.unreadable===row.unreadable);
 }
 
 export function CloudSettings(props:Props) {
@@ -52,7 +52,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
   const [readError,setReadError] = useState<Error>();
   const [retry,setRetry] = useState(0);
   const [confirm,setConfirm] = useState<{message:string; action:Command;title?:string;label?:string;scope?:string}>();
-  const [compare,setCompare] = useState<CloudStatus['conflicts'][number] & Versions>();
+  const [compare,setCompare] = useState<CloudStatus['conflicts'][number] & ConflictPreview>();
   const lifetime=useRef(0);
   const readSequence=useRef(0);
   const compareSequence=useRef(0);
@@ -178,7 +178,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
     setConfirm(value=>value?.action.op==='resolve' ? undefined : value);
     setCompare(undefined);
     try {
-      const data = await api<Versions>('/v1/cloud/compare?key='+encodeURIComponent(row.key),token);
+      const data = await api<ConflictPreview>('/v1/cloud/compare?key='+encodeURIComponent(row.key),token);
       if (isCurrent()) setCompare({...row,...data});
     } catch (e) {if (isCurrent()) setError(String(e));}
   }
@@ -273,7 +273,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
       message:l('资料库中的图片和 PDF 原件','Images and original PDFs in the library')},
   ].filter(option=>option.id!=='files' || status?.filesAvailable);
   const syncLabel=syncing ? l('正在同步…','Syncing…') : !status?.enabled ? (status?.syncBound ? l('已暂停','Paused') : l('未开启','Off')) :
-    status.conflicts.length ? l(`${status.conflicts.length} 处冲突`,`${status.conflicts.length} conflicts`) :
+    status.conflicts.length ? l(`${status.conflicts.length} 项需核对`,`${status.conflicts.length} to review`) :
     status.pending ? l(`${status.pending} 项待同步`,`${status.pending} pending`) :
     status.blocked ? l(`${status.blocked} 项未同步`,`${status.blocked} not synced`) :
     status.lastSync ? l('上次同步 ','Last sync ')+new Date(status.lastSync).toLocaleString(locale,{dateStyle:'short',timeStyle:'short'}) : l('尚未同步','Not synced yet');
@@ -327,6 +327,9 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             {syncOptions.map(({id,label,value,icon:Icon,set,message})=>
               <div className="section-head" key={id}>
                 <label htmlFor={'sync-'+id}><Icon size={16}/>{label}</label>
+                {id==='chats' && <AccountInfo label={l('跨设备同步问答','Sync conversations across devices')}
+                  text={l('在每台设备上开启此项，同步资料里的问答和收录。临时对话不保存。继续提问使用当前设备的模型，密钥和模型设置留在本机。',
+                    'Enable this on each device to sync conversations and saved answers for your sources. Temporary chats are excluded. Replies use this device’s model. Keys and model settings stay local.')}/>}
                 <button type="button" id={'sync-'+id} role="switch" className="toggle-switch" aria-checked={value}
                   disabled={waiting} onClick={()=>{
                     if (!status.enabled) {set(!value);return;}
@@ -336,6 +339,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
                       label:value ? l('停止同步','Stop syncing') : l('开启同步','Enable sync'),
                       scope:value ? undefined : message,
                       message:value ? l('仅在这台设备上停止同步此类内容。本机和云端已有的副本都会保留。','This stops syncing these items on this device. Existing local and cloud copies will be kept.') :
+                        id==='chats' ? l('在其他设备上也开启「问答与收录」，即可继续对话。临时对话不会同步。','Enable Conversations and saved answers on your other devices to continue chatting there. Temporary chats are excluded.') :
                         l('开启后，本机和云端会自动同步这类内容。','These items will sync automatically between this device and the cloud.')});
                   }}><span className="toggle-knob"/></button>
               </div>)}
@@ -357,21 +361,21 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
           </div>
         </section>}
         {syncView && status.conflicts.length>0 && <section className="settings-card settings-stack">
-          <strong>{l('同步冲突','Sync conflicts')}</strong>
+          <strong>{l('同步核对','Sync review')}</strong>
           {status.conflicts.map(row=><div className="settings-stack" key={row.key} ref={compare?.key===row.key ? reviewedRow : undefined}>
-            <div className="section-head"><span>{row.title || l('资料库变更','Library changes')}{row.key.startsWith('web:') && l(' · 同一网址',' · Same URL')}</span>
+            <div className="section-head"><span>{row.title || (row.key==='collections'?l('合集','Collections'):l('资料库变更','Library changes'))}
+              {row.unreadable ? l(' · 云端副本读取失败',' · Could not read cloud copy') :
+                row.key.startsWith('web:') ? l(' · 同一网址',' · Same URL') : l(' · 版本冲突',' · Version conflict')}</span>
               <button type="button" className="tool-btn" aria-expanded={compare?.key===row.key}
                 onClick={()=>compare?.key===row.key ? setCompare(undefined) : void inspect(row)}>
                 {compare?.key===row.key ? l('收起','Collapse') : l('查看','Review')}</button></div>
             {compare?.key===row.key && compare.rev===row.rev && compare.generation===row.generation &&
-              <div className="sync-versions">{(['local','cloud'] as const).map(use=>
-              <div key={use} className="settings-stack">
-                <strong>{use==='local'?l('本机','This device'):l('云端','Cloud')}{compare[use].missing ? l(' · 尚未导入',' · Not imported') : compare[use].purged ? l(' · 已彻底删除',' · Permanently deleted') : compare[use].deleted && l(' · 在回收站',' · In Trash')}
-                  {compare[use].collection!==undefined && <span className="sync-collection">{l('合集','Collection')} · {compare[use].collection || l('未整理','Unfiled')}</span>}
-                </strong>
-                {use==='cloud' && compare.cloud.invalid && <p className="error" role="alert">{l('云端数据格式异常，无法应用','Cloud data is invalid and cannot be applied.')}</p>}
-                {compare[use].text && <textarea rows={7} readOnly aria-label={use==='local'?l('本机版本','Local version'):l('云端版本','Cloud version')} value={compare[use].text}/>}
-                {!compare[use].missing && <div><button type="button" disabled={waiting || (use==='cloud' && compare.cloud.invalid)} onClick={()=>setConfirm({
+              <ConflictReview data={compare} locale={locale} waiting={waiting}
+                retry={status.enabled ? async () => {
+                  const result = await run({op:'sync'});
+                  if (result && typeof result !== 'string' && matchesConflict(result,row)) await inspect(row);
+                } : undefined}
+                choose={use=>setConfirm({
                   ...(compare[use].purged && {title:l('确认彻底删除？','Delete permanently?'),label:l('彻底删除','Delete permanently')}),
                   message:compare[use].purged ? (use==='cloud' ?
                     l('将永久删除这台设备上的资料，包括未同步的笔记、批注和问答。无法撤销。','This permanently deletes the local copy, including unsynced notes, annotations and conversations.') :
@@ -380,8 +384,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
                     use==='local' ? l('按本机版本处理冲突？云端冲突内容将被覆盖。','Resolve using this device? Conflicting cloud edits will be replaced.') :
                     l('按云端版本处理冲突？本机冲突内容将被覆盖。','Resolve using the cloud? Conflicting local edits will be replaced.'),
                   action:{op:'resolve',key:row.key,rev:row.rev,generation:row.generation,sourceRev:row.sourceRev,use}
-                })}>{compare[use].purged ? l('确认删除','Confirm deletion') : use==='local'?l('保留本机版本','Keep local'):compare.local.missing?l('重试导入','Retry import'):l('保留云端版本','Keep cloud')}</button></div>}
-              </div>)}</div>}
+                })}/>}
           </div>)}
         </section>}
         {!syncView && status.authSession && <AccountSecurity key={status.authSession} locale={locale} status={status}

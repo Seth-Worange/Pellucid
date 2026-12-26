@@ -6,6 +6,7 @@ export const MAX_ARCHIVE_CHARS = 400_000;
 export const PDF_PENDING_ARCHIVE = '[PDF 正在建立全文索引]';
 export const WEB_LIVE_ARCHIVE = '[网页在线精读 · 仅收录链接]';
 export const MAX_NOTE_CHARS = 60_000;
+export const RECENT_CHAT_TURNS = 6;
 export const MAX_QUOTE_CHARS = 3_000;
 export const PDF_INDEX_BATCH = 8;
 export const MAX_PDF_INDEX_PAGES = 20_000;
@@ -610,7 +611,6 @@ export interface HubSettingsView {
   aiFavoriteModels: ModelOption[];
   aiOpenCodeModels?: import('./opencode.ts').OpenCodeModel[];
   aiReasoningEffort: ReasoningEffort;
-  aiContextChars: number;
   hasAiKey: boolean;
   vault: string;
   typoraDirectory: string;
@@ -638,7 +638,7 @@ export interface HubSettingsPatch {
   aiVisionModel?: string;
   aiFavoriteModels?: ModelOption[];
   aiReasoningEffort?: ReasoningEffort;
-  aiContextChars?: number;
+  aiModelContextWindow?: number | null;
   aiKey?: string;
   vault?: string;
   typoraDirectory?: string;

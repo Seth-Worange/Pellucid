@@ -3,6 +3,7 @@ import { attachments, imageQuestion } from '../../../shared/chat-attachments.ts'
 import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestedDraft, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
+import { chatRequestOptions, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from './chat-session.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api, readHub, hubRequest, consumeSSE } from './hub-client.ts';
@@ -98,7 +99,7 @@ function extractHeadings(markdown: string) {
   return items;
 }
 
-export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, noteTabOpen, sourceTabOpen, onRemoveNote, onToggleNote, revealTarget, zoteroLocal, libraryTitle, noteTitle, onRenameNote, fillStudio, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, showRight, swapInspector, rightWidth, rightMax, rightDefault, onRightWidthChange, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
+export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guideId, endGuide, splitHeader, sideBySide, sourceId, noteTab, noteTabOpen, sourceTabOpen, onRemoveNote, onToggleNote, revealTarget, zoteroLocal, libraryTitle, noteTitle, onRenameNote, inspector, showReader, autoSourceTitle, translateSelection, active, token, locale, hubStatus, chatProject, chatRemoval, openSectionHint, onOpenRight, onOpenHistory, onOpenSource, onChatProjectsChanged, onOpenSettings, onReviewNote, onStatusChange, onChanged, onImportWebUrl }: {
   created?: Reading;
   onReviewNote: (id:string) => void;
   guideId?: number;
@@ -107,7 +108,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   libraryTitle?: string;
   noteTitle?: string;
   onRenameNote: (id: string, title: string) => Promise<void>;
-  fillStudio: boolean;
   splitHeader?: React.ReactNode;
   sideBySide?: boolean;
   showReader: boolean;
@@ -118,11 +118,17 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   noteTabOpen: boolean; sourceTabOpen: boolean; onRemoveNote: (id: string) => void;
   noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
-  showRight: boolean; swapInspector: boolean; rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
+  inspector?: {
+    showRight: boolean; fillStudio: boolean; swapInspector: boolean;
+    rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
+  };
   onOpenRight: () => void; onOpenHistory: (sourceId: string, id?: string) => void; onChatProjectsChanged: () => Promise<void>;
   onOpenSource: (id: string) => void;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
+  const showRight = !!inspector?.showRight;
+  const swapInspector = inspector?.swapInspector;
+  const rightWidth = inspector?.rightWidth ?? MIN_INSPECTOR_WIDTH;
   const ai = hubStatus.aiEnabled;
   const noteDestination = hubStatus.noteDestination ?? (hubStatus.notionEnabled ? 'notion' : 'local');
   const [reading, setReading] = useState<Reading | null>(created ?? null);
@@ -198,11 +204,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   const [question, setQuestion] = useState('');
   const chatPreferenceKey = `pellucid-chat-session:${sourceId}`;
-  const [chatSessionId, setChatSessionId] = useState(() => localStorage.getItem(chatPreferenceKey) ?? undefined);
+  const [chatSessionId, setChatSessionId] = useState(() => localStorage.getItem(chatPreferenceKey) || undefined);
   const chatDrafts = useRef(new Map<string | undefined, ChatComposerDraft>());
   const temporaryDraft = useRef<ChatComposerDraft>(undefined);
   const chatNavigation = useRef<OpenSection>(undefined);
-  const lastChatRemoval = useRef<ChatRemoval>(undefined);
+  const lastChatRemoval = useRef(chatRemoval);
   const [omittedSections, setOmittedSections] = useState<Set<string>>(new Set());
   const noteGeneration = useRef<AbortController | null>(null);
   useEffect(() => () => noteGeneration.current?.abort(), []);
@@ -442,7 +448,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     }
     if (signal?.aborted || seq !== loadReadingSeqRef.current) return;
     setReading(r);
-    setChatSessionId(current => current && r.chatSessionIds?.includes(current) ? current : undefined);
     setMarkdown(md);
     setEditBody(md);
     setArchiveVersion(skip ? undefined : r.source.versionId);
@@ -457,25 +462,46 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setWebViewMode('archive');
   }, [sourceId]);
 
+  const opening = useRef<AbortController>(undefined);
   const openReading = useCallback(() => {
+    opening.current?.abort();
+    const controller = new AbortController();
+    opening.current = controller;
     setLoadError('');
-    void load().catch(err => setLoadError(err instanceof Error ? err.message : String(err)));
+    void load(controller.signal).catch(err => {
+      if (!controller.signal.aborted) setLoadError(err instanceof Error ? err.message : String(err));
+    }).finally(() => {
+      if (opening.current === controller) opening.current = undefined;
+    });
   }, [load]);
 
   useEffect(() => {
     if (skipInitialRead.current) skipInitialRead.current=false;
     else openReading();
-    return () => { pendingStream.current?.abort(); };
+    return () => {
+      opening.current?.abort();
+      pendingStream.current?.abort();
+    };
   }, [openReading]);
 
   const canRefresh = (active || !!splitHeader) && !chatBusy && !buildingCandidate && !adoptingProposal &&
     !savingSnapshot && !pendingEdits && !annotationActions && readerMode === 'read' && editBody === markdown &&
     noteView.status === 'saved';
+  const refreshError = useRef('');
   useWorkspaceRefresh(canRefresh, async signal => {
     try {
       await load(signal, { version: archiveVersion, markdown });
+      if (!signal.aborted && refreshError.current) {
+        const previous = refreshError.current;
+        refreshError.current = '';
+        setError(current => current === previous ? '' : current);
+      }
     } catch (err) {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
+      if (!signal.aborted) {
+        refreshError.current = err instanceof Error ? err.message : String(err);
+        setError(refreshError.current);
+      }
+      return false as const;
     }
   });
 
@@ -783,9 +809,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         setNotice(L(locale, '原对话或回答版本已移除，摘录已保留', 'The original conversation or version was removed. The excerpt is saved.'));
         return;
       }
-      const needsSwitch = turn.sessionId !== chatSessionId || chatVersion(turn[chat.part]) !== chat.version;
+      const needsSwitch = ephemeralMode || turn.sessionId !== chatSessionId || chatVersion(turn[chat.part]) !== chat.version;
       if (needsSwitch && (chatBusy || pendingStream.current)) { setNotice(L(locale, '请在当前操作完成后定位对话', 'Finish the current operation to locate this passage')); return; }
-      if (turn.sessionId !== chatSessionId) switchChatSession(turn.sessionId);
+      if (ephemeralMode || turn.sessionId !== chatSessionId) switchChatSession(turn.sessionId);
       setChatTarget({ ...anchor });
       setSection('questions');
       if (chatVersion(turn[chat.part]) !== chat.version) void perform(async () => {
@@ -1114,7 +1140,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   function switchChatSession(nextId?: string) {
-    if (pendingStream.current || (nextId === chatSessionId && !ephemeralMode)) return;
+    if (pendingStream.current) return;
+    chatNavigation.current = openSectionHint;
+    localStorage.setItem(chatPreferenceKey, nextId ?? '');
+    if (nextId === chatSessionId && !ephemeralMode) return;
     if (ephemeralMode) {
       temporaryDraft.current = saveChatComposer();
       setEphemeralMode(false);
@@ -1123,12 +1152,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     }
     loadChatComposer(chatDrafts.current.get(nextId));
     setChatSessionId(nextId);
-    if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
-    else localStorage.removeItem(chatPreferenceKey);
   }
 
   function toggleTemporaryChat() {
     if (pendingStream.current || queuedRef.current.length) return;
+    chatNavigation.current = openSectionHint;
     if (ephemeralMode) {
       setEphemeralTurns([]);
       temporaryDraft.current = undefined;
@@ -1142,12 +1170,44 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setEphemeralMode(!ephemeralMode);
   }
 
+  const turns = reading?.turns;
+  const sessionIds = reading?.chatSessionIds;
+  // A refresh must not move a draft or a queued question into a different chat.
+  const canRestoreChat = active && !ephemeralMode && !chatBusy && !attaching && !question && !selection && !queuedQuestions.length;
+  useLayoutEffect(() => {
+    if (!canRestoreChat || !turns) return;
+    const saved = localStorage.getItem(chatPreferenceKey);
+    const id = preferredChatSession({ turns, chatSessionIds: sessionIds }, saved);
+    setChatSessionId(id);
+    if (id && id !== saved) localStorage.setItem(chatPreferenceKey, id);
+  }, [canRestoreChat, turns, sessionIds, chatPreferenceKey]);
+
+  const finishNavigation = useEffectEvent((hint: OpenSection, fresh?: Reading | null, error?: string) => {
+    if (hint !== openSectionHint || chatNavigation.current === hint || pendingStream.current) return;
+    if (fresh === null) {
+      chatNavigation.current = hint;
+      setError(error || L(locale, '找不到此会话，请重新打开历史会话', 'Conversation unavailable. Reopen history and try again.'));
+      void onChatProjectsChanged();
+      return;
+    }
+    if (fresh) setReading(current => current && withChatHistory(current, fresh));
+    switchChatSession(hint.conversation?.id);
+  });
+  const targetTime = openSectionHint?.conversation &&
+    chatProject?.conversations.find(item => item.id === openSectionHint.conversation?.id)?.updatedAt;
   useEffect(() => {
-    if (!reading || chatBusy || !openSectionHint?.conversation || chatNavigation.current === openSectionHint) return;
-    chatNavigation.current = openSectionHint;
-    const id = openSectionHint.conversation.id;
-    switchChatSession(id && reading.chatSessionIds?.includes(id) ? id : undefined);
-  }, [reading, chatBusy, openSectionHint, chatSessionId, ephemeralMode]);
+    if (!active || !turns || chatBusy || !openSectionHint?.conversation || chatNavigation.current === openSectionHint) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void readChatTarget({ turns, chatSessionIds: sessionIds }, openSectionHint.conversation.id, targetTime,
+      async () => (await readHub<{ reading: Reading }>(path, token, signal)).reading,
+    ).then(fresh => {
+      if (!signal.aborted) finishNavigation(openSectionHint, fresh);
+    }, error => {
+      if (!signal.aborted) finishNavigation(openSectionHint, null, error instanceof Error ? error.message : String(error));
+    });
+    return () => controller.abort();
+  }, [active, turns, sessionIds, chatBusy, openSectionHint, targetTime, path, token]);
 
   useEffect(() => {
     if (!chatRemoval || lastChatRemoval.current === chatRemoval) return;
@@ -1157,15 +1217,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       if (ephemeralMode) {
         const nextId = current.chatSessionIds?.[0];
         setChatSessionId(nextId);
-        if (nextId) localStorage.setItem(chatPreferenceKey, nextId);
-        else localStorage.removeItem(chatPreferenceKey);
+        localStorage.setItem(chatPreferenceKey, nextId ?? '');
       } else if (sessionId === undefined && !current.chatSessionIds?.length) loadChatComposer(undefined);
       else switchChatSession(current.chatSessionIds?.[0]);
     }
     chatDrafts.current.delete(sessionId);
-    setReading(previous => previous && {
-      ...previous, turns: current.turns, chatSessionIds: current.chatSessionIds, insights: current.insights,
-    });
+    setReading(previous => previous && withChatHistory(previous, current));
   }, [chatRemoval, chatSessionId, ephemeralMode]);
 
   function createChatSession() {
@@ -1186,7 +1243,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   const activeProtocol = hubStatus.aiProtocol;
 
-  const aiOptions = ai ? { path, token, locale, model: requestModel || undefined, reasoningEffort: requestEffort } : undefined;
+  const modelOptions = { model: requestModel || undefined, reasoningEffort: requestEffort };
+  const chatOptions = chatRequestOptions(chatSessionId, ephemeralMode, modelOptions);
+  const aiOptions = ai ? { path, token, locale, ...modelOptions } : undefined;
   const canGenerate = !!desktopBridge && !!ai && activeProtocol === 'codex-cli';
   const wantsImage=(text:string)=>canGenerate && !selection && (imageChoice ?? imageIntent(text));
   useEffect(()=>{if (!canGenerate || selection) setImageChoice(undefined);},[canGenerate,selection]);
@@ -1210,13 +1269,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     if (attaching) return;
     const clean = text.trim() || imageQuestion(selection, locale === 'en');
     if (!clean ||  (busy && !streaming)) return;
+    if (!ephemeralMode) localStorage.setItem(chatPreferenceKey, chatSessionId ?? '');
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa', noteContext:targetsNote(clean,selection),
       ...(wantsImage(clean) && {generateImage:true}),
-      ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
-      ...(requestModel ? { model: requestModel } : {}),
-      reasoningEffort: requestEffort,
-      ...(ephemeralMode ? { ephemeral: true } : {}),
+      ...chatOptions,
     };
     const item = { input };
     composerRef.current = { question: '', selection: undefined };
@@ -1232,10 +1289,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       id: crypto.randomUUID(),
       question: questionText,
       mode: 'qa', noteContext:targetsNote(questionText,turn.selection),
-      ...(chatSessionId && !ephemeralMode ? { sessionId: chatSessionId } : {}),
-      ...(requestModel ? { model: requestModel } : {}),
-      reasoningEffort: requestEffort,
-      ...(ephemeralMode ? { ephemeral: true } : {}),
+      ...chatOptions,
       ...(canGenerate && !turn.selection && (generatedAsset(turn.answer) && questionText===turn.question || imageIntent(questionText)) && {generateImage:true}),
       replaceTurnId: turn.id,
       selection: turn.selection ?? undefined,
@@ -1286,6 +1340,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       id: crypto.randomUUID(),
       question: '请将当前多轮追问对话压缩提炼为一张结构清晰、可直接归档的 Q&A 知识卡片',
       mode: 'distill',
+      ...modelOptions,
       ...(chatSessionId ? { sessionId: chatSessionId } : {}),
     };
     setError('');
@@ -1351,6 +1406,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       if (background && (document.hidden || noteEditor.getSnapshot().status !== 'saved' || noteEditor.revision() !== base.revision)) return;
       const input: Question = {
         id: crypto.randomUUID(), mode: 'synthesize', question: purpose.trim() || L(locale, '整理这篇文章的阅读笔记', 'Write my reading note in English'),
+        ...modelOptions,
         organizer: { materialIds: [], baseRevision: base.revision, readingNote: true, locale, autoBasisKey: background?.basisKey, ...(wholePdf ? { wholePdf: true } : {}) },
         ...(snap?.text.trim() ? { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } } : {}),
       };
@@ -1454,7 +1510,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }, [inLiveWeb, isWeb, openExternalHref]);
 
   const visibleTurns = useMemo(
-    () => (ephemeralMode ? ephemeralTurns : (reading?.turns ?? []).filter(turn => turn.sessionId === chatSessionId)),
+    () => visibleChatTurns(reading?.turns, chatSessionId, ephemeralMode ? ephemeralTurns : undefined),
     [ephemeralMode, ephemeralTurns, reading?.turns, chatSessionId],
   );
 
@@ -1971,15 +2027,15 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     />
 
     <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}${showRight ? ' is-open' : ' is-closed'}`}>
-      {showRight && !fillStudio && (
+      {inspector?.showRight && !inspector.fillStudio && (
         <PaneResizer
           locale={locale}
           side={swapInspector ? 'left' : 'right'}
           value={rightWidth}
           min={MIN_INSPECTOR_WIDTH}
-          max={rightMax}
-          defaultValue={rightDefault}
-          onChange={onRightWidthChange}
+          max={inspector.rightMax}
+          defaultValue={inspector.rightDefault}
+          onChange={inspector.onRightWidthChange}
         />
       )}
       <div

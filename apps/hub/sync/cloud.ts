@@ -1,4 +1,5 @@
-import { decodeTree } from '../collection-tree.ts';
+import { conflictPreview } from './conflict-preview.ts';
+import { invalidDocument, unsupportedDocument } from './document.ts';
 import { z } from 'zod';
 import type { CloudStatus } from '../../../shared/cloud-sync.ts';
 import { HttpError, type Store } from '../store.ts';
@@ -8,9 +9,7 @@ import { syncSchedule } from './schedule.ts';
 import type { OpenOAuth } from './oauth.ts';
 import { cloudSession, CloudOffline, SignInError, type Credentials } from './session.ts';
 import { fileBudget, syncFiles } from './files.ts';
-import { projectedParts, snapshot, validateParts, type Parts } from './document.ts';
 import { nameLimit, profileText, validProfile, type Profile } from '../../../shared/account.ts';
-import { WEB_LIVE_ARCHIVE } from '../../../shared/protocol.ts';
 
 const profileCommand = z.strictObject({
   session:z.uuid(),profile:z.custom<Profile>(validProfile).optional(),refreshPlan:z.boolean().optional(),includeInfo:z.boolean().optional(),
@@ -71,11 +70,12 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     const blocked = budget.blocked();
     const blockedItems = same ? local.blocked() : 0;
     const conflicts = same ? db.prepare(`SELECT c.key,c.rev,coalesce(o.generation,0) AS generation,coalesce(b.rev,0) AS sourceRev,
+      c.remote IN (?,?) AS unreadable,
       coalesce(s.title,CASE WHEN json_valid(json_extract(c.remote,'$.title'))
         THEN substr(json_extract(json_extract(c.remote,'$.title'),'$.title'),1,400) END,'') AS title
       FROM sync_conflicts c LEFT JOIN sync_base b ON b.key=c.related
       LEFT JOIN sync_outbox o ON coalesce(c.related,c.key)=o.key
-      LEFT JOIN sources s ON s.id=coalesce(c.related,c.key)`).all() : [];
+      LEFT JOIN sources s ON s.id=coalesce(c.related,c.key)`).all(invalidDocument,unsupportedDocument) : [];
     return {
       configured:session.configured,filesAvailable:session.filesAvailable && blocked!==1,device,devices,email:session.email,
       devicesCheckedAt:session.email && devices.length ? checkedAt : undefined,
@@ -146,7 +146,7 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     const cursor = local.state().cursor;
     let finished=false;
     try {
-      const result = await local.sync(session.rpc,local.state().files ? files : undefined);
+      const result = await local.sync(session.rpc,local.state().files ? files : undefined,undefined,manual);
       finished=true;
       if (result.received) received++;
       const retryFiles=result.fileFailure;
@@ -373,46 +373,8 @@ export function createCloud(store:Store, options:{dataDir:string;env?:NodeJS.Pro
     },
     compare(key:string) {
       if (!bound()) throw new HttpError(403,'请先登录');
-      const row = db.prepare('SELECT * FROM sync_conflicts WHERE key=?').get(key);
-      if (!row) throw new HttpError(404,'冲突已处理');
-      let remote = JSON.parse(String(row.remote)) as Parts;
-      const source=String(row.related??key);
-      const duplicate=!!row.related;
-      const current = snapshot(store,source);
-      const missing=!current.meta && key!=='collections' && !key.startsWith('page:') &&
-        (duplicate || !db.prepare('SELECT 1 FROM sync_outbox WHERE key=?').get(key));
-      function preview(side:Parts, other:Parts) {
-        const lines:string[] = [];
-        if (key==='collections') {
-          const otherPaths=new Set(decodeTree(other).map(n=>n.path));
-          lines.push(...decodeTree(side).map(n=>n.path).filter(p=>!otherPaths.has(p)).slice(0,12));
-        }
-        if (side.title) lines.push(JSON.parse(side.title).title);
-        if (duplicate && side.meta) lines.push(JSON.parse(side.meta).url);
-        const collection=side.meta && other.meta && (side.collection!==other.collection || side.memberships!==other.memberships)
-          ? [side.collection,...JSON.parse(side.memberships ?? '[]')].join(' · ') : undefined;
-        if (side.note && (collection===undefined || side.note!==other.note)) lines.push(side.note);
-        for (const name of Object.keys(side)) {
-          if (side[name] === other[name] || lines.length > 10) continue;
-          if (name.startsWith('annotations:')) {
-            const item = JSON.parse(side[name]);
-            lines.push([JSON.parse(item.anchor).exact,item.comment].filter(Boolean).join(' · '));
-          } else if (name.startsWith('turns:')) {
-            const item = JSON.parse(side[name]);
-            lines.push(item.question + '\n' + item.answer.slice(0,500));
-          } else if (name.startsWith('version:') && side[name]!==WEB_LIVE_ARCHIVE) lines.push(side[name].slice(0,500));
-
-        }
-        const absent=side===current && missing;
-        const purged=!absent && key!=='collections' && !key.startsWith('page:') && !Object.keys(side).length;
-        return {text:lines.join('\n\n'),collection,deleted:!!side.trash || purged,purged,missing:absent};
-      }
-      try {
-        validateParts(duplicate ? key.slice(4) : key,remote);
-        remote=projectedParts(remote,!!local.state().include_chats,!!local.state().include_web);
-      }
-      catch { return {local:preview(current,{}),cloud:{text:'',deleted:false,invalid:true}}; }
-      return { local:preview(current,remote), cloud:preview(remote,current) };
+      const state = local.state();
+      return conflictPreview(store,key,!!state.include_chats,!!state.include_web);
     },
     async ensurePdf(key:string) {
       if (enabled() && local.state().files && session.filesAvailable) await files.ensurePdf(key);
