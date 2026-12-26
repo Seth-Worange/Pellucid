@@ -2,9 +2,19 @@ import type { Anchor, Question } from './protocol.ts';
 
 export type DraftMode = 'append' | 'replace' | 'selection';
 
+// A title after "to the note" changes the destination. Even a client that
+// cannot open it must never turn this into a write to the current article.
+export function namedNoteDestination(text: string) {
+  const zh = /(?:到|进|至|入)\s*(?:我的|当前|这篇|这份)?((?:独立|阅读)?笔记(?:本)?(?=\s*[,，:：]?\s*(?:标题|名为|名字|命名为|叫|[「『《【“‘"']))[^\n]*)/u.exec(text);
+  if (zh) return { text: zh[1], english: false };
+  const en = /\b(?:in|into|to)\s+(?:(?:my|the|this|current)\s+)*((?:reading\s+|standalone\s+)?note\b(?=\s*[,：:]?\s*(?:named\b|called\b|titled\b|with (?:the )?title\b|[“‘"']))[^\n]*)/i.exec(text);
+  if (en) return { text: en[1], english: true };
+}
+
 // This is a write permission boundary, not a relevance classifier. Only the
 // current user's explicit instruction can make the append tool available.
 export function requestsNoteAddition(question: string) {
+  if (namedNoteDestination(question)) return false;
   if (/不要|不用|无需|不需要|(?<![区區分差性特])[別别]|禁止|不许|不必|暂不|先不|能否|可以吗|是否|删除|替换|覆盖|[?？]|\b(?:not|never|without|whether|can i|should i|replace|delete|don['’]t)\b/i.test(question)) return false;
   const first = question.trim().split(/[。！!\n]/, 1)[0]?.trim() ?? '';
   const request = first.replace(/^(?:(?:请|帮我|给我|麻烦你?|直接|你|为我)\s*)+/, '');
@@ -15,6 +25,7 @@ export function requestsNoteAddition(question: string) {
 // This only chooses a preview. A model response can never authorize a write.
 export function requestedDraft(question:string, selection?:Anchor, empty=false): DraftMode | undefined {
   const input=question.trim();
+  if (namedNoteDestination(input)) return;
   if (/^(?:如何|怎么|为什么)|不要|别写|无需|禁止|不用|能否|是否|[?？]$|\b(?:never|without|do not|don’t|don't|how to|can i)\b/i.test(input)) return;
   if (requestsNoteAddition(input)) return 'append';
   const first=input.split(/[\n。！!]/,1)[0]!.slice(0,180);

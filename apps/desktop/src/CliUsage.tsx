@@ -32,7 +32,6 @@ export function CliUsageSetting({ locale }: { locale: Locale }) {
 function Ring({ percent }: { percent?: number }) {
   return <svg className="cli-ring" aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.5">
     <circle cx="10" cy="10" r="8" opacity={percent===undefined ? .58 : .24}/>
-    {percent===undefined && <circle cx="10" cy="10" r="2.25" fill="currentColor" stroke="none"/>}
     {percent!==undefined && <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray={percent+' 100'} transform="rotate(-90 10 10)"/>}
   </svg>;
 }

@@ -21,6 +21,25 @@ export function activateTurnTick(previous: HTMLButtonElement | null, next: HTMLB
   next.setAttribute('aria-current', 'location');
 }
 
+// A tick is drawn at the center of its button. Only fade a side once the
+// corresponding end mark is out of view, even when a button is partly clipped.
+export function syncTurnRail(list: HTMLElement, reveal?: HTMLElement) {
+  const { clientHeight, scrollHeight, childElementCount } = list;
+  const limit = scrollHeight - clientHeight;
+  if (reveal && clientHeight && limit > 0) {
+    const { offsetTop, offsetHeight } = reveal;
+    // Move only far enough to keep the requested tick clear of the faded ends.
+    const margin = Math.min(3 * offsetHeight, clientHeight / 5, (clientHeight - offsetHeight) / 2);
+    const start = offsetTop - margin;
+    const end = offsetTop + offsetHeight + margin;
+    if (start < list.scrollTop) list.scrollTop = Math.max(0, start);
+    else if (end > list.scrollTop + clientHeight) list.scrollTop = Math.min(limit, end - clientHeight);
+  }
+  const halfStep = scrollHeight / (2 * childElementCount);
+  list.toggleAttribute('data-above', limit > 0 && list.scrollTop >= halfStep);
+  list.toggleAttribute('data-below', limit > 0 && limit - list.scrollTop >= halfStep);
+}
+
 export type NavTurn = {id?: string; question: string; answer: string; createdAt?: string};
 
 export function questionIndex(turns: readonly NavTurn[], pending?: string, replacing?: string) {

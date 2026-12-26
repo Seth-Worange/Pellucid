@@ -22,18 +22,29 @@
 .chat-turn-ticks {
   position: relative;
   pointer-events: auto;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden auto;
   scrollbar-width: none;
   overscroll-behavior: contain;
   max-height: calc(100% - 20px);
+}
+.chat-turn-ticks[data-above] { --fade-top: min(48px, 20%); }
+.chat-turn-ticks[data-below] { --fade-bottom: min(48px, 20%); }
+.chat-turn-ticks:is([data-above], [data-below]) {
+  mask-image: linear-gradient(transparent, #000 var(--fade-top, 0px),
+    #000 calc(100% - var(--fade-bottom, 0px)), transparent);
+}
+@media (pointer: coarse) {
+  .chat-turn-ticks { --tick-min: 24px; }
 }
 .chat-turn-rail .chat-turn-ticks button.chat-turn-tick {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   width: 24px;
-  height: 24px;
-  min-height: 0;
+  flex: 0 1 24px;
+  min-height: var(--tick-min, 16px);
   padding: 0 3px;
   border: none;
   background: transparent;

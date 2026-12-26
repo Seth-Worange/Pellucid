@@ -1,5 +1,5 @@
 import { isNoteKey, restoreTabs, tabKey, tabSessionKey, tabSource, workspaceTabs } from './workspace-tabs.ts';
-import type { ChatRemoval, OpenSection, WorkspaceReveal } from './DocumentWorkspace.tsx';
+import type { ChatNoteTarget, ChatRemoval, OpenSection, WorkspaceReveal } from './DocumentWorkspace.tsx';
 import { DocumentWorkspace, warmNote } from './workspace-views.tsx';
 import { invalidateWorkspaces } from './useWorkspaceRefresh.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
@@ -231,8 +231,8 @@ function App() {
   const [revealTarget,setRevealTarget]=useState<WorkspaceReveal & {id:string;handled:()=>void}>();
   useEffect(()=>{
     if (createdNote && createdNote.source.id!==selectedId) setCreatedNote(undefined);
-    if (revealTarget && revealTarget.id!==selectedId) setRevealTarget(undefined);
-  },[selectedId,createdNote,revealTarget]);
+    if (revealTarget && (revealTarget.id !== selectedId || ('chatNote' in revealTarget && !selectedNote))) setRevealTarget(undefined);
+  },[selectedId,selectedNote,createdNote,revealTarget]);
   const setSelectedId = useCallback((id: string | null) => {
     if (id) toggleNote(id, false);
     else selectTab(null);
@@ -291,8 +291,9 @@ function App() {
   // Only the selected workspace owns the inspector, even in split view.
   const inspector = useMemo(() => ({
     showRight, fillStudio, swapInspector, rightWidth, rightMax,
+    studioSpace: winWidth - leftWidth - 16,
     rightDefault: Math.round(winWidth * 0.28), onRightWidthChange: resizeRight,
-  }), [showRight, fillStudio, swapInspector, rightWidth, rightMax, winWidth, resizeRight]);
+  }), [showRight, fillStudio, swapInspector, rightWidth, rightMax, winWidth, leftWidth, resizeRight]);
   const openRight = useCallback(() => setShowRight(true), []);
   const workspaceIds = useMemo(() => [...new Set(tabIds.map(tabSource))], [tabIds]);
   const initializedTabs = useRef(false);
@@ -882,12 +883,12 @@ function App() {
     if(catalogReady && collectionFilter!=='all' && !collections.includes(collectionFilter)) setCollectionFilter('all');
   },[catalogReady,collectionFilter,collections]);
 
-  function selectLibraryView(scope: LibraryScope, collection = 'all') {
+  const selectLibraryView = useCallback((scope: LibraryScope, collection = 'all') => {
     setLibraryScope(scope);
     setExpandedSourceId(null);
     setCollectionFilter(collection);
     setShowSourceInfo(false);
-  }
+  }, []);
 
   function selectType(type: LibraryType) {
     setItemType(type);
@@ -940,17 +941,23 @@ function App() {
     }
     setShowSourceInfo(true);
   }, [toggleNote]);
-  function openRelatedItem(id:string,note:boolean,reading?:Reading,reveal?:WorkspaceReveal) {
+  const openRelatedItem = useCallback((id:string,note:boolean,reading?:Reading,reveal?:WorkspaceReveal) => {
     if (reveal) setRevealTarget({id,...reveal,handled:()=>setRevealTarget(undefined)});
     if (reading) {
       setCreatedNote(reading);
       setQuery('');
       selectLibraryView('all',reading.source.collection || undefined);
-      if (itemType==='sources') selectType('notes');
+      setItemType(type => type === 'sources' ? 'notes' : type);
       revealCreated.current=id;
     }
     selectLibrarySource(id,note);
-  }
+  }, [selectLibrarySource, selectLibraryView]);
+  const openChatSource = useCallback((id:string, chatNote?:ChatNoteTarget) => {
+    if (!chatNote) return setSelectedId(id);
+    openRelatedItem(id, true, chatNote.created ? chatNote.reading : undefined, { chatNote });
+    setShowRight(true);
+    setOpenSectionHint({ sourceId:id, section:'questions', seq:Date.now() });
+  }, [openRelatedItem, setSelectedId]);
   const noteItem=request && sourcesById.get(request.id);
   useLayoutEffect(()=>{sourceLookup.current=sourcesById;},[sourcesById]);
   const noteLibrary=useMemo(()=>({editors,show:setRequest,follow:(key:string)=>{
@@ -1645,7 +1652,7 @@ function App() {
           showReader={showReader && (id === selectedId || !!split.ids?.includes(id))}
           onOpenRight={openRight}
           onOpenHistory={openChatCatalog}
-          onOpenSource={setSelectedId}
+          onOpenSource={openChatSource}
           onChatProjectsChanged={refreshChatProjects}
           onImportWebUrl={importByUrl}
           onOpenSettings={openModels}

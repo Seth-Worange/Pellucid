@@ -1,17 +1,20 @@
 import { useChatAttachments } from '../../../shared/use-chat-attachments.ts';
 import { attachments, imageQuestion } from '../../../shared/chat-attachments.ts';
 import type { ChatSelection } from '../../../shared/protocol.ts';
-import { generatedAsset, imageIntent, selectionOnly, requestedDraft, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
+import { generatedAsset, imageIntent, selectionOnly, requestedDraft, requestsNoteAddition, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
 import { chatRequestOptions, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from './chat-session.ts';
-import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
+import { parseChatNoteCommand, runChatNoteCommand, type ChatNoteResult } from './chat-note-command.ts';
+import { NoteNameInput } from './WorkspaceControls.tsx';
+import { Studio, useStudio, type Inspector } from './Studio.tsx';
+import type { Section } from './studio-layout.ts';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api, readHub, hubRequest, consumeSSE } from './hub-client.ts';
 import { useWorkspaceRefresh } from './useWorkspaceRefresh.ts';
 import { NoteLibrary } from './note-library.ts';
 import { sourceLinkId } from '../../../shared/note-links.ts';
 import { AnnotationCard } from './AnnotationCard.tsx';
-import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
+import { PaneGrip } from './PaneLayout.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { createChatPreview } from '../../../shared/chat-preview.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
@@ -30,7 +33,7 @@ import {
 } from 'react';
 import {
   Bookmark, BookOpen, ChevronDown, ChevronRight, Code2, CopyPlus, Crop, Link2, ExternalLink, Eye, FileText, Globe,
-  Highlighter, ListTree, MessageSquare, Minus, PanelLeft, PenLine, Plus, RefreshCw, Save, Search, Trash2,
+  ListTree, Minus, PanelLeft, PenLine, Plus, RefreshCw, Save, Search, Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -64,12 +67,11 @@ import { L, t, type Locale } from './i18n.ts';
 const ReadingGuide = lazy(() => import('./ReadingGuide.tsx'));
 const PdfViewer = lazy(() => import('./PdfViewer.tsx').then(m => ({ default: m.PdfViewer })));
 
-type Section = 'annotations' | 'questions' | 'note';
-export type WorkspaceReveal = {revision:number;from:number} | {citation:Citation};
+export type ChatNoteTarget = ChatNoteResult & Pick<Question, 'model' | 'reasoningEffort'> & { created: boolean };
+export type WorkspaceReveal = {revision:number;from:number} | {citation:Citation} | {chatNote:ChatNoteTarget};
 export type OpenSection = { section: Section; seq: number; conversation?: { id?: string } };
 export type ChatRemoval = { sourceId: string; sessionId?: string; reading: Reading };
 type ChatComposerDraft = { imageChoice?: boolean; question: string; selection?: ChatSelection; queue: QueuedQuestion[] };
-const SECTION_INDEX: Record<Section, number> = { annotations: 0, questions: 1, note: 2 };
 
 function tightRect(range: Range) {
   const list = Array.from(range.getClientRects()).filter(r => r.width >= 2 && r.height >= 2);
@@ -118,17 +120,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   noteTabOpen: boolean; sourceTabOpen: boolean; onRemoveNote: (id: string) => void;
   noteTab: boolean; onToggleNote: (id: string, show: boolean) => void;
   chatProject?: ChatProject; chatRemoval?: ChatRemoval; openSectionHint?: OpenSection;
-  inspector?: {
-    showRight: boolean; fillStudio: boolean; swapInspector: boolean;
-    rightWidth: number; rightMax: number; rightDefault: number; onRightWidthChange: (w: number) => void;
-  };
+  inspector?: Inspector;
   onOpenRight: () => void; onOpenHistory: (sourceId: string, id?: string) => void; onChatProjectsChanged: () => Promise<void>;
-  onOpenSource: (id: string) => void;
+  onOpenSource: (id: string, chatNote?: ChatNoteTarget) => void;
   onOpenSettings: () => void; onStatusChange: (s: HubStatus) => void; onChanged: () => void; onImportWebUrl: (url: string) => void;
 }) {
   const showRight = !!inspector?.showRight;
-  const swapInspector = inspector?.swapInspector;
-  const rightWidth = inspector?.rightWidth ?? MIN_INSPECTOR_WIDTH;
   const ai = hubStatus.aiEnabled;
   const noteDestination = hubStatus.noteDestination ?? (hubStatus.notionEnabled ? 'notion' : 'local');
   const [reading, setReading] = useState<Reading | null>(created ?? null);
@@ -144,25 +141,28 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [showMdFind, setShowMdFind] = useState(false);
   const mdFindInputRef = useRef<HTMLInputElement>(null);
 
-  const [activeSection, selectSection] = useState<Section>(() => openSectionHint?.section ?? 'annotations');
-  const section = (isStandaloneNote(reading?.source) || noteTab) && activeSection === 'note' ? 'questions' : activeSection;
-  const [chatOpened, setChatOpened] = useState(section === 'questions');
+  const standalone = isStandaloneNote(reading?.source);
+  const centerNote = standalone || noteTab;
+  const studio = useStudio(inspector, centerNote, !guideId && !splitHeader, openSectionHint?.section);
+  const { section, detached, setSection } = studio;
+  const showClips = section === 'annotations' || detached === 'annotations';
+  const showNote = section === 'note' || detached === 'note';
+  const showChat = section === 'questions' || detached === 'questions';
+  const [chatOpened, setChatOpened] = useState(showChat);
   // Mount the composer during idle time. History stays virtualized while hidden.
   useEffect(() => {
-    if (chatOpened || !reading || !active || !showRight) return;
+    if (chatOpened) return;
+    if (showChat) { setChatOpened(true); return; }
+    if (!reading || !active || !showRight) return;
     const task = requestIdleCallback(() => setChatOpened(true), { timeout: 900 });
     return () => cancelIdleCallback(task);
-  }, [active, showRight, chatOpened, !!reading]);
-  const setSection = useCallback((next: Section) => {
-    if (next === 'questions') setChatOpened(true);
-    selectSection(next);
-  }, []);
+  }, [active, showRight, chatOpened, showChat, !!reading]);
   useEffect(() => {
     if (openSectionHint) setSection(openSectionHint.section);
   }, [openSectionHint, setSection]);
   const [studySubTab, setStudySubTab] = useState<'highlights' | 'saved'>('highlights');
   const [savedFilter, setSavedFilter] = useState<'all' | 'cards' | 'answers'>('all');
-  const savedItems = section === 'annotations' && studySubTab === 'saved' ? reading?.insights : undefined;
+  const savedItems = showClips && studySubTab === 'saved' ? reading?.insights : undefined;
   const savedInsights = useMemo(() => {
     const list: Reading['insights'] = [];
     let cards = 0;
@@ -328,8 +328,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       editBody !== markdown || annotationEdits.hasPending() ||
       ['editing', 'saving', 'failed', 'conflict'].includes(noteEditor.getSnapshot().status);
   });
-  const standalone = isStandaloneNote(reading?.source);
-  const centerNote = standalone || noteTab;
   const noteAnnotations = useMemo(() => reading?.annotations.filter(a => a.anchor.note) ?? [], [reading?.annotations]);
   const documentAnnotations = useMemo(() => reading?.annotations.filter(a => !a.anchor.note) ?? [], [reading?.annotations]);
   useEffect(() => { if (standalone && !openSectionHint) setSection('questions'); }, [standalone, setSection, openSectionHint]);
@@ -339,7 +337,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const applySuggestion=useRef<((item:NoteSuggestion)=>boolean)|null>(null);
   const [acceptPending,setAcceptPending]=useState(false);
   useEffect(()=>{ setSuggestion(undefined); setAcceptPending(false); },[ephemeralMode,chatSessionId,sourceId]);
-  const noteVisible=!!reading && (centerNote || (active && showRight && section==='note'));
+  const noteVisible=!!reading && (centerNote || (active && showRight && showNote));
   const widthKey = 'pellucid-note-full-width:' + sourceId;
   const [fullWidth, setFullWidth] = useState(() => localStorage.getItem(widthKey) === '1');
   const noteAccess=useNoteAccess({editor:noteEditor,api,path,token,en:locale==='en',fresh:!!created,
@@ -352,14 +350,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   useLayoutEffect(()=>{
     if (!acceptPending || noteAccess.starting) return;
     setAcceptPending(false);
-    if (!suggestion || staleSuggestion || !canEditNote || !active || !centerNote || adoptingProposal ||
+    if (!suggestion || staleSuggestion || !canEditNote || !active || !noteVisible || adoptingProposal ||
         !applySuggestion.current?.(suggestion)) {
       setError(noteAccess.message ?? L(locale,'未写入，请检查笔记版本、长度和编辑权限。','Not applied. Check note version, size and edit access.'));
       return;
     }
     setSuggestion(undefined);
     void noteEditor.save().catch(err=>setError(String(err.message)));
-  },[acceptPending,noteAccess.starting,suggestion,staleSuggestion,canEditNote,active,centerNote,adoptingProposal,noteEditor,locale]);
+  },[acceptPending,noteAccess.starting,suggestion,staleSuggestion,canEditNote,active,noteVisible,adoptingProposal,noteEditor,locale]);
   const canPublishDraft = !busy && noteReady && !noteView.conflict && !!note.trim();
   const proposal = organizer?.proposal;
   useLayoutEffect(() => {
@@ -367,9 +365,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }, [proposal?.id]);
   const visibleProposal = reviewingProposal && !noteView.conflict ? proposal : undefined;
 
-  useEffect(() => {
-    if (centerNote && activeSection === 'note') setSection('questions');
-  }, [centerNote, activeSection, setSection]);
 
   const prepareNotion = useCallback(async () => {
     const revision = await noteEditor.publicationRevision();
@@ -692,9 +687,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   // A sidebar note shares its pane with chat and clippings. Keep the
   // selected passage visible when the destination takes over that pane.
-  function revealNoteSelection(anchor: Anchor) {
+  function revealNoteSelection(anchor: Anchor, destination: Section) {
     if (!anchor.note) return;
-    if (!centerNote) {
+    if (!centerNote && detached !== 'note' && !(showNote && detached === destination)) {
       onToggleNote(sourceId, true);
       setNoteTarget({ ...anchor });
     }
@@ -703,7 +698,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   function handleToolbarComment() {
     if (!toolbar) return;
     onOpenRight();
-    revealNoteSelection(toolbar.mode === 'edit' ? toolbar.annotation.anchor : toolbar.anchor);
+    revealNoteSelection(toolbar.mode === 'edit' ? toolbar.annotation.anchor : toolbar.anchor, 'annotations');
     if (toolbar.mode === 'edit') {
       openAnnotation(toolbar.annotation.id);
       setToolbar(null);
@@ -728,7 +723,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     onOpenRight();
     const draft = toolbar;
     setToolbar(null);
-    revealNoteSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor);
+    revealNoteSelection(draft.mode === 'edit' ? draft.annotation.anchor : draft.anchor, 'questions');
     setSection('questions');
     setFocusComposerSeq(n => n + 1);
     if (draft.mode === 'create' && draft.resolveImage) {
@@ -950,8 +945,16 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         if (event.note) {
           const saved = event.note;
           noteEditor.load(saved);
-          setReading(cur => cur && { ...cur, note: saved.body, noteRevision: saved.revision });
-          setNotice(L(locale, '已加入阅读笔记', 'Added to reading note'));
+          const current = noteEditor.getSnapshot();
+          setReading(cur => cur && cur.source.id === sourceId && cur.noteRevision < saved.revision
+            ? { ...cur, note: saved.body, noteRevision: saved.revision } : cur);
+          if (current.conflict) {
+            setNotice(L(locale, '本机草稿已保留，请在笔记中核对两个版本。', 'Local draft kept. Review both versions in the note.'));
+          } else if (current.status === 'saved' && noteEditor.revision() === saved.revision && current.body === saved.body) {
+            setNotice(L(locale, '已加入阅读笔记', 'Added to reading note'));
+          } else {
+            setNotice(L(locale, '笔记有其他修改，请核对追加结果。', 'The note has other edits. Check the appended text.'));
+          }
         }
         const doneTurn = event.turn.createdAt
           ? event.turn
@@ -1041,6 +1044,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   const advanceQueue=useRef(false);
+  // A lookup must not navigate back to a tab the user has left. Once a
+  // preview starts it belongs to the destination and can finish in background.
+  const pendingNoteCommand = useRef<AbortController>(undefined);
+  useLayoutEffect(() => () => pendingNoteCommand.current?.abort(), [active, centerNote, sourceId]);
   useEffect(() => {
     if (streaming || !advanceQueue.current || pendingStream.current) return;
     advanceQueue.current=false;
@@ -1064,6 +1071,33 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setError('');
     let ok = false;
     try {
+      // A named-note preview already resolved its destination. A retry must
+      // keep that revision and must never re-run the original creation command.
+      if (effectiveInput.noteDraft) {
+        const { revision } = effectiveInput.noteDraft;
+        const snapshot = noteEditor.getSnapshot();
+        if (!active || !centerNote || ephemeralMode || suggestion || acceptPending || adoptingProposal ||
+          reviewingProposal || buildingCandidate || snapshot.status !== 'saved' || noteEditor.revision() !== revision)
+          throw Error(L(locale, '请核对目标笔记的最新版本后重试。', 'Check the latest version of this note and try again.'));
+        await runAskStream(effectiveInput, controller.signal, { revision, body:snapshot.body });
+        ok = true;
+        return;
+      }
+      const command = desktopBridge && !effectiveInput.replaceTurnId && !effectiveInput.generateImage &&
+        !effectiveInput.presentation && parseChatNoteCommand(effectiveInput.question);
+      if (command) {
+        if (!active) throw Error(L(locale, '请回到发起操作的标签页重试。', 'Return to the original tab and try again.'));
+        if (effectiveInput.selection) throw Error(L(locale, '请先移除选文和图片，再操作其他笔记。', 'Remove attachments before working with another note.'));
+        pendingNoteCommand.current = controller;
+        const result = await runChatNoteCommand(command, { token, locale, ephemeral:!!effectiveInput.ephemeral, signal:controller.signal });
+        controller.signal.throwIfAborted();
+        const { model, reasoningEffort } = effectiveInput;
+        const created = command.kind === 'create';
+        onOpenSource(result.reading.source.id, { ...result, model, reasoningEffort, created });
+        if (created) onChanged();
+        ok = true;
+        return;
+      }
       if (effectiveInput.generateImage) {
         const saved=centerNote ? await noteEditor.save() : undefined;
         controller.signal.throwIfAborted();
@@ -1071,10 +1105,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         ok=true;
         return;
       }
-      const draftMode=desktopBridge && centerNote && !effectiveInput.replaceTurnId && !effectiveInput.presentation &&
+      const draftMode=desktopBridge && (centerNote || (showNote && effectiveInput.selection?.note)) && !effectiveInput.replaceTurnId && !effectiveInput.presentation &&
         !effectiveInput.selection?.additional && !effectiveInput.selection?.imageAsset && !effectiveInput.excludeCitationIds?.length && effectiveInput.includeNotes!==false
         ? requestedDraft(effectiveInput.question,effectiveInput.selection,!note.trim()) : undefined;
-      const saved=effectiveInput.noteContext || draftMode ? await noteEditor.save() : undefined;
+      const mayAppend=(effectiveInput.mode ?? 'qa')==='qa' && !effectiveInput.ephemeral && !effectiveInput.replaceTurnId &&
+        effectiveInput.includeNotes!==false && !effectiveInput.excludeCitationIds?.length && requestsNoteAddition(effectiveInput.question);
+      const saved=effectiveInput.noteContext || draftMode || mayAppend ? await noteEditor.save() : undefined;
       setSuggestion(undefined);
       if (saved && draftMode) {
         // A draft is a single preview, including in temporary chats. Do not send
@@ -1117,9 +1153,43 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       setPendingQuestion(undefined);
       setPendingSelection(undefined);
       chatPreview.finish(!ok && !controller.signal.aborted);
-      advanceQueue.current=ok;
+      // Keep subsequent questions in their original queue. Automatically
+      // sending one here could navigate again or discard the review prompt.
+      advanceQueue.current=ok && pendingNoteCommand.current !== controller && !item.input.noteDraft;
+      pendingNoteCommand.current = undefined;
     }
   }
+
+  // Resolve the session and edit state in the destination workspace. Keep its
+  // composer, pending edits and previous suggestions intact.
+  const openChatNote = useEffectEvent(({ reading: target, draft, created, model, reasoningEffort }: ChatNoteTarget) => {
+    if (created) setNotice(L(locale, '已新建笔记', 'Note created'));
+    else if (!draft) setNotice(L(locale, '已打开笔记', 'Note opened'));
+    if (!draft) return;
+    if (ephemeralMode || chatBusy || pendingStream.current || attaching ||
+      buildingCandidate || adoptingProposal || reviewingProposal || acceptPending || suggestion) {
+      setError(L(locale, '请先结束目标笔记中的当前操作或临时对话，再重试。', 'Finish the current task or leave temporary chat in this note, then retry.'));
+      return;
+    }
+    const snapshot = noteEditor.getSnapshot();
+    if (snapshot.status !== 'saved' || noteEditor.revision() !== draft.revision || snapshot.body !== (target.note ?? '')) {
+      setError(L(locale, '目标笔记有其他修改，请核对后重试。', 'The target note has other edits. Review them and try again.'));
+      return;
+    }
+    void sendQuestionNow({input:{
+      id:crypto.randomUUID(), question:draft.question, mode:'qa', model, reasoningEffort, sessionId:chatSessionId,
+      noteDraft:{mode:draft.mode, revision:draft.revision}, noteContext:true, includeNotes:true,
+      includeHistory:false, includeDocument:false, includeLibrary:false, webSearch:false,
+    }});
+  });
+  const handledChatNote = useRef<() => void>(undefined);
+  useEffect(() => {
+    if (!active || !centerNote || !reading || noteView.status === 'loading' || !revealTarget ||
+      !('chatNote' in revealTarget) || revealTarget.handled === handledChatNote.current) return;
+    handledChatNote.current = revealTarget.handled;
+    revealTarget.handled();
+    openChatNote(revealTarget.chatNote);
+  }, [active, centerNote, reading, noteView.status, revealTarget]);
 
   function saveChatComposer(): ChatComposerDraft {
     const draft = composerRef.current;
@@ -1634,9 +1704,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   );
 
   // Keep visited views mounted for scroll and undo, but never mount two editors.
-  const mountNote = centerNote || (noteTabOpen && section !== 'note');
+  const mountNote = centerNote || (noteTabOpen && !showNote);
   const mountSource = !reading || !centerNote || (sourceTabOpen && !standalone);
-  const draftPanel = reading && (mountNote || section === 'note') && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
+  const draftPanel = reading && (mountNote || showNote) && <section className="organizer-draft" aria-label={L(locale, '阅读笔记', 'Reading note')}>
               <header className="organizer-header">
                 {centerNote && <PaneGrip pane="reader" title={L(locale, '拖动笔记栏', 'Move note pane')} />}
                 {centerNote && !visibleProposal ? (renamingNote
@@ -1700,7 +1770,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               {centerNote && (materialsExpanded || buildingCandidate) && basisPanel}
               {centerNote && error && <p className="error organizer-draft-banner" role="alert">{error}</p>}
               {centerNote && !showRight && notice && <p className="notice organizer-draft-banner" role="status">{notice}</p>}
-              {centerNote && suggestion && <div className="note-suggestion" data-liquid-glass="navigation" role="status">
+              {noteVisible && suggestion && <div className="note-suggestion" data-liquid-glass="navigation" role="status">
                 <span>{staleSuggestion ? L(locale,'笔记已改变，请重新生成','Note changed. Generate again.')
                   : L(locale,'修改稿见问答','Review the draft in chat')}</span>
                 <button className="ghost" type="button" onClick={()=>{setAcceptPending(false);setSuggestion(undefined);}}>{L(locale,'取消','Cancel')}</button>
@@ -2026,51 +2096,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       onClose={() => setToolbar(null)}
     />
 
-    <div className={`inspector-group${swapInspector ? ' is-swapped' : ''}${showRight ? ' is-open' : ' is-closed'}`}>
-      {inspector?.showRight && !inspector.fillStudio && (
-        <PaneResizer
-          locale={locale}
-          side={swapInspector ? 'left' : 'right'}
-          value={rightWidth}
-          min={MIN_INSPECTOR_WIDTH}
-          max={inspector.rightMax}
-          defaultValue={inspector.rightDefault}
-          onChange={inspector.onRightWidthChange}
-        />
-      )}
-      <div
-        className="inspector-drawer"
-        data-open={showRight}
-        style={{ width: showRight ? rightWidth : 0 }}
-        aria-hidden={!showRight}
-        inert={!showRight}
-      >
-      <aside className="inspector" data-standalone={standalone || undefined} style={{ width: `calc(${rightWidth}px - 2 * var(--pane-gutter))` }} aria-label={L(locale, '批注、问答、收录与笔记', 'Notes, Chat, Saved & Draft')}>
-        <header className="studio-header">
-          <PaneGrip pane="studio" title={L(locale, '拖动工作台', 'Move studio pane')} />
-          <nav data-liquid-glass="navigation" className={centerNote ? 'tabs note-in-center' : 'tabs'} aria-label={L(locale, '精读工作台', 'Reading Studio')}>
-            <span className="tab-pill" style={{ transform: `translateX(${SECTION_INDEX[section] * 100}%)` }} />
-            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'annotations'} onClick={() => setSection('annotations')}>
-              <Highlighter size={14} strokeWidth={1.7} />
-              <span>{t(locale, 'tab.annotations')}</span>
-            </button>
-            <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'questions'} onClick={() => setSection('questions')}>
-              <MessageSquare size={14} strokeWidth={1.7} />
-              <span>{t(locale, 'tab.questions')}</span>
-            </button>
-            {!centerNote && <button draggable onDragStart={e => startPaneDrag(e, 'studio')} aria-pressed={section === 'note'} onClick={() => setSection('note')}>
-              <PenLine size={14} strokeWidth={1.7} />
-              <span>{L(locale, '笔记', 'Note')}</span>
-            </button>}
-          </nav>
-        </header>
+    <Studio locale={locale} standalone={standalone} layout={studio}>
 
         <div className="inspector-body">
-          {error && section !== 'questions' && <p className="error inspector-banner" role="alert">{error}</p>}
+          {error && !showChat && <p className="error inspector-banner" role="alert">{error}</p>}
           <Presence show={!!notice}><p className="notice inspector-banner" role="status">{notice}</p></Presence>
 
           <div className="inspector-panes">
-          {reading && section === 'annotations' && <div className="inspector-pane is-annotations"><section className="stack">
+          {reading && showClips && <div className="inspector-pane is-annotations"><section className="stack">
             <div className="study-subtabs" role="group" aria-label={L(locale, '摘记分类', 'Clippings view')}>
               <button
                 type="button"
@@ -2172,12 +2205,12 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             )}
           </section></div>}
 
-          {reading && chatOpened && (
+          {reading && (chatOpened || showChat) && (
             <div
               className="inspector-pane is-chat"
-              data-active={section === 'questions'}
-              aria-hidden={section !== 'questions'}
-              inert={section !== 'questions'}
+              data-active={showChat}
+              aria-hidden={!showChat}
+              inert={!showChat}
             >
             <ChatPassages.Provider value={chatPassagesValue}>
             <ChatPanel
@@ -2189,7 +2222,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               } : undefined}
               key={chatSessionId ?? 'original'}
               targetTurnId={chatTarget?.chat?.turnId}
-              active={active && showRight && section === 'questions'}
+              active={active && showRight && showChat}
               locale={locale}
               sourceKind={reading.source.kind}
               hasAnnotations={reading.annotations.length > 0}
@@ -2244,7 +2277,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               distillCard={distillCard}
               distillPartial={distillPartial}
               evidence={evidence}
-              chatError={chatError?.message || (section === 'questions' ? error : '')}
+              chatError={chatError?.message || (showChat ? error : '')}
               onRetryError={chatError?.retryItem && composerRef.current.question === chatError.retryItem.input.question &&
                 composerRef.current.selection === chatError.retryItem.input.selection ? () => {
                 const retry = chatError.retryItem!;
@@ -2287,16 +2320,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
             </div>
           )}
 
-          {reading && section === 'note' && <div className="inspector-pane is-note"><section className={`organizer-workbench${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
+          {reading && showNote && <div className="inspector-pane is-note"><section className={`organizer-workbench${!materialsExpanded ? ' is-materials-collapsed' : ''}`}
             aria-label={L(locale, '整理工作台', 'Reading organizer')}>
             {basisPanel}
             {draftPanel}
           </section></div>}
           </div>
         </div>
-      </aside>
-      </div>
-    </div>
+    </Studio>
     {showNotionPublish && <NotionPublishDialog locale={locale} prepare={prepareNotion} publish={publishNotion}
       onClose={() => setShowNotionPublish(false)} onOpenPage={openExternalHref} />}
   </>;

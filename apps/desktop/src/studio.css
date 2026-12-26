@@ -1,0 +1,93 @@
+/* Keep the same pane DOM, including the editor and the chat's scroll container,
+   when moving a tab between columns. */
+.inspector-drawer .inspector[data-split] {
+  --pin-col: 1;
+  --main-col: 3;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  background: none;
+  box-shadow: none;
+  isolation: isolate;
+}
+.inspector-group.is-swapped .inspector[data-split] {
+  --pin-col: 3;
+  --main-col: 1;
+}
+.inspector[data-split]::before, .inspector[data-split]::after {
+  content: "";
+  pointer-events: none;
+  grid-column: 1;
+  grid-row: 1 / -1;
+  z-index: -1;
+  border-radius: var(--pane-radius);
+  corner-shape: superellipse(1.34);
+}
+.inspector[data-split]::after { grid-column: 3; }
+.inspector[data-split] > .pane-resizer { grid-column: 2; grid-row: 1 / -1; justify-self: center; }
+.inspector[data-split] > .studio-header {
+  grid-column: var(--main-col);
+  grid-row: 1;
+  container-type: inline-size;
+}
+.studio-pinned {
+  grid-column: var(--pin-col);
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--pane-space);
+  border-bottom: 1px solid var(--divider);
+  color: var(--ink);
+  cursor: grab;
+  user-select: none;
+}
+.studio-pinned > svg { pointer-events: none; }
+.studio-pinned strong { font-size: .93rem; font-weight: 600; }
+.studio-return { margin-inline-start: auto; }
+.studio-header button[draggable=true] { cursor: grab; }
+.studio-pinned:active, .studio-header button[draggable=true]:active { cursor: grabbing; }
+.inspector[data-split] :is(.inspector-body, .inspector-panes) { display: contents; }
+.inspector[data-split] .inspector-body > :is(.inspector-banner, .presence) { grid-column: var(--main-col); grid-row: 2; }
+.inspector[data-split] .inspector-body > .presence,
+.inspector[data-split] .presence > .inspector-banner { grid-column: var(--main-col); grid-row: 3; }
+.inspector[data-split] .inspector-pane {
+  grid-column: var(--main-col);
+  grid-row: 4;
+  position: relative;
+  min-width: 0;
+  container-type: inline-size;
+  border-radius: 0 0 var(--pane-radius) var(--pane-radius);
+}
+.inspector[data-split] .is-chat { overflow: hidden; }
+.inspector[data-split=note] .is-note,
+.inspector[data-split=questions] .is-chat,
+.inspector[data-split=annotations] .is-annotations {
+  grid-column: var(--pin-col);
+  grid-row: 2 / -1;
+}
+body:has(.studio-drop-target) webview { pointer-events: none; }
+.studio-drop-target {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  border-radius: var(--pane-radius);
+  border: 1.5px dashed color-mix(in srgb, var(--sky) 66%, transparent);
+  background: color-mix(in srgb, var(--sky) 10%, transparent);
+  color: var(--sky);
+}
+.studio-drop-target[data-over] {
+  border-style: solid;
+  background: color-mix(in srgb, var(--sky) 18%, transparent);
+}
+.studio-drop-target > span {
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--reader-bg);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}

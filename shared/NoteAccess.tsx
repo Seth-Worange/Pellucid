@@ -19,6 +19,7 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
   // Only the create response can start a draft. Empty existing notes still need a lease.
   const created=useRef(fresh);
   const resumeAfterHide=useRef(false);
+  const released=useRef<{editor:Options['editor'];path:string;token:string;done:Promise<NoteAccess|undefined>}>(undefined);
   const [state,setState]=useState<State>(fresh?'draft':'checking');
   const end=useRef<()=>void>(()=>{});
   const action=useRef<()=>void>(()=>{});
@@ -94,9 +95,11 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
         if (status==='editing' || status==='saving' || status==='failed') await editor.save();
         const result=await request('finish');
         if (active) stop(result.state);
+        return result.state;
       } catch {
         await request('finish').catch(()=>{});
         if (active) stop('pending');
+        return 'pending' as const;
       } finally { closing=false; }
     }
     function wake() {
@@ -124,7 +127,21 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
     }
     action.current=()=>{ if (!held) void check('start'); };
     end.current=()=>{ if (held) { resumeAfterHide.current=false; void finish(); } };
-    void check(draft?'start':'status');
+    // A hidden desktop sidebar gives up its lease. Wait for that save and
+    // release before asking again, even on a fast switch back to the tab.
+    const previous=released.current;
+    if (resume && previous?.editor===editor && previous.path===path && previous.token===token) {
+      display('starting');
+      void previous.done.then(result=>{
+        if (!active) return;
+        released.current=undefined;
+        if (result==='pending') return stop('pending');
+        void check(result==='ready'?'start':'status');
+      });
+    } else {
+      released.current=undefined;
+      void check(draft?'start':'status');
+    }
     if (releaseOnBlur) window.addEventListener('blur',leave);
     document.addEventListener('visibilitychange',visibility);
     window.addEventListener('online',wake);
@@ -143,7 +160,10 @@ export function useNoteAccess({editor,path,token,visible,api,en,onReview,fresh,r
       window.removeEventListener('pellucid-note-scope',scopeChanged);
       window.removeEventListener('pellucid-note-conflicts',refreshConflict);
       clearTimers();
-      if (held && current!=='finishing') void finish();
+      if (held && current!=='finishing') {
+        const done=finish();
+        if (resume!==undefined) released.current={editor,path,token,done};
+      }
       if (current==='draft' && ['editing','saving'].includes(editor.getSnapshot().status))
         leavingDraft=editor.save().catch(()=>{});
       editor.setEditClient();

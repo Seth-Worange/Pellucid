@@ -374,8 +374,8 @@ p, h1, h2, h3, blockquote, pre, ul { margin: 0; overflow-wrap: anywhere; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+.app-body, .studio-drop-target { --pane-radius: clamp(18px, 1.5rem, 24px); }
 .app-body {
-  --pane-radius: clamp(18px, 1.5rem, 24px);
   --pane-space: 8px;
   --pane-bar-height: 46px;
   --pane-gutter: calc(var(--pane-space) / 2);
@@ -4069,6 +4069,9 @@ input[type='range'] { accent-color: var(--primary); }
   margin-inline: var(--pane-gutter);
   height: calc(100% - 2px - var(--pane-space));
   border: none;
+}
+.sidebar-drawer .library-sidebar, .inspector-drawer .inspector,
+.inspector[data-split]::before, .inspector[data-split]::after {
   background:
     linear-gradient(155deg, var(--chrome-glint), transparent 27%),
     color-mix(in srgb, var(--sidebar-bg) 64%, transparent);
@@ -4218,7 +4221,8 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
 .chat-composer-wrap { padding: 9px 12px 12px; }
 
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .sidebar-drawer .library-sidebar, .inspector-drawer .inspector { background: var(--sidebar-bg); }
+  .sidebar-drawer .library-sidebar, .inspector-drawer .inspector,
+  .inspector[data-split]::before, .inspector[data-split]::after { background: var(--sidebar-bg); }
   .app-shell { background: var(--bg); }
 }
 
@@ -4526,8 +4530,6 @@ button:is(.custom-select-option, .layout-option, .popover-model-item):focus-visi
   background: #ac2036; transform: translateY(-2px) scale(1.05);
 }
 
-.studio-header .tabs.note-in-center { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.tabs.note-in-center .tab-pill { width: calc((100% - 4px) / 2); }
 .center-note .organizer-draft > .organizer-materials { flex: none; max-height: 40%; overflow: auto; border: 0; border-radius: 0; }
 
 .image-menu { position:fixed; inset:auto; margin:0; padding:5px; width:172px; border-radius:15px; border:1px solid var(--divider); background:var(--card-bg); color:var(--ink); box-shadow:var(--chrome-shadow); }

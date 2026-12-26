@@ -40,8 +40,9 @@ export function NoteNameInput({ value, locale, save, close }: {
     }} />;
 }
 
-export function PaneResizer({ locale, side, value, min, max, defaultValue, onChange }: {
+export function PaneResizer({ locale, side, value, min, max, defaultValue, onChange, label }: {
   locale: Locale;
+  label?: string;
   side: 'left' | 'right';
   value: number;
   min: number;
@@ -61,7 +62,7 @@ export function PaneResizer({ locale, side, value, min, max, defaultValue, onCha
       aria-valuemax={max}
       aria-valuenow={value}
       aria-orientation="vertical"
-      aria-label={side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)')}
+      aria-label={label ?? (side === 'left' ? L(locale, '调整左侧栏宽度（双击重置）', 'Resize left sidebar (double-click to reset)') : L(locale, '调整右侧栏宽度（双击重置）', 'Resize right pane (double-click to reset)'))}
       title={L(locale, '拖动调整宽度，双击恢复默认', 'Drag to resize, double-click to reset')}
       className={`pane-resizer is-${side}${dragging ? ' dragging' : ''}`}
       onDoubleClick={() => onChange(clamp(defaultValue))}

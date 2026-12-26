@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown } from 'lucide-react';
-import { activateTurnTick, firstVisibleTurn, questionIndex, type NavTurn } from './chat-navigation.ts';
+import { activateTurnTick, firstVisibleTurn, questionIndex, syncTurnRail, type NavTurn } from './chat-navigation.ts';
 import type { useChatScroll } from './use-chat-scroll.ts';
 
 type Scroll = ReturnType<typeof useChatScroll>;
@@ -80,15 +80,16 @@ const TurnRail = memo(function TurnRail({ body, jumpToTurn, items, en }: {
 
   function revealCurrent() {
     const list = ticks.current!;
-    const active = current.current;
     const focus = list.ownerDocument.activeElement;
-    if (!active || list.matches(':hover') || (list.contains(focus) && focus?.matches(':focus-visible'))) return;
-    const y = active.offsetTop;
-    if (y < list.scrollTop || y + active.offsetHeight > list.scrollTop + list.clientHeight) {
-      list.scrollTop = y - (list.clientHeight - active.offsetHeight) / 2;
-    }
+    const focused = focus instanceof HTMLElement && list.contains(focus) && focus.matches(':focus-visible');
+    syncTurnRail(list, focused ? focus : list.matches(':hover') ? undefined : current.current ?? undefined);
   }
-  useLayoutEffect(revealCurrent, [items.length]);
+  useLayoutEffect(() => {
+    const resize = new ResizeObserver(revealCurrent);
+    resize.observe(ticks.current!);
+    revealCurrent();
+    return () => resize.disconnect();
+  }, [items.length]);
 
   function show(index: number, button: HTMLButtonElement) {
     const rect = button.getBoundingClientRect();
@@ -105,14 +106,17 @@ const TurnRail = memo(function TurnRail({ body, jumpToTurn, items, en }: {
   const question = (text: string) => text.slice(0, 180).trim() || (en ? 'Image question' : '图片提问');
   const markers = useMemo(() => (
     <div className="chat-turn-ticks" ref={ticks} onMouseLeave={() => { setTip(undefined); revealCurrent(); }}
-      onWheel={() => setTip(undefined)} onBlur={() => setTip(undefined)}>
+      onScroll={e => syncTurnRail(e.currentTarget)} onWheel={() => setTip(undefined)} onBlur={() => setTip(undefined)}>
       {items.map((turn, i) => <button type="button" className="chat-turn-tick" key={turn.key}
         aria-label={en ? `Question ${i+1} of ${items.length}, ${question(turn.question)}`
           : `第 ${i+1} 个问题，共 ${items.length} 个，${question(turn.question)}`}
         tabIndex={-1}
         data-live={turn.live || undefined}
         onMouseEnter={e => show(i, e.currentTarget)}
-        onFocus={e => show(i, e.currentTarget)}
+        onFocus={e => {
+          if (e.currentTarget.matches(':focus-visible')) syncTurnRail(ticks.current!, e.currentTarget);
+          show(i, e.currentTarget);
+        }}
         onClick={() => select(i)}
         onKeyDown={e => {
           const next = e.key === 'ArrowUp' ? i-1 : e.key === 'ArrowDown' ? i+1
@@ -121,7 +125,8 @@ const TurnRail = memo(function TurnRail({ body, jumpToTurn, items, en }: {
           e.preventDefault();
           const button = ticks.current!.children[next] as HTMLButtonElement | undefined;
           if (button) {
-            button.focus();
+            syncTurnRail(ticks.current!, button);
+            button.focus({ preventScroll: true });
             show(next, button);
           }
         }}/>)}

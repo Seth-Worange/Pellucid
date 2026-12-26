@@ -85,6 +85,11 @@ test('image generation intent excludes questions about drawing and diagram reque
 });
 
 test('explicit requests to organize a passage append, never replace a note or authorize a question', () => {
+  for (const q of ['把本段添加到笔记，标题为周报', '把这一段写到笔记 《计划》', 'Append risks to the note titled Plan',
+      '请把摘要添加到阅读笔记「未闭合', 'Please add a paragraph to my note called "Other"']) {
+    assert.equal(requestsNoteAddition(q), false, q);
+    assert.equal(requestedDraft(q), undefined, q);
+  }
   for (const q of ['请把这部分精炼到笔记中','请把两种方法的区别整理进笔记','帮我把刚才回答的第二点整理进笔记里','把这一节整理进入笔记里面',
       '整理上一轮结论到我的阅读笔记中','将选区中的公式和注意事项补充到笔记','Please summarize the selected passage into my notes']) {
     assert.equal(requestsNoteAddition(q), true, q);
