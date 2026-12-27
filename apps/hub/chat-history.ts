@@ -5,8 +5,16 @@ import { trimToSentenceEnd } from './evidence-text.ts';
 import { HttpError } from './store.ts';
 
 type HistoryTurn = Pick<Turn, 'question' | 'answer' | 'selection'> & { citations?: Citation[]; hasSelection?: boolean };
-type Scope = { selectionOnly: boolean; noteFocus: boolean; includeDocument: boolean; includeNotes: boolean };
+type SelectionOrigin = Pick<HistoryTurn, 'selection' | 'citations'>;
+type Scope = {
+  selectionOnly: boolean; noteFocus: boolean; includeDocument: boolean; includeNotes: boolean;
+  selectionBefore?: (beforeId: string) => SelectionOrigin | undefined;
+};
 type AddCitation = (evidence: Citation, limit: number) => string | undefined;
+
+function selectionKey(c: Citation) {
+  if (c.kind === 'selection' && c.anchor) return JSON.stringify([c.sourceId, c.versionId, attachmentKey(c.anchor)]);
+}
 
 // Plan before allocating evidence space, but assign historical citation IDs
 // only after this turn's attachments have received theirs.
@@ -33,26 +41,45 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
   const extra = input.noteDraft && latest && /上(?:一|面)|刚才|刚刚|此前|之前|前面|上次|\b(?:last|previous|earlier|above)\b/i.test(input.question)
     ? Math.min(limit - recent.used, Math.max(0, latest.answer.length - 1_200)) : 0;
 
+  // A long answer may first cite an attachment beyond the visible excerpt.
+  // Once the original question leaves the window, only the most recent answer
+  // can carry its subject forward. An older incidental reference is insufficient.
+  const inherited = new Map<string, Citation>();
+  if (qa && !fresh && !input.ephemeral && !scope.noteFocus && latest) {
+    const cited = new Set<string>();
+    for (const turn of start < 0 ? [latest] : recent.turns) {
+      for (const c of turn.citations ?? []) {
+        const key = selectionKey(c);
+        if (key && turn.answer.includes('[' + c.id + ']')) cited.add(key);
+      }
+    }
+    let origin: SelectionOrigin | undefined = window[start];
+    if (!origin && cited.size && prior.length >= RECENT_CHAT_TURNS) {
+      origin = prior.length > RECENT_CHAT_TURNS ? prior.findLast(t => !!t.selection)
+        : scope.selectionBefore?.(prior[0]!.id);
+    }
+    // Old replies can cite another question's selection. Require a match
+    // against both the actual attachments and the origin's saved citations.
+    const allowed = new Set(attachments(origin?.selection).map(attachmentKey));
+    for (const c of origin?.citations ?? []) {
+      const key = selectionKey(c);
+      if (key && cited.has(key) && c.anchor && allowed.has(attachmentKey(c.anchor))) inherited.set(key, c);
+    }
+  }
+
   function render(add: AddCitation) {
-    // Selection citations on older replies can belong to a different question.
-    // Only restore cited items from the last real attachment list. The list
-    // itself is not permission to re-send omitted or excluded material.
-    const inherited = new Set(attachments(window[start]?.selection).map(attachmentKey));
     const restored = new Map<string, string>();
+    for (const [key, c] of inherited) {
+      const id = add(c, MAX_QUOTE_CHARS);
+      if (id) restored.set(key, id);
+    }
     function restore(evidence?: Citation) {
       if (!evidence || scope.noteFocus || fresh) return;
       if (evidence.kind === 'document' && (!scope.includeDocument || (!distill && evidence.anchor?.note))) return;
       if ((evidence.kind === 'annotation' || evidence.kind === 'insight') && !scope.includeNotes) return;
       if (distill || (evidence.kind !== 'selection' && !evidence.anchor?.imageAsset)) return add(evidence, 500);
-      if (!evidence.anchor) return;
-      const key = attachmentKey(evidence.anchor);
-      if (!inherited.has(key)) return;
-      const identity = JSON.stringify([evidence.sourceId, evidence.versionId, key]);
-      const known = restored.get(identity);
-      if (known) return known;
-      const id = add(evidence, MAX_QUOTE_CHARS);
-      if (id) restored.set(identity, id);
-      return id;
+      const key = selectionKey(evidence);
+      return key && restored.get(key);
     }
 
     return recent.turns.map((turn, index) => {
@@ -71,5 +98,5 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
       return { question, answer };
     });
   }
-  return { used: recent.used + extra, count: recent.turns.length, focused: fresh || start >= 0, render };
+  return { used: recent.used + extra, count: recent.turns.length, focused: fresh || start >= 0 || inherited.size > 0, render };
 }

@@ -1,4 +1,4 @@
-import { RECENT_CHAT_TURNS, type Anchor, type ChatSelection, type Turn } from './protocol.ts';
+import { RECENT_CHAT_TURNS, sourceUrl, type Anchor, type ChatSelection, type Turn } from './protocol.ts';
 
 export const MAX_ATTACHMENTS = 8;
 export const MAX_CHAT_IMAGES = 4;
@@ -27,6 +27,21 @@ export function attachments(selection?: ChatSelection | null): Anchor[] {
 export function packAttachments(items: Anchor[]): ChatSelection | undefined {
   const [first, ...additional] = items;
   return first && additional.length ? { ...first, additional } : first;
+}
+
+// A reader tab can change chapters while a question is waiting to be sent.
+// Local files, notes and chat excerpts need not belong to the live webpage.
+export function matchesSelectionPage(selection: ChatSelection | undefined, pageUrl: string, sourceUrlFallback?: string) {
+  if (!selection) return true;
+  try {
+    const current = sourceUrl(pageUrl);
+    return attachments(selection).every(a => {
+      const origin = a.pageUrl ?? (!a.imageAsset && !a.note && !a.chat ? sourceUrlFallback : undefined);
+      return !origin || sourceUrl(origin) === current;
+    });
+  } catch {
+    return false;
+  }
 }
 
 export function attachmentKey(a: Anchor) {

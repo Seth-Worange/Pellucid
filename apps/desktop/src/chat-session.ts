@@ -1,4 +1,6 @@
-import type { Question, Reading } from '../../../shared/protocol.ts';
+import { matchesSelectionPage } from '../../../shared/chat-attachments.ts';
+import { sourceUrl, type Question, type Reading } from '../../../shared/protocol.ts';
+import type { WebLiveViewerHandle } from './WebLiveViewer.tsx';
 
 type ChatHistory = Pick<Reading, 'turns' | 'chatSessionIds'>;
 
@@ -17,6 +19,30 @@ export function visibleChatTurns(turns: Reading['turns'] | undefined, id: string
 
 export function chatRequestOptions(id: string | undefined, temporary: boolean, local: Pick<Question, 'model' | 'reasoningEffort'>) {
   return { ...local, ...(temporary ? { ephemeral: true } : id ? { sessionId: id } : {}) };
+}
+
+// Retry reuses the original request, including the decision to generate an image.
+export function matchesRetryDraft(input: Question, draft: Pick<Question, 'question' | 'selection'>, imageMode: boolean) {
+  return input.question === draft.question && input.selection === draft.selection && !!input.generateImage === imageMode;
+}
+
+// A queued question can outlive the page in its webview. Keep its attachments
+// usable without silently including a different page or the archive homepage.
+export async function chatPageContext(
+  selection: Question['selection'], archiveUrl: string, liveUrl: string | undefined,
+  viewer: Pick<WebLiveViewerHandle, 'currentUrl' | 'extractPage'> | null,
+): Promise<Pick<Question, 'livePage' | 'includeDocument'> | null> {
+  if (!matchesSelectionPage(selection, liveUrl ?? archiveUrl, archiveUrl)) return { includeDocument: false };
+  if (!liveUrl) return {};
+  const unavailable = selection ? { includeDocument: false } : null;
+  const samePage = (url: string) => {
+    try { return sourceUrl(liveUrl) === sourceUrl(url); } catch { return false; }
+  };
+  if (!viewer || !samePage(viewer.currentUrl())) return unavailable;
+  const snap = await viewer.extractPage();
+  if (snap && !samePage(snap.url)) return unavailable;
+  if (!snap?.text.trim()) return samePage(archiveUrl) ? {} : unavailable;
+  return { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } };
 }
 
 // The history dialog can see a newer Hub snapshot than an open (or hidden)

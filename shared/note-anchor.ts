@@ -10,10 +10,14 @@ export function noteAnchor(body:string,from:number,to:number,hash?:string):Ancho
 }
 
 // Never move a mark onto a different identical sentence just because it is closer.
-export function locateNoteMark(body:string,anchor:Anchor,hash=anchorPageHash(body)) {
+export function locateNoteMark(body:string,anchor:Anchor,hash?:string) {
+  if (anchor.note) return locateTextMark(body,anchor,hash);
+}
+
+export function locateTextMark(body:string,anchor:Anchor,hash?:string) {
   const {start,exact,prefix,suffix}=anchor;
-  if (!anchor.note || !exact) return;
-  if (hash===anchor.pageHash && body.startsWith(exact,start)) return {from:start,to:start+exact.length};
+  if (!exact) return;
+  if (body.startsWith(exact,start) && (hash ?? anchorPageHash(body))===anchor.pageHash) return {from:start,to:start+exact.length};
   const first=body.indexOf(exact);
   if (first<0) return;
   if (body.indexOf(exact,first+1)<0) return {from:first,to:first+exact.length};

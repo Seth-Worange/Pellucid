@@ -1,4 +1,4 @@
-import { FALLBACK_CONTEXT_CHARS, initialEvidenceBudget } from './context-budget.ts';
+import { FALLBACK_CONTEXT_CHARS, initialEvidenceBudget, textOnlyAnchor } from './context-budget.ts';
 import { planChatHistory } from './chat-history.ts';
 import { AgentSession, type AgentTools, type AgentRuntimeMeta } from './agent-session.ts';
 import { endsWithReadingUpdate, finishToolLoop, MAX_AGENT_STEPS, streamTextTools, type AnswerChunk, type ChatRequest } from './agent-loop.ts';
@@ -35,7 +35,7 @@ import { shouldUseDefaultInteractiveVisual, validateWidgetAnswer, wantsInteracti
 import { directLookup, webInstructions, webPolicy } from './web-policy.ts';
 import { readingUiGuide } from './reading-ui-guide.ts';
 import { sceneTopicExcerpt } from '../../shared/chat-recovery.ts';
-import { noteAnchor } from '../../shared/note-anchor.ts';
+import { locateTextMark, noteAnchor } from '../../shared/note-anchor.ts';
 import { chatVersion, isStandaloneNote } from '../../shared/protocol.ts';
 import { resetLiveProxy, resolveLiveProxyUrl } from './proxy.ts';
 import { hash, HttpError, rankPassagesByRelevance, type Evidence, type Store } from './store.ts';
@@ -540,6 +540,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const available = maxChars - (sceneExcerpt?.length ?? 0);
   const historyPlan = planChatHistory(input, scopedTurns, Math.max(0, available - selected), {
     selectionOnly: lean, noteFocus, includeDocument, includeNotes,
+    selectionBefore: beforeId => store.selectionBefore(source.id, input.sessionId, beforeId),
   });
   let remaining = initialEvidenceBudget(input, available - historyPlan.used, selected);
   const passages=new Map<string,string>();
@@ -592,8 +593,10 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
         ? store.pdfPages(source.versionId, selectedPage, selectedPage)[0]?.text
           ?? (source.parseStatus === 'parsed' ? (document?.archive() ?? store.archive(source.id, source.versionId)) : '')
         : markdown;
-      const position = nearby.indexOf(input.selection.exact);
-      if (position >= 0 && (nearby !== markdown || markdown.length > remaining)) {
+      // A heading often occurs in both the table of contents and the body.
+      const position = nearby !== markdown || markdown.length > remaining
+        ? locateTextMark(nearby, input.selection)?.from : undefined;
+      if (position !== undefined) {
         const snippet = alignWindowToSentences(nearby, position - 360, position + 640);
         const page = input.selection.page ?? parsePageNumber(snippet);
         add({ versionId: source.versionId, kind: 'document', text: snippet, anchor: makeDocCiteAnchor(snippet, page, livePageUrl) }, 1_100);
@@ -742,7 +745,10 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   }
 
   const excludedSet = input.excludeCitationIds?.length ? new Set(input.excludeCitationIds) : null;
-  const filteredCitations = excludedSet ? citations.filter(c => !excludedSet.has(c.id)) : citations;
+  const visibleCitations = excludedSet ? citations.filter(c => !excludedSet.has(c.id)) : citations;
+  const filteredCitations = input.includeImages === false
+    ? visibleCitations.map(c => c.anchor?.imageAsset ? { ...c, anchor: textOnlyAnchor(c.anchor) } : c)
+    : visibleCitations;
 
   const withImages = !synthesize && !distill && input.includeImages !== false;
   if (withImages && attached.some((a, i) => a.imageAsset && !excludedSet?.has(selectionIds[i]!) && !hasImage(a.imageAsset))) {

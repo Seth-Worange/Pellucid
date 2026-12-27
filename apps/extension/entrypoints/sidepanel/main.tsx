@@ -2,7 +2,7 @@ import { PanelImages, usePanelImages } from '../../lib/panel-attachments';
 import { createPanelDrafts } from '../../lib/panel-drafts';
 import { AttachImages, ComposerAttachments, imageFiles } from '../../../../shared/ComposerAttachments.tsx';
 import { useChatAttachments } from '../../../../shared/use-chat-attachments.ts';
-import { attachmentKey, attachments, imageQuestion, temporaryHistory } from '../../../../shared/chat-attachments.ts';
+import { attachmentKey, attachments, imageQuestion, matchesSelectionPage, temporaryHistory } from '../../../../shared/chat-attachments.ts';
 import { allowAllSites, allowSite, attachReader, readerAccess } from '../../lib/reader-access';
 import { ReasoningMenu } from '../../../../shared/ReasoningMenu.tsx';
 import { chatModelOptions } from '../../../../shared/chat-model.ts';
@@ -1129,7 +1129,10 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       let stage = 'waiting';
       let finished = false;
       try {
-        if (quick && usePage && page && isLiveTab) {
+        if (!quick && reading?.source.kind === 'web' && !matchesSelectionPage(usedSelection, reading.source.url, reading.source.url)) {
+          input.includeDocument = false;
+        }
+        if (quick && usePage && page && isLiveTab && matchesSelectionPage(usedSelection, page.url, page.url)) {
           const live = await readCurrentPage(page, !!enabled);
           controller.signal.throwIfAborted();
           input.livePage = { url: live.url, title: live.title, text: live.markdown.slice(0, 160000) };

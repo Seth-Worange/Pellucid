@@ -1,4 +1,4 @@
-import { attachments, imageQuestion, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { imageQuestion, matchesSelectionPage, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
 import { collectionId, prepareResearch, researchRequest } from './collection-research.ts';
 import { collectionPathLimit, membershipLimit, validPath } from '../../shared/collections.ts';
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
@@ -25,7 +25,7 @@ import { openCodex, readCodexQuota, scanLocalAiProviders } from './local-ai.ts';
 import { createUsageReader } from './cli-usage.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, claimAutoNote, draftReadingNote, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
-import { citationChars, imageCount, materialBudget } from './context-budget.ts';
+import { citationChars, imageCount, materialBudget, sentSelection } from './context-budget.ts';
 import { pdfNoteBudget, writeWholePdfNote } from './pdf-note.ts';
 import { createRuntimeConfig } from './settings.ts';
 import { cardRevisionKey, cleanChatTitle, decodeImageAsset, hash, HttpError, openStore } from './store.ts';
@@ -118,9 +118,8 @@ function resolveQuestion<T extends Question>(input: T): T {
   // Editing the note alone does not request its source text or a live tab.
   if (input.noteDraft && input.includeDocument !== true) input={...input,includeDocument:false,livePage:undefined};
   if (input.question) return input;
-  if (input.includeImages !== false && attachments(input.selection).some((a,i) => a.imageAsset && !input.excludeCitationIds?.includes('E' + (i + 1))) && (input.mode ?? 'qa') === 'qa') {
-    return { ...input, question: imageQuestion(input.selection) };
-  }
+  const fallback = (input.mode ?? 'qa') === 'qa' && imageQuestion(sentSelection(input));
+  if (fallback) return { ...input, question: fallback };
   throw new HttpError(400, '请输入问题或附带图片');
 }
 
@@ -180,6 +179,17 @@ function restoreTurnSelection<T extends Question>(input: T, reading: Reading): T
   if (legacy.length === 1) return { ...input, selection: legacy[0]!.anchor };
   if (['请解读这张图片的内容。', 'Explain this image.'].includes(turn.question)) {
     throw new HttpError(409, '这条旧问答没有保存原图，请重新附图提问');
+  }
+  return input;
+}
+
+function readingQuestion<T extends Question>(parsed: T, reading: Reading): T {
+  const input = resolveQuestion(restoreTurnSelection(parsed, reading));
+  if (reading.source.kind === 'web' && !readingNoteFocus(reading, input) &&
+      !matchesSelectionPage(sentSelection(input), input.livePage?.text.trim() ? input.livePage.url : reading.source.url, reading.source.url)) {
+    // The reader navigated away. Do not give tools access to a different
+    // chapter or silently fall back to the saved homepage.
+    return { ...input, livePage: undefined, includeDocument: false };
   }
   return input;
 }
@@ -863,7 +873,8 @@ export function createHub(options: HubOptions) {
       // A temporary page cannot name a file on disk. Only bytes explicitly
       // supplied with this request are eligible and they never enter the store.
       const supplied = new Map((parsed.temporaryImages ?? []).map(data => [decodeImageAsset(data).name, data]));
-      const livePage = parsed.livePage?.text.trim() && parsed.includeDocument !== false ? parsed.livePage : undefined;
+      const livePage = parsed.livePage?.text.trim() && parsed.includeDocument !== false &&
+        matchesSelectionPage(sentSelection(parsed), parsed.livePage.url) ? parsed.livePage : undefined;
       const input = resolveQuestion<Question>({
         id: parsed.id, question: parsed.question, model: parsed.model, reasoningEffort: parsed.reasoningEffort, mode: 'qa', ephemeral: true,
         includeDocument: !!livePage, livePage, includeLibrary: false, includeNotes: false,
@@ -885,7 +896,7 @@ export function createHub(options: HubOptions) {
       } : undefined;
       return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, context.imageAssets.map(name => supplied.get(name)!), tools), (full, thinking, extra, durationMs) => ({
         type: 'done', turn: { id: input.id, durationMs, question: input.question, answer: normalizeMathDelimiters(full),
-          createdAt: new Date().toISOString(), selection: input.selection ?? null, thinking: thinking || undefined,
+          createdAt: new Date().toISOString(), selection: sentSelection(input) ?? null, thinking: thinking || undefined,
           citations: [...context.citations, ...extra].filter(item => full.includes('[' + item.id + ']')) },
       }));
     });
@@ -1322,7 +1333,7 @@ export function createHub(options: HubOptions) {
         const sourceId = id(request);
         const parsed = questionFields.parse(request.body);
         const reading = store.readingForQuestion(sourceId, parsed);
-        return aiContext(reading, resolveQuestion(restoreTurnSelection(parsed, reading))).context;
+        return aiContext(reading, readingQuestion(parsed, reading)).context;
       });
       api.post('/ask', (request, reply) => {
         const answer = runtime.answer;
@@ -1331,7 +1342,7 @@ export function createHub(options: HubOptions) {
         if (parsed.cliUsage || parsed.noteDraft || parsed.generateImage) requireSettingsToken(request.headers['x-pellucid-settings-token']);
         const sourceId = id(request);
         const reading = store.readingForQuestion(sourceId, parsed);
-        const input = resolveQuestion(restoreTurnSelection(parsed, reading));
+        const input = readingQuestion(parsed, reading);
         if (input.sessionId) store.requireChatSession(sourceId, input.sessionId);
         // Retries can return an existing turn. Check the draft's target even
         // on that path so an old answer cannot be offered for a newer note.
@@ -1348,9 +1359,10 @@ export function createHub(options: HubOptions) {
             throw new HttpError(409,'选区已更改，请重新选择');
         }
         const sessionTurns = reading.turns.filter(turn => turn.sessionId === input.sessionId);
+        const selection = sentSelection(input) ?? null;
         const existing = store.existingTurn(sourceId, input);
         if (existing?.question === input.question && !input.replaceTurnId &&
-            isDeepStrictEqual(existing.selection ?? null, input.selection ?? null)) {
+            isDeepStrictEqual(existing.selection ?? null, selection)) {
           return reply.type(eventType).send(sse({ type: 'done', turn: existing }));
         }
         if (existing) throw new HttpError(409, '该问答标识已被使用');
@@ -1489,7 +1501,7 @@ export function createHub(options: HubOptions) {
           if (input.replaceTurnId) {
             const nextRevision = {
               durationMs,
-              selection: input.selection ?? null,
+              selection,
               question: input.question,
               answer: normalized,
               ...(nextThinking ? { thinking: nextThinking } : {}),
@@ -1503,7 +1515,7 @@ export function createHub(options: HubOptions) {
           }
           const turn: Turn = {
             durationMs,
-            selection: input.selection ?? null,
+            selection,
             ...(input.sessionId ? { sessionId: input.sessionId } : {}),
             id: input.id, question: input.question, answer: normalized,
             ...(nextThinking ? { thinking: nextThinking } : {}),

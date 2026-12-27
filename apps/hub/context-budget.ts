@@ -1,5 +1,5 @@
-import { attachments } from '../../shared/chat-attachments.ts';
-import { RECENT_CHAT_TURNS, type Citation, type Question } from '../../shared/protocol.ts';
+import { attachments, packAttachments } from '../../shared/chat-attachments.ts';
+import { RECENT_CHAT_TURNS, type Anchor, type Citation, type Question } from '../../shared/protocol.ts';
 import { HttpError } from './store.ts';
 
 // The provider window is in tokens. This is an evidence budget in UTF-16
@@ -16,10 +16,23 @@ export function materialBudget(window: number | undefined, question: string, ima
   return budget;
 }
 
+export function textOnlyAnchor(anchor: Anchor): Anchor {
+  const { imageAsset, ...text } = anchor;
+  return text;
+}
+
+// Keep original E numbers while planning. Only the approved subset may
+// survive on the turn, where a later retry no longer has the exclusion list.
+export function sentSelection(input: Question) {
+  if (!input.selection || (!input.excludeCitationIds?.length && input.includeImages !== false)) return input.selection;
+  return packAttachments(attachments(input.selection)
+    .filter((_, i) => !input.excludeCitationIds?.includes('E' + (i + 1)))
+    .map(a => input.includeImages === false && a.imageAsset ? textOnlyAnchor(a) : a));
+}
+
 export function imageCount(input: Question) {
   if (input.includeImages === false || input.mode === 'distill' || input.mode === 'synthesize') return 0;
-  return attachments(input.selection).filter((a, i) =>
-    a.imageAsset && !input.excludeCitationIds?.includes('E' + (i + 1))).length;
+  return attachments(sentSelection(input)).filter(a => a.imageAsset).length;
 }
 
 // Retrieval can fetch more on demand. Large windows need not be filled on

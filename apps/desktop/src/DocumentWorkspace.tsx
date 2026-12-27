@@ -3,7 +3,7 @@ import { attachments, imageQuestion, temporaryHistory } from '../../../shared/ch
 import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestsNoteAddition, noteSuggestion, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
-import { chatRequestOptions, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from './chat-session.ts';
+import { chatPageContext, chatRequestOptions, matchesRetryDraft, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from './chat-session.ts';
 import { currentNoteEdit, editNeedsSource, parseChatNoteCommand, runChatNoteCommand, type ChatNoteResult } from './chat-note-command.ts';
 import { NoteNameInput } from './WorkspaceControls.tsx';
 import { Studio, useStudio, type Inspector } from './Studio.tsx';
@@ -1126,14 +1126,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       if (effectiveInput.ephemeral) {
         effectiveInput = { ...effectiveInput, temporaryHistory: temporaryHistory(temporaryTurns.current, effectiveInput.replaceTurnId) };
       }
-      if (inLiveWeb && (!effectiveInput.noteContext || draftMode) && !selectionOnly(effectiveInput) && effectiveInput.includeDocument!==false && webLiveRef.current && !effectiveInput.livePage && !effectiveInput.selection?.note) {
-        const snap = await webLiveRef.current.extractPage();
-        if (snap && snap.text.trim().length > 0) {
-          effectiveInput = {
-            ...effectiveInput,
-            livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) },
-          };
-        }
+      if (isWeb && reading && (!effectiveInput.noteContext || draftMode) && !selectionOnly(effectiveInput) &&
+          effectiveInput.includeDocument !== false && !effectiveInput.livePage && !effectiveInput.selection?.note) {
+        const page = await chatPageContext(effectiveInput.selection, reading.source.url, item.liveUrl, webLiveRef.current);
+        if (!page) throw Error(L(locale, '无法读取提问时的网页，请回到原页后重试', 'Return to the original page and try again.'));
+        effectiveInput = { ...effectiveInput, ...page };
       }
       controller.signal.throwIfAborted();
       await runAskStream(effectiveInput, controller.signal, saved);
@@ -1336,6 +1333,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     return (centerNote || items.some(item => item.note)) && !/(?:根据|对照|结合|查阅|参考|查看|回到|检索|引用|阅读)(?:这篇)?(?:原文|论文|文章)|原文(?:中|里|是|怎么|如何)|\b(?:refer to|according to|check|compare with|cite) (?:the )?(?:original|article|paper)\b/i.test(text);
   }
 
+  function chatItem(input: Question): QueuedQuestion {
+    return { input, liveUrl: inLiveWeb ? webLiveRef.current?.currentUrl() : undefined };
+  }
+
   function submitQuestion(text: string) {
     if (attaching) return;
     const clean = text.trim() || imageQuestion(selection, locale === 'en');
@@ -1346,7 +1347,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       ...(wantsImage(clean) && {generateImage:true}),
       ...chatOptions,
     };
-    const item = { input };
+    const item = chatItem(input);
     composerRef.current = { question: '', selection: undefined };
     setQuestion('');
     setImageChoice(undefined);
@@ -1370,14 +1371,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   async function editTurn(turn: Turn, nextQuestion: string) {
     const clean = nextQuestion.trim();
     if (!clean || chatBusy || pendingStream.current) return;
-    void sendQuestionNow({ input: buildAskInput(clean, turn) });
+    void sendQuestionNow(chatItem(buildAskInput(clean, turn)));
   }
 
   async function regenerateTurn(turn: Turn, presentation?: Question['presentation']) {
     if (chatBusy || pendingStream.current) return;
     const retryDraft = suggestion?.turnId===turn.id && !generatedAsset(turn.answer) ? suggestion.mode : undefined;
-    void sendQuestionNow({ input: { ...buildAskInput(turn.question, turn), presentation, ...(presentation && {generateImage:undefined}),
-      ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer, ephemeralMode) } : {}) } }, retryDraft);
+    void sendQuestionNow(chatItem({ ...buildAskInput(turn.question, turn), presentation, ...(presentation && {generateImage:undefined}),
+      ...(presentation === 'scene' ? { sceneSource: sceneSource(turn.answer, ephemeralMode) } : {}) }), retryDraft);
   }
 
   async function switchTurnRevision(turnId: string, index: number) {
@@ -2289,8 +2290,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               distillPartial={distillPartial}
               evidence={evidence}
               chatError={chatError?.message || (showChat ? error : '')}
-              onRetryError={!attaching && chatError?.retryItem && composerRef.current.question === chatError.retryItem.input.question &&
-                composerRef.current.selection === chatError.retryItem.input.selection ? () => {
+              onRetryError={!attaching && chatError?.retryItem &&
+                matchesRetryDraft(chatError.retryItem.input, composerRef.current, wantsImage(question)) ? () => {
                 const retry = chatError.retryItem!;
                 setChatError(null);
                 composerRef.current = { question: '', selection: undefined };

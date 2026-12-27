@@ -3694,6 +3694,77 @@ test('temporary follow-ups respect the last attachment boundary and excluded ima
   }
 });
 
+test('excluded attachments stay out of retries, history, revisions and temporary results', async t => {
+  const seen: ContextPreview[] = [];
+  const { capture, call, reading } = await fixture(t, async function* (_input, context) {
+    seen.push(context);
+    yield '解释 [E1][E2]';
+  });
+  const path = '/v1/sources/' + (await capture('正文')).id;
+  const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const image = imageAttachmentAnchor((await call('/v1/assets', { dataUrl })).json().asset, '图片说明');
+  const mixed = { ...selection, additional: [image] };
+  for (const block of [{ includeImages: false }, { excludeCitationIds: ['E2'] }]) {
+    const request = { id: randomUUID(), question: '讲解一下', selection: mixed, ...block };
+    const first = await call(path + '/ask', request);
+    assert.match(first.body, /"type":"done"/);
+    assert.ok(!first.body.includes(image.imageAsset!));
+    const count = seen.length;
+    assert.match((await call(path + '/ask', request)).body, /"type":"done"/);
+    assert.equal(seen.length, count);
+    assert.equal((await call(path + '/ask', { ...request, includeImages: true, excludeCitationIds: [] })).statusCode, 409);
+    assert.match((await call(path + '/ask', { id: randomUUID(), question: '接着讲' })).body, /"type":"done"/);
+    assert.match((await call(path + '/ask', { id: randomUUID(), question: request.question, replaceTurnId: request.id })).body, /"type":"done"/);
+    const temporary = await call('/v1/temporary/ask', { ...request, temporaryImages: [dataUrl] });
+    assert.match(temporary.body, /"type":"done"/);
+    assert.ok(!temporary.body.includes(image.imageAsset!));
+  }
+  assert.ok(seen.every(c => c.imageAssets.length === 0));
+  assert.ok(!JSON.stringify((await reading()).turns).includes(image.imageAsset!));
+});
+
+test('a live reader cannot substitute another chapter for a selection on preview, send or regeneration', async t => {
+  const seen: ContextPreview[] = [];
+  const { capture, call } = await fixture(t, async function* (input, context) {
+    assert.equal(input.livePage, undefined);
+    seen.push(context);
+    yield '转置 [E1]';
+  });
+  const path = '/v1/sources/' + (await capture('不相关的目录首页')).id;
+  const quote = { ...selection, pageUrl: article + '?chapter=3#tensor', exact: 'x.transpose(1, 0)' };
+  const other = { url: article + '?chapter=4', title: '不相关的标题', text: '不相关的剪枝图' };
+  const request = { id: randomUUID(), question: '讲解一下', selection: quote, livePage: other };
+  const preview = (await call(path + '/context', request)).json<ContextPreview>();
+  assert.equal(preview.delivery?.livePageKey, undefined);
+  assert.match((await call(path + '/ask', { ...request, contextHash: preview.hash })).body, /"type":"done"/);
+  assert.match((await call(path + '/ask', { id: randomUUID(), question: request.question,
+    replaceTurnId: request.id, livePage: other })).body, /"type":"done"/);
+  assert.match((await call('/v1/temporary/ask', request)).body, /"type":"done"/);
+  for (const c of [preview, ...seen]) {
+    assert.equal(c.toolScope?.document, false);
+    assert.deepEqual(c.citations.map(item => item.text), [quote.exact]);
+    assert.doesNotMatch(JSON.stringify(c), /不相关/);
+  }
+  const same = { url: article + '?chapter=3#other', text: '原章节正文' };
+  const current = (await call(path + '/context', { ...request, livePage: same })).json<ContextPreview>();
+  assert.ok(current.citations.some(c => c.text === same.text));
+  assert.equal(current.toolScope?.document, true);
+});
+
+test('a repeated heading retrieves its surrounding section instead of the table of contents', async t => {
+  const { capture, call } = await fixture(t, async function* () { yield 'unused'; });
+  const path = '/v1/sources/' + (await capture('目录')).id;
+  const exact = '逐元素操作';
+  const prefix = '第 3 章 张量\n\n';
+  const suffix = '\n\n相同位置上的元素相加。';
+  const text = '目录\n\n' + exact + '\n\n' + '其他内容。\n\n'.repeat(4800) + prefix + exact + suffix;
+  const request = { id: randomUUID(), question: '讲解一下', livePage: { url: article, text },
+    selection: { ...selection, exact, prefix, suffix, start: 0 } };
+  const preview = (await call(path + '/context', request)).json<ContextPreview>();
+  assert.equal(preview.citations[0]?.text, exact);
+  assert.match(preview.citations[1]!.text, /相同位置上的元素相加/);
+});
+
 test('mixed selections reach the model in order, persist without citations and survive regeneration', async t => {
   const seen: unknown[] = [];
   const { capture, call, reading } = await fixture(t, async function* (_input, context, _signal, images) {

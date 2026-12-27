@@ -379,6 +379,8 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   ensureColumn(db, 'turns', 'session_id', 'TEXT REFERENCES chat_sessions(id)');
   // Keep rowid as the tie-breaker so each session streams in insertion order.
   db.exec('CREATE INDEX IF NOT EXISTS turns_session ON turns(source_id, session_id)');
+  db.exec(`CREATE INDEX IF NOT EXISTS turns_session_selection ON turns(source_id, session_id)
+    WHERE selection IS NOT NULL AND selection <> 'null'`);
   ensureColumn(db, 'sources', 'chat_project_title', 'TEXT');
   ensureColumn(db, 'sources', 'chat_project_auto_title', 'TEXT');
   ensureColumn(db, 'sources', 'original_chat_title', 'TEXT');
@@ -622,6 +624,19 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     // only use the selected conversation, including its earlier revisions.
     if (input.mode === 'synthesize') return reading(id);
     return { ...readingBase(id), turns: turns(id, { sessionId: input.sessionId ?? null, recent: !input.replaceTurnId }), insights: [] };
+  }
+
+  // Resolve the subject just before the recent window without loading older
+  // answers or revisions. Never skip a newer selection to find a matching one.
+  function selectionBefore(sourceId: string, sessionId: string | undefined, beforeTurnId: string) {
+    const row = db.prepare(`SELECT selection, citations FROM turns
+      WHERE source_id = ? AND session_id IS ? AND selection IS NOT NULL AND selection <> 'null'
+        AND rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)
+      ORDER BY rowid DESC LIMIT 1`).get(sourceId, sessionId ?? null, beforeTurnId, sourceId, sessionId ?? null);
+    if (row) return {
+      selection: JSON.parse(String(row.selection)) as Turn['selection'],
+      citations: JSON.parse(String(row.citations)) as Citation[],
+    };
   }
 
   function reading(id: string): Reading {
@@ -2019,7 +2034,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   configureZotero(zoteroDirectory);
   return {
     sweepAttachments: attachments.sweep,
-    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, selectionBefore, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,

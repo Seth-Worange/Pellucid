@@ -1,6 +1,51 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatRequestOptions, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from '../src/chat-session.ts';
+import { chatPageContext, chatRequestOptions, matchesRetryDraft, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from '../src/chat-session.ts';
+
+const home = 'https://example.test/book';
+const chapter = home + '?edition=2#/transpose';
+const other = home + '?edition=2#/pruning';
+const code = { exact: 'x.transpose(1, 0).view(2, 3)', pageUrl: chapter };
+
+test('retry cannot reuse an old attachment or image generation mode after a composer change', () => {
+  const draft = { question: '讲解一下', selection: code };
+  assert.equal(matchesRetryDraft(draft, draft, false), true);
+  assert.equal(matchesRetryDraft(draft, { ...draft, selection: { exact: 'another excerpt' } }, false), false);
+  const plain = { question: '张量图' };
+  const image = { ...plain, generateImage: true };
+  assert.equal(matchesRetryDraft(image, plain, true), true);
+  assert.equal(matchesRetryDraft(image, plain, false), false);
+  assert.equal(matchesRetryDraft(plain, plain, true), false);
+});
+
+test('queued chat and regeneration never attach a different chapter or fall back to the book homepage', async () => {
+  const moved = { currentUrl: () => other, extractPage: () => assert.fail('unrelated page must not be read') };
+  assert.deepEqual(await chatPageContext(code, home, other, moved), { includeDocument: false });
+  assert.deepEqual(await chatPageContext(code, home, chapter, moved), { includeDocument: false });
+  assert.deepEqual(await chatPageContext(code, home, undefined, null), { includeDocument: false });
+  assert.equal(await chatPageContext(undefined, home, chapter, moved), null, 'stop a page-only question after navigation');
+  const missing = { currentUrl: () => chapter, extractPage: async () => null };
+  assert.deepEqual(await chatPageContext(code, home, chapter, missing), { includeDocument: false });
+  assert.equal(await chatPageContext(undefined, home, chapter, missing), null);
+});
+
+test('a navigation racing page extraction cannot change the content sent to the model', async () => {
+  const racing = { currentUrl: () => chapter, extractPage: async () => ({ url: other, text: 'wrong chapter' }) };
+  assert.deepEqual(await chatPageContext(code, home, chapter, racing), { includeDocument: false });
+  assert.equal(await chatPageContext(undefined, home, chapter, racing), null);
+  const changedQuery = { currentUrl: () => chapter.replace('edition=2', 'edition=3'), extractPage: () => assert.fail() };
+  assert.equal(await chatPageContext(undefined, home, chapter, changedQuery), null);
+});
+
+test('same-page fragments allow context, while mixed page attachments keep only their explicit excerpts', async () => {
+  const livePage = { url: home + '#new', title: 'Book', text: 'source text' };
+  const viewer = { currentUrl: () => home + '#old', extractPage: async () => livePage };
+  const passage = { exact: 'source', pageUrl: home + '#selection' };
+  assert.deepEqual(await chatPageContext(passage, home, home, viewer), { livePage });
+  assert.deepEqual(await chatPageContext({ ...passage, additional: [code] }, home, home, viewer), { includeDocument: false });
+  assert.deepEqual(await chatPageContext({ exact: 'archived' }, home, chapter, viewer), { includeDocument: false });
+  assert.deepEqual(await chatPageContext(passage, home, undefined, viewer), {}, 'archived questions stay archived');
+});
 
 const original = { id: 'first', createdAt: '2026-01-01T00:00:00Z' };
 const older = { id: 'older', sessionId: 'a', createdAt: '2026-01-02T00:00:00Z' };
