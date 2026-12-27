@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorState } from '@codemirror/state';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree } from '@codemirror/language';
 import { insertNewlineContinueMarkup } from '@codemirror/lang-markdown';
 import { history, undo, redo } from '@codemirror/commands';
 import { noteMarkdown, inlineStyle, exitEmptyQuote, insertNoteBlock } from '../src/note-markdown.ts';
@@ -14,6 +14,14 @@ const table = `| 实验组 | 监控状态 | 观察目标 |
 | B | 开启监控，关闭自监控记录 | 基础采集和分析成本 |
 | C | 开启监控及自监控记录 | 自身资源采样的额外成本 |
 | D | 开启监控并持续查询 | IPC 查询带来的额外成本 |`;
+// A headless EditorState has no view to resume parsing after its initial
+// time slice. Check the complete document, including text after a table.
+function parsedTree(state) {
+  const tree = ensureSyntaxTree(state, state.doc.length, 500);
+  assert.ok(tree, 'Markdown parsing did not reach the end of the document');
+  return tree;
+}
+
 function editor(doc) {
   const instance = {
     state:EditorState.create({doc, selection:{anchor:doc.length}, extensions:[noteMarkdown,history()]}),
@@ -25,7 +33,7 @@ function editor(doc) {
 test('the first unmarked line ends a table even without a blank line', () => {
   for (const text of ['a', '这是正常的吗', '    indented', 'a\\|b', '下一段\n还有一段', '> 引用', '---', '## 下一节']) {
     const {state}=editor(table+'\n'+text);
-    const node=syntaxTree(state).topNode.firstChild;
+    const node=parsedTree(state).topNode.firstChild;
     assert.equal(node.name,'Table');
     assert.equal(node.getChildren('TableRow').length,4);
     assert.equal(node.to,table.length);
@@ -39,7 +47,7 @@ test('incremental typing, editing a cell and undo preserve the first paragraph a
   const sized=withTableSize(table,{widths:[120,200,300], heights:[0,0,0,0,0]});
   const v=editor(sized+'\n');
   v.dispatch(v.state.update(v.state.replaceSelection('a')));
-  const node=syntaxTree(v.state).topNode.firstChild;
+  const node=parsedTree(v.state).topNode.firstChild;
   assert.equal(node.to,table.length);
   assert.ok(hasTableLayout(v.state.doc.lineAt(node.to+1).text));
   const grid=parseTable(sized);
@@ -50,18 +58,18 @@ test('incremental typing, editing a cell and undo preserve the first paragraph a
   assert.ok(undo(v));
   assert.equal(v.state.doc.toString(),sized+'\na');
   assert.ok(redo(v));
-  assert.equal(syntaxTree(v.state).topNode.firstChild.getChildren('TableRow').length,4);
+  assert.equal(parsedTree(v.state).topNode.firstChild.getChildren('TableRow').length,4);
 });
 
 test('single-column and unframed tables work, ordinary pipes and fenced examples stay text', () => {
   for (const md of [emptyTable(2,1), 'A | B\n:- | -:\nx | y']) {
     assert.ok(isTableSeparator(md.split('\n')[1]));
     const {state}=editor(md+'\n正文');
-    assert.equal(syntaxTree(state).topNode.firstChild.to,md.length);
-    assert.equal(syntaxTree(state).topNode.firstChild.name,'Table');
+    assert.equal(parsedTree(state).topNode.firstChild.to,md.length);
+    assert.equal(parsedTree(state).topNode.firstChild.name,'Table');
   }
-  assert.equal(syntaxTree(editor('x | y\nz').state).topNode.firstChild.name,'Paragraph');
-  assert.equal(syntaxTree(editor('~~~\n'+table+'\n~~~').state).topNode.firstChild.name,'FencedCode');
+  assert.equal(parsedTree(editor('x | y\nz').state).topNode.firstChild.name,'Paragraph');
+  assert.equal(parsedTree(editor('~~~\n'+table+'\n~~~').state).topNode.firstChild.name,'FencedCode');
 });
 
 test('Enter exits an empty quote, and does not resurrect a cancelled quote or remove code', () => {
@@ -71,7 +79,7 @@ test('Enter exits an empty quote, and does not resurrect a cancelled quote or re
   assert.equal(v.state.doc.toString(),'> 引用\n');
   v.dispatch(v.state.update(v.state.replaceSelection('正文')));
   assert.equal(insertNewlineContinueMarkup(v),false);
-  assert.equal(syntaxTree(v.state).topNode.lastChild.name,'Paragraph');
+  assert.equal(parsedTree(v.state).topNode.lastChild.name,'Paragraph');
   assert.equal(exitEmptyQuote(editor('~~~\n> ')),false);
   assert.equal(exitEmptyQuote(editor('> 还有文字')),false);
   const nested=editor('> > ');
@@ -93,7 +101,7 @@ test('block inserts share one separator with existing paragraphs and form one un
   }
   const v=editor('标题');
   v.dispatch(v.state.update(insertNoteBlock(v.state.doc,2,'---')));
-  assert.equal(syntaxTree(v.state).topNode.lastChild.name,'HorizontalRule');
+  assert.equal(parsedTree(v.state).topNode.lastChild.name,'HorizontalRule');
 });
 
 function format(state,from,to,token='**') {
@@ -108,7 +116,7 @@ test('Ctrl+B ending at a closing code fence cannot turn subsequent paragraphs in
   const v=editor(original);
   v.state=format(v.state,0,original.indexOf('\n\n第二段'));
   assert.equal(v.state.doc.toString(),'**第一段**\n\n> **引用**\n\n'+fence+'\n\n第二段');
-  assert.equal(syntaxTree(v.state).topNode.lastChild.name,'Paragraph');
+  assert.equal(parsedTree(v.state).topNode.lastChild.name,'Paragraph');
   assert.ok(undo(v));
   assert.equal(v.state.doc.toString(),original);
   assert.ok(redo(v));
