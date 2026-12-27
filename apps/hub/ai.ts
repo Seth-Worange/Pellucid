@@ -1,5 +1,6 @@
 import { FALLBACK_CONTEXT_CHARS, initialEvidenceBudget, textOnlyAnchor } from './context-budget.ts';
 import { planChatHistory } from './chat-history.ts';
+import { chapterSections, draftChapters, hasChapterBody, MissingChaptersError, pdfChapterRanges, requestedChapters } from './note-chapters.ts';
 import { AgentSession, type AgentTools, type AgentRuntimeMeta } from './agent-session.ts';
 import { endsWithReadingUpdate, finishToolLoop, MAX_AGENT_STEPS, streamTextTools, type AnswerChunk, type ChatRequest } from './agent-loop.ts';
 import { queryTerms, segmenter, trimToSentenceEnd } from './evidence-text.ts';
@@ -277,7 +278,7 @@ export async function smartFetch(input: string | URL | Request, init?: RequestIn
   return fetch(input, init);
 }
 
-type AnswerContext = ContextPreview & { sourceId: string; versionId: string; research?:ResearchMode };
+type AnswerContext = ContextPreview & { sourceId: string; versionId: string; research?:ResearchMode; chapterDraft?: { numbers: number[]; note: string } };
 
 function alignWindowToSentences(doc: string, rawStart: number, rawEnd: number): string {
   let start = Math.max(0, rawStart);
@@ -538,7 +539,12 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const scopedTurns = replaceIdx >= 0 ? sessionTurns.slice(0, replaceIdx) : sessionTurns;
   const requestedNotes = input.includeNotes === true || notesIntent.test(input.question);
   const available = maxChars - (sceneExcerpt?.length ?? 0);
-  const historyPlan = planChatHistory(input, scopedTurns, Math.max(0, available - selected), {
+  const chapters = draftChapters(input, reading.note ?? '');
+  if (input.noteDraft?.pages && !chapters) throw new HttpError(400, '仅在按章节整理网页阅读笔记时可补入页面');
+  // A chapter synthesis can use the underlying cited pages, not prior chats
+  // as a substitute for the requested source text.
+  const historyInput = chapters ? { ...input, includeHistory: false } : input;
+  const historyPlan = planChatHistory(historyInput, scopedTurns, Math.max(0, available - selected), {
     selectionOnly: lean, noteFocus, includeDocument, includeNotes,
     selectionBefore: beforeId => store.selectionBefore(source.id, input.sessionId, beforeId),
   });
@@ -587,7 +593,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       add({ versionId: source.versionId, kind: 'insight', text }, 900);
     }
   } else {
-    if (!noteFocus && includeDocument && input.selection?.exact && !input.selection.note && !input.selection.chat) {
+    if (!chapters && !noteFocus && includeDocument && input.selection?.exact && !input.selection.note && !input.selection.chat) {
       const selectedPage = input.selection.page;
       const nearby = pdfIndex?.indexedPages && selectedPage
         ? store.pdfPages(source.versionId, selectedPage, selectedPage)[0]?.text
@@ -624,7 +630,77 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   }
 
-  if (remaining <= 0 || !includeDocument || markdown === PDF_PENDING_ARCHIVE && !pdfIndex?.indexedPages) {
+  let chapterDraft: AnswerContext['chapterDraft'];
+  if (chapters) {
+    const { numbers, notes } = chapters;
+    const sections = new Map<number, { text: string; page?: number; versionId?: string; pageUrl?: string }[]>();
+    if (pdfIndex?.indexedPages) {
+      const pagesPerChapter = Math.min(6, Math.max(1, Math.floor(remaining / numbers.length / 600)));
+      for (const { number, start, end } of pdfChapterRanges(numbers, pdfIndex)) {
+        const length = Math.min(end, pdfIndex.indexedPages) - start + 1;
+        if (length <= 0) continue;
+        // Cover long chapters even when the request contains only chapter
+        // numbers and none of the words in the actual PDF.
+        const pages = samplePositions(length, pagesPerChapter).flatMap(i => store.pdfPages(source.versionId, start + i, start + i))
+          .filter(row => hasChapterBody(row.text));
+        if (pages.length) sections.set(number, pages);
+      }
+    } else if (includeDocument && markdown !== PDF_PENDING_ARCHIVE && markdown !== WEB_LIVE_ARCHIVE) {
+      const title = source.kind === 'web' ? (useLivePage ? input.livePage?.title : source.title) : undefined;
+      for (const [number, text] of chapterSections(markdown, numbers, title)) sections.set(number, [{ text, pageUrl: livePageUrl }]);
+    }
+    // These pages are request-local evidence, never archived as turn citations.
+    // The current page wins, followed by the most recent explicitly added page.
+    for (const page of input.noteDraft?.pages?.toReversed() ?? []) {
+      if (sections.size === numbers.length) break;
+      const wanted = numbers.filter(n => !sections.has(n));
+      for (const [number, text] of chapterSections(page.text, wanted, page.title))
+        sections.set(number, [{ text, pageUrl: page.url }]);
+    }
+    // Only fill gaps from pages previously cited in this same web chat.
+    // Never open chapter links or treat the old answer itself as a source.
+    if (source.kind === 'web' && includeDocument && !input.ephemeral && input.includeHistory !== false &&
+        sections.size < numbers.length) {
+      const origin = new URL(livePageUrl ?? source.url).origin;
+      for (const [versionId, pageUrl] of store.citedPageVersions(source.id, origin, input.sessionId, input.replaceTurnId)) {
+        let saved: string;
+        try { saved = store.archive(source.id, versionId); }
+        catch (error) {
+          if ((error instanceof HttpError && error.status === 404) || (error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+          throw error;
+        }
+        for (const [number, text] of chapterSections(saved, numbers)) {
+          if (!sections.has(number)) sections.set(number, [{ text, versionId, pageUrl }]);
+        }
+        if (sections.size === numbers.length) break;
+      }
+    }
+    const missing = numbers.filter(n => !sections.has(n) && !notes.has(n));
+    if (missing.length) throw new MissingChaptersError(missing);
+    const perChapter = Math.floor(remaining / Math.max(1, sections.size));
+    for (const number of numbers) {
+      const rows = sections.get(number);
+      if (!rows) continue;
+      const perPage = Math.floor(perChapter / rows.length);
+      if (rows.some(row => row.text.length > perPage && perPage < 200))
+        throw new HttpError(400, '当前模型的上下文不足以容纳指定章节，请减少章节或切换模型。');
+      for (const { text, page, versionId, pageUrl } of rows) {
+        const excerpts = source.kind === 'web' ? sampleWebChapter(text, perPage) : [text];
+        for (const excerpt of excerpts) {
+          add({ versionId: versionId ?? source.versionId, kind: 'document', title: '第 ' + number + ' 章',
+            text: excerpt, anchor: makeDocCiteAnchor(excerpt, page, pageUrl) }, perPage);
+        }
+      }
+    }
+    // The editing route keeps the complete note for version checks. Send
+    // only the requested sections that lack stronger evidence in the source.
+    const retained = numbers.flatMap(n => sections.has(n) ? [] : notes.get(n) ?? []);
+    if (!/标题|改名|名称|title|rename/i.test(input.question)) {
+      const heading = /^#[ \t]+(.+)/.exec(reading.note?.trimStart() ?? '')?.[0];
+      if (heading && !/^#\s*(?:第.{1,6}章|chapter\s*\d|\d+\b)/i.test(heading)) retained.unshift(heading);
+    }
+    chapterDraft = { numbers, note: retained.join('\n\n') };
+  } else if (remaining <= 0 || !includeDocument || markdown === PDF_PENDING_ARCHIVE && !pdfIndex?.indexedPages) {
     // Selections and annotations have their own scope.
   } else if (noteFocus) {
     const note=document?.note?.() ?? indexNote(markdown);
@@ -654,7 +730,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       return [...new Map([...matches, ...direct].map(hit => [hit.text, hit])).values()].slice(0, 4);
     });
     const direct = Array.from({ length: 4 }, (_, offset) => byPage.flatMap(hits => hits[offset] ?? [])).flat();
-    const chapterRanges = !requested.length && !synthesize && !distill ? requestedPdfChapters(input.question, pdfIndex) : [];
+    const chapterRanges = !requested.length && !synthesize && !distill ? pdfChapterRanges(requestedChapters(input.question), pdfIndex).slice(0, 6) : [];
     const byChapter = chapterRanges.map(({ start, end }) => {
       const matches = search(start, end);
       return matches.length ? matches.slice(0, 3) : read(start).slice(0, 2);
@@ -729,7 +805,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   }
 
-  if (webResults?.length && !synthesize && !distill) {
+  if (webResults?.length && !synthesize && !distill && !chapters) {
     for (const r of webResults.slice(0, 5)) {
       const text = trimToSentenceEnd(`${r.title}\n${r.snippet}\nURL: ${r.url}`, 700);
       if (!text) continue;
@@ -769,6 +845,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   };
   const title=noteFocus ? '当前笔记 · '+(source.noteTitleOverride || source.title) : source.title;
   const visible = { title, citations: filteredCitations, history: excludedSet && !distill ? [] : history, imageAssets, toolScope,
+    ...(chapterDraft ? { chapterDraft } : {}),
     ...(sceneExcerpt ? { sceneExcerpt } : {}),
     ...(distill ? { turnIds: scopedTurns.slice(scopedTurns.length - historyPlan.count).map(turn => turn.id) } : {}) };
   return { ...visible, sourceId: source.id, versionId: source.versionId, hash: hash(JSON.stringify([
@@ -794,24 +871,6 @@ function requestedPdfPages(question: string) {
     for (let page = start; page <= Math.min(end, start + 2); page++) if (page > 0) pages.add(page);
   }
   return [...pages].slice(0, 6);
-}
-
-function requestedPdfChapters(question: string, index: PdfIndexStatus) {
-  const chapterNumber = (value: string) => {
-    if (/^\d+$/.test(value)) return Number(value);
-    const digits = '零一二三四五六七八九';
-    const [tens, ones] = value.split('十');
-    return ones === undefined ? digits.indexOf(tens!) : (tens ? digits.indexOf(tens) : 1) * 10 + (ones ? digits.indexOf(ones) : 0);
-  };
-  const numbers = new Set([...question.matchAll(/第\s*([\d一二三四五六七八九十]+)\s*章|\bchapter\s+(\d+)\b/giu)]
-    .map(match => chapterNumber((match[1] ?? match[2])!)));
-  if (!numbers.size) return [];
-  const chapters = index.headings.filter(heading => heading.level === 1).sort((a, b) => a.page - b.page);
-  return chapters.flatMap(({ title, page }, i) => {
-    const label = /^(?:第\s*([\d一二三四五六七八九十]+)\s*章|(?:chapter\s+)?(\d+)(?:\s|[.、:]|$))/iu.exec(title);
-    if (!label || !numbers.has(chapterNumber((label[1] ?? label[2])!))) return [];
-    return [{ start: page, end: Math.max(page, (chapters[i + 1]?.page ?? index.totalPages + 1) - 1) }];
-  }).slice(0, 6);
 }
 
 function pdfPagePassages(rows: Array<{ page: number; text: string }>) {
@@ -957,6 +1016,18 @@ export function extractDocumentOutline(markdown: string): {
 function samplePositions(length:number,count:number) {
   const size=Math.min(length,count);
   return Array.from({length:size},(_,i)=>Math.round(i*(length-1)/Math.max(size-1,1)));
+}
+
+// A single web chapter can span many screens. Spread its budget across
+// the whole text to retain later sections when the prompt cannot fit it all.
+function sampleWebChapter(text: string, limit: number) {
+  const count = Math.min(5, Math.floor(limit / 600));
+  if (text.length <= limit || count < 2) return [text];
+  const width = Math.floor(limit / count);
+  return samplePositions(text.length - width + 1, count).map(start => {
+    if (/[\uDC00-\uDFFF]/.test(text[start]!)) start++;
+    return trimToSentenceEnd(text.slice(start, start + width + 1), width);
+  });
 }
 
 export function sampleDocumentPassages(store:Store,source:Source,count:number) {
@@ -1841,7 +1912,8 @@ export function modelFromConfig(config: ModelConfig): Answer {
           ? '\n宿主已为本轮检索公开资料，优先使用提供的 [W] 证据并引用具体编号。仅在证据不足时补充检索。'
           : '\n宿主已尝试查询，但没有获得可用结果。不要虚构引用，说明本次未查到，可更换公开关键词再查。';
       }
-      const payload = isCliProtocol(protocol) || input.noteDraft ? buildPayloadText(input, context) : '';
+      const payload = isCliProtocol(protocol) || input.noteDraft
+        ? buildPayloadText(input, context.chapterDraft ? { ...context, previousNote: context.chapterDraft.note } : context) : '';
       const selectedModel = answerModel(config, input.model, !!images?.length);
       const effort = input.reasoningEffort ?? config.reasoningEffort;
       const sessionSeed = JSON.stringify([context.sourceId, mode, input.ephemeral ? input.id : input.sessionId ?? null]);
@@ -1854,6 +1926,8 @@ export function modelFromConfig(config: ModelConfig): Answer {
       if (input.noteDraft && mode==='qa') {
         const action = input.noteDraft.mode==='selection' ? '只输出 evidence 中 selection 选区的替换内容，选区之外的内容由编辑器保留。'
           : input.noteDraft.mode==='append' ? '只输出要追加的新内容。previousNote 可能只包含笔记末尾，不要重复已有正文。'
+          : context.chapterDraft ? '按用户要求输出修改后的完整 Markdown，文首用一级标题。正文只整理第 ' +
+            context.chapterDraft.numbers.join('、') + ' 章及其子节。以 evidence 中各章正文为准，previousNote 仅提供缺少原文的对应笔记章节或原标题。不要延续其他主题、扩写未提供的章节或补入其他章节。'
           : 'previousNote 是当前笔记的完整 Markdown，以它为底稿输出修改后的全文。改标题时更新文首的一级标题。'+
             '要求只保留指定章节时，保留所需章节及其子节，移除其余章节。没有要求修改的部分逐字保留，包括图注、图片路径、公式、表格和证据链接。';
         const instructions='你在为 Pellucid 笔记编辑器生成修改稿。用户确认后由编辑器应用，无需你访问文件或调用工具。'+action+

@@ -1,4 +1,3 @@
-import type { NoteSuggestion } from '../../../shared/note-assist.ts';
 import { sourceLinkId } from '../../../shared/note-links.ts';
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -28,7 +27,7 @@ type Props = {
   hideTools?:boolean;
   aiOptions?: DraftOptions;
   generateImage?: (description:string)=>void;
-  applySuggestion?: RefObject<((item:NoteSuggestion)=>boolean) | null>;
+  reviewedChange?: RefObject<{before:string;after:string} | null>;
   askImage: (asset:string,alt:string)=>void;
   annotations: Annotation[];
   inserted?:{from:number;handled:()=>void};
@@ -680,15 +679,6 @@ export default function LiveNoteEditor(props: Props) {
     if (!applyEdit(view,task.from,task.to,result.replace(/\r\n?/g,'\n')))
       throw Error(L(locale,'笔记已超过字数上限','Note length limit exceeded'));
   }
-  useLayoutEffect(()=>{
-    const apply=props.applySuggestion;
-    if (!apply) return;
-    apply.current=({before,from,to,insert})=>{
-      const view=editor.current;
-      return !!view && editorText(view.state)===before && applyEdit(view,from,to,insert);
-    };
-    return ()=>{apply.current=null;};
-  },[props.applySuggestion]);
   const display = useMemo(() => {
     const label = sourceMode ? L(locale, 'Markdown 源码', 'Markdown source') : L(locale, '编辑笔记', 'Edit note');
     const base = [placeholder(hint), EditorView.contentAttributes.of({ 'aria-label': label, 'aria-multiline': 'true' })];
@@ -810,7 +800,11 @@ export default function LiveNoteEditor(props: Props) {
       const changes=view.state.changes({from,to,insert:value.slice(from,end)});
       const snapshot=old && view.scrollDOM.clientHeight && view.scrollSnapshot().map(changes);
       if (snapshot) effects.push(snapshot);
-      view.dispatch({ changes, annotations: Transaction.addToHistory.of(false), effects: [...effects, external.of(null)] });
+      const approved=props.reviewedChange?.current;
+      const local=approved?.before===old && approved.after===value;
+      if (props.reviewedChange) props.reviewedChange.current=null;
+      view.dispatch({ changes, annotations: local ? isolateHistory.of('full') : Transaction.addToHistory.of(false),
+        effects: [...effects, external.of(null)] });
       renderedBody.current = editorText(view.state);
     } else if (effects.length) view.dispatch({ effects });
     if (starting.current && !disabled && !view.dom.closest('[hidden]') && !document.hidden && document.hasFocus()) {

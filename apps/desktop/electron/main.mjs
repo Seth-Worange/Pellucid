@@ -15,7 +15,7 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv, promisify } from 'node:util';
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, protocol, safeStorage, session, shell, Tray } from 'electron';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const isMac = process.platform === 'darwin';
@@ -503,51 +503,12 @@ function trayIcon() {
   return icon;
 }
 
-let currentZoomFactor = 1;
-let lastDisplayKey = '';
-let displaySyncTimer = null;
-
-function computeDisplayZoom(display) {
-  if (!display || isMac) return 1;
-  const h = display.workAreaSize?.height || display.size?.height || 1040;
-  // Windows Per-Monitor DPI already scales by display.scaleFactor;
-  // adjust further when logical resolution differs markedly from standard 1080p desktop.
-  if (h >= 1260) {
-    return Number(Math.min(1.25, Math.max(1.06, h / 1160)).toFixed(2));
-  }
-  if (h <= 820) {
-    return Number(Math.max(0.88, Math.min(0.96, h / 880)).toFixed(2));
-  }
-  return 1;
-}
-
-function overlayColors(isDark, zoom = currentZoomFactor) {
+function overlayColors(isDark) {
   return {
     color: '#00000000',
     symbolColor: isDark ? '#e2e8f0' : '#1e293b',
-    height: Math.max(32, Math.round(50 * zoom)),
+    height: 50, // Matches .titlebar in device-independent pixels.
   };
-}
-
-function syncDisplayScale(force = false) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  try {
-    const display = screen.getDisplayMatching(mainWindow.getBounds());
-    const key = `${display.id}:${display.scaleFactor}:${display.workAreaSize.width}x${display.workAreaSize.height}`;
-    if (!force && key === lastDisplayKey) return;
-    lastDisplayKey = key;
-    const zoom = computeDisplayZoom(display);
-    currentZoomFactor = zoom;
-    mainWindow.webContents.setZoomFactor(zoom);
-    if (!isMac) {
-      mainWindow.setTitleBarOverlay?.(overlayColors(nativeTheme.shouldUseDarkColors, zoom));
-    }
-  } catch { /* ignore transient bounds errors */ }
-}
-
-function scheduleDisplaySync() {
-  if (displaySyncTimer) clearTimeout(displaySyncTimer);
-  displaySyncTimer = setTimeout(() => syncDisplayScale(false), 80);
 }
 
 function setupMacMenu() {
@@ -631,6 +592,9 @@ function createWindow() {
     backgroundColor: isDark ? '#111318' : '#f6f7f9',
     webPreferences: {
       preload: join(here, 'preload.cjs'),
+      // Chromium handles per-monitor DPI. Keep user zoom local to this window.
+      zoomFactor: 1,
+      zoomMode: 'isolated',
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -660,26 +624,12 @@ function createWindow() {
   };
   nativeTheme.on('updated', onThemeUpdated);
 
-  mainWindow.once('ready-to-show', () => {
-    syncDisplayScale(true);
-    mainWindow?.show();
-  });
+  mainWindow.once('ready-to-show', () => mainWindow?.show());
   mainWindow.on('show', () => { void updates?.run('resume'); });
-  mainWindow.on('moved', scheduleDisplaySync);
-  mainWindow.on('resized', scheduleDisplaySync);
-  mainWindow.on('maximize', scheduleDisplaySync);
-  mainWindow.on('unmaximize', scheduleDisplaySync);
-  screen.on('display-metrics-changed', scheduleDisplaySync);
   mainWindow.on('closed', () => {
     nativeTheme.off('updated', onThemeUpdated);
-    screen.off('display-metrics-changed', scheduleDisplaySync);
-    if (displaySyncTimer) {
-      clearTimeout(displaySyncTimer);
-      displaySyncTimer = null;
-    }
     mainWindow = null;
   });
-  mainWindow.webContents.on('did-finish-load', () => syncDisplayScale(true));
   mainWindow.on('close', event => {
     if (migrating) { event.preventDefault(); return; }
     if (quitting || updating) return;
@@ -1057,10 +1007,6 @@ if (!singleLock) {
   app.on('will-quit', event => {
     if (drained) return;
     updates?.dispose();
-    if (displaySyncTimer) {
-      clearTimeout(displaySyncTimer);
-      displaySyncTimer = null;
-    }
     if (updating) return;
     event.preventDefault();
     if (draining) return;

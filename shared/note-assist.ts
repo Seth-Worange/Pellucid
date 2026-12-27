@@ -24,13 +24,39 @@ export function requestsNoteAddition(question: string) {
 
 const revision = /^(?:润色|修改|编辑|更新|改写|改短|改长|改一下|重写|修订|修正|优化|校对|精简|翻译|改成|改为|更改|改|替换|扩写|重整|整理|组织|重排|调整|重构|重组|重命名|只保留|仅保留|(?:edit|modify|update|rewrite|revise|improve|replace|polish|proofread|translate|shorten|reorgani[sz]e|restructure|rename|change)\b)/i;
 const addition = /^(?:增加|新增|添加|追加|加入|补充|插入|写入|写|生成|填入|续写|[加补](?=一|几|个|点)|(?:add|write|append|draft|insert|extend)\b)/i;
-const noteObject = /^(?:当前的?|我的)?(?:这[篇份个本条](?:新建的)?|本篇)?(?:(?:文章|网页|资料)(?:对应)?的)?(?:阅读|独立)?[笔筆][记記](?:本)?/;
+const noteObject = /^(?:当前的?|我的)?(?:这[篇份个本条](?:新建的)?|本篇|该)?(?:(?:文章|网页|资料|文档|论文)(?:所?对应的?|的))?(?:阅读|独立)?[笔筆][记記](?:本)?/;
+const requestPrefix = /^(?:(?:请|你|帮我|给我(?!的)|为我|麻烦你?|我(?:现在)?希望你能?|现在|直接|重新|再|please\b)\s*)+/i;
 const sourcePrefix = /^(?:按照?|结合|参考|根据|对照)(?:这篇|当前)?(?:原文|文章|网页|论文|资料|文档)的?(?:内容|章节|结构|顺序|大纲)*来?[,，\s]*/;
 const notePart = /^(?:里面|[中里])?的?(?:标题|名字|名称|目录|正文|全文|内容|结构|末尾|最后|开头|第[一二三四五六七八九十\d]+[段章节]|(?=选区|选文|选中|所选|这段))/;
 const selectionObject = /^(?:选区|选文|选中|所选|这段|这一段|this (?:passage|selection|paragraph)|the select(?:ion|ed))/i;
-// “修改笔记标题为 X” names the new heading. “修改标题为 X 的笔记”
-// instead resolves another note by its existing title.
-export const changeHeading = /^(?:修改|更改|改写|改)(?:一下)?\s*(?:我的|当前的?)?(?:这[个份篇本条]的?)?(?:阅读|独立)?笔记的?(?:标题|名称|名字)为\s*\S/;
+// Match the current note before looking for its new name. In “修改标题为 X
+// 的笔记”, X identifies another note. The returned text may still contain
+// further instructions and is never itself a title to apply.
+export function noteRenameClause(question:string): string | undefined {
+  const text=question.trim().replace(requestPrefix,'').replace(/^(?:[只仅]|(?:just|only)\s+)/i,'');
+  const en=/^(rename|change|set|update)\s+((?:the )?title of )?(?:(?:the|my|this|current|reading|standalone) )*note\b(?: (?:for|linked to) (?:this|the current) (?:source|document|article|paper))?(['’]s title| title)?\s+to\s+/i.exec(text);
+  if (en) return en[2] || en[3] || /^rename$/i.test(en[1]!) ? text.slice(en[0].length) : undefined;
+  const action=/^(把|将|给|修改|更改|改写|改|设置|重命名)(?:一下)?\s*/.exec(text);
+  const object=text.slice(action?.[0].length ?? 0);
+  const note=noteObject.exec(object);
+  if (!note) return;
+  const rest=object.slice(note[0].length).trimStart();
+  const heading=/^的?(?:标题|名称|名字)\s*/.exec(rest);
+  const tail=rest.slice(heading?.[0].length ?? 0);
+  const verb=/^(?:重命名|改名|更名)(?:为|成|叫)/.exec(tail)
+    ?? (heading && /^(?:修改|更改|改写|改|设置?|换)(?:为|成)/.exec(tail));
+  const direct=heading ? /^(?:修改|更改|改写|改|设置)$/.test(action?.[1] ?? '') : action?.[1]==='重命名';
+  const assignment=verb ?? (direct && /^为/.exec(tail));
+  if (assignment) return tail.slice(assignment[0].length).trimStart().replace(/^[:：]\s*/, '');
+}
+
+// A trailing instruction has already named the note. Reuse the same edit
+// verbs after stripping optional references to the body (“笔记内容目前只…”).
+export function startsNoteBodyEdit(text:string) {
+  const action=text.replace(/^(?:(?:把|将|请|笔记|的|正文|内容|目前|重新|[只仅](?:需要?|要|仅)?)\s*|only\s+)+/i,'');
+  return revision.test(action) || addition.test(action) ||
+    /^(?:保留|删除|按|根据|(?:针对|对|聚焦|限于|包含|包括)?\s*第\s*[\d一二三四五六七八九十]|(?:keep|retain|include|summari[sz]e|organi[sz]e|remove|limit|cover)\b)/i.test(action);
+}
 function reviseSelection(text:string) {
   return selectionObject.test(text) && revision.test(text.replace(selectionObject,'').replace(/^的?(?:内容|文字|段落)?[,，\s]*/,''));
 }
@@ -40,17 +66,17 @@ function reviseSelection(text:string) {
 function previewMode(question:string, selection:Anchor|undefined, editor:boolean, empty=false): DraftMode | undefined {
   const input=question.trim();
   if (!input || namedNoteDestination(input) || selection?.imageAsset) return;
-  if (/不要|不用|无需|不必|不需要|不想|禁止|暂时?不|先不|先别|(?<![区區分差性特])[別别](?:帮|给|动|改|写|编辑|整理|更新|操作|添加|替换)|\b(?:not|never|without|don['’]t|whether)\b/i.test(input)) return;
-  if (/[?？]|[吗呢][。！!]*$|能否|是否|可否|能不能|可不可以|如何|怎么|什么|哪些|几次|(?:修改|编辑|整理|笔记)的?(?:方法|建议|步骤|教程|记录|示例)|\b(?:how to|can i)\b/i.test(input)) return;
+  if (/不要|不用|无需|不必|不需要|不想|不许|不执行|不保存|请勿|禁止|暂时?不|先不|先别|(?<![区區分差性特])[別别](?:帮|给|动|改|写|编辑|整理|更新|操作|添加|替换|重命名)|\b(?:not|never|without|don['’]t|whether)\b/i.test(input)) return;
+  if (/[?？]|[吗呢][。！!]*$|能否|是否|可否|([\u4e00-\u9fff])不\1|如何|怎[么样]|什么|哪些|几次|(?:修改|编辑|整理|笔记)的?(?:方法|建议|步骤|教程|记录|示例)|\b(?:how to|can i)\b/i.test(input)) return;
+  if (noteRenameClause(input)) return 'replace';
   if (requestsNoteAddition(input)) {
     // Keep the article's ordinary "save this passage to notes" tool path.
     if (editor || /(?:当前|这[篇份个本条])(?:的)?(?:阅读)?笔记|\b(?:current|this) (?:reading )?note\b/i.test(input)) return 'append';
     return;
   }
   const first=input.split(/[\n。！!]/,1)[0]!.slice(0,360)
-    .replace(/^(?:(?:请|你|帮我|给我(?!的)|为我|麻烦你?|我(?:现在)?希望你能?|现在|直接|重新|再|please\b)\s*)+/i,'')
+    .replace(requestPrefix,'')
     .replace(sourcePrefix,'').replace(/^(?:重新|直接|帮我)/,'');
-  if (changeHeading.test(first)) return 'replace';
   const action=revision.exec(first) ?? addition.exec(first);
   const object=first.slice(action?.[0].length ?? 0).replace(/^(?:一下)?\s*(?:把|将|给|向|对|在|为)?\s*/,'');
   const mode=revision.test(first) ? 'replace' : action ? 'append' : undefined;
@@ -69,7 +95,7 @@ function previewMode(question:string, selection:Anchor|undefined, editor:boolean
     if (addition.test(tail)) return 'append';
     return;
   }
-  if (mode && /^(?:(?:the )?title of )?(?:(?:my|the|this|current|reading) )*notes?\b(?!\s*(?:named\b|called\b|titled\b|with (?:the )?title\b|[“‘"']))/i.test(object)) return mode;
+  if (mode && /^(?:(?:the )?title of )?(?:(?:my|the|this|current|reading) )*notes?\b(?!\s*(?:named\b|called\b|titled\b|with (?:the )?title\b|for (?:that|another|the other)\b|[“‘"']))/i.test(object)) return mode;
   if (!editor) return;
   if (!selection && mode==='replace' && /^(?:第[一二三四五六七八九十\d]+段|正文|this (?:paragraph|draft)\b)/i.test(object)) return 'replace';
   if (empty && /^(?:(?:写|起草|生成)(?:一|几|个|点)|(?:write|draft) (?:an? |some ))/i.test(first)) return 'append';

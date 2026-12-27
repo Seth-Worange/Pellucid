@@ -1,10 +1,84 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currentNoteEdit, editNeedsSource, parseChatNoteCommand as parse, runChatNoteCommand as run } from '../src/chat-note-command.ts';
+import { currentNoteEdit, editNeedsSource, parseChatNoteCommand as parse, requestedNoteRename, runChatNoteCommand as run } from '../src/chat-note-command.ts';
 
 const options = {token:'test',locale:'zh',ephemeral:false};
 const solo = {id:'one',url:'local://note/one',title:'Plan',noteTitle:'First heading',noteRevision:3};
 const linked = {id:'two',url:'https://example.org',title:'Article',noteTitle:'阅读计划',noteRevision:6};
+
+test('a linked note rename with chapter instructions produces a replacement in either layout and on regeneration',()=>{
+  const question='把该资料对应笔记的标题改为CS336 Learning，然后笔记内容目前只整理第2，3章涉及的内容';
+  assert.equal(parse(question),undefined);
+  assert.deepEqual(requestedNoteRename(question),{title:'CS336 Learning',only:false});
+  for (const noteContext of [false,true]) {
+    for (const empty of [false,true]) {
+      const input={question,noteContext};
+      assert.equal(currentNoteEdit(input,empty),'replace');
+      assert.equal(currentNoteEdit({...input,replaceTurnId:'prior'},empty),'replace');
+      assert.equal(editNeedsSource(input),true);
+    }
+  }
+});
+
+test('only an explicit current-note rename can supply a new library title',()=>{
+  for (const [question,title] of [
+    ['请修改阅读笔记标题为「试验记录」','试验记录'],
+    ['请帮我将这份资料对应的笔记改名为《课程笔记》！','课程笔记'],
+    ['把该文档的阅读笔记的名称改成 CS336 Learning。','CS336 Learning'],
+    ['重命名当前笔记为 CS336 学习笔记','CS336 学习笔记'],
+    ['这个笔记标题改为“周报，第二版”','周报，第二版'],
+    ['Change the title of the current note to CS336 Learning.','CS336 Learning'],
+    ["Set this note's title to “Research and development”",'Research and development'],
+    ['Please rename the reading note for this document to "Course: part 1".','Course: part 1'],
+  ]) {
+    assert.equal(parse(question),undefined,question);
+    assert.equal(currentNoteEdit({question}),'replace',question);
+    assert.deepEqual(requestedNoteRename(question),{title,only:true},question);
+  }
+});
+
+test('a second instruction must not be consumed as part of an unquoted title',()=>{
+  for (const question of [
+    '这个笔记标题改成CS336 Learning，然后重新组织整理笔记，只整理2，3章的内容',
+    '将当前资料对应的阅读笔记标题改为“CS336 Learning”并只保留第二章和第三章',
+    '请把这篇文章对应的笔记重命名为CS336 Learning，同时改写正文。',
+    '把笔记标题改为CS336 Learning 后只整理第2章',
+    '把该资料对应笔记的标题改为CS336 Learning，然后笔记只需要对第2，3章进行整理',
+    '把笔记标题改为CS336 Learning 再整理章节',
+    '把笔记标题改为CS336 Learning 重新整理笔记',
+    '把笔记标题改为CS336 Learning 保留第2章',
+    '把笔记标题改为CS336 Learning，再把第2、3章整理出来',
+    '把笔记标题改为CS336 Learning\n只保留第2章',
+    'Rename this note to CS336 Learning and keep only chapters 2 and 3.',
+    'Change the title of this reading note to "CS336 Learning", then summarize chapters 2 and 3.',
+  ]) {
+    assert.equal(parse(question),undefined,question);
+    assert.equal(currentNoteEdit({question}),'replace',question);
+    assert.deepEqual(requestedNoteRename(question),{title:'CS336 Learning',only:false},question);
+  }
+  assert.equal(editNeedsSource({question:'Keep chapters 2 and 3'}),true);
+});
+
+test('a mention, alternative target, ambiguous name or incomplete command gives no rename permission',()=>{
+  for (const question of [
+    '把标题为「A」的笔记改成B','修改笔记《项目周报》的标题为「新周报」',
+    '请把该资料对应的笔记「A」改名为B','把这份资料对应的笔记改为英文',
+    '别把该资料对应笔记的标题改成A','请勿把该资料对应笔记的标题改成A',
+    '把当前笔记的标题改为A，但先不要执行','把当前笔记标题改为A合适吗？',
+    '把笔记标题改成A好不好','把笔记标题改成A会怎样','把笔记标题改成A不执行',
+    '请解释“把当前笔记标题改为A”','「把当前笔记标题改为A」','正文提到：把笔记改名为A',
+    '笔记标题为A','把笔记标题改为一个更合适的名字','把笔记标题改为 A 或 B',
+    '把笔记标题改为“未闭合','把笔记标题改为A，并将另一份笔记改为B','把笔记标题改为A作为示例',
+    '修改笔记标题为周报的第一段','把笔记标题改为“”','把笔记标题改为'+'a'.repeat(401),
+    '把笔记标题改为CS336 Learning 笔记内容目前只整理第2章','把笔记改名为A再重写正文',
+    'Rename the note titled Plan to X','Rename the note for that document to X',
+    'Change the title of another note to X','Please do not rename this note to X',
+    'Can you rename this note to X?','"Rename this note to X"','Rename this note to X or Y',
+    'Rename this note to X and rename the other note to Y','Rename this note to something better',
+    'Rename this note to a better title','Rename this note to X with a summary',
+    'Rename this note to X using only chapters 2 and 3.','Rename this note to X keeping only chapters 2 and 3.',
+  ]) assert.equal(requestedNoteRename(question),undefined,question);
+});
 
 test('a reading note beside its source can be revised without a text selection',()=>{
   const question='这个笔记标题改成CS336 Learning，然后重新组织整理笔记，只整理2，3章的内容';

@@ -298,6 +298,19 @@ function renderMarkdownBlocks(markdown: string, renderers: NoteUpdateRenderers, 
   return blocks.map((block, idx) => <Fragment key={idx}>{renderBlockContent(block, renderers, en)}</Fragment>);
 }
 
+/** Review a single chat edit using the same block rendering as organized notes. */
+export function NoteTextReview({ before, after, compare, renderers, en }: {
+  before:string; after:string; compare:boolean; renderers:NoteUpdateRenderers; en:boolean;
+}) {
+  const diffs = useMemo(() => compare ? diffMarkdownBlocks(before, after) : [], [before, after, compare]);
+  return <div className="nd-document">
+    <article className="nd-article"><div className="nd-section-body">
+      {compare ? diffs.map((entry, idx) => renderDiffEntry(entry, idx, renderers, en))
+        : renderMarkdownBlocks(after, renderers, en)}
+    </div></article>
+  </div>;
+}
+
 function ChangeSection({
   change,
   selected,

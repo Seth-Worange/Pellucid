@@ -17,7 +17,7 @@
   width: 100%; max-width: 76ch; min-width: 0; margin-inline: auto; box-sizing: border-box;
   padding: 14px 16px 6em 28px; caret-color: var(--ink); overflow-wrap: anywhere;
 }
-.center-note .live-note .cm-editor { font-size: calc(1.1rem * var(--note-scale, 1)); }
+.center-note .live-note .cm-editor { font-size: var(--note-page-size); }
 .center-note .live-note .cm-content { max-width: var(--note-page-width, 820px); padding: clamp(16px, 3vw, 46px) clamp(28px, 3vw, 46px) 8em; }
 .live-note .cm-editor .cm-line { padding: 0; }
 .live-note .cm-editor .cm-line.live-gap { line-height: .48em; }
@@ -34,7 +34,7 @@
 .live-note .live-Strikethrough { text-decoration: line-through; }
 .live-note .live-InlineCode { font: .93em var(--ui-font-mono); background: var(--track); border-radius: 4px; padding: 1px .22em; }
 .live-note .cm-content[contenteditable="false"] [data-note-link^="#pellucid-source-"] { cursor:pointer; }
-.live-note .live-link { color: var(--sky); text-decoration: underline; text-underline-offset: .16em; }
+.live-note .live-link { color: var(--accent-text); text-decoration: underline; text-underline-offset: .16em; }
 .live-note .cm-editor .live-quote {
   background: var(--track); border-inline-start: 3px solid var(--sky); color: var(--ink-secondary); padding-inline: .85em;
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mapNoteLinks, noteSourceIds, noteSourceLink, sourceLinkId } from '../../shared/note-links.ts';
 import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../shared/note-editor.ts';
-import type { NoteSaveResult } from '../../shared/protocol.ts';
+import { MAX_NOTE_CHARS, type NoteSaveResult } from '../../shared/protocol.ts';
 import { diagramBlock, diagramSource } from '../../shared/note-diagram.ts';
 import { hasNoteSelection, noteSections } from '../../shared/note-sections.ts';
 
@@ -25,6 +25,153 @@ function memoryStorage() {
     removeItem: (key: string) => { values.delete(key); },
   };
 }
+
+const before = { body: 'Original', revision: 1 };
+const reviewed = { body: '# CS336 Learning\n\nChapter 2', revision: 2 };
+const rename = { from: 'Original', to: 'CS336 Learning' };
+
+test('reviewed edits send only the checked version, including title-only changes and an active client', async () => {
+  const storage = memoryStorage();
+  const pending = Promise.withResolvers<NoteSaveResult>();
+  const requests: unknown[] = [];
+  const editor = createNoteEditor('paper', storage, async draft => {
+    requests.push(draft);
+    return requests.length === 1 ? pending.promise : { saved: true, note: reviewed };
+  });
+  await assert.rejects(editor.applyReviewed(before, reviewed.body));
+  editor.load(before);
+  await assert.rejects(editor.applyReviewed({ ...before, revision: 0 }, reviewed.body));
+  await assert.rejects(editor.applyReviewed({ ...before, body: 'Other' }, reviewed.body));
+  await assert.rejects(editor.applyReviewed(before, 'x'.repeat(MAX_NOTE_CHARS + 1)));
+  editor.edit('Unsaved');
+  await assert.rejects(editor.applyReviewed(before, reviewed.body));
+  editor.edit(before.body);
+  assert.deepEqual(requests, []);
+  const result = editor.applyReviewed(before, reviewed.body, rename);
+  assert.deepEqual(editor.getSnapshot(), { body: before.body, status: 'saving' });
+  assert.equal(storage.length, 0);
+  await assert.rejects(editor.applyReviewed(before, 'Second draft'));
+  const saving = editor.save();
+  pending.resolve({ saved: true, note: reviewed });
+  assert.deepEqual(await result, reviewed);
+  assert.deepEqual(await saving, reviewed);
+  assert.deepEqual(editor.getSnapshot(), { body: reviewed.body, status: 'saved' });
+  editor.setEditClient('client');
+  const next = { from: rename.to, to: 'New title' };
+  await editor.applyReviewed(reviewed, reviewed.body, next);
+  assert.deepEqual(requests, [
+    { body: reviewed.body, baseRevision: 1, rename },
+    { body: reviewed.body, baseRevision: 2, rename: next, client: 'client' },
+  ]);
+  assert.equal(storage.length, 0);
+});
+
+test('a title or body conflict rejects even when the Hub already has the requested body', async () => {
+  for (const remote of [before, reviewed, { body: 'Another window', revision: 3 }]) {
+    const storage = memoryStorage();
+    const editor = createNoteEditor('paper', storage, async () => ({ saved: false, note: remote }));
+    editor.load(before);
+    await assert.rejects(editor.applyReviewed(before, remote === before ? before.body : reviewed.body, rename), /已更新/);
+    assert.deepEqual(editor.getSnapshot(), { body: remote.body, status: 'saved' });
+    assert.equal(editor.revision(), remote.revision);
+    assert.equal(storage.length, 0);
+  }
+});
+
+test('typing during a title-only change saves separately and never replays the rename', async () => {
+  const pending = Promise.withResolvers<NoteSaveResult>();
+  const requests: unknown[] = [];
+  const editor = createNoteEditor('paper', memoryStorage(), async draft => {
+    requests.push(draft);
+    return requests.length === 1 ? pending.promise : { saved: true, note: { body: draft.body, revision: 2 } };
+  });
+  editor.load(before);
+  editor.setEditClient('client');
+  const changing = editor.applyReviewed(before, before.body, rename);
+  editor.edit('Typed while renaming');
+  pending.resolve({ saved: true, note: before });
+  await changing;
+  assert.deepEqual(editor.getSnapshot(), { body: 'Typed while renaming', status: 'editing' });
+  await editor.save();
+  assert.deepEqual(requests, [
+    { body: before.body, baseRevision: 1, client: 'client', rename },
+    { body: 'Typed while renaming', baseRevision: 1, client: 'client' },
+  ]);
+});
+
+test('typing while a proposal is in flight survives confirmation or a conflict without an automatic overwrite', async () => {
+  for (const accepted of [true, false]) {
+    const storage = memoryStorage();
+    const pending = Promise.withResolvers<NoteSaveResult>();
+    const requests: unknown[] = [];
+    const editor = createNoteEditor('paper', storage, async draft => {
+      requests.push(draft);
+      return pending.promise;
+    });
+    editor.load(before);
+    const deactivate = editor.activate();
+    const writing = editor.applyReviewed(before, reviewed.body, rename);
+    editor.edit('Fresh typing');
+    const saving = editor.save();
+    pending.resolve({ saved: accepted, note: reviewed });
+    await Promise.all([accepted ? writing : assert.rejects(writing, /已更新/), assert.rejects(saving)]);
+    deactivate();
+    assert.deepEqual(editor.getSnapshot(), { body: 'Fresh typing', status: 'conflict', conflict: reviewed });
+    await assert.rejects(editor.save(), /合并/);
+    const reopened = createNoteEditor('paper', storage, async () => assert.fail('unexpected save'));
+    reopened.load(reviewed);
+    assert.deepEqual(reopened.getSnapshot(), editor.getSnapshot());
+    assert.deepEqual(requests, [{ body: reviewed.body, baseRevision: 1, rename }]);
+  }
+});
+
+test('failed reviewed writes never stage the AI text for recovery or retry', async () => {
+  for (const typing of [false, true]) {
+    const storage = memoryStorage();
+    const pending = Promise.withResolvers<NoteSaveResult>();
+    let requests = 0;
+    const editor = createNoteEditor('paper', storage, async () => { requests++; return pending.promise; });
+    editor.load(before);
+    const deactivate = editor.activate();
+    const writing = editor.applyReviewed(before, reviewed.body, rename);
+    if (typing) editor.edit('Fresh typing');
+    const saving = editor.save();
+    pending.reject(new Error('offline'));
+    await Promise.all([assert.rejects(writing, /offline/), assert.rejects(saving, /offline/)]);
+    deactivate();
+    assert.equal(requests, 1);
+    if (typing) {
+      assert.equal(editor.getSnapshot().status, 'failed');
+      const reopened = createNoteEditor('paper', storage, async () => assert.fail('unexpected save'));
+      reopened.load(reviewed);
+      assert.deepEqual(reopened.getSnapshot(), { body: 'Fresh typing', status: 'conflict', conflict: reviewed });
+    } else {
+      assert.deepEqual(editor.getSnapshot(), { body: before.body, status: 'saved' });
+      assert.equal(storage.length, 0);
+      assert.deepEqual(await editor.save(), before);
+    }
+  }
+});
+
+test('a fresher remote load supersedes the reviewed response and preserves an intentional revert', async () => {
+  for (const revert of [false, true]) {
+    const pending = Promise.withResolvers<NoteSaveResult>();
+    const editor = createNoteEditor('paper', memoryStorage(), () => pending.promise);
+    editor.load(before);
+    const writing = editor.applyReviewed(before, reviewed.body);
+    if (revert) {
+      editor.edit('Typed');
+      editor.edit(before.body);
+    }
+    const latest = { body: 'Even newer', revision: 3 };
+    editor.load(latest);
+    pending.resolve({ saved: true, note: reviewed });
+    assert.deepEqual(await writing, reviewed);
+    assert.deepEqual(editor.getSnapshot(), revert
+      ? { body: before.body, status: 'conflict', conflict: latest }
+      : { body: latest.body, status: 'saved' });
+  }
+});
 
 test('annotation shortcuts append quoted text or a local image with the current comment', async () => {
   const editor = createNoteEditor('paper', memoryStorage(), async draft => ({

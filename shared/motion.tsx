@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
+function reducedMotion() {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function readerScrollBehavior(): ScrollBehavior {
+  return reducedMotion() ? 'instant' : 'smooth';
+}
+
 /**
  * Keeps the last non-empty value mounted for `ms` after it becomes empty, so a surface can play its exit animation
  * instead of vanishing. Re-showing during the exit swaps straight back in (interruptible).
@@ -7,32 +15,25 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 export function usePresence<T>(value: T | null | undefined | false, ms = 160): { value: T | null; closing: boolean } {
   const live = value === null || value === undefined || value === false ? null : (value as T);
   const [retained, setRetained] = useState<T | null>(live);
-  const [closing, setClosing] = useState(false);
+  const closing = live === null && retained !== null && ms > 0 && !reducedMotion();
 
   useEffect(() => {
-    if (live !== null) {
+    if (!closing) {
       setRetained(live);
-      setClosing(false);
       return;
     }
-    if (retained === null) return;
-    setClosing(true);
-    const timer = window.setTimeout(() => {
-      setRetained(null);
-      setClosing(false);
-    }, ms);
+    const timer = window.setTimeout(() => setRetained(null), ms);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, ms]);
+  }, [live, closing, ms]);
 
   // While showing, always render the freshest value (no one-frame lag).
-  return { value: live !== null ? live : retained, closing: live === null && retained !== null && closing };
+  return { value: closing ? retained : live, closing };
 }
 
 /**
  * Wraps a conditionally rendered subtree. While closing it keeps the last rendered children and marks the wrapper
  * `data-state="closed"`; CSS (`.presence[data-state='closed'] > *`) plays one shared exit animation.
- * The wrapper uses `display: contents`, so layout and absolute positioning are unaffected.
+ * Closing content must immediately stop accepting keyboard and pointer input.
  */
 export function Presence({ show, ms = 160, children }: { show: boolean; ms?: number; children: ReactNode }) {
   const lastRef = useRef<ReactNode>(null);
@@ -40,7 +41,7 @@ export function Presence({ show, ms = 160, children }: { show: boolean; ms?: num
   const { value, closing } = usePresence(show ? true : null, ms);
   if (!value) return null;
   return (
-    <div className="presence" data-state={closing ? 'closed' : 'open'}>
+    <div className="presence" data-state={closing ? 'closed' : 'open'} inert={closing}>
       {show ? children : lastRef.current}
     </div>
   );

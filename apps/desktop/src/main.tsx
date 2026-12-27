@@ -5,7 +5,7 @@ import { invalidateWorkspaces } from './useWorkspaceRefresh.ts';
 import { NoteNameInput, PaneResizer, MIN_INSPECTOR_WIDTH } from './WorkspaceControls.tsx';
 import { desktopBridge, type ThemeMode } from './desktop-bridge.ts';
 import { api, readHub } from './hub-client.ts';
-import { applyTypography } from './typography.ts';
+import { applyTypography, currentUiFontSize, observeFontLoads } from './typography.ts';
 import { PaneGrip, usePaneLayout } from './PaneLayout.tsx';
 import { LIBRARY_SOURCE, useLibraryDrop } from './library-drop.ts';
 import { useReadingSplit } from './ReadingSplit.tsx';
@@ -178,6 +178,7 @@ function App() {
   const glass = useGlassPrefs('glass', glassKey);
   const toolbarGlass = useGlassPrefs('toolbar-glass', glassKey);
   useEffect(() => {
+    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
     localStorage.setItem('pellucid-locale', locale);
   }, [locale]);
   const [readerOpen, setReaderOpen] = useState(true);
@@ -201,7 +202,7 @@ function App() {
   };
   const [fontEn, setFontEn] = useState(() => localStorage.getItem('pellucid-font-en') || 'system');
   const [fontZh, setFontZh] = useState(() => localStorage.getItem('pellucid-font-zh') || 'yahei');
-  const [uiFontSize, setUiFontSize] = useState(() => Number(localStorage.getItem('pellucid-ui-font-size')) || 14);
+  const [uiFontSize, setUiFontSize] = useState(currentUiFontSize);
 
   const [query, setQuery] = useState('');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
@@ -382,16 +383,43 @@ function App() {
     return () => window.removeEventListener('beforeunload', guard);
   }, [quitOnClose, locale]);
 
+  useLayoutEffect(observeFontLoads, []);
   useLayoutEffect(() => applyTypography(fontEn, fontZh, uiFontSize), [fontEn, fontZh, uiFontSize]);
 
   useEffect(() => {
     localStorage.setItem(tabSessionKey, JSON.stringify({keys: tabIds, selected: selectedTab}));
   }, [tabIds, selectedTab]);
 
+  // The settings sheet is lazy loaded. Keep focus out of the workspace
+  // while it loads and return to the opener as soon as either sheet closes.
+  const sheetOpen = showImport || showSettings;
+  useLayoutEffect(() => {
+    if (!sheetOpen) return;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body && !active.closest('#quick-add')
+      ? active : showImport ? addButton.current : null;
+    // A rapid reopen can reuse a sheet still playing its exit animation.
+    document.querySelector<HTMLElement>(showImport ? '#imp-url' : '.settings-nav-item.active')?.focus({ preventScroll: true });
+    return () => opener?.focus({ preventScroll: true });
+  }, [sheetOpen, showImport]);
+
   // Global desktop shortcuts: Ctrl+B (left sidebar), Ctrl+\ (right inspector)
   useEffect(() => {
     if (showSignIn) return;
     const onKey = (e: KeyboardEvent) => {
+      // Reader shortcuts (including PDF drawing deletion) listen on window.
+      // Let dialogs and their own controls handle keys before they get there.
+      const nativeDialog = e.target instanceof Element && e.target.closest('dialog[open]');
+      if (sheetOpen || nativeDialog) {
+        e.stopPropagation();
+        if (!nativeDialog && !e.defaultPrevented && !e.isComposing && e.key === 'Escape' &&
+            !document.querySelector('[popover="auto"]:popover-open')) {
+          e.preventDefault();
+          if (showSettings) setShowSettings(false);
+          else setShowImport(false);
+        }
+        return;
+      }
       if (e.defaultPrevented || e.isComposing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         if (e.target instanceof Element && e.target.closest('.live-note')) return;
@@ -400,14 +428,11 @@ function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
         e.preventDefault();
         toggleEdge(false);
-      } else if (e.key === 'Escape') {
-        setShowSettings(false);
-        setShowImport(false);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [toggleEdge,showSignIn]);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [toggleEdge, showSignIn, sheetOpen, showSettings]);
 
   const connect = useCallback(async (value: string, save = false) => {
     setAuthError('');
@@ -1010,24 +1035,6 @@ function App() {
 
   const projectsById = useMemo(() => new Map(chatProjects?.map(item => [item.sourceId, item])), [chatProjects]);
 
-  useLayoutEffect(() => {
-    const root = sidebarRef.current?.firstElementChild;
-    if (!root || !showLeft) return;
-    // The initial ResizeObserver delivery also covers a changed list. Batch
-    // all measurements before touching attributes to avoid layout thrashing.
-    const ro = new ResizeObserver(() => {
-      const nodes = root.querySelectorAll<HTMLElement>('.source-item-title, .lib-nav-label');
-      const clipped = Array.from(nodes, el => el.scrollWidth > el.clientWidth + 1);
-      nodes.forEach((el, i) => {
-        if (clipped[i] === (el.dataset.clipped === 'true')) return;
-        if (clipped[i]) el.dataset.clipped = 'true';
-        else delete el.dataset.clipped;
-      });
-    });
-    ro.observe(root);
-    return () => ro.disconnect();
-  }, [connected, showLeft, displayedSources, visibleTrash, collections, libraryScope, query]);
-
   useUpdateGuard(() => importingUrl || savingSourceMeta);
   useEffect(() => {
     if (desktopBridge && connected) return maintainAttachments(api,token);
@@ -1162,7 +1169,7 @@ function App() {
       }
     }}
   >
-    <header className="titlebar">
+    <header className="titlebar" inert={sheetOpen}>
       <div className="titlebar-left">
         <button type="button" className="brand-home-btn" aria-label={t(locale, 'btn.home')} title={L(locale, '回到开始页', 'Go to Start Page')} onClick={() => setSelectedId(null)}>
           <Brand />
@@ -1290,7 +1297,7 @@ function App() {
       else if (pane === 'studio') { setShowRight(false); setReaderOpen(true); }
       else if (selectedId) split.leave(selectedId);
     })}
-    <div className="app-body" {...(panes.drag ? panes.bodyProps : split.capture)} data-pane-drag={panes.drag}
+    <div className="app-body" inert={sheetOpen} {...(panes.drag ? panes.bodyProps : split.capture)} data-pane-drag={panes.drag}
       data-comparing={showReader ? split.capture['data-comparing'] : undefined} data-fill={fillLibrary ? 'library' : fillStudio ? 'studio' : undefined}
       style={{ ...split.grid, '--library-order': panes.library * 2, '--divider-order': panes.library * 2 + (libraryFirst ? 1 : -1),
         '--reader-order': panes.reader * 2, '--studio-order': panes.studio * 2 } as CSSProperties}>
@@ -1710,7 +1717,7 @@ function App() {
           importBackdropDownRef.current = false;
         }}
       >
-        <section data-liquid-glass="modal" className="modal-card glass-modal stack" onClick={e => e.stopPropagation()} role="dialog" aria-label={L(locale, '导入资料', 'Import Source')}>
+        <section data-liquid-glass="modal" className="modal-card glass-modal stack" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={L(locale, '导入资料', 'Import Source')}>
           <div className="section-head">
             <h2>{L(locale, '导入资料', 'Import Source')}</h2>
             <button className="icon-btn sm" onClick={() => setShowImport(false)} aria-label={L(locale, '关闭', 'Close')}><X size={16} /></button>

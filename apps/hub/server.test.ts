@@ -3358,6 +3358,56 @@ test('manual note names survive edits without renaming linked articles or changi
   }
 });
 
+test('confirmed edits rename the visible note and save its body without renaming the article', async t => {
+  const { call, capture } = await fixture(t);
+  const article = await capture('Course material');
+  const solo = (await call('/v1/notes', { title: 'Personal draft' })).json().source;
+  for (const source of [article, solo]) {
+    const path = '/v1/sources/' + source.id;
+    const save = (body: string, baseRevision: number, from: string, to: string) =>
+      call(path + '/note', { body, baseRevision, rename: { from, to }, client: randomUUID() }, 'PUT');
+    const read = async () => (await call(path)).json().reading;
+    const old = '# **Old** heading\n\nInitial text';
+    assert.equal((await call(path + '/note', { body: old, baseRevision: 0 }, 'PUT')).statusCode, 200);
+    const original = source === article ? 'Old heading' : source.title;
+    const renamed = await save(old, 1, original, 'Manual title');
+    assert.deepEqual(renamed.json(), { saved: true, note: { body: old, revision: 1 } });
+    const body = '# CS336 Learning\n\n## Chapter 2\n\n## Chapter 3';
+    for (const stale of [await save(body, 1, original, 'New title'), await save(old, 1, original, 'New title'),
+      await save(old, 0, 'Manual title', 'New title'), await save(body, 0, 'Manual title', 'New title')]) {
+      assert.equal(stale.statusCode, 409);
+      assert.equal(stale.json().saved, false);
+      assert.deepEqual(stale.json().note, { body: old, revision: 1 });
+    }
+    for (const invalid of ['', '  ', 'a\nb', 'a\r', 'a\u0000b', 'x'.repeat(401)]) {
+      assert.equal((await save(body, 1, 'Manual title', invalid)).statusCode, 400);
+    }
+    assert.equal((await read()).note, old);
+    assert.equal((await read()).source.noteTitleOverride, 'Manual title');
+    assert.deepEqual((await save(body, 1, 'Manual title', 'CS336 Learning')).json(),
+      { saved: true, note: { body, revision: 2 } });
+    const rows = (await call('/v1/sources?full=1')).json().sources as SourceSummary[];
+    const row = rows.find(s => s.id === source.id)!;
+    assert.equal(row.noteTitle, 'CS336 Learning');
+    assert.equal(row.noteTitleOverride, 'CS336 Learning');
+    assert.equal(row.title, source === article ? article.title : 'CS336 Learning');
+    assert.equal((await read()).note, body);
+  }
+});
+
+test('the first confirmed edit can rename an empty reading note using the visible source title', async t => {
+  const { call, capture, reading } = await fixture(t);
+  const article = await capture('Course material');
+  const body = '# CS336 Learning';
+  const result = await call('/v1/sources/' + article.id + '/note', {
+    body, baseRevision: 0, rename: { from: article.title, to: 'CS336 Learning' },
+  }, 'PUT');
+  assert.deepEqual(result.json(), { saved: true, note: { body, revision: 1 } });
+  const current = await reading();
+  assert.equal(current.source.title, article.title);
+  assert.equal(current.source.noteTitleOverride, 'CS336 Learning');
+});
+
 test('temporary questions use the chosen model, optional page and short history without saving a source', async t => {
   let calls = 0;
   const { call } = await fixture(t, async function* (input, context, _signal, images, tools) {

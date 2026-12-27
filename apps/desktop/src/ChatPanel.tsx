@@ -116,6 +116,7 @@ function suggestedPrompts(locale: Locale, kind: SourceKind, hasAnnotations: bool
 
 export interface QueuedQuestion {
   input: Question;
+  noteChoice?: boolean;
   liveUrl?: string;
   retry?: boolean;
 }

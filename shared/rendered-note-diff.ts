@@ -554,32 +554,27 @@ export function diffMarkdownBlocks(before: string, after: string): RenderedBlock
       else added.push(aligned[idx]!.value);
       idx++;
     }
-    // Pair matching block kinds greedily while preserving order
-    const usedAdded = new Set<number>();
-    const pending: Array<{ afterIdx: number; diffs: RenderedBlockDiff[] }> = [];
+    // Consume both sides in reading order. Buffering the pairs until the
+    // end moved deleted paragraphs above the title and rescanned long drafts.
+    const positions = new Map<MarkdownBlock['kind'], number[]>();
+    for (let i = added.length - 1; i >= 0; i--) {
+      const kind = added[i]!.kind;
+      if (!positions.has(kind)) positions.set(kind, []);
+      positions.get(kind)!.push(i);
+    }
+    let next = 0;
     for (const rem of removed) {
-      let matchIdx = -1;
-      for (let aIdx = 0; aIdx < added.length; aIdx++) {
-        if (usedAdded.has(aIdx)) continue;
-        if (added[aIdx]!.kind === rem.kind) {
-          matchIdx = aIdx;
-          break;
-        }
-      }
-      if (matchIdx >= 0) {
-        usedAdded.add(matchIdx);
-        pending.push({ afterIdx: matchIdx, diffs: pairBlockChange(rem, added[matchIdx]!) });
-      } else {
+      const matches = positions.get(rem.kind);
+      while (matches?.length && matches.at(-1)! < next) matches.pop();
+      const match = matches?.pop();
+      if (match === undefined) {
         result.push({ kind: 'removed', block: rem });
+        continue;
       }
+      while (next < match) result.push({ kind: 'added', block: added[next++]! });
+      result.push(...pairBlockChange(rem, added[next++]!));
     }
-    // Interleave paired diffs and remaining added blocks in target order
-    const pairedMap = new Map(pending.map(p => [p.afterIdx, p.diffs]));
-    for (let aIdx = 0; aIdx < added.length; aIdx++) {
-      const paired = pairedMap.get(aIdx);
-      if (paired) result.push(...paired);
-      else result.push({ kind: 'added', block: added[aIdx]! });
-    }
+    while (next < added.length) result.push({ kind: 'added', block: added[next++]! });
   }
 
   return result;

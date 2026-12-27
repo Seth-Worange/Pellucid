@@ -1,0 +1,43 @@
+.note-suggestion, .note-intent {
+  display:flex; align-items:center; gap:7px; min-width:0; max-width:100%; margin:6px 0;
+  padding:5px 6px 5px 12px; color:var(--ink); border:1px solid var(--divider);
+  border-radius:18px; font-size:.9rem; background:var(--card-bg); box-shadow:var(--shadow-sm);
+}
+.note-suggestion > svg, .note-intent[aria-pressed=true] > svg { color:var(--sky) }
+:is(.note-suggestion,.note-intent) > span {
+  min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left;
+}
+:is(.note-suggestion,.note-intent) > :is(svg,button) { flex:none }
+.note-suggestion .primary { min-height:30px; padding:4px 12px; font-size:inherit; border-radius:14px }
+.note-suggestion.is-missing .tool-btn { color:var(--accent-text); font-size:inherit; padding-inline:5px }
+.note-suggestion.is-missing > span { white-space:normal; overflow-wrap:anywhere; text-wrap:balance }
+.note-intent {
+  align-self:flex-start; max-width:100%; padding:5px 11px; color:var(--ink-muted); cursor:pointer;
+}
+.note-intent[aria-pressed=true] { background:var(--active-row); color:var(--ink) }
+.note-intent:hover { border-color:var(--sky) }
+.ai-draft.note-review[open] { width:min(740px,92vw); max-height:86dvh; gap:12px }
+.note-review[open]:not(:has(.note-review-paper,textarea)) { width:min(470px,92vw) }
+.note-review-target {
+  display:flex; align-items:center; gap:10px; overflow-wrap:anywhere; font-size:.95rem;
+  max-height:17dvh; overflow:auto; color:var(--ink-secondary); flex:none;
+}
+.note-review-target strong { color:var(--ink) }
+.note-review-target svg { flex:none; color:var(--ink-muted) }
+.note-review header strong { font-size:var(--type-title) }
+.note-review .nd-mode-switch { align-self:start; max-width:100%; flex-wrap:wrap }
+.note-review .nd-mode-btn { min-height:28px; font-size:var(--type-ui); padding-inline:11px }
+.note-review footer button { min-height:34px; font-size:var(--type-ui) }
+.note-review .note-review-paper, .ai-draft.note-review textarea {
+  min-height:80px; height:min(52dvh,530px); flex-shrink:1; overflow:auto; overscroll-behavior:contain;
+  background:var(--input-bg); border:1px solid var(--divider); border-radius:14px; resize:none;
+}
+.note-review .nd-document { max-width:100%; padding:clamp(12px,2vw,24px) }
+.ai-draft.note-review textarea { font:1rem/1.65 var(--ui-font-mono) }
+.note-review .nd-article { font-family:var(--note-font,var(--ui-font)); font-size:calc(1rem * var(--note-scale,1)) }
+.note-review .nd-article img { max-width:100% }
+.note-review .error { margin:0 }
+.note-review :is(header,footer,.nd-mode-switch) { flex:none }
+@media (prefers-reduced-motion:no-preference) {
+  .ai-draft.note-review[open] { animation:fadeIn var(--dur-fast) var(--ease) }
+}

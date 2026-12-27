@@ -412,7 +412,12 @@ export interface CliUsage {
 export interface Question {
   generateImage?: true;
   noteContext?: boolean;
-  noteDraft?: { mode:import('./note-assist.ts').DraftMode; revision:number };
+  noteDraft?: {
+    mode: import('./note-assist.ts').DraftMode;
+    revision: number;
+    /** Earlier pages explicitly included in this chapter edit, oldest first. */
+    pages?: Array<NonNullable<Question['livePage']>>;
+  };
   cliUsage?: boolean;
   id: string;
   sessionId?: string;

@@ -26,9 +26,10 @@ import { createUsageReader } from './cli-usage.ts';
 import { exportNotion, previewNotionTarget, type NotionConfig } from './notion.ts';
 import { addReadingMaterial, claimAutoNote, draftReadingNote, organizerContext, readingNoteBasis, readingNoteContext, saveNoteUpdate, readOrganizer, saveOrganizerProposal } from './organizer.ts';
 import { citationChars, imageCount, materialBudget, sentSelection } from './context-budget.ts';
+import { MissingChaptersError } from './note-chapters.ts';
 import { pdfNoteBudget, writeWholePdfNote } from './pdf-note.ts';
 import { createRuntimeConfig } from './settings.ts';
-import { cardRevisionKey, cleanChatTitle, decodeImageAsset, hash, HttpError, openStore } from './store.ts';
+import { cardRevisionKey, cleanChatTitle, decodeImageAsset, hash, HttpError, openStore, validNoteName } from './store.ts';
 import { cacheMarkdownImages, fetchWebImage, fetchWebMetadata, fetchWebSource } from './web-import.ts';
 import { searchWeb } from './web-search.ts';
 import { readZotero } from './zotero.ts';
@@ -78,17 +79,18 @@ const createAnnotation = z.object({
   id: uuid, anchor, color: color.optional(), comment: z.string().max(8_000).optional(),
 });
 const reasoningEffort = z.enum(REASONING_EFFORTS);
+const livePageSchema = z.object({
+  url: url.pipe(z.string().max(2_048)),
+  title: z.string().max(400).optional(),
+  text: z.string().max(160_000),
+});
 const questionFields = z.object({
   id: uuid, question: z.string().trim().max(4_000).default(''),
   sessionId: uuid.optional(),
   organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100)
     .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), readingNote: z.boolean().optional(), autoBasisKey: z.string().regex(/^[a-f0-9]{64}$/).optional(), wholePdf: z.boolean().optional(), excludeMaterials: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(), locale: z.enum(['zh', 'en']).optional() }).optional(),
   selection: chatSelectionSchema(anchor).optional(),
-  livePage: z.object({
-    url: url.pipe(z.string().max(2_048)),
-    title: z.string().max(400).optional(),
-    text: z.string().max(160_000),
-  }).optional(),
+  livePage: livePageSchema.optional(),
   excludeCitationIds: z.array(z.string().regex(/^[EW][1-9]\d*$/)).max(100).optional(),
   includeHistory: z.boolean().optional(),
   includeImages: z.boolean().optional(),
@@ -149,7 +151,11 @@ async function readParserResponse(response: Response) {
 }
 const askRequest = questionFields.extend({
   generateImage:z.literal(true).optional(),
-  noteDraft:z.strictObject({mode:z.enum(['append','replace','selection']),revision:z.int().nonnegative()}).optional(),
+  noteDraft: z.strictObject({
+    mode: z.enum(['append','replace','selection']),
+    revision: z.int().nonnegative(),
+    pages: z.array(livePageSchema.extend({ text: z.string().max(120_000).refine(text => !!text.trim()) })).min(1).max(3).optional(),
+  }).optional(),
   contextHash: z.string().regex(/^[a-f0-9]{64}$/).optional() });
 const temporaryAskRequest = askRequest.extend({
   temporaryImages: z.array(z.string().max(8 * 1024 * 1024)).max(MAX_CHAT_IMAGES).optional(),
@@ -194,7 +200,11 @@ function readingQuestion<T extends Question>(parsed: T, reading: Reading): T {
   return input;
 }
 const ask = questionFields.extend({ contextHash: z.string().regex(/^[a-f0-9]{64}$/) }).transform(resolveQuestion);
-const note = z.object({ body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative(), client:uuid.optional() });
+const noteName = z.string().refine(validNoteName);
+const note = z.object({
+  body: z.string().max(MAX_NOTE_CHARS), baseRevision: z.number().int().nonnegative(), client: uuid.optional(),
+  rename: z.strictObject({ from: noteName, to: noteName }).optional(),
+});
 const noteAccess = z.strictObject({action:z.enum(['status','start','renew','finish']),client:uuid});
 const drawingEdit = z.object({
   id: uuid, upsert: z.array(drawing).max(10_000), remove: z.array(uuid).max(10_000), legacy: z.array(drawing).max(10_000).optional(),
@@ -390,6 +400,8 @@ export function createHub(options: HubOptions) {
     allowedHeaders: ['Authorization', 'Content-Type'],
   });
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof MissingChaptersError)
+      return reply.code(error.status).send({ message: error.message, missingChapters: error.missingChapters });
     if (error instanceof HttpError) return reply.code(error.status).send({ message: error.message });
     if (error instanceof z.ZodError) return reply.code(400).send({ message: `请求数据无效（${error.issues[0]?.path.join('.') || 'body'}）` });
     if (error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number' && error.statusCode < 500) {
@@ -870,6 +882,7 @@ export function createHub(options: HubOptions) {
       const answer = runtime.answer;
       if (!answer) throw new HttpError(503, '请先在设置中配置模型');
       const parsed = temporaryAskRequest.parse(request.body);
+      if (parsed.noteDraft?.pages) throw new HttpError(400, '临时网页不支持补入笔记章节');
       // A temporary page cannot name a file on disk. Only bytes explicitly
       // supplied with this request are eligible and they never enter the store.
       const supplied = new Map((parsed.temporaryImages ?? []).map(data => [decodeImageAsset(data).name, data]));
@@ -1238,9 +1251,9 @@ export function createHub(options: HubOptions) {
         });
       });
       api.put('/note', async (request, reply) => {
-        const { body, baseRevision, client } = note.parse(request.body);
+        const { body, baseRevision, client, rename } = note.parse(request.body);
         const key=id(request);
-        const result = await cloud.notes.change(key,()=>store.saveNote(key, body, baseRevision),client);
+        const result = await cloud.notes.change(key,()=>store.saveNote(key, body, baseRevision, rename),client);
         if (!result.saved) return reply.code(409).send({ ...result, message: '笔记已在另一个窗口更新' });
         return result;
       });
@@ -1349,6 +1362,14 @@ export function createHub(options: HubOptions) {
         const draft=input.noteDraft;
         if (draft) {
           const selection=input.selection;
+          if (draft.pages) {
+            if (reading.source.kind !== 'web' || draft.mode !== 'replace' || selection ||
+                input.includeDocument !== true || !input.livePage?.text.trim())
+              throw new HttpError(400, '仅在按章节整理网页阅读笔记时可补入页面');
+            const origin = new URL(input.livePage.url).origin;
+            if (draft.pages.some(page => new URL(page.url).origin !== origin))
+              throw new HttpError(400, '只能补入与当前网页同源的页面');
+          }
           if (input.includeNotes===false || input.excludeCitationIds?.length || (input.mode??'qa')!=='qa' ||
               input.generateImage || input.presentation || selection?.imageAsset || selection?.additional?.length)
             throw new HttpError(400,'当前范围不支持修改笔记');

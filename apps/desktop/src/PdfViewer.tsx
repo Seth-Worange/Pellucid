@@ -16,6 +16,7 @@ import { MAX_QUOTE_CHARS, PDF_INDEX_BATCH, anchorPageHash, annotationDrawing } f
 import type { Anchor, Annotation, PageDrawing, PdfIndexStatus, PdfRect } from '../../../shared/protocol.ts';
 import { nearestPdfPage, pdfRasterPlan, pdfRectStyle, rotatePdfPoint, rotatePdfRect, stepZoom } from '../../../shared/pdf-geometry.ts';
 import { locateFuzzyTextInRoot } from '../../../shared/text-anchor.ts';
+import { readerScrollBehavior } from '../../../shared/motion.tsx';
 import { pageLinks, resolvePdfDestination, type PdfLink } from './pdf-links.ts';
 import { defaultNoteStyle, NoteControls, PdfNoteTag } from './PdfNoteTag.tsx';
 import { wholeNoteStyle, type NoteFormatting, type NoteStyle, type TextFormat } from './pdf-note-text.ts';
@@ -877,7 +878,7 @@ export const PdfViewer = memo(function PdfViewer({
     currentPageRef.current = clamped;
     setCurrentPage(clamped);
     setPageInput(String(clamped));
-    pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'instant', block: 'start' });
+    pageRefs.current.get(clamped)?.scrollIntoView({ behavior: smooth ? readerScrollBehavior() : 'instant', block: 'start' });
   }, [numPages, progress]);
 
   const followLink = useCallback(async (link: PdfLink) => {

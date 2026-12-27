@@ -1,5 +1,5 @@
 const enMap: Record<string, string> = {
-  system: "'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont",
+  system: "'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter Variable'",
   inter: "'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI'",
   misans: "'MiSans Latin', 'Inter Variable', 'Segoe UI'",
   google: "'Google Sans', 'Roboto', 'Segoe UI'",
@@ -28,6 +28,18 @@ export const noteFonts = [
   { id: 'serif', zh: '宋体 + Georgia', en: 'Georgia + Song', family: enMap.georgia + ', ' + zhMap.serif },
   { id: 'kai', zh: '楷体 + Palatino', en: 'Palatino + Kai', family: "'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, " + zhMap.kaiti },
 ] as const;
+
+const uiSizeKey = 'pellucid-ui-font-size';
+export function currentUiFontSize() {
+  const value = Number(localStorage.getItem(uiSizeKey));
+  return Number.isInteger(value) && value >= 12 && value <= 18 ? value : 14;
+}
+
+export function observeFontLoads() {
+  const remeasure = () => window.dispatchEvent(new Event('pellucid-typography'));
+  document.fonts.addEventListener('loadingdone', remeasure);
+  return () => document.fonts.removeEventListener('loadingdone', remeasure);
+}
 
 const noteScaleKey = 'pellucid-note-scale';
 export function currentNoteScale() {
@@ -65,6 +77,6 @@ export function applyTypography(fontEn: string, fontZh: string, uiFontSize: numb
   document.documentElement.style.setProperty('--ui-font-size', `${uiFontSize}px`);
   localStorage.setItem('pellucid-font-en', fontEn);
   localStorage.setItem('pellucid-font-zh', fontZh);
-  localStorage.setItem('pellucid-ui-font-size', String(uiFontSize));
+  localStorage.setItem(uiSizeKey, String(uiFontSize));
   window.dispatchEvent(new Event('pellucid-typography'));
 }

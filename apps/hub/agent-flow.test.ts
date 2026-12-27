@@ -29,6 +29,10 @@ test('draft mode requires a request and exact selection before applying edits',(
 
 test('explicit current-note edits work from a reader even if its note pane is hidden',()=>{
   const edits=[
+    '把该资料对应笔记的标题改为CS336 Learning，然后笔记内容目前只整理第2，3章涉及的内容',
+    '请将这份资料对应的阅读笔记标题改成「课程笔记」','重命名该文档对应笔记为新标题',
+    'Rename the reading note for this document to CS336 Learning and summarize chapters 2 and 3',
+    'Set the title of this note to My notes',
     '这个笔记标题改成CS336 Learning，然后重新组织整理笔记，只整理2，3章的内容',
     '把当前笔记的标题改为 CS336 Learning，只保留第 2、3 章，按原文整理',
     '请帮我直接修改当前笔记','现在这份笔记按文章内容重新整理一遍',
@@ -64,6 +68,10 @@ test('questions, quotations, negation and other destinations do not edit the cur
     '修改当前笔记的正确方式','当前笔记写了三个公式','当前笔记编辑器支持 Markdown','当前笔记修改过',
     '“请帮我直接修改当前笔记”','文章中说「把当前笔记重写」','请翻译“请直接修改当前笔记”',
     '修改标题为周报的笔记，重写第一段','请重写笔记《周报》','修改另一份笔记','帮我新建一个标题为 CS336 的笔记',
+    '请勿把该资料对应笔记标题改为课程笔记','该资料对应笔记的标题改为课程笔记合适吗？',
+    '把该资料对应笔记标题改成A合不合适','把该资料对应笔记标题改成A行不行',
+    '把该资料对应笔记《项目计划》改名为周报','「把该资料对应笔记标题改为周报」',
+    'Rename the note titled Plan to Course notes','Rename the note for that document to Course notes',
     '请把本段整理进笔记「周报」','Edit the note titled Plan','Do not rewrite this note','Explain how to edit this note',
   ]) {
     assert.equal(requestedCurrentNoteDraft(q),undefined,q);

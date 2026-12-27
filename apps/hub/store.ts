@@ -34,6 +34,10 @@ export const hash = (value: string | Buffer) => createHash('sha256').update(valu
 
 export const cardRevisionKey = (turn: TurnRevision) => hash(JSON.stringify([turn.question, turn.answer, turn.createdAt, turn.citations]));
 
+export function validNoteName(name: string) {
+  return name.length <= 400 && !!name.trim() && name.isWellFormed() && !/[\p{Cc}\u2028\u2029]/u.test(name);
+}
+
 export function cleanChatTitle(text: string) {
   return Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
 }
@@ -624,6 +628,27 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     // only use the selected conversation, including its earlier revisions.
     if (input.mode === 'synthesize') return reading(id);
     return { ...readingBase(id), turns: turns(id, { sessionId: input.sessionId ?? null, recent: !input.replaceTurnId }), insights: [] };
+  }
+
+  // Only inspect active citations in this conversation, never past answers
+  // or inactive revisions. A retry must not see pages cited after its turn.
+  function citedPageVersions(sourceId: string, pageOrigin: string, sessionId?: string, before?: string) {
+    const rows = db.prepare(`SELECT citations FROM turns WHERE source_id = ? AND session_id IS ?
+      AND (? IS NULL OR rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?))
+      ORDER BY rowid DESC LIMIT 24`).all(sourceId, sessionId ?? null, before ?? null, before ?? null, sourceId, sessionId ?? null);
+    const pages = new Map<string, string>();
+    for (const row of rows) {
+      for (const { kind, anchor, versionId, sourceId: origin } of JSON.parse(String(row.citations)) as Citation[]) {
+        if ((kind !== 'document' && kind !== 'selection') || !anchor?.pageUrl || anchor.note || anchor.chat ||
+            (origin && origin !== sourceId) || pages.has(versionId)) continue;
+        // Navigating to another site in the same tab must not mix chapters.
+        const page = URL.parse(anchor.pageUrl);
+        if (!page || page.username || page.password || page.origin !== pageOrigin) continue;
+        pages.set(versionId, anchor.pageUrl);
+        if (pages.size >= 6) return pages;
+      }
+    }
+    return pages;
   }
 
   // Resolve the subject just before the recent window without loading older
@@ -1875,8 +1900,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return row ? { body: row.body, revision: row.revision } : { body: '', revision: 0 };
   }
 
-  function writeNote(id: string, body: string, baseRevision: number): NoteSaveResult {
-    const current = noteVersion(id);
+  function writeNote(id: string, body: string, baseRevision: number, current = noteVersion(id)): NoteSaveResult {
     if (body === current.body) return { saved: true, note: current };
     if (current.revision !== baseRevision) return { saved: false, note: current };
     const revision = current.revision + 1;
@@ -1889,17 +1913,21 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return { saved: true, note: { body, revision } };
   }
 
-  function saveNote(id: string, body: string, baseRevision: number): NoteSaveResult {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      source(id);
-      const result = writeNote(id, body, baseRevision);
-      db.exec('COMMIT');
+  function saveNote(id: string, body: string, baseRevision: number, rename?: { from: string; to: string }): NoteSaveResult {
+    return transaction(db, () => {
+      const item = source(id);
+      const current = noteVersion(id);
+      // Manual renames do not increment the body revision. Check both values
+      // before the unchanged-body shortcut, including for title-only edits.
+      if (rename) {
+        if (!validNoteName(rename.from) || !validNoteName(rename.to)) throw new HttpError(400, '笔记标题无效');
+        const name = isStandaloneNote(item) ? item.title : item.noteTitleOverride || noteTitle(current.body) || item.title;
+        if (current.revision !== baseRevision || name !== rename.from) return { saved: false, note: current };
+      }
+      const result = writeNote(id, body, baseRevision, current);
+      if (rename && result.saved) updateSource(id, { noteTitle: rename.to.trim() });
       return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   function applyReadingProposal(id: string, proposalId: string, selected?: string[], diagrams?: Record<string, string>): NoteVersion {
@@ -2037,7 +2065,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, selectionBefore, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
-    addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
+    addAnnotation, archive, citedPageVersions, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
     updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, existingTurn, conversationReader, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
     insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate, openWelcome,

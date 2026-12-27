@@ -121,7 +121,7 @@ export function Studio({ locale, standalone, layout, children }: {
           <PaneGrip pane="studio" title={L(locale, '拖动工作台', 'Move studio pane')} />
           <nav data-liquid-glass="navigation" className="tabs" aria-label={L(locale, '精读工作台', 'Reading Studio')}
             style={{ gridTemplateColumns: 'repeat(' + tabs.length + ', minmax(0, 1fr))' }}>
-            <span className="tab-pill" style={{ transform: 'translateX(' + tabs.indexOf(section) * 100 + '%)', width: 'calc((100% - 4px) / ' + tabs.length + ')' }} />
+            <span className="tab-pill" style={{ transform: 'translateX(' + tabs.indexOf(section) * 100 + '%)', width: 'calc((100% - 6px) / ' + tabs.length + ')' }} />
             {tabs.map(item => {
               const Icon = icons[item];
               return <button key={item} data-section={item} draggable={canSplit} aria-pressed={section === item}

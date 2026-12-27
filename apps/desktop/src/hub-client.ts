@@ -1,5 +1,13 @@
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 
+export class MissingChaptersError extends Error {
+  readonly chapters:number[];
+  constructor(message:string, chapters:number[]) {
+    super(message);
+    this.chapters=chapters;
+  }
+}
+
 export function hubUnavailable(error: unknown) {
   return error instanceof Error && error.cause === 'hubUnavailable';
 }
@@ -11,6 +19,8 @@ export async function hubRequest(path: string, token: string, init: RequestInit 
   const res = await fetch(path, { ...init, headers });
   if (!res.ok && !(acceptConflict && res.status === 409)) {
     const err = await res.json().catch(() => null);
+    if (res.status===400 && Array.isArray(err?.missingChapters) && err.missingChapters.length &&
+        err.missingChapters.every(Number.isSafeInteger)) throw new MissingChaptersError(err.message,err.missingChapters);
     if (res.status === 502 && err?.hubUnavailable === true) {
       throw new Error(err.message, { cause: 'hubUnavailable' });
     }

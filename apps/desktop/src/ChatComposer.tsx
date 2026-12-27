@@ -86,7 +86,8 @@ export function ChatComposer({
 
   useEffect(() => {
     const el = inputRef.current;
-    if (!active || !el) return;
+    // Native sizing also follows width changes when splitting the studio.
+    if (!active || !el || CSS.supports('field-sizing', 'content')) return;
     if (!question) {
       el.style.height = '';
       return;

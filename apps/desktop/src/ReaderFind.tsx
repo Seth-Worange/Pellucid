@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import { buildTextIndex, findReaderMatches } from '../../../shared/text-anchor.ts';
+import { readerScrollBehavior } from '../../../shared/motion.tsx';
 import { L, type Locale } from './i18n.ts';
 
 function highlight(key: string, ranges: Range[]) {
@@ -13,7 +14,7 @@ function highlight(key: string, ranges: Range[]) {
 }
 
 function reveal(range: Range) {
-  range.startContainer.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  range.startContainer.parentElement?.scrollIntoView({ behavior: readerScrollBehavior(), block: 'center' });
 }
 
 export function ReaderFind({ active, article, input, locale, close }: {

@@ -1,5 +1,5 @@
 import { isStandaloneNote, type Question, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
-import { changeHeading, namedNoteDestination, requestedCurrentNoteDraft, requestedDraft, type DraftMode } from '../../../shared/note-assist.ts';
+import { noteRenameClause, namedNoteDestination, requestedCurrentNoteDraft, requestedDraft, startsNoteBodyEdit, type DraftMode } from '../../../shared/note-assist.ts';
 import { api } from './hub-client.ts';
 import { L, type Locale } from './i18n.ts';
 
@@ -9,22 +9,57 @@ export type ChatNoteResult = {reading:Reading;draft?:Draft & {revision:number}};
 
 // A note beside a source still needs an explicit edit request. Regenerating
 // an existing preview keeps its original scope, even if the layout changed.
+export function supportsNoteDraft(input:Question) {
+  return !input.generateImage && !input.presentation && !input.excludeCitationIds?.length &&
+    input.includeNotes!==false && (input.mode ?? 'qa')==='qa' && !input.selection?.additional?.length && !input.selection?.imageAsset;
+}
+
 export function currentNoteEdit(input:Question, empty=false, retryDraft?:DraftMode): DraftMode | undefined {
   const {question,selection}=input;
-  if (input.generateImage || input.presentation || input.excludeCitationIds?.length ||
-      input.includeNotes===false || (input.mode ?? 'qa')!=='qa' || selection?.additional?.length || selection?.imageAsset) return;
+  if (!supportsNoteDraft(input)) return;
   if (input.replaceTurnId && retryDraft) return retryDraft;
   return input.noteContext ? requestedDraft(question,selection,empty) : requestedCurrentNoteDraft(question,selection);
 }
 
 export function editNeedsSource(input:Question) {
   return input.includeDocument!==false &&
-    /原文|文章|论文|这份资料|资料中|网页|章节|[零一二三四五六七八九十百\d]\s*[章节]|(?:article|paper|document|chapter|web\s?page)\b/i.test(input.question);
+    /原文|文章|论文|这份资料|资料中|网页|章节|[零一二三四五六七八九十百\d]\s*[章节]|(?:article|paper|document|chapters?|web\s?page)\b/i.test(input.question);
 }
 
 const quotes: Record<string,string> = {'「':'」','『':'』','《':'》','【':'】','“':'”','‘':'’','"':'"',"'":"'"};
 const chineseNote = /^(?:的|[这那][篇份个])?(?:独立|阅读)?笔记(?:本)?/;
 const englishNote = /^(?:(?:a|an|the|my|new|blank|standalone|reading)\s+)*note\b/i;
+
+// The editor can preview an open-ended title change. Renaming the library
+// entry additionally requires an explicit, unambiguous title in the request.
+export function requestedNoteRename(question:string): {title:string; only:boolean} | undefined {
+  const clause=noteRenameClause(question);
+  if (!clause || requestedCurrentNoteDraft(question)!=='replace') return;
+  const value=clause.replace(/[。！!.]$/, '').trim();
+  const close=quotes[value[0]];
+  let title:string, rest:string;
+  if (close) {
+    const end=value.indexOf(close,1);
+    if (end<1) return;
+    title=value.slice(1,end).trim();
+    rest=value.slice(end+1).trim();
+  } else {
+    const end=value.search(/[，,；;。！!\r\n]|\.\s|然后|同时|并且?|(?:[之以]?后)?(?:再|重新|[只仅])(?=整理|保留)|\s+(?=整理|保留|(?:and|then|but|or)\b)/i);
+    title=(end<0 ? value : value.slice(0,end)).trim();
+    rest=end<0 ? '' : value.slice(end).trim();
+    if (/[「」『』《》【】“”‘’"'、或]|还是|改为|改成|作为示例|(?:的|另[一外])笔记|^(?:一[个份]|更|了|something\b)|\b(?:instead|maybe|if)\b/i.test(title)) return;
+    // Without a clear separator a chapter or body request could become part
+    // of the name. A quoted title can contain those words unambiguously.
+    if (/笔记的?内容|正文|第\s*[\d一二三四五六七八九十]+\s*[章段节]|\b(?:chapters?\s+\d|with\b|using\b|an?\s+.*(?:title|name)\b)/i.test(title)) return;
+  }
+  if (!title || title.length>400 || /[\u0000-\u001f]/.test(title)) return;
+  if (!rest) return {title,only:true};
+  // A conjunction can belong to the title. Only split off a recognizable
+  // request about the body, never a second destination or a second title.
+  const detail=rest.replace(/^(?:[，,；;。！!.\s]|然后|同时|并且?|[之以]?后|再|and\b|then\b)+/i,'');
+  if (/标题|重命名|改名|另[外一]|笔记\s*[《「【“"]|\b(?:rename|title|another|other|named|called|titled)\b/i.test(detail)) return;
+  if (startsNoteBodyEdit(detail)) return {title,only:false};
+}
 
 // A bare name needs an explicit title marker. In particular, "修改笔记第一段"
 // and "edit this note" belong to the ordinary current-note editor.
@@ -81,7 +116,7 @@ export function parseChatNoteCommand(question:string):ChatNoteCommand | undefine
   const en = !zh && /^(?:please\s+)?(create|make|edit|modify|update|rewrite|revise|polish|improve|shorten)\s+/i.exec(input);
   const action = zh || en;
   if (!action) return;
-  if (zh && changeHeading.test(zh[1]+input.slice(zh[0].length))) return;
+  if (zh && noteRenameClause(input)) return;
   const target = namedNote(input.slice(action[0].length).trim(), !!en);
   if (!target) return;
   const {title,detail} = target;

@@ -13,6 +13,8 @@ interface Recovery {
   conflict?: boolean;
 }
 
+type NoteRename = { from: string; to: string };
+
 const recoveryPrefix=(id:string)=>`pellucid-note-recovery:${id}:`;
 
 export function hasNoteRecovery(id:string, recoveryStorage:Pick<Storage,'length'|'key'>) {
@@ -24,7 +26,7 @@ export function hasNoteRecovery(id:string, recoveryStorage:Pick<Storage,'length'
 export function createNoteEditor(
   sourceId: string,
   recoveryStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'length' | 'key'>,
-  write: (draft: Recovery & {client?:string}) => Promise<NoteSaveResult>,
+  write: (draft: Recovery & { client?: string; rename?: NoteRename }) => Promise<NoteSaveResult>,
 ) {
   const prefix = recoveryPrefix(sourceId);
   const key = prefix + crypto.randomUUID();
@@ -33,7 +35,7 @@ export function createNoteEditor(
   let view: NoteView = { body: '', status: 'loading' };
   let saved: NoteVersion | undefined;
   let deferred: NoteVersion | undefined;
-  let pendingWrite: Promise<void> | undefined;
+  let pendingWrite: Promise<void | NoteVersion> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active = false;
   let client:string|undefined;
@@ -157,6 +159,59 @@ export function createNoteEditor(
     queueSave();
   }
 
+  function finishWrite() {
+    pendingWrite = undefined;
+    const remote = deferred;
+    deferred = undefined;
+    if (remote) load(remote);
+  }
+
+  function finishReviewed(waiting: NoteView, accepted: boolean) {
+    // A user may even have edited back to the pre-request text. Keep that
+    // choice if the Hub changed or we lost the acknowledgement.
+    if (view !== waiting && saved && (!deferred || deferred.revision > saved.revision)) uncertainWrite = true;
+    finishWrite();
+    if (!saved || view.status !== 'saving') return;
+    if (view.body === saved.body && !uncertainWrite) {
+      clearRecovery();
+      update({ body: saved.body, status: 'saved' });
+    } else {
+      // Only a title-only success leaves the old revision safe for autosave.
+      update({ body: view.body, status: accepted ? 'editing' : 'failed' });
+      retain(saved.revision);
+      if (accepted) queueSave();
+    }
+  }
+
+  // A reviewed replacement is never an autosave draft. Keep the preview out
+  // of both the editor and recovery until the Hub confirms the exact version.
+  async function applyReviewed(before: NoteVersion, body: string, rename?: NoteRename): Promise<NoteVersion> {
+    if (!saved || pendingWrite || uncertainWrite || view.status !== 'saved' ||
+        saved.revision !== before.revision || saved.body !== before.body || view.body !== before.body) {
+      throw new Error('笔记已变更或尚未保存，请核对后重试');
+    }
+    if (body.length > MAX_NOTE_CHARS) throw new Error(`笔记最多支持 ${MAX_NOTE_CHARS} 字符`);
+    clearTimeout(timer);
+    const waiting: NoteView = { body: before.body, status: 'saving' };
+    const request = write({ body, baseRevision: before.revision, ...(client && { client }), ...(rename && { rename }) })
+      .then(result => {
+        // A refresh may have yielded a newer snapshot while this was in flight.
+        load(result.note);
+        if (!result.saved) throw new Error('笔记标题或正文已更新，请核对后重试');
+        return result.note;
+      });
+    pendingWrite = request;
+    update(waiting);
+    let accepted = false;
+    try {
+      const note = await request;
+      accepted = true;
+      return note;
+    } finally {
+      finishReviewed(waiting, accepted);
+    }
+  }
+
   async function save(): Promise<NoteVersion> {
     clearTimeout(timer);
     if (pendingWrite) {
@@ -200,16 +255,13 @@ export function createNoteEditor(
       }
       throw error;
     } finally {
-      pendingWrite = undefined;
-      const remote = deferred;
-      deferred = undefined;
-      if (remote) load(remote);
+      finishWrite();
     }
     return save();
   }
 
   return {
-    load, edit, save,
+    load, edit, save, applyReviewed,
     async append(text:string) {
       while (pendingWrite) await pendingWrite;
       if (!saved || view.conflict) throw new Error('请先完成笔记加载或处理编辑冲突');
@@ -241,10 +293,7 @@ export function createNoteEditor(
         });
         try { await pendingWrite; }
         finally {
-          pendingWrite = undefined;
-          const remote = deferred;
-          deferred = undefined;
-          if (remote) load(remote);
+          finishWrite();
           if (view.status === 'saving') update({body:view.body,status:'editing'});
           queueSave();
         }

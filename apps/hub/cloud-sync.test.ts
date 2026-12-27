@@ -70,6 +70,34 @@ test('a locked note waits without blocking unrelated work or advancing the pull 
   assert.equal(sync.state().cursor,cursor);
 });
 
+test('a reading note rename and body change roll back or sync together', async t => {
+  const a = library(t), b = library(t), { rpc } = service();
+  const { id } = a.store.capture({ url: 'https://example.org/course', title: 'Course', markdown: 'Course text' });
+  const old = '# Old title\n\nOriginal';
+  a.store.saveNote(id, old, 0);
+  for (const side of [a, b]) {
+    side.sync.enable('one', false);
+    await side.sync.sync(rpc);
+  }
+  const body = '# CS336 Learning\n\n## Chapter 2\n\n## Chapter 3';
+  const save = () => a.store.saveNote(id, body, 1, { from: 'Old title', to: 'CS336 Learning' });
+  a.store.db.exec(`CREATE TEMP TRIGGER block_rename AFTER UPDATE OF note_title_override ON sources
+    BEGIN SELECT RAISE(ABORT, 'rename failed'); END`);
+  assert.throws(save, /rename failed/);
+  assert.deepEqual(a.store.noteVersion(id), { body: old, revision: 1 });
+  assert.equal(a.store.source(id).noteTitleOverride, null);
+  assert.equal(a.sync.pending(), 0);
+  a.store.db.exec('DROP TRIGGER block_rename');
+  assert.equal(save().saved, true);
+  assert.equal(a.sync.pending(), 1);
+  await a.sync.sync(rpc);
+  await b.sync.sync(rpc);
+  assert.equal(b.store.noteVersion(id).body, body);
+  assert.equal(b.store.source(id).title, 'Course');
+  assert.equal(b.store.source(id).noteTitleOverride, 'CS336 Learning');
+  assert.equal(b.store.listSources()[0]?.noteTitle, 'CS336 Learning');
+});
+
 test('opening a synced note reuses text and leaves pending uploads for hand-off', async t => {
   const a=library(t), b=library(t), {rpc,rows}=service();
   const key=a.store.createNote('Hand-off').id, note='paragraph '.repeat(4000);

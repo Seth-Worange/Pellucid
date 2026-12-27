@@ -99,7 +99,7 @@ const NAV_ITEMS: Array<{ id: SettingsTab; label: string; labelEn: string; icon: 
 
 const miSans = { value: 'misans', label: 'MiSans', labelEn: 'MiSans' };
 const EN_FONT_OPTIONS = [
-  { value: 'system', label: 'Segoe UI（默认）', labelEn: 'Segoe UI (Default)' },
+  { value: 'system', label: '系统默认', labelEn: 'System default' },
   { value: 'inter', label: 'Inter', labelEn: 'Inter' },
   miSans,
   { value: 'google', label: 'Google Sans / Roboto', labelEn: 'Google Sans / Roboto' },
@@ -111,10 +111,10 @@ const EN_FONT_OPTIONS = [
 ];
 
 const ZH_FONT_OPTIONS = [
-  { value: 'yahei', label: '微软雅黑 UI（清晰默认）', labelEn: 'Microsoft YaHei UI (Default)' },
+  { value: 'yahei', label: '微软雅黑 UI', labelEn: 'Microsoft YaHei UI' },
   miSans,
-  { value: 'dengxian', label: '等线（现代黑体）', labelEn: 'DengXian (Modern Sans)' },
-  { value: 'heiti', label: '黑体（加粗高清晰）', labelEn: 'SimHei (Bold Clear)' },
+  { value: 'dengxian', label: '等线', labelEn: 'DengXian' },
+  { value: 'heiti', label: '黑体', labelEn: 'SimHei' },
   { value: 'pingfang', label: '苹方 / 鸿蒙黑体', labelEn: 'PingFang / HarmonyOS Sans' },
   { value: 'noto', label: '思源黑体（Noto Sans SC）', labelEn: 'Noto Sans SC' },
   { value: 'serif', label: '宋体 / 思源宋体', labelEn: 'SimSun / Noto Serif SC' },
@@ -551,6 +551,9 @@ export function SettingsModal({
     .map(item=>item.id==='storage' && cloudAvailable ? {...item,label:'存储与同步',labelEn:'Storage & sync'} : item);
   const navIndex = Math.max(0, tabs.findIndex(n => n.id === tab));
   const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    navRef.current?.querySelector<HTMLButtonElement>('.settings-nav-item.active')?.focus({ preventScroll: true });
+  }, []);
   const restoreAfterLogin = useRef(false);
   const [navIndicator, setNavIndicator] = useState<{ top: number; height: number } | null>(null);
   useLayoutEffect(() => {
@@ -613,6 +616,17 @@ export function SettingsModal({
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onKeyDown={event => {
+                    const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+                      event.key === 'ArrowUp' ? (navIndex + tabs.length - 1) % tabs.length :
+                      event.key === 'ArrowDown' ? (navIndex + 1) % tabs.length : undefined;
+                    if (index === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+                    event.preventDefault();
+                    const next = navRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index];
+                    next?.focus();
+                    next?.click();
+                  }}
                   className={`settings-nav-item${active ? ' active' : ''}`}
                   onClick={() => { setTab(item.id); setSavedMsg(''); if (settingsReady) setErrMsg(''); }}
                 >
@@ -856,7 +870,7 @@ export function SettingsModal({
                     </div>
                     <div className="setting-slider">
                       <div className="section-head">
-                        <div className="field-title">{L(locale, '界面字号', 'UI Font Size')}</div>
+                        <label htmlFor="ui-font-size" className="field-title">{L(locale, '界面字号', 'UI Font Size')}</label>
                         <div className="actions">
                           {Math.round(uiFontSize) !== 14 && (
                             <button type="button" className="icon-btn xs" onClick={onResetFontSize} title={t(locale, 'settings.reset')} aria-label={t(locale, 'settings.reset')}>
@@ -867,13 +881,14 @@ export function SettingsModal({
                         </div>
                       </div>
                       <input
+                        id="ui-font-size" aria-valuetext={uiFontSize + ' px'}
                         type="range" min={12} max={18} step={1} value={Math.round(uiFontSize)}
                         onChange={e => setUiFontSize(Number(e.target.value))}
                       />
                     </div>
                     <div className="font-preview-box">
-                      <span className="font-preview-line">{L(locale, '资料库 · 未整理 · 摘记 / 问答 / 笔记', 'Library · Unfiled · Clippings / Chat / Notes')}</span>
-                      <span className="font-preview-sub">Pellucid Reading Desk · 中文与英文混排 2026</span>
+                      <span className="font-preview-line">阅读笔记 · Reading notes</span>
+                      <span className="font-preview-sub">第 3 章　张量与内存 · Tensors and memory</span>
                     </div>
                   </div>
 

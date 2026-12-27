@@ -111,6 +111,14 @@ test('diffMarkdownBlocks aligns list items and table rows granularly and falls b
   assert.deepEqual(rewrite.map(d => d.kind), ['removed', 'added']);
 });
 
+test('a renamed title remains above removed sections in a full note comparison', () => {
+  const before = '# 原始标题\n\n## 第一章\n\n这一段已过时。\n\n## 第二章';
+  const after = '# CS336 Learning\n\n## 第二章';
+  const changes = diffMarkdownBlocks(before, after);
+  assert.deepEqual(changes.map(entry => 'block' in entry ? entry.block.raw : entry.kind),
+    ['# 原始标题', '# CS336 Learning', '## 第一章', '这一段已过时。', '## 第二章']);
+});
+
 test('buildNoteDocumentSlots assembles full finished article order with untouched, inserted, revised and removed sections', () => {
   const current = [
     '# 检索优化笔记',
