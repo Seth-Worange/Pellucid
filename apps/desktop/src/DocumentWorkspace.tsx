@@ -1,5 +1,5 @@
 import { useChatAttachments } from '../../../shared/use-chat-attachments.ts';
-import { attachments, imageQuestion, temporaryHistory } from '../../../shared/chat-attachments.ts';
+import { attachments, hasChatContent, temporaryHistory } from '../../../shared/chat-attachments.ts';
 import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestsNoteAddition, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
@@ -232,12 +232,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
   const [distillPartial, setDistillPartial] = useState<string>();
   const [showNotionPublish, setShowNotionPublish] = useState(false);
-  const [streaming, setStreaming] = useState(false);
-  const [replacingTurnId, setReplacingTurnId] = useState<string>();
+  const [pendingTurn, setPendingTurn] = useState<Question>();
+  const streaming = !!pendingTurn;
   const [streamStatus, setStreamStatus] = useState('');
   const [streamSteps, setStreamSteps] = useState<string[]>([]);
-  const [pendingQuestion, setPendingQuestion] = useState<string>();
-  const [pendingSelection, setPendingSelection] = useState<ChatSelection>();
   const [chatPreview] = useState(createChatPreview);
   const [queuedQuestions, setQueuedQuestions] = useState<QueuedQuestion[]>([]);
   const queuedRef = useRef<QueuedQuestion[]>([]);
@@ -1093,12 +1091,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setChatError(null);
     setNotice('');
     chatPreview.finish();
-    setStreaming(true);
-    setReplacingTurnId(effectiveInput.replaceTurnId);
+    setPendingTurn(effectiveInput);
     setStreamStatus('');
     setStreamSteps([]);
-    setPendingQuestion(effectiveInput.question);
-    setPendingSelection(effectiveInput.selection);
     setError('');
     let ok = false;
     try {
@@ -1192,12 +1187,9 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       }
     } finally {
       pendingStream.current = null;
-      setStreaming(false);
-      setReplacingTurnId(undefined);
+      setPendingTurn(undefined);
       setStreamStatus('');
       setStreamSteps([]);
-      setPendingQuestion(undefined);
-      setPendingSelection(undefined);
       chatPreview.finish(!ok && !controller.signal.aborted);
       // Keep subsequent questions in their original queue. Automatically
       // sending one here could navigate again or discard the review prompt.
@@ -1426,12 +1418,13 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   function submitQuestion(text: string) {
     if (attaching) return;
-    const clean = text.trim() || imageQuestion(selection, locale === 'en');
-    if (!clean ||  (busy && !streaming)) return;
+    const clean = text.trim();
+    if (!hasChatContent(clean, selection) || (busy && !streaming)) return;
     if (chapters && clean===retryItem?.input.question) return retryQuestion();
     if (!ephemeralMode) localStorage.setItem(chatPreferenceKey, chatSessionId ?? '');
     const input: Question = {
       id: crypto.randomUUID(), question: clean, selection, mode: 'qa', noteContext:targetsNote(clean,selection),
+      ...(!clean && {attachmentLocale: locale}),
       ...(wantsImage(clean) && {generateImage:true}),
       ...chatOptions,
     };
@@ -1449,6 +1442,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     return {
       id: crypto.randomUUID(),
       question: questionText,
+      ...(!questionText && {attachmentLocale: locale}),
       mode: 'qa', noteContext:targetsNote(questionText,turn.selection),
       ...chatOptions,
       ...(canGenerate && !turn.selection && (generatedAsset(turn.answer) && questionText===turn.question || imageIntent(questionText)) && {generateImage:true}),
@@ -1459,7 +1453,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
 
   async function editTurn(turn: Turn, nextQuestion: string) {
     const clean = nextQuestion.trim();
-    if (!clean || chatBusy || pendingStream.current) return;
+    if (chatBusy || pendingStream.current || !hasChatContent(clean, turn.selection)) return;
     void sendQuestionNow(chatItem(buildAskInput(clean, turn)));
   }
 
@@ -2337,7 +2331,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               ephemeralMode={ephemeralMode}
               onToggleEphemeral={toggleTemporaryChat}
               focusComposerSeq={focusComposerSeq}
-              replacingTurnId={replacingTurnId}
               onEditTurn={(turn, nextQuestion) => { void editTurn(turn, nextQuestion); }}
               onRegenerateTurn={regenerateTurn}
               onSwitchTurnRevision={(turnId, index) => { void switchTurnRevision(turnId, index); }}
@@ -2375,9 +2368,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                 if (!text.trim()) setNoteChoice(undefined);
                 if (chatError?.chapters) setChatError(null);
               }}
-              streaming={streaming}
-              pendingQuestion={pendingQuestion}
-              pendingSelection={pendingSelection}
+              pendingTurn={pendingTurn}
               preview={chatPreview}
               queuedQuestions={queuedQuestions}
               onRemoveQueued={qid => updateQueue(items => items.filter(item => item.input.id !== qid))}

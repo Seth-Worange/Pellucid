@@ -22,17 +22,21 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
   const distill = input.mode === 'distill';
   const qa = (input.mode ?? 'qa') === 'qa' && !input.noteDraft;
   const fresh = qa && !!input.selection;
-  // A new attachment establishes the subject, even for repeated questions.
-  // Comparisons can request earlier replies via read_conversation.
+  // When the message has no caption, carry only recent user requests (e.g.
+  // “translate the next passages”). Never bring the previous figure or its
+  // answer back into the prompt just because the caption is missing.
+  const infer = fresh && !input.question && input.includeHistory !== true;
   const omit = scope.selectionOnly || input.mode === 'synthesize' || input.includeHistory === false ||
-    (fresh && input.includeHistory !== true);
+    (fresh && !infer && input.includeHistory !== true);
   const turns: HistoryTurn[] = omit ? [] : input.ephemeral && !distill ? input.temporaryHistory ?? [] : prior;
   // Regeneration can supply a whole session. Use the same window as a new question.
   const window = turns.length > RECENT_CHAT_TURNS ? turns.slice(-RECENT_CHAT_TURNS) : turns;
   const start = qa && !fresh ? window.findLastIndex(turn => !!turn.selection || !!turn.hasSelection) : -1;
-  const candidates = start > 0 && input.includeHistory !== true ? window.slice(start) : window;
+  const candidates = infer
+    ? window.filter(t => t.question.trim()).slice(-2).map(t => ({question: t.question, answer: ''}))
+    : start > 0 && input.includeHistory !== true ? window.slice(start) : window;
   const limit = distill || (input.noteDraft && !scope.includeDocument) ? capacity : Math.floor(capacity / 2);
-  const recent = recentHistory(candidates, limit);
+  const recent = recentHistory<HistoryTurn>(candidates, limit);
   if (distill && candidates.length && !recent.turns.length)
     throw new HttpError(400, '最近的问答超出当前模型的可用上下文，请缩短问题或切换模型');
 

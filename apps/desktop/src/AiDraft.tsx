@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { LoaderCircle, RotateCcw, Sparkles, X } from 'lucide-react';
+import { LoaderCircle, RotateCcw, Sparkle, X } from 'lucide-react';
 import type { ReasoningEffort, SynthesizeEvent } from '../../../shared/protocol.ts';
 import { consumeSSE, hubRequest } from './hub-client.ts';
 import { L, type Locale } from './i18n.ts';
@@ -59,7 +59,7 @@ export function AiDraft({path,token,model,reasoningEffort,locale,text,onClose,ac
   const title=l('修改选文','Edit selection');
   return createPortal(<dialog ref={dialog} data-liquid-glass="popover" className="ai-draft" aria-label={title}
     onCancel={e=>{e.preventDefault();onClose();}}>
-    <header><Sparkles size={17}/><strong>{title}</strong>
+    <header><Sparkle size={17}/><strong>{title}</strong>
       <button className="icon-btn sm" type="button" aria-label={l('关闭','Close')} onClick={onClose}><X size={16}/></button>
     </header>
     <blockquote>{text}</blockquote>

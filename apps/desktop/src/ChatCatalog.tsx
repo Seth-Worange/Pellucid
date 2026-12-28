@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, ChevronRight, FileText, Globe, MessageSquare, Pencil, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { BookOpen, Check, ChevronRight, FileText, Globe, MessageSquare, Pencil, RotateCcw, Search, Sparkle, Trash2, X } from 'lucide-react';
 import type { ChatConversation, ChatProject } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 
@@ -85,7 +85,7 @@ export function ChatCatalog({ locale, projects, activeSourceId, activeSessionId,
         title={edit.target.kind === 'project'
           ? L(locale, '将资料标题和正文开头交给模型概括', 'Send the document title and opening to the model')
           : L(locale, '将前几条提问交给模型概括', 'Send the opening questions to the model')}
-        onClick={() => void act(async () => { setEditing({ ...edit, value: await onSuggest(edit.target) }); })}><Sparkles size={15} /></button>}
+        onClick={() => void act(async () => { setEditing({ ...edit, value: await onSuggest(edit.target) }); })}><Sparkle size={16} /></button>}
       <button type="button" className="icon-btn sm" disabled={busy} title={L(locale, '恢复自动标题', 'Restore automatic title')}
         aria-label={L(locale, '恢复自动标题', 'Restore automatic title')}
         onClick={() => void act(async () => { await onRename(edit.target, ''); setEditing(undefined); })}><RotateCcw size={14} /></button>

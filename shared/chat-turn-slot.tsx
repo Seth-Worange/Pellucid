@@ -2,6 +2,8 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from '
 import { flushSync } from 'react-dom';
 import { firstVisibleTurn } from './chat-navigation.ts';
 import type { Turn } from './protocol.ts';
+import { StepTurn } from './step-disclosure.tsx';
+import { chatSubject } from './chat-attachments.ts';
 
 // A single observer per conversation. Only historical, non-interactive turns
 // participate. Retain their last measured heights when unloading rich content.
@@ -38,10 +40,10 @@ export function createTurnObserver() {
   };
 }
 
-export function ChatTurnSlot({ observe, defer, question, searchable, children }: {
+export function ChatTurnSlot({ observe, defer, turn, searchable, children }: {
   observe: ReturnType<typeof createTurnObserver>;
+  turn: Pick<Turn, 'id' | 'question' | 'selection'>;
   defer: boolean;
-  question: string;
   searchable?: Pick<Turn, 'answer' | 'thinking'>;
   children: ReactNode;
 }) {
@@ -93,10 +95,10 @@ export function ChatTurnSlot({ observe, defer, question, searchable, children }:
       if ((e.target as Element).closest('button,summary,.chat-widget,[data-scene-panel]')) setRetained(true);
     }}
     tabIndex={mounted ? undefined : 0}
-    aria-label={mounted ? undefined : question}
+    aria-label={mounted ? undefined : chatSubject(turn)}
     style={mounted || matching ? undefined : { height: height.current }}>
-    {mounted ? children : searchable && <div className="chat-turn-find" hidden={!matching} ref={matching ? undefined : makeFindable}>
-      {question}{'\n'}{searchable.thinking}{'\n'}{searchable.answer}
+    {mounted ? <StepTurn.Provider value={turn.id}>{children}</StepTurn.Provider> : searchable && <div className="chat-turn-find" hidden={!matching} ref={matching ? undefined : makeFindable}>
+      {chatSubject(turn)}{'\n'}{searchable.thinking}{'\n'}{searchable.answer}
     </div>}
   </div>;
 }

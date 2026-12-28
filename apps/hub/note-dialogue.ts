@@ -1,4 +1,5 @@
 import type { Reading, ReadingMaterial, Turn } from '../../shared/protocol.ts';
+import { chatSubject } from '../../shared/chat-attachments.ts';
 import { cleanNoteReferences } from '../../shared/note-sections.ts';
 import { requestsNoteAddition } from '../../shared/note-assist.ts';
 import { hash } from './store.ts';
@@ -37,7 +38,7 @@ export function noteDialogue(reading: Reading, purpose: string, explicit: Readin
   const threads = new Map<string, number>();
   for (const [index, turn] of reading.turns.slice(-HISTORY_LIMIT).entries()) {
     const session = turn.sessionId ?? '';
-    const question = turn.question.trim().slice(0, 360);
+    const question = chatSubject(turn).trim().slice(0, 360);
     const answer = cleanNoteReferences(turn.answer.trim().slice(0, 1200)).trim();
     const refs = references(turn, reading.source);
     // Never bridge over private, saved or out-of-scope material, even as adjacent context.

@@ -23,6 +23,24 @@ function context(turns: Turn[], options: Partial<Question> = {}) {
     { id: 'q', question: 'Why?', includeDocument: false, ...options });
 }
 
+test('attachment-only messages carry bounded requests, never the previous reply or its evidence', () => {
+  const previous = { id: 'old', question: '旧主题', answer: 'old', citations: [] };
+  const request = { ...previous, id: 'req', question: '接下来的片段都翻译为英文' };
+  const image = { ...previous, id: 'img', question: '保留排版', answer: '剪枝 [E1]', selection: photo, citations: [cite(photo)] };
+  const turns = [previous, request, image];
+  const input = {question: '', selection: code};
+  const result = context(turns, input);
+  assert.deepEqual(result.history, [request, image].map(t => ({question: t.question, answer: ''})));
+  assert.deepEqual(result.imageAssets, []);
+  assert.deepEqual(result.citations.map(c => c.text), [code.exact]);
+  assert.equal(result.toolScope?.web, false);
+  assert.deepEqual(context(turns, {...input, includeHistory:false}).history, []);
+  assert.deepEqual(context(turns, {...input, replaceTurnId:'img'}).history.map(t => t.question), ['旧主题',request.question]);
+  assert.deepEqual(context(turns, {...input, sessionId:'another'}).history, []);
+  assert.deepEqual(context([], {...input, ephemeral:true, temporaryHistory: turns}).history, result.history);
+  assert.deepEqual(context(turns, {question:'解释这段代码', selection:code}).history, []);
+});
+
 test('a citation after a long excerpt keeps only the selected, cited attachments', () => {
   const turn = {
     id: 'origin', question: 'Explain', selection: { ...code, additional: [photo, other] },

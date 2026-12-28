@@ -1,0 +1,98 @@
+/* The reader's shadow tree and both app windows use the same material.
+   Adaptive toolbars can choose a local scheme independently of the window. */
+:root, :host {
+  color-scheme: light dark;
+  --lg-night: 0;
+}
+@media (prefers-color-scheme: dark) {
+  :root, :host { --lg-night: 1; }
+}
+:root[data-theme='light'], :where([data-liquid-glass]:not([data-glass-kind]))[data-theme='light'], [data-glass-kind='light'] {
+  color-scheme: light;
+  --lg-night: 0;
+}
+:root[data-theme='dark'], :where([data-liquid-glass]:not([data-glass-kind]))[data-theme='dark'], [data-glass-kind='dark'] {
+  color-scheme: dark;
+  --lg-night: 1;
+}
+
+:root, :host, [data-glass-kind], [data-liquid-glass][data-theme] {
+  --lg-tint-color: light-dark(white, #1d1e21);
+  --lg-ink: light-dark(rgb(0 0 0 / 86%), rgb(255 255 255 / 95%));
+  --lg-ink-2: light-dark(rgb(60 60 67 / 72%), rgb(238 239 245 / 78%));
+  --lg-control-cover: max(.33, .72 * var(--lg-night));
+  --lg-thin: calc(.06 + .14 * var(--lg-night));
+  --lg-dense: calc(.22 + .22 * var(--lg-night));
+  --lg-sat: calc(1.8 - .55 * var(--lg-night));
+  --lg-bri: calc(.99 - .23 * var(--lg-night));
+  --lg-reflection: calc(1 - .74 * var(--lg-night));
+  --lg-shadow-k: 1;
+  --lg-catch: 1;
+  --lg-shadow-pill:
+    inset 0 1px .75px -.5px light-dark(rgb(255 255 255 / 90%), rgb(255 255 255 / 18%)),
+    inset 0 -1px .75px -.5px light-dark(rgb(255 255 255 / 45%), rgb(255 255 255 / 5%)),
+    0 0 0 .5px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 24%)),
+    0 2px 8px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 21%));
+}
+
+[data-liquid-glass] {
+  /* A nested preview or menu must never pick up its parent's lens. */
+  --glass-lens: initial;
+  --lg-elevation: 0 16px 40px -10px;
+  --lg-alpha-src: var(--glass-alpha, 0.14);
+  --lg-blur-src: var(--glass-blur, 2px);
+  --lg-k: calc(var(--lg-alpha-src) / 0.14);
+  --lg-veil-k: min(1, var(--lg-k));
+  --lg-tint-a: min(.94, max(
+    max(.65 * var(--lg-floor, 0), var(--lg-tool-cover, 0)) * var(--lg-veil-k),
+    (var(--lg-thin) + (var(--lg-dense) - var(--lg-thin)) * var(--lg-density, .5)) * var(--lg-k)
+  ));
+  --lg-base-filter:
+    blur(var(--lg-blur-src))
+    saturate(var(--lg-sat))
+    brightness(calc(1 + (var(--lg-bri) - 1) * var(--lg-veil-k)))
+    saturate(var(--lg-keep, 1));
+
+  --lg-scatter: min(4px, var(--lg-blur-src) * 2);
+}
+
+/* A fine rim and one directional reflection. In the dark, avoid adding
+   a second luminous border over the pointer-driven highlight. */
+[data-liquid-glass]:not([data-liquid-glass="navigation"]) {
+  isolation: isolate;
+  corner-shape: superellipse(1);
+  --lg-light: calc(var(--lg-catch) * var(--lg-veil-k));
+  --lg-key: light-dark(rgb(255 255 255 / calc(.46 * var(--lg-light))), rgb(255 255 255 / calc(.061 * var(--lg-light))));
+  --lg-fill: light-dark(rgb(218 237 255 / calc(.23 * var(--lg-light))), rgb(222 233 255 / calc(.022 * var(--lg-light))));
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--lg-key) 14%, transparent), transparent min(12px, 36%)),
+    linear-gradient(to top, color-mix(in srgb, var(--lg-fill) 10%, transparent), transparent min(9px, 25%)),
+    color-mix(in srgb, var(--lg-tint-color) calc(var(--lg-tint-a) * 100%), transparent);
+  -webkit-backdrop-filter: var(--lg-base-filter);
+  backdrop-filter: var(--lg-base-filter) var(--glass-lens, blur(var(--lg-scatter)));
+  box-shadow:
+    inset 1.5px 1.5px 1px -1px light-dark(rgb(255 255 255 / var(--lg-catch)), rgb(255 255 255 / calc(.16 * var(--lg-catch)))),
+    inset -1.5px -1.5px 1px -1px light-dark(rgb(255 255 255 / calc(.6 * var(--lg-catch))), rgb(255 255 255 / calc(.05 * var(--lg-catch)))),
+    inset 0 0 0 .5px light-dark(rgb(255 255 255 / calc(.32 * var(--lg-catch))), rgb(255 255 255 / calc(.045 * var(--lg-catch)))),
+    0 0 0 .65px light-dark(rgb(10 18 40 / calc(.18 * var(--lg-shadow-k))), rgb(0 0 0 / calc(.32 * var(--lg-shadow-k)))),
+    0 4px 16px rgb(0 0 0 / calc((.08 + .06 * var(--lg-night)) * var(--lg-shadow-k))),
+    var(--lg-elevation) rgb(0 0 0 / calc((.18 + .21 * var(--lg-night)) * var(--lg-shadow-k))),
+    inset 2px 3px 5px -2px var(--lg-key),
+    inset -2px -3px 5px -2px var(--lg-fill);
+}
+
+/* A tool can straddle white paper and black margins. Keep its symbols
+   readable even when the sampled region is primarily dark. */
+[data-liquid-glass="toolbar"], [data-liquid-glass="chip"] {
+  --lg-tool-cover: calc(.56 * var(--lg-night));
+}
+
+/* Accessibility fallbacks */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  [data-liquid-glass]:not([data-liquid-glass="navigation"]) {
+    background: var(--lg-tint-color) !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lg-ink) 24%, transparent);
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}

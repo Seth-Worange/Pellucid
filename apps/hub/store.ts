@@ -720,7 +720,8 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
         SELECT t.source_id, t.session_id, MIN(t.rowid) AS first_turn, MAX(t.rowid) AS last_turn
         FROM turns t JOIN sources s ON s.id = t.source_id
         WHERE s.deleted_at IS NULL ${filter} GROUP BY t.source_id, t.session_id
-      ) SELECT activity.source_id, activity.session_id, first.question, last.created_at
+      ) SELECT activity.source_id, activity.session_id,
+          COALESCE(NULLIF(first.question, ''), substr(json_extract(first.selection, '$.exact'), 1, 160), '') AS question, last.created_at
         FROM activity JOIN turns first ON first.rowid = activity.first_turn JOIN turns last ON last.rowid = activity.last_turn`).all(...parameters);
     const historyBySession = new Map(histories.map(row => [`${row.source_id}:${row.session_id ?? ''}`, row]));
     const forSort = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z') || 0;
@@ -751,8 +752,10 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
   function chatTitleTurns(sourceId: string, sessionId: string | null | undefined, count: number) {
     const onlySession = sessionId === undefined ? '' : 'AND session_id IS ?';
     const params = sessionId === undefined ? [sourceId, count] : [sourceId, sessionId, count];
-    return db.prepare(`SELECT id, question, citations FROM turns WHERE source_id = ? ${onlySession} ORDER BY rowid LIMIT ?`).all(...params)
-      .map(row => ({ id: String(row.id), question: String(row.question), citations: JSON.parse(String(row.citations)) as Citation[] }));
+    return db.prepare(`SELECT id, question, selection, citations FROM turns WHERE source_id = ? ${onlySession} ORDER BY rowid LIMIT ?`).all(...params)
+      .map(row => ({ id: String(row.id), question: String(row.question),
+        selection: row.selection ? JSON.parse(String(row.selection)) as Turn['selection'] : null,
+        citations: JSON.parse(String(row.citations)) as Citation[] }));
   }
 
   function renameChatProject(sourceId: string, title: string) {

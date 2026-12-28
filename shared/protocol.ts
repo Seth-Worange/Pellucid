@@ -410,6 +410,8 @@ export interface CliUsage {
 }
 
 export interface Question {
+  /** Fallback language for a message without a typed question. */
+  attachmentLocale?: 'zh' | 'en';
   generateImage?: true;
   noteContext?: boolean;
   noteDraft?: {

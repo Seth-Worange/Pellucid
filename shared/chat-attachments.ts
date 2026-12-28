@@ -64,9 +64,13 @@ export function addAttachment(current: ChatSelection | undefined, item: Anchor, 
   return packAttachments([...items, item]);
 }
 
-export function imageQuestion(selection?: ChatSelection, english = false) {
-  if (!attachments(selection).some(item => item.imageAsset)) return '';
-  return selection?.additional?.length
-    ? (english ? 'Explain these attachments together.' : '请结合这些内容进行解读。')
-    : (english ? 'Explain this image.' : '请解读这张图片的内容。');
+// The question is the user's own text. In particular, keep it empty across
+// queueing, retries, editing and sync when the user sends only attachments.
+export function hasChatContent(question: string, selection?: ChatSelection | null) {
+  return !!question.trim() || attachments(selection).some(a => a.imageAsset || a.exact.trim());
+}
+
+// A compact label for navigation and queues, never an instruction to the model.
+export function chatSubject({ question, selection }: { question: string; selection?: ChatSelection | null }) {
+  return question || selection?.exact.trim().slice(0, 160).replace(/\s+/g, ' ').replace(/[\uD800-\uDBFF]$/, '') || '';
 }

@@ -1,7 +1,8 @@
+import { CollectionResearchIcon } from '../../../shared/action-icons.ts';
 import { childOf, collectionLimit, separator, sourceCollections, validPath } from '../../../shared/collections.ts';
 import { memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe, Sparkles,
+  ArrowRight, ArrowUpRight, BookOpen, BookOpenCheck, CheckCircle2, FileText, FolderOpen, FolderPlus, Globe,
   PenLine, Highlighter, LayoutGrid, Link2, List, ListPlus, MessageSquare, Settings2, Star, Upload, Puzzle, FileOutput, X,
 } from 'lucide-react';
 import type { HubStatus, SourceSummary } from '../../../shared/protocol.ts';
@@ -172,12 +173,12 @@ const CatalogRows = memo(function CatalogRows({rows,layout,collections,locale,on
               <div className="catalog-card-meta tabular">
                 {!linked && item.annotationCount > 0 && (
                   <span className="catalog-mini-stat" title={t(locale, 'sidebar.annotations')}>
-                    <Highlighter size={11} /> <AnimatedNumber value={item.annotationCount} />
+                    <Highlighter size={13} /> <AnimatedNumber value={item.annotationCount} />
                   </span>
                 )}
                 {!linked && (item.turnCount ?? 0) > 0 && (
                   <span className="catalog-mini-stat" title={t(locale, 'sidebar.turns')}>
-                    <MessageSquare size={11} /> <AnimatedNumber value={item.turnCount ?? 0} />
+                    <MessageSquare size={13} /> <AnimatedNumber value={item.turnCount ?? 0} />
                   </span>
                 )}
                 <span className="catalog-card-date">{formatDate(item.updatedAt)}</span>
@@ -474,11 +475,11 @@ export function HomeView({
                 onChange={val => onSort(val as SourceSort)}
               />
 
-              {parent && <button type="button" className="tool-btn" onClick={()=>onResearch(parent)}>
-                <Sparkles size={14}/> {L(locale,'合集研究','Collection research')}
+              {parent && <button type="button" className="tool-btn research-trigger" onClick={()=>onResearch(parent)}>
+                <CollectionResearchIcon size={17} strokeWidth={1.85} /> {L(locale,'合集研究','Collection research')}
               </button>}
               {parent && <button type="button" className="tool-btn" onClick={() => onAddToCollection(collectionFilter)}>
-                <ListPlus size={14} /> {L(locale, '添加到此合集', 'Add items')}
+                <ListPlus size={16} strokeWidth={1.85} /> {L(locale, '添加到此合集', 'Add items')}
               </button>}
               {collectionAction}
 

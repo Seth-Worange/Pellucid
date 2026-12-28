@@ -1,6 +1,7 @@
+import { GenerateImageIcon } from '../../../shared/action-icons.ts';
 import {useLayoutEffect, useRef, useState, type RefObject} from 'react';
 import {DiagramForm} from './NoteMermaid.tsx';
-import {Undo2, Redo2, Workflow, Bold, Braces, ChevronDown, Code2, Heading, WandSparkles, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
+import {Undo2, Redo2, Workflow, Bold, Braces, ChevronDown, Code2, Heading, ImagePlus, Italic, List, ListChecks, LoaderCircle, Minus, Pilcrow, Plus, Quote, Sigma, Table2} from 'lucide-react';
 import {undo, redo} from '@codemirror/commands';
 import {insertNoteBlock} from './note-markdown.ts';
 import {EditorView} from '@codemirror/view';
@@ -170,7 +171,7 @@ export function NoteTools({editor,canUndo,canRedo,locale,disabled,uploading,choo
     return <button key={label} type="button" className="icon-btn sm" title={label} aria-label={label}
       disabled={disabled || (Icon===Undo2&&!canUndo) || (Icon===Redo2&&!canRedo) || (Icon===ImagePlus&&uploading)} aria-expanded={kind?menu?.kind===kind:undefined}
       onMouseDown={e=>e.preventDefault()} onClick={e=>run(e.currentTarget)}>
-      {Icon===ImagePlus&&uploading?<LoaderCircle className="spin" size={15}/>:<Icon size={15}/>}
+      {Icon===ImagePlus&&uploading?<LoaderCircle className="spin" size={15}/>:<Icon size={16} strokeWidth={1.85}/>}
       {kind==='headings'&&<ChevronDown size={10}/>}
     </button>;
   }
@@ -189,7 +190,7 @@ export function NoteTools({editor,canUndo,canRedo,locale,disabled,uploading,choo
       {icon(Code2,tr('行内代码','Inline code'),()=>apply('\x60','\x60'))}
       {icon(Braces,tr('代码块','Code block'),()=>{const v=editor.current;if(v)insertCodeBlock(v)})}
       {icon(ImagePlus,images,()=>chooseImages())}
-      {generateImage && icon(WandSparkles,tr('生成图片','Generate image'),generateImage)}
+      {generateImage && icon(GenerateImageIcon,tr('生成图片','Generate image'),generateImage)}
       {icon(Table2,table,b=>open('table',b),'table')}
       {icon(Workflow,diagram,b=>open('mermaid',b),'mermaid')}
       {icon(Sigma,equation,b=>open('formula',b),'formula')}
@@ -205,7 +206,7 @@ export function NoteTools({editor,canUndo,canRedo,locale,disabled,uploading,choo
       </>}
       {menu.kind==='insert'&&<>
         <hr/>
-        {blocks.map(([Icon,prefix,zh,en])=><button type="button" key={prefix} onClick={()=>choosePrefix(prefix)}><Icon size={15}/>{tr(zh,en)}</button>)}
+        {blocks.map(([Icon,prefix,zh,en])=><button type="button" key={prefix} onClick={()=>choosePrefix(prefix)}><Icon size={16} strokeWidth={1.85}/>{tr(zh,en)}</button>)}
         <button type="button" onClick={()=>{close();if(menu.doc===view.state.doc)insertCodeBlock(view,menu.at)}}><Braces size={15}/>{tr('代码块','Code block')}</button>
         <hr/>
         <button type="button" disabled={uploading} onClick={()=>{close();chooseImages(menu.at)}}><ImagePlus size={15}/>{images}</button>

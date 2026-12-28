@@ -7,6 +7,7 @@ import { ChatWidgetView } from './ChatWidgetView.tsx';
 import { ChatLabView } from './ChatLabView.tsx';
 import { ChatUiSkeleton, ChatUiView } from './ChatUiView.tsx';
 import './answer-figures.css';
+import { useStepDisclosure } from './step-disclosure.tsx';
 
 type Inline = (text: string) => ReactNode;
 
@@ -20,12 +21,13 @@ function Branches({ nodes, inline }: { nodes: Step[]; inline: Inline }) {
   </li>)}</ul>;
 }
 
-export function Walkthrough({ steps, inline, en }: { steps: Step[]; inline: Inline; en: boolean }) {
+export function Walkthrough({ steps, inline, en, at = 'flow' }: { steps: Step[]; inline: Inline; en: boolean; at?: number | string }) {
+  const disclosure = useStepDisclosure();
   return <ol className="answer-steps" aria-label={en ? 'Walkthrough' : '分步讲解'}>
     {steps.map((step, index) => {
       const heading = <><span className="step-marker" aria-hidden="true" data-step={index + 1} />
         <strong>{inline(step.label)}</strong></>;
-      return <li key={index}>{step.detail || step.children?.length ? <details open={index === 0}>
+      return <li key={index}>{step.detail || step.children?.length ? <details {...disclosure(`${at}:${index}:${step.label}`)}>
         <summary>{heading}<ChevronDown size={15} aria-hidden="true" /></summary>
         <div className="step-detail">{inline(step.detail)}
           {step.children?.length ? <Branches nodes={step.children} inline={inline} /> : null}
@@ -114,7 +116,7 @@ export function renderAnswerFigures(text: string, renderProse: (markdown: string
   inline: Inline, en: boolean, streaming: boolean) {
   return splitAnswerFigures(text, streaming).map(block => {
     if (block.kind === 'prose') return <Fragment key={'text-' + block.at}>{renderProse(block.text)}</Fragment>;
-    if (block.kind === 'steps') return <Walkthrough key={'steps-' + block.at} steps={block.steps} inline={inline} en={en} />;
+    if (block.kind === 'steps') return <Walkthrough key={'steps-' + block.at} at={block.at} steps={block.steps} inline={inline} en={en} />;
     if (block.kind === 'scene') return <ChatSceneView key={'scene-' + block.at} scene={block.scene} inline={inline} en={en} />;
     if (block.kind === 'widget') return <ChatWidgetView key={'widget-' + block.at} widget={block.widget} inline={inline} />;
     if (block.kind === 'lab') return <ChatLabView key={'lab-' + block.at} lab={block.lab} inline={inline} en={en} />;

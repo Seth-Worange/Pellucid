@@ -1,5 +1,6 @@
+import { ReasoningIcon } from './action-icons.ts';
 import { useRef, useState, type CSSProperties } from 'react';
-import { Brain, ChevronDown, RotateCcw } from 'lucide-react';
+import { ChevronDown, RotateCcw } from 'lucide-react';
 import { REASONING_LABELS, type ReasoningEffort } from './protocol.ts';
 import { useComposerPopover } from './useComposerPopover.ts';
 import './reasoning-menu.css';
@@ -54,7 +55,7 @@ export function ReasoningMenu({
         title={title}
         onClick={e => { keyboardOpen.current = e.detail === 0; }}
       >
-        <Brain size={12} />
+        <ReasoningIcon size={15} strokeWidth={1.9} />
         <span>{shortLabel(current)}</span>
         <ChevronDown size={11} className="effort-chevron" />
       </button>

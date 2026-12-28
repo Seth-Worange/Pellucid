@@ -1,4 +1,4 @@
-import { addAttachment, attachments, imageQuestion, packAttachments, temporaryHistory } from '../../../shared/chat-attachments.ts';
+import { addAttachment, attachments, hasChatContent, packAttachments, temporaryHistory } from '../../../shared/chat-attachments.ts';
 import { selectionOnly } from '../../../shared/note-assist.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -126,7 +126,13 @@ test('mixed drafts preserve order and independent locations, promote a new first
   draft = addAttachment(addAttachment(draft, picture), second);
   assert.deepEqual(attachments(draft), [first, picture, second]);
   assert.equal(selectionOnly({question:'翻译', selection:draft}), false);
-  assert.ok(imageQuestion(draft));
+  assert.ok(hasChatContent('', draft));
+  assert.ok(hasChatContent(' ', first));
+  assert.ok(hasChatContent('', picture));
+  assert.ok(hasChatContent('你好'));
+  assert.equal(hasChatContent('  '), false);
+  assert.equal(hasChatContent('', {...first, exact:'  '}), false);
+  assert.equal(questionIndex([{id: 'excerpt', question: '', selection: first, answer: 'OK'}])[0].question, first.exact);
   assert.equal(addAttachment(draft, {...picture, exact:'image'}), draft);
   const remaining = packAttachments(attachments(draft).slice(1));
   assert.deepEqual(attachments(remaining), [picture, second]);

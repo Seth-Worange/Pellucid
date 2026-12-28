@@ -1,3 +1,6 @@
+import { chatSubject } from './chat-attachments.ts';
+import type { ChatSelection } from './protocol.ts';
+
 // Row shells remain in the DOM even when their expensive answers are unmounted.
 // Read only the logarithmic subset needed to locate the viewport anchor.
 export function firstVisibleTurn(rows: ArrayLike<Pick<Element, 'getBoundingClientRect'>>, top: number) {
@@ -40,13 +43,13 @@ export function syncTurnRail(list: HTMLElement, reveal?: HTMLElement) {
   list.toggleAttribute('data-below', limit > 0 && limit - list.scrollTop >= halfStep);
 }
 
-export type NavTurn = {id?: string; question: string; answer: string; createdAt?: string};
+export type NavTurn = {id?: string; question: string; answer: string; createdAt?: string; selection?: ChatSelection | null};
 
 export function questionIndex(turns: readonly NavTurn[], pending?: string, replacing?: string) {
   const items = turns.map((turn, i) => {
     const live = !!replacing && turn.id === replacing;
     return {
-      key: turn.id ?? i, live, question: live && pending ? pending : turn.question,
+      key: turn.id ?? i, live, question: live && pending ? pending : chatSubject(turn),
       answer: live ? '' : turn.answer, createdAt: turn.createdAt,
     };
   });

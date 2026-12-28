@@ -1,10 +1,11 @@
+import { ReasoningIcon } from '../../../shared/action-icons.ts';
 import { CliUsageSetting } from './CliUsage.tsx';
 import { GlassAdjustments } from '../../../shared/GlassAdjustments.tsx';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, Brain, Cable, Check, ChevronDown, Cpu, Eye, FileOutput, FileText, FolderOpen,
-  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkles, Star, Terminal, Type, X, Zap,
+  AlertCircle, Cable, Check, ChevronDown, Cpu, Eye, FileOutput, FileText, FolderOpen,
+  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkle, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
@@ -186,7 +187,7 @@ function GlassControls({ locale, toolbar, alpha, blur, setAlpha, setBlur, reset 
             <span className="preview-dot" style={{ background: 'var(--rose)' }} />
             <span className="preview-sep" />
             <span className="preview-label">{L(locale, '批注', 'Annotate')}</span>
-            <Sparkles size={15} />
+            <Sparkle size={16} />
           </div>
         ) : (
           <div data-liquid-glass="modal" className="glass-preview-panel" data-glass-auto-ink="off">
@@ -1199,7 +1200,7 @@ export function SettingsModal({
                                   title={canPick ? fav.id : L(locale, '该模型不支持视觉输入，无法设为图片模型', 'Model does not support vision')}
                                 >
                                   {fav.capabilities?.vision && <ImageIcon size={12} />}
-                                  {fav.capabilities?.reasoning && <Brain size={12} />}
+                                  {fav.capabilities?.reasoning && <ReasoningIcon size={15} strokeWidth={1.9} />}
                                   <span>{fav.label || fav.id}</span>
                                 </button>
                                 <button
@@ -1279,8 +1280,8 @@ export function SettingsModal({
                         }}>
                           {filteredModels.slice(0, modelLimit).map(m => {
                             const caps = m.capabilities ?? { text: true };
-                            const activeIcons: Array<{ key: string; icon: typeof Brain; label: string }> = [];
-                            if (caps.reasoning) activeIcons.push({ key: 'reasoning', icon: Brain, label: 'Reasoning' });
+                            const activeIcons: Array<{ key: string; icon: typeof ReasoningIcon; label: string }> = [];
+                            if (caps.reasoning) activeIcons.push({ key: 'reasoning', icon: ReasoningIcon, label: 'Reasoning' });
                             if (caps.vision) activeIcons.push({ key: 'vision', icon: ImageIcon, label: 'Image' });
                             if (caps.pdf) activeIcons.push({ key: 'pdf', icon: FileText, label: 'PDF' });
                             if (caps.tools) activeIcons.push({ key: 'tools', icon: Terminal, label: 'Tools' });
@@ -1703,8 +1704,8 @@ function formatContextWindow(tokens?: number): string | null {
 
 function CapabilityPopover({ model, rect, locale }: { model: ModelOption; rect: DOMRect; locale: Locale }) {
   const caps: ModelCapabilities = model.capabilities ?? { text: true };
-  const rows: Array<{ icon: typeof Brain; label: string; value: string; enabled: boolean }> = [
-    { icon: Brain, label: L(locale, '深度推理', 'Reasoning'), value: '✓', enabled: Boolean(caps.reasoning) },
+  const rows: Array<{ icon: typeof ReasoningIcon; label: string; value: string; enabled: boolean }> = [
+    { icon: ReasoningIcon, label: L(locale, '深度推理', 'Reasoning'), value: '✓', enabled: Boolean(caps.reasoning) },
     { icon: ImageIcon, label: L(locale, '图像理解', 'Image'), value: L(locale, '输入', 'Input'), enabled: Boolean(caps.vision) },
     { icon: FileText, label: 'PDF', value: L(locale, '输入', 'Input'), enabled: Boolean(caps.pdf) },
     { icon: Terminal, label: L(locale, '工具调用', 'Tools'), value: '✓', enabled: Boolean(caps.tools) },

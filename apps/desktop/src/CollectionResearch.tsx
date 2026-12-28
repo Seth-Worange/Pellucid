@@ -1,13 +1,15 @@
+import { CollectionResearchIcon } from '../../../shared/action-icons.ts';
 import { ReplyDuration } from '../../../shared/TurnContext.tsx';
 import { StreamingReplyBody, ThinkingBlock } from './LiveReply.tsx';
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, FilePenLine, Folder, Info, Sparkles, X } from 'lucide-react';
+import { BookOpen, FilePenLine, Folder, Info, X } from 'lucide-react';
 import { isStandaloneNote, type Citation, type HubStatus, type Reading, type SourceSummary } from '../../../shared/protocol.ts';
 import { researchLimit } from '../../../shared/collection-research.ts';
 import { sourceCollections, within } from '../../../shared/collections.ts';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatComposer } from './ChatComposer.tsx';
 import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
+import { StepTurn } from '../../../shared/step-disclosure.tsx';
 import { useChatModel } from './useChatModel.ts';
 import { useCollectionResearch, type ResearchResult } from './useCollectionResearch.ts';
 import { ResearchSources } from './ResearchSources.tsx';
@@ -71,7 +73,7 @@ export default function CollectionResearch({
   ];
   return <>
     {hidden && !settingsOpen && <button className="research-return primary" onClick={() => setHidden(false)}>
-      <Sparkles size={15}/>{tr('返回合集研究', 'Back to research')}</button>}
+      <CollectionResearchIcon size={16} strokeWidth={1.85} />{tr('返回合集研究', 'Back to research')}</button>}
     <dialog ref={dialog} className="chat-catalog collection-picker research" data-liquid-glass="modal" aria-labelledby="research-title"
       onCancel={e => { e.preventDefault(); if (!saving) close(); }}>
       <header className="chat-catalog-header">
@@ -84,16 +86,18 @@ export default function CollectionResearch({
       <div className="research-grid">
         <ResearchSources sources={sources} ids={ids} locale={locale} disabled={busy} onChange={changeSelection}/>
         <section className="chat-shell research-work" aria-label={title}>
-          <ChatStage locale={locale} scroll={scroll} turns={turns} pending={running ? pending : undefined}>
+          <ChatStage locale={locale} scroll={scroll} turns={turns} pending={pending}>
             {!running && (!turns.length || !status.aiEnabled) && (
               <ChatWelcome locale={locale} aiEnabled={status.aiEnabled} onOpenModelSettings={configure}
                 prompts={prompts} busy={!canAsk} triggerSend={send}/>
             )}
-            {turns.map((turn, index) => <div key={index} className="chat-turn">
+            {turns.map(turn => <div key={turn.id} className="chat-turn">
               <QuestionBubble locale={locale} text={turn.question}/>
               <div className="chat-ai-row"><div className="chat-ai-body">
-                <ResearchAnswer turn={turn} locale={locale} inspect={inspect} sources={sources}
-                  excerpt={excerpt && turn.citations.includes(excerpt) ? excerpt : undefined}/>
+                <StepTurn.Provider value={turn.id}>
+                  <ResearchAnswer turn={turn} locale={locale} inspect={inspect} sources={sources}
+                    excerpt={excerpt && turn.citations.includes(excerpt) ? excerpt : undefined}/>
+                </StepTurn.Provider>
                 <div className="chat-ai-toolbar">
                   <ChatCopyButton text={turn.answer} locale={locale}/>
                   <button type="button" className="chat-action-btn" disabled={busy} onClick={() => void save(turn)}>
@@ -102,8 +106,8 @@ export default function CollectionResearch({
                 </div>
               </div></div>
             </div>)}
-            {running && <div className="chat-turn">
-              <QuestionBubble locale={locale} text={pending}/>
+            {pending && <div className="chat-turn">
+              <QuestionBubble locale={locale} text={pending.question}/>
               <div className="chat-ai-row">
                 <StreamingReplyBody active={visible} locale={locale} preview={preview} streamStatus={streamStatus}/>
               </div>

@@ -1,4 +1,4 @@
-import { imageQuestion, matchesSelectionPage, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { chatSubject, hasChatContent, matchesSelectionPage, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
 import { collectionId, prepareResearch, researchRequest } from './collection-research.ts';
 import { collectionPathLimit, membershipLimit, validPath } from '../../shared/collections.ts';
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
@@ -86,6 +86,7 @@ const livePageSchema = z.object({
 });
 const questionFields = z.object({
   id: uuid, question: z.string().trim().max(4_000).default(''),
+  attachmentLocale: z.enum(['zh', 'en']).optional(),
   sessionId: uuid.optional(),
   organizer: z.object({ materialIds: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(100)
     .refine(ids => new Set(ids).size === ids.length), baseRevision: z.number().int().nonnegative(), readingNote: z.boolean().optional(), autoBasisKey: z.string().regex(/^[a-f0-9]{64}$/).optional(), wholePdf: z.boolean().optional(), excludeMaterials: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(1000).optional(), locale: z.enum(['zh', 'en']).optional() }).optional(),
@@ -120,9 +121,9 @@ function resolveQuestion<T extends Question>(input: T): T {
   // Editing the note alone does not request its source text or a live tab.
   if (input.noteDraft && input.includeDocument !== true) input={...input,includeDocument:false,livePage:undefined};
   if (input.question) return input;
-  const fallback = (input.mode ?? 'qa') === 'qa' && imageQuestion(sentSelection(input));
-  if (fallback) return { ...input, question: fallback };
-  throw new HttpError(400, '请输入问题或附带图片');
+  if ((input.mode ?? 'qa') === 'qa' && !input.noteDraft && !input.generateImage &&
+      hasChatContent('', sentSelection(input))) return input;
+  throw new HttpError(400, '请输入问题或附带内容');
 }
 
 async function readParserResponse(response: Response) {
@@ -895,7 +896,7 @@ export function createHub(options: HubOptions) {
         includeHistory: parsed.excludeCitationIds?.length ? false : parsed.includeHistory,
         temporaryHistory: parsed.temporaryHistory, interactiveVisuals: parsed.interactiveVisuals,
         webSearch: parsed.excludeCitationIds?.length ? false : parsed.webSearch,
-        selection: parsed.selection,
+        selection: parsed.selection, attachmentLocale: parsed.attachmentLocale,
       });
       const source = { id: randomUUID(), kind: 'web' as const, title: livePage?.title || 'Temporary chat',
         url: livePage?.url || 'about:blank', versionId: randomUUID() };
@@ -1187,7 +1188,7 @@ export function createHub(options: HubOptions) {
           throw new HttpError(409, '标题正在生成，请稍后再试');
         }
         const text = conversation
-          ? turns.slice(0, automatic ? 1 : 4).map(turn => turn.question.slice(0, 600)).join('\n')
+          ? turns.slice(0, automatic ? 1 : 4).map(turn => chatSubject(turn).slice(0, 600)).join('\n')
           : [source.title, automatic
               ? first?.citations.filter(c => c.kind === 'document' || c.kind === 'selection').map(c => c.text).join('\n').slice(0, 2_400)
               : store.archive(sourceId, source.versionId).slice(0, 2_400),
@@ -1211,7 +1212,7 @@ export function createHub(options: HubOptions) {
           if (automatic) {
             store.source(sourceId);
             const currentFirst = matchingTurns()[0];
-            if (currentFirst?.id !== first?.id || currentFirst?.question !== first?.question) return {};
+            if (!currentFirst || currentFirst.id !== first?.id || chatSubject(currentFirst) !== chatSubject(first)) return {};
             if (conversation) store.saveAutomaticChatTitle(sourceId, input.sessionId, title);
             else store.saveAutomaticProjectTitle(sourceId, title);
           }

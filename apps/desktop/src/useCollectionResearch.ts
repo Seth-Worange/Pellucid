@@ -6,14 +6,14 @@ import { api, consumeSSE, hubRequest } from './hub-client.ts';
 import { L, type Locale } from './i18n.ts';
 import type { ChatModel } from './useChatModel.ts';
 
-export type ResearchResult = ResearchEvidence & { question: string; answer: string; durationMs?: number; thinking?: string };
+export type ResearchResult = ResearchEvidence & { id: string; question: string; answer: string; durationMs?: number; thinking?: string };
 type Thread = { scope: string; turns: ResearchResult[] };
 type Options = { token: string; collectionId: string; path: string; locale: Locale };
 
 export function useCollectionResearch({token, collectionId, path, locale}: Options, ids: string[], models: ChatModel) {
   const [question, setQuestion] = useState('');
   const [thread, setThread] = useState<Thread>();
-  const [pending, setPending] = useState('');
+  const [pending, setPending] = useState<Pick<ResearchResult, 'id' | 'question'>>();
   const [preview] = useState(createChatPreview);
   const [streamStatus, setStreamStatus] = useState('');
   const [error, setError] = useState('');
@@ -34,7 +34,8 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     if (!canAsk || !prompt || active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    setPending(prompt);
+    const request = { id: crypto.randomUUID(), question: prompt };
+    setPending(request);
     setError('');
     preview.finish();
     setStreamStatus('');
@@ -63,7 +64,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
           preview.append(event.type, event.text);
         }
         if (event.type === 'done' && event.evidence) {
-          const result = { ...event.evidence, answer: event.note, question: prompt, thinking, durationMs: event.durationMs };
+          const result = { ...event.evidence, ...request, answer: event.note, thinking, durationMs: event.durationMs };
           setThread({ scope, turns: [...turns, result] });
           recordUsage();
           done = true;
@@ -77,7 +78,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
       preview.finish();
       if (!done && fromDraft) setQuestion(next => next || text);
       active.current = undefined;
-      setPending('');
+      setPending(undefined);
     }
   }
 

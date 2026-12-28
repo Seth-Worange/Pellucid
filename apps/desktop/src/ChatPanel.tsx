@@ -1,5 +1,5 @@
 import { ComposerAttachments, imageFiles } from '../../../shared/ComposerAttachments.tsx';
-import { attachments } from '../../../shared/chat-attachments.ts';
+import { chatSubject, hasChatContent } from '../../../shared/chat-attachments.ts';
 import type { ChatSelection } from '../../../shared/protocol.ts';
 import { ThinkingBlock, InterruptedReply, StreamingReplyBody } from './LiveReply.tsx';
 import { QuestionSelection, ReplyDuration } from '../../../shared/TurnContext.tsx';
@@ -144,7 +144,6 @@ interface ChatPanelProps {
   streamStatus?: string;
   streamSteps?: string[];
   focusComposerSeq?: number;
-  replacingTurnId?: string;
   onEditTurn: (turn: Turn, nextQuestion: string) => void;
   onRegenerateTurn: (turn: Turn, presentation?: Question['presentation']) => void;
   onSwitchTurnRevision: (turnId: string, index: number) => void;
@@ -155,9 +154,7 @@ interface ChatPanelProps {
   attaching: boolean;
   question: string;
   setQuestion: (v: string) => void;
-  streaming: boolean;
-  pendingQuestion?: string;
-  pendingSelection?: ChatSelection;
+  pendingTurn?: Question;
   preview: ChatPreview;
   queuedQuestions: QueuedQuestion[];
   onRemoveQueued: (id: string) => void;
@@ -195,9 +192,9 @@ export function ChatPanel({
   active = true, targetTurnId,
   locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
-  ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq, replacingTurnId,
+  ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq,
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
-  selection, attaching, question, setQuestion, streaming, pendingQuestion, pendingSelection,
+  selection, attaching, question, setQuestion, pendingTurn,
   preview, queuedQuestions, onRemoveQueued, onStartQueued,
   distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
@@ -206,17 +203,19 @@ export function ChatPanel({
   onDismissDistillCard, onLocateCitation, onOpenLibraryCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
   const [confirmClear, setConfirmClear] = useState(false);
-  const scroll = useChatScroll(active, Boolean(streaming && replacingTurnId));
+  const streaming = !!pendingTurn;
+  const { question: pendingQuestion, selection: pendingSelection, replaceTurnId: replacement } = pendingTurn ?? {};
+  const scroll = useChatScroll(active, !!replacement);
   const { follow } = scroll;
   const [imageDropActive, setImageDropActive] = useState(false);
   const prevStreamingRef = useRef(streaming);
 
   useEffect(() => {
-    if (streaming && !prevStreamingRef.current && !replacingTurnId) {
+    if (streaming && !prevStreamingRef.current && !replacement) {
       follow();
     }
     prevStreamingRef.current = streaming;
-  }, [replacingTurnId, streaming, follow]);
+  }, [replacement, streaming, follow]);
 
   const turnActionsRef = useRef({
     onSelectCitation,
@@ -265,10 +264,10 @@ export function ChatPanel({
   const stableDelete = useCallback((turnId: string) => turnActionsRef.current.onDeleteTurn(turnId), []);
   const stableOpenSaved = useCallback(() => turnActionsRef.current.onOpenSavedTab(), []);
 
-  const hasImage = attachments(selection).some(item => item.imageAsset);
+  const canSend = (text: string) => !attaching && (!busy || streaming) && hasChatContent(text, selection);
   const triggerSend = (overrideText?: string) => {
     const text = (overrideText ?? question).trim();
-    if (attaching || (!text && !hasImage) || !hubStatus.aiEnabled || (busy && !streaming)) return;
+    if (!hubStatus.aiEnabled || !canSend(text)) return;
     follow();
     onSubmitQuestion(text);
   };
@@ -279,7 +278,6 @@ export function ChatPanel({
   const canOpenWebUrl = Boolean(onOpenWebCitationUrl);
   const canOpenLibrary = Boolean(onOpenLibraryCitation);
   // Appending a reply or typing in the composer does not change earlier turns.
-  const replacement = streaming ? replacingTurnId : undefined;
   const replacementQuestion = replacement ? pendingQuestion : undefined;
   const replacementStatus = replacement ? streamStatus : undefined;
   const replacementSteps = replacement ? streamSteps : undefined;
@@ -287,7 +285,7 @@ export function ChatPanel({
   const history = useMemo(() => turns.map((turn, index) => {
     const isReplacing = replacement === turn.id;
     return (
-      <ChatTurnSlot key={turn.id} observe={observeTurn} question={turn.question}
+      <ChatTurnSlot key={turn.id} observe={observeTurn} turn={turn}
         defer={index < turns.length - 2 && !isReplacing && targetTurnId !== turn.id}>
         <ChatTurnItem token={token}
           locale={locale}
@@ -324,7 +322,7 @@ export function ChatPanel({
     stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
 
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
-  const canSendInput = !attaching && (Boolean(question.trim()) || hasImage) && (!busy || streaming);
+  const canSendInput = canSend(question);
   const displayedTitle = ephemeralMode ? undefined : sessionTitle;
 
   return (
@@ -519,8 +517,7 @@ export function ChatPanel({
         </div>
       )}
 
-      <ChatStage locale={locale} scroll={scroll} turns={turns} replacing={replacement}
-        pending={streaming ? pendingQuestion ?? '' : undefined}>
+      <ChatStage locale={locale} scroll={scroll} turns={turns} pending={pendingTurn}>
           {(!aiEnabled || (turns.length === 0 && !streaming)) && (
             <ChatWelcome locale={locale} aiEnabled={aiEnabled} onOpenModelSettings={onOpenModelSettings}
               prompts={prompts} busy={busy} triggerSend={triggerSend} />
@@ -528,15 +525,15 @@ export function ChatPanel({
 
           {history}
 
-          {streaming && !replacingTurnId && (
+          {streaming && !replacement && (
             <div className="chat-turn">
-              {pendingQuestion && (
+              {(pendingQuestion || pendingSelection) && (
                 <div className="chat-user-row">
                   <div className="chat-user-stack">
                     <QuestionSelection selection={pendingSelection} english={locale==='en'} renderImage={asset => <AssetImage asset={asset} token={token} locale={locale} alt={L(locale,'提问图片','Attached image')}/>}/>
-                    <div className="chat-user-bubble">{pendingQuestion}</div>
+                    {pendingQuestion && <div className="chat-user-bubble">{pendingQuestion}</div>}
                     <div className="chat-user-toolbar">
-                      <ChatCopyButton text={pendingQuestion} locale={locale}/>
+                      {pendingQuestion && <ChatCopyButton text={pendingQuestion} locale={locale}/>}
                       {onWithdrawPending && (
                         <button
                           type="button"
@@ -628,7 +625,7 @@ export function ChatPanel({
               {queuedQuestions.map(item => (
                 <div key={item.input.id} className="queued-chip">
                   <span className="queued-badge">{item.retry ? L(locale, '待重试', 'Retry') : L(locale, '待发送', 'Queued')}</span>
-                  <span className="queued-text" title={item.input.question}>{item.input.question}</span>
+                  <span className="queued-text" title={chatSubject(item.input)}>{chatSubject(item.input)}</span>
                   {!busy && <button type="button" className="chat-action-btn" onClick={() => onStartQueued(item)}>
                     {item.retry ? t(locale, 'chat.retry') : L(locale, '继续', 'Send')}
                   </button>}
@@ -739,15 +736,15 @@ const ChatTurnItem = memo(function ChatTurnItem({
   const activeRevision = totalRevisions > 1
     ? Math.max(0, Math.min(totalRevisions - 1, turn.activeRevision ?? totalRevisions - 1))
     : 0;
-  const displayedQuestion = isReplacing && liveQuestion ? liveQuestion : turn.question;
+  const displayedQuestion = isReplacing ? liveQuestion ?? turn.question : turn.question;
   const compactTime = formatCompactTurnTime(turn.createdAt, locale);
   const fullTime = formatTurnTime(turn.createdAt, locale);
 
+  const canResend = !busy && hasChatContent(editDraft, turn.selection);
   const submitEdit = () => {
-    const clean = editDraft.trim();
-    if (!clean || busy) return;
+    if (!canResend) return;
     setEditing(false);
-    onEdit(turn, clean);
+    onEdit(turn, editDraft.trim());
   };
 
   return (
@@ -789,7 +786,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
                 <button
                   type="button"
                   className="primary chat-user-edit-send"
-                  disabled={busy || !editDraft.trim()}
+                  disabled={!canResend}
                   onClick={submitEdit}
                 >
                   <ArrowUp size={13} strokeWidth={2.2} aria-hidden="true" />
@@ -799,9 +796,9 @@ const ChatTurnItem = memo(function ChatTurnItem({
             </div>
           ) : (
             <>
-              <ChatPassage className="chat-user-bubble" turn={turn} part="question">{displayedQuestion}</ChatPassage>
+              {displayedQuestion && <ChatPassage className="chat-user-bubble" turn={turn} part="question">{displayedQuestion}</ChatPassage>}
               <div className="chat-user-toolbar">
-                <ChatCopyButton text={displayedQuestion} locale={locale}/>
+                {displayedQuestion && <ChatCopyButton text={displayedQuestion} locale={locale}/>}
                 {!isReplacing && (
                   <button
                     type="button"
@@ -1073,7 +1070,7 @@ export function SavedInsightCard({
         </div>
       </> : <>
         <span className="saved-card-badge"><Bookmark size={12} />{L(locale, '问答收录', 'Saved Reply')}</span>
-        {parentTurn && <div className="saved-card-q">{parentTurn.question}</div>}
+        {parentTurn && <div className="saved-card-q">{chatSubject(parentTurn)}</div>}
         <RichText locale={locale} text={item.text} citations={citations} onCite={onCite} />
       </>}
       <div className="saved-card-tools">

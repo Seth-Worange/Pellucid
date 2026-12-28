@@ -3,6 +3,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { lookupMessage, translationLookup } from '../../../shared/translation-web.ts';
 import { LiquidGlassController } from '../../../shared/liquid-glass-engine.ts';
+import material from '../../../shared/glass-material.css?inline';
 import highlights from '../../../shared/glass-highlights.css?inline';
 import type { TranslationResult } from '../../../shared/protocol.ts';
 import { HIGHLIGHT_COLORS, MAX_QUOTE_CHARS, sourceUrl } from '../../../shared/protocol.ts';
@@ -19,7 +20,7 @@ const SWATCHES: Record<HighlightColor, { label: string; dot: string; ring: strin
 };
 
 const ICON_COMMENT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>';
-const ICON_AI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2c1.15 4.55 4.25 7.65 8.8 8.8-4.55 1.15-7.65 4.25-8.8 8.8-1.15-4.55-4.25-7.65-8.8-8.8 4.55-1.15 7.65-4.25 8.8-8.8Z"/><circle cx="12" cy="12" r="1.45" fill="currentColor" stroke="none"/></svg>';
+const ICON_AI = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 2C13.6 8.5 15.5 10.4 22 12 15.5 13.6 13.6 15.5 12 22 10.4 15.5 8.5 13.6 2 12 8.5 10.4 10.4 8.5 12 2Z"/></svg>';
 
 export default defineContentScript({
   // Injected for the current tab or registered for sites the user approved.
@@ -32,6 +33,7 @@ export default defineContentScript({
 
     const toolbar = document.createElement('div');
     toolbar.className = 'bar';
+    toolbar.dataset.liquidGlass = 'toolbar';
     toolbar.setAttribute('role', 'toolbar');
     toolbar.setAttribute('aria-label', '批注工具栏');
     toolbar.hidden = true;
@@ -81,6 +83,7 @@ export default defineContentScript({
 
     const tooltip = document.createElement('div');
     tooltip.className = 'ext-tooltip';
+    tooltip.dataset.liquidGlass = 'chip';
     tooltip.setAttribute('role', 'tooltip');
     tooltip.hidden = true;
 
@@ -109,55 +112,8 @@ export default defineContentScript({
         from { opacity: 0; transform: translateY(3px); }
         to { opacity: 1; transform: none; }
       }
-      .bar,
-      .ext-tooltip {
-        --lg-tint-color: #ffffff;
-        --lg-thin: 0.06;
-        --lg-dense: 0.22;
-        --lg-sat: 1.8;
-        --lg-bri: 0.99;
-        --lg-ink: rgba(0, 0, 0, 0.86);
-        --lg-blend: multiply;
-        --lg-rim-top-a: 1;
-        --lg-rim-bot-a: 0.6;
-        --lg-rim-hair-a: 0.30;
-        --lg-rim-off: 1.5px;
-        --lg-rim-blur: 1px;
-        --lg-rim-spread: -1px;
-        --lg-out-hair-a: 0.12;
-        --lg-out-glow-a: 0.12;
-        --lg-out-deep-a: 0.14;
-        --lg-key-a: 0.46;
-        --lg-fill-a: 0.23;
-        --lg-k: calc(var(--glass-alpha, 0.14) / 0.14);
-        --lg-veil-k: min(1, var(--lg-k));
-        --lg-tint-a: min(
-          0.94,
-          max(
-            calc(var(--lg-floor, 0) * var(--lg-veil-k) * 0.65),
-            calc((var(--lg-thin) + (var(--lg-dense) - var(--lg-thin)) * var(--lg-density, 0.5)) * var(--lg-k))
-          )
-        );
-        --lg-base-filter:
-          blur(var(--glass-blur, 2px))
-          saturate(var(--lg-sat))
-          brightness(calc(1 + (var(--lg-bri) - 1) * var(--lg-veil-k)))
-          saturate(var(--lg-keep, 1));
-        isolation: isolate;
-        background: color-mix(in srgb, var(--lg-tint-color) calc(var(--lg-tint-a) * 100%), transparent);
-        -webkit-backdrop-filter: var(--lg-base-filter);
-        backdrop-filter: var(--lg-base-filter) var(--glass-lens, blur(var(--lg-scatter)));
-        box-shadow:
-          inset var(--lg-rim-off) var(--lg-rim-off) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-top-a)),
-          inset calc(-1 * var(--lg-rim-off)) calc(-1 * var(--lg-rim-off)) var(--lg-rim-blur) var(--lg-rim-spread) rgb(255 255 255 / var(--lg-rim-bot-a)),
-          inset 0 0 0 0.5px rgb(255 255 255 / var(--lg-rim-hair-a)),
-          0 0 0 0.5px rgb(0 0 0 / var(--lg-out-hair-a)),
-          0 4px 16px rgb(0 0 0 / var(--lg-out-glow-a)),
-          0 16px 38px -8px rgb(0 0 0 / var(--lg-out-deep-a)),
-          inset 2px 3px 5px -2px rgb(250 252 255 / calc(var(--lg-key-a) * var(--lg-veil-k))),
-          inset -2px -3px 5px -2px rgb(218 237 255 / calc(var(--lg-fill-a) * var(--lg-veil-k)));
-        color: var(--lg-ink);
-      }
+      ${material}
+      .bar, .ext-tooltip { color: var(--lg-ink); }
       .bar {
         position: fixed; z-index: 2147483647; display: flex; align-items: center; gap: 4px;
         padding: 6px 8px; border-radius: 999px; border: 0;
@@ -169,7 +125,6 @@ export default defineContentScript({
       }
       ${highlights}
       .bar > * { position: relative; z-index: 1; }
-      .bar .action svg { mix-blend-mode: var(--lg-blend); }
       .bar[hidden], .action[hidden] { display: none; }
       .bar:has(.translation:not([hidden])) { box-sizing: border-box; width: min(350px, calc(100vw - 16px)); flex-wrap: wrap; border-radius: 18px; padding: 7px 10px; }
       .bar:has(.translation:not([hidden])) .swatches { margin-inline-end: auto; }
@@ -189,10 +144,10 @@ export default defineContentScript({
       }
       .swatch:active:not(:disabled) { transform: scale(0.94); }
       .swatch[aria-pressed='true'] {
-        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.65), 0 0 0 2px #fff, 0 0 0 3.5px var(--dot);
+        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.65), 0 0 0 2px var(--lg-tint-color), 0 0 0 3.5px var(--dot);
       }
 
-      .divider { width: 1px; height: 16px; margin: 0 2px; background: rgba(15, 23, 42, 0.12); flex-shrink: 0; }
+      .divider { width: 1px; height: 16px; margin: 0 2px; background: light-dark(rgb(15 23 42 / 12%), rgb(255 255 255 / 18%)); flex-shrink: 0; }
 
       .action {
         display: inline-flex; align-items: center; justify-content: center;
@@ -204,22 +159,24 @@ export default defineContentScript({
           box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1),
           transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
-      .action.comment:hover:not(:disabled) {
-        transform: scale(1.12);
-        background: rgba(240, 180, 41, 0.20);
-        color: #9a5b00;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 0 0 1px rgba(240, 180, 41, 0.35);
+      .action.comment {
+        --action-accent: #f0b429;
+        --action-ink: light-dark(#945600, #ffe298);
       }
-      .action.ai:hover:not(:disabled) {
-        transform: scale(1.12);
-        background: rgba(43, 136, 235, 0.18);
-        color: #0b5ec9;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 0 0 1px rgba(43, 136, 235, 0.35);
+      .action.ai {
+        --action-accent: light-dark(#2b88eb, #38a1ff);
+        --action-ink: light-dark(#0b5ec9, #a1d7ff);
+      }
+      .action:hover:not(:disabled) {
+        transform: scale(1.06);
+        background: color-mix(in srgb, var(--action-accent) 16%, transparent);
+        color: var(--action-ink);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action-accent) 24%, transparent);
       }
       .action:active:not(:disabled) { transform: scale(0.93); }
       button:disabled { opacity: 0.44; cursor: default; }
       button:focus-visible { outline: 2px solid #2b88eb; outline-offset: 2px; }
-      .status:not(:empty) { padding: 0 6px 0 4px; font-size: 12px; font-weight: 500; color: rgba(15, 23, 42, 0.68); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .status:not(:empty) { padding: 0 6px 0 4px; font-size: 12px; font-weight: 500; color: var(--lg-ink-2); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
       .ext-tooltip {
         position: fixed;
@@ -235,119 +192,8 @@ export default defineContentScript({
       }
       .ext-tooltip[hidden] { display: none; }
 
-      .bar[data-theme='dark'],
-      .bar[data-glass-kind='dark'],
-      .ext-tooltip[data-theme='dark'],
-      .ext-tooltip[data-glass-kind='dark'] {
-        --lg-tint-color: rgb(20 20 24);
-        --lg-thin: 0.16;
-        --lg-dense: 0.38;
-        --lg-sat: 1.6;
-        --lg-bri: 0.8;
-        --lg-ink: rgba(255, 255, 255, 0.94);
-        --lg-blend: plus-lighter;
-        --lg-rim-top-a: 0.46;
-        --lg-rim-bot-a: 0.18;
-        --lg-rim-hair-a: 0.08;
-        --lg-rim-off: 1px;
-        --lg-rim-blur: 0.5px;
-        --lg-rim-spread: -0.5px;
-        --lg-out-hair-a: 0.28;
-        --lg-out-glow-a: 0.26;
-        --lg-out-deep-a: 0.48;
-        --lg-key-a: 0.29;
-        --lg-fill-a: 0.17;
-      }
-      .bar[data-glass-kind='light'],
-      .ext-tooltip[data-glass-kind='light'] {
-        --lg-tint-color: #ffffff;
-        --lg-thin: 0.06;
-        --lg-dense: 0.22;
-        --lg-sat: 1.8;
-        --lg-bri: 0.99;
-        --lg-ink: rgba(0, 0, 0, 0.86);
-        --lg-blend: multiply;
-        --lg-rim-top-a: 1;
-        --lg-rim-bot-a: 0.6;
-        --lg-rim-hair-a: 0.30;
-        --lg-rim-off: 1.5px;
-        --lg-rim-blur: 1px;
-        --lg-rim-spread: -1px;
-        --lg-out-hair-a: 0.12;
-        --lg-out-glow-a: 0.12;
-        --lg-out-deep-a: 0.14;
-        --lg-key-a: 0.46;
-        --lg-fill-a: 0.23;
-      }
-      .bar[data-theme='dark'] .divider,
-      .bar[data-glass-kind='dark'] .divider { background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.20) 25%, rgba(255, 255, 255, 0.20) 75%, transparent); }
-      .bar[data-theme='dark'] .swatch[aria-pressed='true'],
-      .bar[data-glass-kind='dark'] .swatch[aria-pressed='true'] {
-        box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
-      }
-      .bar[data-theme='dark'] .action.comment:hover:not(:disabled),
-      .bar[data-glass-kind='dark'] .action.comment:hover:not(:disabled) {
-        background: rgba(240, 180, 41, 0.24);
-        color: #fde08d;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42);
-      }
-      .bar[data-theme='dark'] .action.ai:hover:not(:disabled),
-      .bar[data-glass-kind='dark'] .action.ai:hover:not(:disabled) {
-        background: rgba(56, 161, 255, 0.24);
-        color: #93d0ff;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42);
-      }
-      .bar[data-theme='dark'] .status,
-      .bar[data-glass-kind='dark'] .status { color: rgba(235, 240, 248, 0.76); }
-
-      @media (prefers-color-scheme: dark) {
-        .bar:not([data-theme='light']):not([data-glass-kind='light']),
-        .ext-tooltip:not([data-theme='light']):not([data-glass-kind='light']) {
-          --lg-tint-color: rgb(20 20 24);
-          --lg-thin: 0.16;
-          --lg-dense: 0.38;
-          --lg-sat: 1.6;
-          --lg-bri: 0.8;
-          --lg-ink: rgba(255, 255, 255, 0.94);
-          --lg-blend: plus-lighter;
-          --lg-rim-top-a: 0.46;
-          --lg-rim-bot-a: 0.18;
-          --lg-rim-hair-a: 0.08;
-          --lg-rim-off: 1px;
-          --lg-rim-blur: 0.5px;
-          --lg-rim-spread: -0.5px;
-          --lg-out-hair-a: 0.28;
-          --lg-out-glow-a: 0.26;
-          --lg-out-deep-a: 0.48;
-          --lg-key-a: 0.29;
-          --lg-fill-a: 0.17;
-        }
-        .bar:not([data-theme='light']):not([data-glass-kind='light']) .divider { background: rgba(255, 255, 255, 0.18); }
-        .bar:not([data-theme='light']):not([data-glass-kind='light']) .swatch[aria-pressed='true'] {
-          box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.55), 0 0 0 2px #181b22, 0 0 0 3.5px var(--dot);
-        }
-        .bar:not([data-theme='light']):not([data-glass-kind='light']) .action.comment:hover:not(:disabled) {
-          background: rgba(240, 180, 41, 0.24);
-          color: #fde08d;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(240, 180, 41, 0.42);
-        }
-        .bar:not([data-theme='light']):not([data-glass-kind='light']) .action.ai:hover:not(:disabled) {
-          background: rgba(56, 161, 255, 0.24);
-          color: #93d0ff;
-          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 1px rgba(56, 161, 255, 0.42);
-        }
-        .bar:not([data-theme='light']):not([data-glass-kind='light']) .status { color: rgba(235, 240, 248, 0.76); }
-      }
-      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-        .bar, .ext-tooltip {
-          background: var(--lg-tint-color);
-          backdrop-filter: none;
-          box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
-        }
-        .bar .action svg { mix-blend-mode: normal; }
-      }
       @media (prefers-reduced-motion: reduce) {
-        .bar, .ext-tooltip, .bar * { animation: none; transition: none; }
+        .bar, .ext-tooltip, .bar * { animation: none; transition: none; transform: none !important; }
       }
     `);
     shadow.adoptedStyleSheets = [sheet];
@@ -460,7 +306,7 @@ export default defineContentScript({
         const top = above >= 8 ? Math.round(above) : Math.round(Math.min(innerHeight - box.height - 8, rect.bottom + 8));
         tooltip.style.left = `${left}px`;
         tooltip.style.top = `${top}px`;
-        lgController.updateSurface(tooltip);
+        lgController.updateSurface(tooltip, undefined, true);
       }, 180);
     };
     toolbar.addEventListener('pointerover', event => {
@@ -545,7 +391,9 @@ export default defineContentScript({
       const top = above >= 8 ? above : Math.max(8, Math.min(rect.bottom + 8, innerHeight - toolbar.offsetHeight - 8));
       toolbar.style.left = `${left}px`;
       toolbar.style.top = `${top}px`;
-      if (refreshGlass) lgController.updateSurface(toolbar);
+      // A new selection may be over the opposite shade of paper within the
+      // sampling cooldown. During scrolling only move the bar, then sample once.
+      if (refreshGlass) lgController.updateSurface(toolbar, undefined, true);
     }
 
     function setMode(entry: Annotation | null) {
@@ -717,6 +565,9 @@ export default defineContentScript({
     document.addEventListener('selectionchange', showSelection);
     document.addEventListener('click', onDocumentClick);
     window.addEventListener('scroll', onScroll, { passive: true });
+    ctx.addEventListener(window, 'scrollend', () => {
+      if (!toolbar.hidden) lgController.updateSurface(toolbar, undefined, true);
+    });
     window.addEventListener('keydown', onKeyDown);
     ctx.addEventListener(window, 'wxt:locationchange', () => { lastHref = location.href; void refresh(); });
     const observer = new MutationObserver(mutations => {

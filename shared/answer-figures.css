@@ -75,10 +75,6 @@
   line-height: 1.68;
   color: var(--ink-secondary);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .answer-steps details[open] .step-detail { animation: step-in 180ms ease-out; }
-  @keyframes step-in { from { opacity: 0; transform: translateY(-3px); } }
-}
 .answer-data-scroll { overflow-x: auto; border-radius: inherit; }
 .markdown table.answer-data-table {
   border-collapse: collapse;

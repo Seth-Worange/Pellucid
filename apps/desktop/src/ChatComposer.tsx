@@ -1,6 +1,7 @@
+import { GenerateImageIcon, ReasoningIcon } from '../../../shared/action-icons.ts';
 import { imageFiles } from '../../../shared/ComposerAttachments.tsx';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, Brain, Check, ChevronDown, Image as ImageIcon, Settings2, Square, WandSparkles } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Image as ImageIcon, Settings2, Square } from 'lucide-react';
 import { isCliProtocol, type AiProtocol, type ModelCapabilities, type ModelOption } from '../../../shared/protocol.ts';
 import { L, type Locale } from './i18n.ts';
 import type { DraggedImagePayload } from './imageUtils.ts';
@@ -192,7 +193,7 @@ export function ChatComposer({
                           {duplicate && <small className="popover-model-id">{m.id}</small>}
                         </div>
                         <div className="popover-model-badges">
-                          {m.capabilities?.reasoning && <span className="model-reasoning" role="img" aria-label={L(locale, '支持思考', 'Supports reasoning')} title={L(locale, '支持思考', 'Supports reasoning')}><Brain size={13} /></span>}
+                          {m.capabilities?.reasoning && <span className="model-reasoning" role="img" aria-label={L(locale, '支持思考', 'Supports reasoning')} title={L(locale, '支持思考', 'Supports reasoning')}><ReasoningIcon size={15} strokeWidth={1.9} /></span>}
                           {m.capabilities?.vision && <span className="model-vision" role="img" aria-label={L(locale, '支持图片', 'Supports images')} title={L(locale, '支持图片', 'Supports images')}><ImageIcon size={13} /></span>}
                         </div>
                         {isSel && <Check size={15} className="popover-check" aria-hidden="true" />}
@@ -223,7 +224,7 @@ export function ChatComposer({
           {onGenerateImage && <button type="button" className="icon-btn sm composer-image"
             aria-pressed={imageMode} aria-label={L(locale, '生成图片', 'Generate image')}
             title={L(locale,'生成图片 · 使用模型额度','Generate image · Uses model quota')}
-            onClick={onGenerateImage}><WandSparkles size={16}/></button>}
+            onClick={onGenerateImage}><GenerateImageIcon size={16}/></button>}
           {usage!==undefined && <CliUsageButton key={hubStatus.aiProtocol + ':' + activeModel}
             active={active} cli={isCliProtocol(hubStatus.aiProtocol)} refresh={models.refreshUsage}
             usage={usage} locale={locale} streaming={streaming} model={modelLabel}/>}

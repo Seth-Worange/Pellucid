@@ -499,7 +499,7 @@ export class LiquidGlassController {
   private readonly mq?: MediaQueryList;
   private readonly onMqChange?: () => void;
   private readonly supported: boolean;
-  private readonly solid = window.matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)');
+  private readonly solid = window.matchMedia('(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)');
   private readonly refreshMaterial = () => this.refreshAll();
   private readonly onToggle = (event: Event) => {
     const el = event.target;

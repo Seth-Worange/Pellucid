@@ -1,5 +1,6 @@
+import { CollectionResearchIcon } from '../../../shared/action-icons.ts';
 import { lazy, Suspense, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Ellipsis, Folder, FolderMinus, FolderPlus, FolderInput, Pencil, PenLine, ListPlus, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ellipsis, Folder, FolderMinus, FolderPlus, FolderInput, Pencil, PenLine, ListPlus } from 'lucide-react';
 import { childOf, collectionLimit, leafOf, parentOf, planCollectionChange, separator, validPath, within } from '../../../shared/collections.ts';
 import { L, type Locale } from './i18n.ts';
 import type { useLibraryDrop } from './library-drop.ts';
@@ -113,7 +114,7 @@ export function CollectionTree({paths,active,locale,select,add,research,note,dro
     }}>
       <button type="button" onClick={()=>begin('create')}><FolderPlus size={15}/>{child}</button>
       <button type="button" onClick={()=>note(target)}><PenLine size={15}/>{tr('新建笔记','New note')}</button>
-      <button type="button" onClick={()=>research(target)}><Sparkles size={15}/>{tr('合集研究','Collection research')}</button>
+      <button type="button" onClick={()=>research(target)}><CollectionResearchIcon size={16} strokeWidth={1.85} />{tr('合集研究','Collection research')}</button>
       <button type="button" onClick={()=>add(target)}><ListPlus size={15}/>{tr('添加到此合集','Add items here')}</button>
       <hr/>
       <button type="button" onClick={()=>begin('rename')}><Pencil size={15}/>{rename}</button>

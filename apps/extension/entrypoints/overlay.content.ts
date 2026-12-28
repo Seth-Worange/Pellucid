@@ -84,15 +84,18 @@ export default defineContentScript({
         z-index: 2147483646;
         display: flex;
         border-radius: 21px;
-        --panel-paper: #f7f8fa;
+        --panel-paper: light-dark(#f7f8fa, #151618);
+        --panel-edge: light-dark(rgba(15,23,42,.10), rgba(0,0,0,.4));
+        --panel-cast: light-dark(rgba(15,23,42,.18), rgba(0,0,0,.30));
+        --panel-shadow: light-dark(rgba(15,23,42,.24), rgba(0,0,0,.38));
         --panel-blur: 2px;
         --panel-tint: 64%;
         color-scheme: light dark;
         background: linear-gradient(transparent 90px, var(--panel-paper) 128px);
         box-shadow:
-          0 0 0 0.5px rgba(15, 23, 42, 0.10),
-          0 12px 32px -4px rgba(15, 23, 42, 0.18),
-          0 28px 68px -12px rgba(15, 23, 42, 0.24);
+          0 0 0 .5px var(--panel-edge),
+          0 12px 32px -4px var(--panel-cast),
+          0 28px 68px -12px var(--panel-shadow);
         transform: translate3d(calc(100% + 28px), 0, 0);
         opacity: 0;
         pointer-events: none;
@@ -130,7 +133,7 @@ export default defineContentScript({
         border-radius: inherit;
         pointer-events: none;
         background: linear-gradient(transparent 34%, var(--panel-paper) 93%),
-          color-mix(in srgb, var(--panel-paper) var(--panel-tint), transparent);
+          color-mix(in srgb, var(--panel-paper) var(--panel-tint), light-dark(transparent, rgb(20 21 23 / 56%)));
         /* Do not resample a displacement map over a moving page. */
         backdrop-filter: blur(var(--panel-blur)) saturate(135%);
       }
@@ -148,7 +151,8 @@ export default defineContentScript({
         inset: 0;
         border-radius: inherit;
         padding: 1px;
-        background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.45) 26%, rgba(15, 23, 42, 0.08) 54%, rgba(255, 255, 255, 0.65) 100%);
+        background: linear-gradient(135deg, light-dark(#fffffff5, #ffffff38), light-dark(#ffffff73, #ffffff10) 26%,
+          light-dark(#0f172a14, #ffffff04) 54%, light-dark(#ffffffa6, #ffffff1c));
         -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         -webkit-mask-composite: xor;
@@ -182,7 +186,7 @@ export default defineContentScript({
         height: 44px;
         transform: translateY(-50%);
         border-radius: 999px;
-        background: rgba(15, 23, 42, 0.22);
+        background: light-dark(rgba(15, 23, 42, .22), rgba(255, 255, 255, .24));
         opacity: 0;
         transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
       }
@@ -219,35 +223,7 @@ export default defineContentScript({
       .ext-tooltip[hidden] {
         display: none;
       }
-      .drawer[data-theme='dark'] {
-        --panel-paper: #111111;
-        box-shadow:
-          0 0 0 0.5px rgba(0, 0, 0, 0.62),
-          0 14px 36px -4px rgba(0, 0, 0, 0.54),
-          0 32px 76px -12px rgba(0, 0, 0, 0.68);
-      }
-      .drawer[data-theme='dark']::before {
-        background: linear-gradient(135deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0.14) 26%, rgba(255, 255, 255, 0.03) 54%, rgba(255, 255, 255, 0.24) 100%);
-      }
-      .drawer[data-theme='dark'] .resize-handle::after {
-        background: rgba(255, 255, 255, 0.24);
-      }
-      @media (prefers-color-scheme: dark) {
-        .drawer:not([data-theme='light']) {
-          --panel-paper: #111111;
-          box-shadow:
-            0 0 0 0.5px rgba(0, 0, 0, 0.62),
-            0 14px 36px -4px rgba(0, 0, 0, 0.54),
-            0 32px 76px -12px rgba(0, 0, 0, 0.68);
-        }
-        .drawer:not([data-theme='light'])::before {
-          background: linear-gradient(135deg, rgba(255, 255, 255, 0.40) 0%, rgba(255, 255, 255, 0.14) 26%, rgba(255, 255, 255, 0.03) 54%, rgba(255, 255, 255, 0.24) 100%);
-        }
-        .drawer:not([data-theme='light']) .resize-handle::after {
-          background: rgba(255, 255, 255, 0.24);
-        }
-      }
-      @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      @media (prefers-contrast: more), (prefers-reduced-transparency: reduce), (forced-colors: active) {
         .panel-glass, .ext-tooltip { backdrop-filter: none; background: var(--panel-paper); }
       }
       @media (prefers-reduced-motion: reduce) {

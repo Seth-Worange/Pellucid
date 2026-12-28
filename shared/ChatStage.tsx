@@ -2,23 +2,27 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from
 import { ArrowDown } from 'lucide-react';
 import { activateTurnTick, firstVisibleTurn, questionIndex, syncTurnRail, type NavTurn } from './chat-navigation.ts';
 import type { useChatScroll } from './use-chat-scroll.ts';
+import { StepHistory } from './step-disclosure.tsx';
+import { chatSubject } from './chat-attachments.ts';
+import type { Question } from './protocol.ts';
 
 type Scroll = ReturnType<typeof useChatScroll>;
 type Questions = {
   turns: readonly NavTurn[];
-  pending?: string;
-  replacing?: string;
+  pending?: Pick<Question, 'id' | 'question' | 'selection' | 'replaceTurnId'>;
   locale?: 'zh' | 'en';
 };
 
-export function ChatStage({ scroll, children, turns, pending, replacing, locale }: Questions & {
+export function ChatStage({ scroll, children, turns, pending, locale }: Questions & {
   scroll: Scroll; children: ReactNode;
 }) {
   const { bodyRef, body, jumpRef, showJump, jump, jumpToTurn } = scroll;
-  const items = useMemo(() => questionIndex(turns, pending, replacing), [turns, pending, replacing]);
+  const items = useMemo(() => questionIndex(turns, pending && chatSubject(pending), pending?.replaceTurnId), [turns, pending]);
   const indexed = items.length >= 2;
   return <div className="chat-stage" data-indexed={indexed || undefined}>
-    <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">{children}</div></div>
+    <div className="chat-stream"><div ref={bodyRef} className="chat-stream-content">
+      <StepHistory turns={turns} pendingId={pending?.replaceTurnId ?? pending?.id}>{children}</StepHistory>
+    </div></div>
     {indexed && body && <TurnRail items={items} en={locale === 'en'} body={body} jumpToTurn={jumpToTurn}/>}
     <button ref={jumpRef} type="button" data-liquid-glass="chip" className="chat-scroll-bottom-btn"
       data-visible={showJump} disabled={!showJump} onClick={jump}

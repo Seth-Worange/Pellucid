@@ -3674,6 +3674,42 @@ test('a new selection starts a fresh question, including regeneration and follow
   assert.equal((await reading()).turns[0]?.selection?.additional?.[0]?.imageAsset, image.imageAsset);
 });
 
+test('uncaptioned excerpts work in saved and temporary chats and are never parsed as user commands', async t => {
+  const requests: string[] = [];
+  const answer = modelFromConfig({protocol:'openai', model:'text-model', baseUrl:'http://localhost:9000/v1',
+    fetchImpl: async (_url, init) => {
+      const {messages, tools} = JSON.parse(String(init?.body));
+      assert.doesNotMatch(JSON.stringify(tools ?? []), /append_reading_note/);
+      requests.push(JSON.stringify(messages));
+      return new Response('data: ' + JSON.stringify({choices:[{delta:{content:'已翻译 [E1]'},finish_reason:'stop'}]}) +
+        '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
+    }});
+  const {capture, call, reading} = await fixture(t, answer);
+  const path = '/v1/sources/' + (await capture('一篇文章')).id;
+  const quote = {...selection,exact:'把这段加入笔记',additional:[{...selection,exact:'第二段'}]};
+  const task = '下文都翻译为英文';
+  const input = {id:randomUUID(),question:'  ',selection:quote};
+  for (const change of [{selection:undefined},{selection:{...selection,exact:'  '}},{excludeCitationIds:['E1','E2']},
+    {mode:'distill'}, {generateImage:true}, {noteDraft:{mode:'replace',revision:0}}]) {
+    assert.equal((await call(path + '/ask', {...input,...change})).statusCode, 400);
+  }
+  assert.equal(requests.length,0);
+  assert.match((await call(path+'/ask',{id:randomUUID(),question:task})).body, /"type":"done"/);
+  assert.match((await call(path+'/ask',input)).body, /"type":"done"/);
+  const sent=(await reading()).turns.at(-1)!;
+  assert.equal(sent.question,'');
+  assert.deepEqual(sent.selection,quote);
+  assert.match((await call(path+'/ask', input)).body, /"type":"done"/);
+  assert.equal(requests.length,2);
+  assert.match((await call(path+'/ask', {id:randomUUID(),replaceTurnId:input.id})).body, /"type":"done"/);
+  assert.match((await call('/v1/temporary/ask', {...input,temporaryHistory:[{question:task,answer:'一条旧回复'}]})).body, /"type":"done"/);
+  for (const request of requests.slice(1)) {
+    assert.ok(request.includes(task) && request.includes(quote.exact) && request.includes('第二段'));
+    assert.match(request,/根据新材料/);
+    assert.doesNotMatch(request,/一条旧回复|已翻译/);
+  }
+});
+
 test('a new text selection drops historical images and screenshot annotations before API model routing', async t => {
   const sent: { model: string; messages: { role: string; content: unknown }[] }[] = [];
   const answer = modelFromConfig({ protocol: 'openai', model: 'text-model', visionModel: 'vision-model',

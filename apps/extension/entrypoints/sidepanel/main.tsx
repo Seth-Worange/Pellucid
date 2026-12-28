@@ -2,7 +2,7 @@ import { PanelImages, usePanelImages } from '../../lib/panel-attachments';
 import { createPanelDrafts } from '../../lib/panel-drafts';
 import { AttachImages, ComposerAttachments, imageFiles } from '../../../../shared/ComposerAttachments.tsx';
 import { useChatAttachments } from '../../../../shared/use-chat-attachments.ts';
-import { attachmentKey, attachments, imageQuestion, matchesSelectionPage, temporaryHistory } from '../../../../shared/chat-attachments.ts';
+import { attachmentKey, attachments, chatSubject, hasChatContent, matchesSelectionPage, temporaryHistory } from '../../../../shared/chat-attachments.ts';
 import { allowAllSites, allowSite, attachReader, readerAccess } from '../../lib/reader-access';
 import { ReasoningMenu } from '../../../../shared/ReasoningMenu.tsx';
 import { chatModelOptions } from '../../../../shared/chat-model.ts';
@@ -36,7 +36,7 @@ import { createRoot } from 'react-dom/client';
 import {
   ArrowLeft, ArrowUp, ArrowUpRight, Bookmark, Check, ChevronDown, ChevronLeft, ChevronRight, Copy,
   ExternalLink, Eye, FileText, Highlighter, Layers, Library, ListPlus, MapPin, MessageSquare,
-  Monitor, Moon, PanelRight, Pencil, PenLine, RefreshCw, Search, Settings2, Sparkles, Square, Sun, Trash2, X,
+  Monitor, Moon, PanelRight, Pencil, PenLine, RefreshCw, Search, Settings2, Sparkle, Square, Sun, Trash2, X,
 } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
@@ -770,9 +770,8 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     draftQuestion.current = text;
     displayQuestion(text);
   }
-  const [pendingQuestion, setPendingQuestion] = useState('');
-  const [replacingTurnId, setReplacingTurnId] = useState<string>();
-  const [pendingSelection, setPendingSelection] = useState<ChatSelection>();
+  const [pendingTurn, setPendingTurn] = useState<Question>();
+  const { question: pendingQuestion = '', selection: pendingSelection, replaceTurnId: replacingTurnId } = pendingTurn ?? {};
   const [askStatus, setAskStatus] = useState('');
   const [preview] = useState(createChatPreview);
   useEffect(() => { preview.finish(); }, [preview, reading?.source.id]);
@@ -798,7 +797,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     attach(() => images.preview(file));
     chatInputRef.current?.focus();
   };
-  const canSend = !attaching && Boolean(question.trim() || imageQuestion(selection));
+  const canSend = !attaching && hasChatContent(question, selection);
   const chatActive = visible && (quick || section === 'questions');
   const scroll = useChatScroll(chatActive, Boolean(replacingTurnId));
 
@@ -953,7 +952,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       const sid = turn.sessionId ?? '';
       if (!labels.has(sid)) {
         order.push(sid);
-        const snippet = turn.question.replace(/\s+/g, ' ').trim();
+        const snippet = chatSubject(turn).replace(/\s+/g, ' ').trim();
         labels.set(sid, snippet.length > 22 ? snippet.slice(0, 22) + '…' : snippet || (sid ? '新对话' : '默认对话'));
       }
     }
@@ -1096,9 +1095,9 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
     revision?: Pick<Question, 'replaceTurnId' | 'sessionId' | 'presentation' | 'sceneSource'>) {
     const usedSelection = overrideText !== undefined ? overrideSelection : selection;
     const sentAt = deliveredAt.current;
-    const clean = (overrideText ?? question).trim() || imageQuestion(usedSelection);
+    const clean = (overrideText ?? question).trim();
     const askedSourceId = reading?.source.id;
-    if (attaching || chatBusy || pendingStream.current || !clean || !ai || (!quick && !askedSourceId)) return;
+    if (attaching || chatBusy || pendingStream.current || !hasChatContent(clean, usedSelection) || !ai || (!quick && !askedSourceId)) return;
     if (quick) setTemporary(true);
     const input: Question = {
       id: crypto.randomUUID(),
@@ -1116,9 +1115,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       setQuestion('');
       setSelection(undefined);
     }
-    setReplacingTurnId(revision?.replaceTurnId);
-    setPendingQuestion(clean);
-    setPendingSelection(usedSelection);
+    setPendingTurn(input);
     setError('');
     setNotice('');
     void (async () => {
@@ -1189,9 +1186,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
       } finally {
         pendingStream.current = null;
         setAskStatus('');
-        setPendingQuestion('');
-        setReplacingTurnId(undefined);
-        setPendingSelection(undefined);
+        setPendingTurn(undefined);
         preview.finish(!finished && !controller.signal.aborted);
       }
     })();
@@ -1362,7 +1357,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
   const replacementSelection = replacingTurnId ? pendingSelection : undefined;
   const history = useMemo(() => visibleTurns.map((turn, index) => {
     const replacing = replacingTurnId === turn.id;
-    return <ChatTurnSlot key={turn.id} observe={observeTurn} question={turn.question} searchable={turn}
+    return <ChatTurnSlot key={turn.id} observe={observeTurn} turn={turn} searchable={turn}
       defer={index < visibleTurns.length - 2 && !replacing && targetTurnId !== turn.id}>
       {replacing
         ? <PanelLiveReply active={replacementActive} preview={preview} streaming pendingQuestion={turn.question}
@@ -1553,11 +1548,10 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                 </div>
               )}
 
-              <ChatStage scroll={scroll} turns={visibleTurns} replacing={replacingTurnId}
-                pending={streaming ? pendingQuestion : undefined}>
+              <ChatStage scroll={scroll} turns={visibleTurns} pending={pendingTurn}>
                   {!ai && (
                     <div className="empty-inline">
-                      <Sparkles size={19} strokeWidth={1.6} aria-hidden />
+                      <Sparkle size={19} strokeWidth={1.6} aria-hidden />
                       <p className="muted">请在桌面端设置中配置 AI 模型以启用问答</p>
                     </div>
                   )}
@@ -1613,7 +1607,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                       aria-label="提问输入框"
                       rows={1}
                       maxLength={4000}
-                      placeholder={selection ? '围绕这些内容提问…' : quick ? '发送临时消息…' : '针对当前资料提问…'}
+                      placeholder={selection ? '直接发送，或补充问题…' : quick ? '发送临时消息…' : '针对当前资料提问…'}
                       value={question}
                       disabled={busy && !streaming}
                       onChange={event => setQuestion(event.target.value)}
@@ -1682,7 +1676,7 @@ function ReadingPanel({ page, pinned, visible, token, ai, model, modelPicker, re
                         disabled={busy || !canEditNote || !!noteView.conflict}
                         onClick={() => prepareNote()}
                       >
-                        <Sparkles size={13} /> {note.trim() ? '更新笔记' : '生成阅读笔记'}
+                        <Sparkle size={16} /> {note.trim() ? '更新笔记' : '生成阅读笔记'}
                       </button>
                     ) : null}
                   </header>
@@ -2078,7 +2072,7 @@ const AnnotationCard = memo(function AnnotationCard({
         </button>
         {canAsk && (
           <button type="button" className="icon-btn xs" disabled={busy} title="围绕此段问 AI" aria-label="围绕此段问 AI" onClick={onAsk}>
-            <Sparkles size={13} strokeWidth={1.8} />
+            <Sparkle size={16} strokeWidth={1.8} />
           </button>
         )}
         {canLocate && (
@@ -2136,7 +2130,7 @@ const ChatTurnCard = memo(function ChatTurnCard({
     <div className="chat-user-row">
       <div className="chat-user-stack">
         <QuestionSelection selection={turn.selection} renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片"/>}/>
-        <ChatPassage className="chat-user-bubble" turn={turn} part="question">{turn.question}</ChatPassage>
+        {turn.question && <ChatPassage className="chat-user-bubble" turn={turn} part="question">{turn.question}</ChatPassage>}
       </div>
     </div>
 
@@ -2391,11 +2385,11 @@ const PanelLiveReply = memo(function PanelLiveReply({ active, preview, streaming
   const { text: partial, thinking: partialThinking } = useSyncExternalStore(active ? preview.subscribe : pausedSubscription, preview.getSnapshot);
   if (!streaming && !partial && !partialThinking) return null;
   return <div className="chat-turn">
-    {pendingQuestion && (
+    {(pendingQuestion || pendingSelection) && (
       <div className="chat-user-row">
         <div className="chat-user-stack">
           <QuestionSelection selection={pendingSelection} renderImage={asset => <PanelAssetImage asset={asset} token={token} alt="提问图片"/>}/>
-          <div className="chat-user-bubble">{pendingQuestion}</div>
+          {pendingQuestion && <div className="chat-user-bubble">{pendingQuestion}</div>}
         </div>
       </div>
     )}
