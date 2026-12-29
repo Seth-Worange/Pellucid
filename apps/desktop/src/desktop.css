@@ -1485,22 +1485,10 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
   box-shadow: 0 0 0 3px rgba(43, 136, 235, 0.16);
 }
 .field-title { font-size: 0.9643rem; font-weight: 600; color: var(--ink); }
-.field-title-row { display: inline-flex; align-items: center; gap: 6px; }
-.info-tip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ink-muted);
-  cursor: help;
-  border-radius: 50%;
-  transition: color var(--dur-fast) var(--ease);
-}
-.info-tip:hover { color: var(--ink); }
-.info-tip:focus-visible {
-  color: var(--ink);
-  outline: 2px solid var(--sky);
-  outline-offset: 2px;
-}
+.field-title-row { display: inline-flex; align-items: center; gap: 3px; }
+.info-tip { display: inline-flex; flex: none; align-items: center; vertical-align: middle; }
+.info-tip button.icon-btn { color: var(--ink-muted); cursor: help; border-radius: 50%; }
+.info-tip button.icon-btn:focus-visible { color: var(--ink); }
 .field-hint { font-size: 0.8571rem; color: var(--ink-muted); line-height: 1.45; }
 .field-block { display: grid; min-width: 0; gap: 6px; font-size: var(--type-ui); font-weight: 500; }
 .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 12px; }
@@ -1575,10 +1563,10 @@ button.reference { display: inline-flex; min-height: 20px; padding: 0 6px; margi
 .badge-soft { padding: 1px 6px; border-radius: 5px; background: var(--track); color: var(--ink-muted); font-size: 0.75rem; }
 
 .cli-banner {
-  display: flex; align-items: flex-start; gap: 12px;
+  display: flex; align-items: center; gap: 12px;
   border-color: rgba(40, 169, 110, 0.35); background: rgba(40, 169, 110, 0.08);
 }
-.cli-banner svg { color: var(--positive); flex-shrink: 0; margin-top: 2px; }
+.cli-banner > svg { color: var(--positive); flex-shrink: 0; }
 .protocol-hint {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 9px 12px; border-radius: 10px; font-size: 0.8929rem;
@@ -3691,7 +3679,7 @@ button.source-open, button.source-open:hover:not(:disabled) {
 /* Optical contours along the margins of the reading desk. */
 .home-workspace {
   --desk-ink: color-mix(in srgb, #709c8d 56%, var(--ink));
-  --desk-rule: color-mix(in srgb, var(--desk-ink) 18%, transparent);
+  --desk-rule: color-mix(in srgb, var(--desk-ink) 16%, transparent);
   position: relative; isolation: isolate; container: reading-desk / inline-size;
   background:
     radial-gradient(ellipse 50% 245px at 86% 0, color-mix(in srgb, var(--sky) 8%, transparent), transparent),
@@ -3702,13 +3690,17 @@ button.source-open, button.source-open:hover:not(:disabled) {
   content: ''; position: absolute; z-index: -1; inset-inline-end: 0; pointer-events: none;
   width: min(65%, 720px); height: 220px;
   background: repeating-radial-gradient(ellipse 85% 160% at 95% -85%, transparent 0 17px, var(--desk-rule) 17.5px 18px, transparent 18.5px 24px);
-  mask-image: linear-gradient(108deg, transparent 3%, #000 62%);
+  mask-image: radial-gradient(ellipse 100% 100% at 100% 0, #000 24%, transparent);
 }
 .home-workspace::before { top: 0; }
 .home-workspace::after {
   bottom: 0; height: 24%; opacity: .65;
   background: repeating-radial-gradient(ellipse 120% 180% at 106% 210%, transparent 0 21px, var(--desk-rule) 21.5px 22px, transparent 22.5px 26px);
-  mask-image: linear-gradient(135deg, transparent 25%, #000 90%);
+  mask-image: radial-gradient(ellipse 100% 100% at 100% 100%, #000 14%, transparent);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .home-workspace { background-image: none; }
+  .home-workspace::before, .home-workspace::after { content: none; }
 }
 .app-shell[data-locale='zh'] .home-header h1 { letter-spacing: normal; }
 .home-capture-card { background: var(--card-bg); padding: 16px 18px; }

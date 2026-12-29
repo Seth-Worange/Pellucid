@@ -485,7 +485,12 @@ type ReasoningProfile = {
 };
 
 export function reasoningProfile(protocol: AiProtocol | undefined, model: string): ReasoningProfile | undefined {
-  const id = model.toLowerCase().split('/').at(-1) ?? '';
+  // Relay group labels are presentation metadata. Never rewrite the ID sent to the server.
+  const raw = model.trim().toLowerCase().split('/').at(-1) ?? '';
+  const id = protocol === 'openai' || protocol === 'openai-responses'
+    ? raw.replace(/^(?:(?:\[[^\]]{1,48}\]|【[^】]{1,48}】)\s*|openai:)+/, '')
+      .replace(/(?:\s*(?:\[[^\]]{1,48}\]|【[^】]{1,48}】)|:(?:free|online|extended))$/, '')
+    : raw;
   if ((protocol === 'openai' || protocol === 'openai-responses') && /^deepseek-v4(?:\.1)?-(?:flash|pro)(?:-|$)/.test(id)) {
     return { kind: 'deepseek', levels: ['off', 'low', 'high', 'max'] };
   }
@@ -525,7 +530,9 @@ export function reasoningProfile(protocol: AiProtocol | undefined, model: string
       levels = id.includes('codex') ? [...STANDARD_EFFORTS, 'xhigh'] : ['off', ...STANDARD_EFFORTS, 'xhigh'];
     }
     if (/^gpt-5\.5(?:-20\d\d-|$)/.test(id)) levels = ['off', ...STANDARD_EFFORTS, 'xhigh'];
-    if (/^gpt-6(?:\.[12])?-(?:astra|sol|terra|luna)(?:-|$)/.test(id) || /^gpt-5\.6-luna(?:-|$)/.test(id)) {
+    if (/^gpt-5\.[24]-pro(?:-20\d\d-|$)/.test(id)) levels = ['medium', 'high', 'xhigh'];
+    if (/^gpt-5\.6(?:-(?:luna|sol|terra))?(?:-20\d\d-|$)/.test(id)) levels = ['off', ...STANDARD_EFFORTS, 'xhigh', 'max'];
+    if (/^gpt-6(?:\.[12])?-(?:astra|sol|terra|luna)(?:-|$)/.test(id) || /^gpt-6\.3-astra(?:-|$)/.test(id)) {
       levels = [...STANDARD_EFFORTS, 'xhigh', 'max'];
       if (/^gpt-6(?:\.1-terra|-luna)(?:-|$)/.test(id)) levels = ['off', ...levels];
     }
@@ -533,9 +540,23 @@ export function reasoningProfile(protocol: AiProtocol | undefined, model: string
   }
 }
 
-export interface ModelCapabilities {
-  reasoning?: boolean;
+export interface ModelReasoning {
   reasoningEfforts?: ReasoningEffort[];
+  compatibleReasoning?: boolean;
+}
+
+export function reasoningLevels(protocol: AiProtocol | undefined, model: string, caps?: ModelCapabilities) {
+  // An explicit empty list also matters. A model may reason without accepting an effort parameter.
+  const advertised = caps?.reasoningEfforts;
+  if (advertised) return REASONING_EFFORTS.filter(level => level !== 'auto' && advertised.includes(level));
+  if (caps?.reasoning === false && !caps.compatibleReasoning) return;
+  const profile = reasoningProfile(protocol, model);
+  if (profile) return profile.levels;
+  if (caps?.compatibleReasoning && (protocol === 'openai' || protocol === 'openai-responses')) return STANDARD_EFFORTS;
+}
+
+export interface ModelCapabilities extends ModelReasoning {
+  reasoning?: boolean;
   vision?: boolean;
   pdf?: boolean;
   tools?: boolean;
@@ -616,6 +637,7 @@ export interface HubSettingsView {
   aiModel: string;
   aiVisionModel: string;
   aiFavoriteModels: ModelOption[];
+  aiModelReasoning?: ModelReasoning;
   aiOpenCodeModels?: import('./opencode.ts').OpenCodeModel[];
   aiReasoningEffort: ReasoningEffort;
   hasAiKey: boolean;
@@ -646,6 +668,7 @@ export interface HubSettingsPatch {
   aiFavoriteModels?: ModelOption[];
   aiReasoningEffort?: ReasoningEffort;
   aiModelContextWindow?: number | null;
+  aiModelReasoning?: ModelReasoning | null;
   aiKey?: string;
   vault?: string;
   typoraDirectory?: string;

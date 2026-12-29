@@ -212,12 +212,15 @@ const drawingEdit = z.object({
 });
 const publishNote = z.object({ revision: z.number().int().positive() });
 const aiProtocol = z.enum(AI_PROTOCOLS);
+const modelReasoning = z.object({
+  reasoningEfforts: z.array(reasoningEffort).max(REASONING_EFFORTS.length).optional(),
+  compatibleReasoning: z.boolean().optional(),
+});
 const modelOptionSchema = z.object({
   id: z.string().trim().min(1).max(160),
   label: z.string().max(160).optional(),
-  capabilities: z.object({
+  capabilities: modelReasoning.extend({
     reasoning: z.boolean().optional(),
-    reasoningEfforts: z.array(reasoningEffort).optional(),
     vision: z.boolean().optional(),
     pdf: z.boolean().optional(),
     tools: z.boolean().optional(),
@@ -243,6 +246,7 @@ const settingsPatch = z.object({
   aiReasoningEffort: reasoningEffort.optional(),
   aiKey: z.string().max(512).optional(),
   aiModelContextWindow: z.number().int().positive().nullable().optional(),
+  aiModelReasoning: modelReasoning.nullable().optional(),
   vault: z.string().max(2_048).optional(),
   typoraDirectory: z.string().max(2_048).optional(),
   noteDestination: z.enum(NOTE_DESTINATIONS).optional(),
@@ -361,7 +365,7 @@ export function createHub(options: HubOptions) {
         return { ...organizerContext(store, reading, input, maxChars), maxChars };
       }
       const context = input.mode === 'synthesize' && input.organizer?.readingNote
-        ? readingNoteContext(store, reading, input, maxChars)
+        ? readingNoteContext(store, reading, input, maxChars, !isCliProtocol(runtime.protocol) || runtime.protocol === 'codex-cli')
         : prepareContext(store, reading, input, Math.max(0, maxChars - reserve), undefined, document, hasImage);
       return { context, maxChars, materials: undefined };
     }

@@ -5,16 +5,17 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   AlertCircle, Cable, Check, ChevronDown, Cpu, Eye, FileOutput, FileText, FolderOpen,
-  Globe, Image as ImageIcon, Info, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkle, Star, Terminal, Type, X, Zap,
+  Globe, Image as ImageIcon, Layers, Monitor, Paintbrush, Palette, Plus, RotateCcw, Search, Sparkle, Star, Terminal, Type, X, Zap,
 } from 'lucide-react';
 import type {
   TranslatorProvider, AiProtocol, HubSettingsPatch, HubSettingsView, HubStatus, LocalAiProvider, ModelCapabilities, ModelOption, NoteDestination, ReasoningEffort, WebSearchProvider,
 } from '../../../shared/protocol.ts';
-import { CLI_PROVIDER_LABELS, HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
+import { CLI_PROVIDER_LABELS, HUB_URL, PREVIEW_HUB_URL, REASONING_LABELS, WEB_TRANSLATORS, isCliProtocol, reasoningLevels, reasoningProfile, translatorNeedsKey } from '../../../shared/protocol.ts';
 import { WEB_TRANSLATOR_NAMES } from '../../../shared/translation-web.ts';
 import { openCodeBase, openCodePlan, sameOpenCodeService, type OpenCodeCatalog, type OpenCodePlan } from '../../../shared/opencode.ts';
 import { CustomSelect } from '../../../shared/CustomSelect.tsx';
 import { ExtensionSetup } from './ExtensionSetup.tsx';
+import { InfoTip } from './InfoTip.tsx';
 import { UserGuide } from './UserGuide.tsx';
 import { UpdateSettings, useUpdateGuard } from './Updates.tsx';
 import { BookOpenCheck, CircleHelp, CircleUserRound, Cloud, HardDrive, Keyboard } from 'lucide-react';
@@ -291,9 +292,7 @@ export function SettingsModal({
   const selectedEntry = available?.find(m => m.id === aiModel.trim());
   const visibleFavorites = available ? aiFavoriteModels.flatMap(f => available.find(m => m.id === f.id) ?? []) : aiFavoriteModels;
   const picker = useRef<HTMLDivElement>(null);
-  const currentCaps = models.find(model => model.id === aiModel.trim())?.capabilities
-    ?? (status.aiProtocol === aiProtocol && status.aiModel === aiModel.trim() ? status.aiModelCapabilities : undefined);
-  const effortLevels = currentCaps?.reasoningEfforts ?? reasoningProfile(selectedEntry?.protocol ?? aiProtocol, aiModel.trim())?.levels;
+  const [compatibility, setCompatibility] = useState(() => new Map<string, boolean>());
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
   const [modelLimit, setModelLimit] = useState(120);
@@ -323,6 +322,7 @@ export function SettingsModal({
     setLoadingModels(false);
     setCatalog(undefined);
     setCatalogPlan(configuredPlan ?? 'opencode');
+    setCompatibility(new Map());
     setModels(undefined);
     setModelPickerOpen(false);
     setCapHover(null);
@@ -350,6 +350,7 @@ export function SettingsModal({
     setAiBaseUrl(settings.aiBaseUrl);
     setManualConnection(!openCodePlan(settings.aiBaseUrl));
     setSavedSettings(settings);
+    setCompatibility(new Map());
     setAiModel(settings.aiModel);
     setAiVisionModel(settings.aiVisionModel);
     setAiFavoriteModels(settings.aiFavoriteModels ?? []);
@@ -524,26 +525,33 @@ export function SettingsModal({
   const isCliMode = isCliProtocol(aiProtocol);
   const textOnlyCli = isCliMode && aiProtocol !== 'codex-cli';
   const endpointChanged = !isCliMode && !sameOpenCodeService(aiBaseUrl, savedBaseUrl) && aiBaseUrl.trim().replace(/\/+$/, '') !== savedBaseUrl.trim().replace(/\/+$/, '');
-  function modelWindowPatch() {
+  const serviceChanged = endpointChanged || clearAiKey || !!aiKey.trim() || aiProtocol !== savedSettings?.aiProtocol;
+  const modelId = aiModel.trim();
+  const manualEffort = !configuredPlan && (aiProtocol === 'openai' || aiProtocol === 'openai-responses');
+  function modelSettings(id: string) {
+    const listed = !clearAiKey ? manualModels?.find(m => m.id === id)?.capabilities : undefined;
+    const old = !serviceChanged ? savedSettings?.aiFavoriteModels?.find(m => m.id === id)?.capabilities : undefined;
+    const previous = !serviceChanged && id === savedSettings?.aiModel ? savedSettings.aiModelReasoning ?? old : old;
+    const reasoningEfforts = (listed ?? previous)?.reasoningEfforts;
+    const compatibleReasoning = manualEffort && !reasoningEfforts && !reasoningProfile(aiProtocol, id)
+      && (compatibility.get(id) ?? previous?.compatibleReasoning);
+    const reasoning = reasoningEfforts ? { reasoningEfforts } : compatibleReasoning ? { compatibleReasoning } : null;
+    const capabilities = listed || old || reasoning
+      ? { ...(listed ?? old), reasoningEfforts, compatibleReasoning: compatibleReasoning || undefined } : undefined;
+    return { reasoning, capabilities };
+  }
+  const primary = modelSettings(modelId);
+  const caps = selectedEntry?.capabilities ?? (isCliMode
+    ? models.find(model => model.id === modelId)?.capabilities ?? (status.aiProtocol === aiProtocol && status.aiModel === modelId ? status.aiModelCapabilities : undefined)
+    : primary.capabilities);
+  const effortLevels = reasoningLevels(selectedEntry?.protocol ?? aiProtocol, modelId, caps);
+  function modelSettingsPatch() {
     if (isCliMode || configuredPlan) return { aiFavoriteModels };
-    const changed = endpointChanged || clearAiKey || !!aiKey.trim() || aiProtocol !== savedSettings?.aiProtocol;
-    const previous = changed ? undefined : savedSettings?.aiFavoriteModels;
-    function listedWindow(id: string, fallback?: ModelOption[]) {
-      if (!id || clearAiKey) return;
-      const item = manualModels?.find(m => m.id === id) ?? fallback?.find(m => m.id === id);
-      const size = item?.capabilities?.contextWindow;
-      return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : undefined;
-    }
-    const id = aiModel.trim();
-    const keepWindow = !manualModels && !changed && id && id === savedSettings?.aiModel;
+    const keepWindow = !manualModels && !serviceChanged && modelId && modelId === savedSettings?.aiModel;
     return {
-      ...(keepWindow ? {} : { aiModelContextWindow: listedWindow(id) ?? null }),
-      // IDs can overlap across services. Never copy another provider's window.
-      aiFavoriteModels: aiFavoriteModels.map(item => {
-        const contextWindow = listedWindow(item.id, previous);
-        if (item.capabilities?.contextWindow === contextWindow) return item;
-        return { ...item, capabilities: { ...item.capabilities, contextWindow } };
-      }),
+      ...(keepWindow ? {} : { aiModelContextWindow: primary.capabilities?.contextWindow ?? null }),
+      aiModelReasoning: primary.reasoning,
+      aiFavoriteModels: aiFavoriteModels.map(({ id, label }) => ({ id, label, capabilities: modelSettings(id).capabilities })),
     };
   }
   const cloudAvailable=hasDesktopBridge && !!status.cloudConfigured;
@@ -928,9 +936,9 @@ export function SettingsModal({
                       ...(!isCliMode ? { aiBaseUrl: group && selectedEntry ? openCodeBase(catalogPlan, selectedEntry.protocol) : aiBaseUrl } : {}),
                       ...(group ? { aiOpenCodeModels: group } : {}),
                       aiModel,
-                      ...modelWindowPatch(),
+                      ...modelSettingsPatch(),
                       aiVisionModel: trimmedVision,
-                      aiReasoningEffort,
+                      aiReasoningEffort: effortLevels?.includes(aiReasoningEffort) ? aiReasoningEffort : 'auto',
                       searchProvider,
                       ...(clearSearchApiKey ? { searchApiKey: '' } : searchApiKey.trim() ? { searchApiKey: searchApiKey.trim() } : {}),
                       ...(!isCliMode
@@ -1218,6 +1226,17 @@ export function SettingsModal({
                       )}
                     </div>}
 
+                    {manualEffort && modelId && !caps?.reasoningEfforts && !reasoningProfile(aiProtocol, modelId) && <div className="setting-row">
+                      <span className="field-title-row">
+                        <label className="field-title" htmlFor="compatible-reasoning">{L(locale, '思考强度兼容模式', 'Reasoning compatibility')}</label>
+                        <InfoTip text={L(locale, '仅当服务支持自定义思考强度时开启。为此模型提供低、中、高三档，默认不传参数。', 'Enable only if the service supports reasoning effort. Adds Low, Medium and High for this model. Default omits the parameter.')} />
+                      </span>
+                      <button id="compatible-reasoning" type="button" role="switch" className="toggle-switch"
+                        aria-checked={!!caps?.compatibleReasoning} onClick={() => {
+                          setCompatibility(prev => new Map(prev).set(modelId, !caps?.compatibleReasoning));
+                          setAiReasoningEffort('auto');
+                        }}><span className="toggle-knob" /></button>
+                    </div>}
                     {group?.length !== 0 && effortLevels && effortLevels.length > 0 && <div className="setting-row">
                       <div className="field-title">{L(locale, '默认思考强度', 'Default Reasoning Effort')}</div>
                       <CustomSelect
@@ -1559,14 +1578,14 @@ export function SettingsModal({
                       onChange={value => { setNoteDestination(value as NoteDestination); setSavedMsg(''); setErrMsg(''); }} />
                   </div>
                   {(noteDestination === 'obsidian' || noteDestination === 'typora') && <div className="settings-card">
-                    <label className="field-block" key={noteDestination}>
+                    <div className="field-block" key={noteDestination}>
                       <span className="field-title-row">
-                        <span className="field-title">{noteDestination === 'obsidian'
-                          ? L(locale, 'Obsidian 笔记库', 'Obsidian vault') : L(locale, 'Typora 导出目录', 'Typora export folder')}</span>
+                        <label className="field-title" htmlFor="note-export-directory">{noteDestination === 'obsidian'
+                          ? L(locale, 'Obsidian 笔记库', 'Obsidian vault') : L(locale, 'Typora 导出目录', 'Typora export folder')}</label>
                         {noteDestination === 'obsidian' && <InfoTip text={L(locale, '选择包含 .obsidian 文件夹的笔记库目录', 'Select the vault folder containing .obsidian')} />}
                       </span>
                       <span className="inline-form">
-                        <input value={noteDestination === 'obsidian' ? vault : typoraDirectory}
+                        <input id="note-export-directory" value={noteDestination === 'obsidian' ? vault : typoraDirectory}
                           onChange={e => (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(e.target.value)} required />
                         {onPickDirectory && <button type="button" onClick={() => void onPickDirectory(
                           noteDestination === 'obsidian'
@@ -1576,7 +1595,7 @@ export function SettingsModal({
                           if (dir) (noteDestination === 'obsidian' ? setVault : setTyporaDirectory)(dir);
                         })}><FolderOpen size={14} /> {L(locale, '选择', 'Browse')}</button>}
                       </span>
-                    </label>
+                    </div>
                   </div>}
 
                   {noteDestination === 'notion' && <div className="settings-card settings-stack">
@@ -1684,14 +1703,6 @@ export function SettingsModal({
         </div>
       </section>
     </div>
-  );
-}
-
-function InfoTip({ text }: { text: string }) {
-  return (
-    <span className="info-tip" title={text} tabIndex={0} role="img" aria-label={text}>
-      <Info size={13} />
-    </span>
   );
 }
 

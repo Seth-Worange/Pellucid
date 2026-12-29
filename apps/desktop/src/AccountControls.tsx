@@ -1,5 +1,5 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { CircleHelp, X } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { X } from 'lucide-react';
 import './account-auth.css';
 import { L, type Locale } from './i18n.ts';
 
@@ -31,36 +31,4 @@ export function AccountDialog({title,description,icon,action,cancel,locale,dange
       </div>
     </div>
   </dialog>;
-}
-
-export function AccountInfo({label,text}:{label:string;text:string}) {
-  const id=useId();
-  const [open,setOpen]=useState(false);
-  const ref=useRef<HTMLSpanElement>(null);
-  useLayoutEffect(()=>{
-    const tip=ref.current;
-    if (!open || !tip) return;
-    const reposition=()=>{
-      const pos=tip.previousElementSibling!.getBoundingClientRect();
-      const x=Math.min(window.innerWidth-tip.offsetWidth-12,Math.max(12,pos.left-16));
-      const y=pos.bottom+tip.offsetHeight+12<window.innerHeight ? pos.bottom+6 : pos.top-tip.offsetHeight-6;
-      tip.style.left=x+'px';
-      tip.style.top=Math.max(6,y)+'px';
-    };
-    tip.showPopover();
-    reposition();
-    window.addEventListener('resize',reposition);
-    window.addEventListener('scroll',reposition,true);
-    return ()=>{
-      tip.hidePopover();
-      window.removeEventListener('resize',reposition);
-      window.removeEventListener('scroll',reposition,true);
-    };
-  },[open]);
-  return <span className="account-info" onMouseEnter={()=>setOpen(true)} onMouseLeave={()=>setOpen(false)}>
-    <button type="button" className="icon-btn sm" aria-label={label} aria-describedby={id} onClick={()=>setOpen(true)}
-      onFocus={()=>setOpen(true)} onBlur={()=>setOpen(false)}
-      onKeyDown={e=>{if(open && e.key==='Escape'){e.stopPropagation();setOpen(false);}}}><CircleHelp size={15}/></button>
-    <span ref={ref} role="tooltip" id={id} popover="manual">{text}</span>
-  </span>;
 }

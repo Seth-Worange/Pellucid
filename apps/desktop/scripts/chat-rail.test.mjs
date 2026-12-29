@@ -47,3 +47,19 @@ test('following and keyboard navigation keep the target clear of both fades', ()
   assert.equal(list.scrollTop, 0);
   assert.deepEqual([...edges], ['data-below']);
 });
+
+test('a compact rail scrolls only enough to clear the fade for both mouse and touch targets', () => {
+  for (const step of [20, 24]) {
+    const { list, reveal, edges } = rail(24, 320, step);
+    reveal(23);
+    assert.deepEqual([...edges], ['data-above']);
+    reveal(6);
+    assert.equal(6 * step - list.scrollTop, 48);
+    assert.equal(edges.size, 2);
+    reveal(18);
+    assert.equal(19 * step - list.scrollTop, list.clientHeight - 48);
+    reveal(0);
+    assert.equal(list.scrollTop, 0);
+    assert.deepEqual([...edges], ['data-below']);
+  }
+});

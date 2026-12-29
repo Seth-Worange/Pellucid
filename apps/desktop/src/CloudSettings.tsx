@@ -7,7 +7,8 @@ import { hubUnavailable } from './hub-client.ts';
 import { adminConsoleUrl, signInErrors, type CloudStatus, type OAuthProvider } from '../../../shared/cloud-sync.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { L, type Locale } from './i18n.ts';
-import { AccountDialog, AccountInfo } from './AccountControls.tsx';
+import { AccountDialog } from './AccountControls.tsx';
+import { InfoTip } from './InfoTip.tsx';
 import { cachedStatus, passwordSaved, rememberStatus } from './account-profile.ts';
 import { AccountCard, formatCloudBytes } from './AccountCard.tsx';
 import { AccountIdentities, AccountLogin, AccountPassword, LoginWindow } from './AccountAuth.tsx';
@@ -308,7 +309,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
         {syncView && status.error !== 'binding' && <section className="settings-card settings-stack sync-options">
           <div className="section-head">
             <strong>{l('资料同步','Library sync')}
-              <AccountInfo label={l('同步内容与隐私','Sync scope and privacy')}
+              <InfoTip label={l('同步内容与隐私','Sync scope and privacy')}
                 text={[timing,scope+l('。Zotero 资料留在本机。','. Zotero stays on this device.'),privacy].join(' ')}/>
             </strong>
             {status.enabled && <button className="ghost" type="button" disabled={waiting} onClick={()=>void run({op:'pause'})}>{l('暂停同步','Pause sync')}</button>}
@@ -327,7 +328,7 @@ function CloudAccountSettings(props:Props | (LoginProps & {view:'login'})) {
             {syncOptions.map(({id,label,value,icon:Icon,set,message})=>
               <div className="section-head" key={id}>
                 <label htmlFor={'sync-'+id}><Icon size={16}/>{label}</label>
-                {id==='chats' && <AccountInfo label={l('跨设备同步问答','Sync conversations across devices')}
+                {id==='chats' && <InfoTip label={l('跨设备同步问答','Sync conversations across devices')}
                   text={l('在每台设备上开启此项，同步资料里的问答和收录。临时对话不保存。继续提问使用当前设备的模型，密钥和模型设置留在本机。',
                     'Enable this on each device to sync conversations and saved answers for your sources. Temporary chats are excluded. Replies use this device’s model. Keys and model settings stay local.')}/>}
                 <button type="button" id={'sync-'+id} role="switch" className="toggle-switch" aria-checked={value}

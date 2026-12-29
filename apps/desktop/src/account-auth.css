@@ -171,14 +171,6 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
 .sync-blocked { font-size: .92rem; overflow-wrap: anywhere; }
 .sync-blocked p { color: var(--negative); margin: 0 0 5px; }
 .sync-blocked > div { color: var(--ink-secondary); }
-.account-info { display: inline-flex; }
-.account-info button.icon-btn.sm { height: 24px; width: 24px; color: var(--ink-muted); }
-.account-info [role=tooltip] {
-  position: fixed; inset: auto; margin: 0; padding: 10px 13px; pointer-events: none;
-  max-width: min(275px,calc(100vw - 24px)); font-size: .88rem; font-weight: 400; line-height: 1.6;
-  background: var(--ink); color: var(--card-bg); border: none; border-radius: 10px;
-  box-shadow: 0 5px 18px #0002; text-align: start; text-wrap: pretty;
-}
 .account-dialog {
   position: fixed; inset: 0; margin: auto; background: var(--card-bg); color: var(--ink);
   width: min(380px,calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 0;
@@ -213,7 +205,6 @@ dialog.sign-in-dialog[data-liquid-glass]::backdrop { background-color: rgb(14 20
 .account-dialog[data-danger=true] button.primary:disabled { opacity: .47; box-shadow: none; }
 @media (prefers-reduced-motion: no-preference) {
   .account-dialog[open] { animation: account-appear .17s ease-out; }
-  .account-info [role=tooltip]:popover-open { animation: account-appear .11s ease-out; }
   @keyframes account-appear { from { opacity: .88; transform: translateY(4px) scale(.985); } }
 }
 @container account (max-width: 425px) {

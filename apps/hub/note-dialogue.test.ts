@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Reading, Turn } from '../../shared/protocol.ts';
+import { imageAttachmentAnchor, type Reading, type Turn } from '../../shared/protocol.ts';
 import { noteDialogue } from './note-dialogue.ts';
 
 const reading = (turns: Turn[]): Reading => ({
@@ -60,4 +60,27 @@ test('note dialogue diversifies repeated questions and respects interleaved chat
   const repeated = Array.from({length:15}, (_,i)=>turn('缓存预热怎样启动？'+'！'.repeat(i), 'r'+i));
   const diverse = noteDialogue(reading([first,...repeated]),'',[]);
   assert.deepEqual(diverse.map(m=>m.comment),[first.question,repeated.at(-1)!.question]);
+});
+
+test('identical requests about different figures retain their own cited image and passage', () => {
+  function figure(id: string): Turn {
+    const question = turn('这个图呢，讲解一下', id);
+    const anchor = imageAttachmentAnchor(id.repeat(64) + '.png', '截图');
+    return { ...question, selection: anchor, citations: [
+      ...question.citations,
+      { id: 'E6', kind: 'document', text: '更多背景', versionId: 'v1' },
+      { id: 'E7', kind: 'selection', text: anchor.exact, versionId: 'v1', anchor },
+    ] };
+  }
+  const a = figure('a'), b = figure('b');
+  const repeated = { ...a, id: 'again', answer: '再说明一次。[E7]' };
+  const items = noteDialogue(reading([a, b, repeated]), '', []);
+  assert.deepEqual(items.map(m => m.references?.[0]?.anchor?.imageAsset), [b.selection?.imageAsset, a.selection?.imageAsset]);
+  assert.ok(items.every(m => m.references?.[1]?.text === a.citations[0]?.text));
+
+  const oldImage = { ...a.citations[2]!, versionId: 'old' };
+  const mixed = { ...a, citations: [oldImage, a.citations[0]!] };
+  assert.ok(!JSON.stringify(noteDialogue(reading([mixed]), '', [])).includes(a.selection!.imageAsset!));
+  const privateSelection = { ...a.selection!, additional: [{ ...b.selection!, note: true as const }] };
+  assert.deepEqual(noteDialogue(reading([{ ...a, selection: privateSelection }]), '', []), []);
 });

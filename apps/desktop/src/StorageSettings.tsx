@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { FolderOpen, Trash2 } from 'lucide-react';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
 import { CustomSelect } from '../../../shared/CustomSelect.tsx';
-import { AccountDialog, AccountInfo } from './AccountControls.tsx';
+import { AccountDialog } from './AccountControls.tsx';
+import { InfoTip } from './InfoTip.tsx';
 import { checkAttachments, type AttachmentApi, type AttachmentSummary } from './attachment-cleanup.ts';
 import { L, type Locale } from './i18n.ts';
 import { canRestart } from './Updates.tsx';
@@ -45,7 +46,7 @@ function CacheSettings({locale}:{locale:Locale}) {
   const refresh=l('刷新缓存用量','Refresh cache usage');
   return <section className="settings-card settings-stack" aria-busy={!!action}>
     <div className="section-head">
-      <strong>{l('网页缓存','Web cache')}<AccountInfo label={l('关于网页缓存','About web cache')}
+      <strong className="field-title-row">{l('网页缓存','Web cache')}<InfoTip label={l('关于网页缓存','About web cache')}
         text={l('启动时和每 5 分钟检查一次，超出上限时自动清理。仅清理可重新下载的网页资源，保留登录状态、离线正文和附件。',
           'Checked at startup and every 5 minutes. Exceeding the limit clears downloadable web resources. Sign-ins, offline text and attachments are kept.')}/></strong>
       <div className="actions">
@@ -136,7 +137,7 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
   return <div className="settings-stack storage-settings">
     <section className="settings-card settings-stack">
       <div className="section-head">
-        <strong>{L(locale, '本地资料库', 'Local library')}<AccountInfo label={L(locale,'本机用量说明','About local storage')}
+        <strong className="field-title-row">{L(locale, '本地资料库', 'Local library')}<InfoTip label={L(locale,'本机用量说明','About local storage')}
           text={L(locale,'包含本机附件、离线正文、搜索索引和数据库日志。云端文件空间只统计上传的 PDF 和图片，文字单独计量。',
             'Includes local attachments, offline text, search indexes and database logs. Cloud file storage counts uploaded PDFs and images. Text is metered separately.')}/></strong>
         <button type="button" className="icon-btn sm" disabled={busy || loading || cleaning || scanning} aria-busy={loading || scanning} aria-label={retry} title={retry}
@@ -153,7 +154,7 @@ export function StorageSettings({ locale,api,token }: StorageProps) {
           <dt><i style={{ background: color }}/>{L(locale,zh,en)}</dt><dd>{size(data.bytes[key])}</dd>
         </div>)}</dl>
         <div className="section-head">
-          <span>{l('未使用的图片','Unused images')}<AccountInfo label={l('关于图片清理','About image cleanup')}
+          <span className="field-title-row">{l('未使用的图片','Unused images')}<InfoTip label={l('关于图片清理','About image cleanup')}
             text={l('从首次检测到没有资料引用时起保留 7 天，之后自动清理。重新使用会重置计时。仅清理本机图片，不影响云端。',
               'Unused images are kept for 7 days after detection. Reuse resets the timer. Cleanup only affects local images.')}/></span>
           <div className="actions">

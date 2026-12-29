@@ -31,8 +31,8 @@ export function syncTurnRail(list: HTMLElement, reveal?: HTMLElement) {
   const limit = scrollHeight - clientHeight;
   if (reveal && clientHeight && limit > 0) {
     const { offsetTop, offsetHeight } = reveal;
-    // Move only far enough to keep the requested tick clear of the faded ends.
-    const margin = Math.min(3 * offsetHeight, clientHeight / 5, (clientHeight - offsetHeight) / 2);
+    // Match min(48px, 20%) in chat-scroll.css regardless of the tick size.
+    const margin = Math.min(48, clientHeight / 5, (clientHeight - offsetHeight) / 2);
     const start = offsetTop - margin;
     const end = offsetTop + offsetHeight + margin;
     if (start < list.scrollTop) list.scrollTop = Math.max(0, start);

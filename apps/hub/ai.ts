@@ -28,7 +28,7 @@ import {
   type LanguageModel, type ModelMessage, type UserContent,
 } from 'ai';
 import {
-  anchorPageHash, MAX_QUOTE_CHARS, RECENT_CHAT_TURNS, CLI_PROVIDER_LABELS, insightMarkdown, isCliProtocol, normalizeMathDelimiters, WEB_LIVE_ARCHIVE, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningProfile,
+  anchorPageHash, MAX_QUOTE_CHARS, RECENT_CHAT_TURNS, CLI_PROVIDER_LABELS, insightMarkdown, isCliProtocol, normalizeMathDelimiters, WEB_LIVE_ARCHIVE, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningLevels, reasoningProfile,
   type AiProtocol, type Anchor, type Citation, type CliProtocol, type ContextPreview, type ModelCapabilities, type ModelOption, type PdfIndexStatus, type Question, type Reading, type ReasoningEffort, type Source,
 } from '../../shared/protocol.ts';
 import { CLAUDE_CLI_RECOMMENDED_MODELS, listCodexModels, listDoubaoModels, resolveCliLaunch, runClaudeCli, openCodex, runCodexCli, runWorkCli } from './local-ai.ts';
@@ -1248,6 +1248,7 @@ const ocrPrompts: Record<'formula' | 'table' | 'text', string> = {
 
 export interface ModelConfig {
   openCodeModels?: OpenCodeModel[];
+  modelCapabilities?: (model: string) => ModelCapabilities | undefined;
   contextWindow?: (model: string) => number | undefined;
   protocol?: AiProtocol;
   baseUrl?: string;
@@ -1559,10 +1560,11 @@ function createSdkModel(
     const provider = createOpenAI({ baseURL: base, apiKey, fetch: sdkFetch });
     const openaiOpts: Record<string, unknown> = {};
     if (reasoningEffort) {
+      // The SDK otherwise discards the effort for relay aliases outside its bundled catalog.
+      openaiOpts.forceReasoning = true;
       openaiOpts.reasoningEffort = reasoningEffort === 'off' ? 'none' : reasoningEffort;
-      if (reasoningEffort !== 'off' && reasoningProfile('openai-responses', model)?.kind !== 'deepseek') {
-        openaiOpts.reasoningSummary = 'auto';
-      }
+      // Explicit null suppresses the SDK's implicit "detailed" summary on compatible endpoints.
+      openaiOpts.reasoningSummary = reasoningEffort !== 'off' && url.hostname === 'api.openai.com' ? 'auto' : null;
     }
     return {
       languageModel: provider.responses(model),
@@ -1748,6 +1750,11 @@ async function* streamWithAiSdk(
         : (typeof (streamFailure as { statusCode?: unknown })?.statusCode === 'number'
           ? (streamFailure as { statusCode: number }).statusCode
           : undefined);
+      // Retrying without tools cannot repair an unsupported effort, and can bill a second request.
+      if (reasoningEffort && (statusCode === 400 || statusCode === 422) && APICallError.isInstance(streamFailure)
+          && /reasoning[._ ]effort|reasoning\.summary|["']param["']\s*:\s*["']reasoning["']/i.test(streamFailure.responseBody || streamFailure.message)) {
+        throw new HttpError(400, '模型服务拒绝了当前思考强度，请切换到“默认”或选择其他挡位');
+      }
       if (chat && sdkTools && !emittedOutput && !finalizing && (statusCode === 400 || statusCode === 422)) {
         yield* textFallback(chat);
         return;
@@ -1823,7 +1830,7 @@ async function* streamByProtocol(
     } finally { session?.close(); }
     return;
   }
-  const levels = entry?.capabilities?.reasoningEfforts ?? reasoningProfile(protocol, model)?.levels;
+  const levels = reasoningLevels(protocol, model, entry?.capabilities ?? config.modelCapabilities?.(model));
   if (reasoningEffort && !levels?.includes(reasoningEffort)) reasoningEffort = undefined;
   yield* streamWithAiSdk(
     entry ? { ...config, ...route } : config,
@@ -2133,26 +2140,29 @@ export function inferModelCapabilities(id: string, meta?: Record<string, unknown
       caps.text = modalities.some(m => m.includes('text'));
     }
 
-    // Reasoning: supports boolean or nested { supported: boolean, effort?: string[] }
+    // A reasoning model does not necessarily accept an adjustable effort.
     if (typeof meta.reasoning === 'boolean') caps.reasoning = meta.reasoning;
     if (typeof meta.supports_reasoning === 'boolean') caps.reasoning = meta.supports_reasoning;
-    if (typeof capObj?.reasoning === 'boolean') {
-      caps.reasoning = capObj.reasoning;
-    } else if (capObj?.reasoning && typeof capObj.reasoning === 'object') {
-      const rObj = capObj.reasoning as Record<string, unknown>;
-      if (typeof rObj.supported === 'boolean') caps.reasoning = rObj.supported;
-      if (Array.isArray(rObj.effort)) {
-        const valid = rObj.effort
-          .map(e => String(e).toLowerCase())
-          .map(e => (e === 'none' ? 'off' : e))
-          .filter((e): e is ReasoningEffort => (REASONING_EFFORTS as readonly string[]).includes(e) && e !== 'auto');
-        if (valid.length > 0) {
-          caps.reasoning = true;
-          caps.reasoningEfforts = [...new Set(valid)];
-        }
-      }
+    if (typeof capObj?.reasoning === 'boolean') caps.reasoning = capObj.reasoning;
+    const reasoning = capObj?.reasoning ?? meta.reasoning;
+    const detail = reasoning && typeof reasoning === 'object' ? reasoning as Record<string, unknown> : undefined;
+    if (typeof detail?.supported === 'boolean') caps.reasoning = detail.supported;
+    const efforts = [detail?.effort, detail?.efforts, capObj?.reasoning_efforts, capObj?.reasoningEfforts,
+      meta.supported_reasoning_efforts, meta.supportedReasoningEfforts, meta.reasoning_efforts, meta.reasoningEfforts].find(Array.isArray);
+    if (caps.reasoning === false || meta.supports_reasoning_effort === false || capObj?.reasoning_effort === false || detail?.effort === false) {
+      caps.reasoningEfforts = [];
+    } else if (efforts) {
+      const valid = efforts.map(value => typeof value === 'string' ? value : value?.reasoningEffort ?? value?.effort)
+        .map(level => typeof level === 'string' ? level.trim().toLowerCase() : '')
+        .map(level => level === 'none' ? 'off' : level)
+        .filter((level): level is ReasoningEffort => level !== 'auto' && (REASONING_EFFORTS as readonly string[]).includes(level));
+      caps.reasoningEfforts = [...new Set(valid)];
+      if (valid.length) caps.reasoning = true;
+    } else if (params.includes('reasoning_effort') || meta.supports_reasoning_effort === true) {
+      caps.reasoningEfforts = [...(reasoningLevels('openai', id, { compatibleReasoning: true }) ?? [])];
+      caps.reasoning = true;
     }
-    if (caps.reasoning === undefined && (params.includes('reasoning') || params.includes('include_reasoning') || params.includes('reasoning_effort'))) {
+    if (caps.reasoning === undefined && (params.includes('reasoning') || params.includes('include_reasoning'))) {
       caps.reasoning = true;
     }
 

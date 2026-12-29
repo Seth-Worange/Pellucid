@@ -27,7 +27,7 @@
   overflow: hidden auto;
   scrollbar-width: none;
   overscroll-behavior: contain;
-  max-height: calc(100% - 20px);
+  max-height: min(64%, 320px);
 }
 .chat-turn-ticks[data-above] { --fade-top: min(48px, 20%); }
 .chat-turn-ticks[data-below] { --fade-bottom: min(48px, 20%); }
@@ -43,8 +43,8 @@
   align-items: center;
   justify-content: flex-end;
   width: 24px;
-  flex: 0 1 24px;
-  min-height: var(--tick-min, 16px);
+  flex: 0 1 22px;
+  min-height: var(--tick-min, 18px);
   padding: 0 3px;
   border: none;
   background: transparent;

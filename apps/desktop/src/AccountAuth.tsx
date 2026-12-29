@@ -3,7 +3,8 @@ import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Github, KeyRound, Link2,
 import { signInErrors, validNewPassword, type CloudStatus, type OAuthProvider } from '../../../shared/cloud-sync.ts';
 import { L, type Locale } from './i18n.ts';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
-import { AccountDialog, AccountInfo } from './AccountControls.tsx';
+import { AccountDialog } from './AccountControls.tsx';
+import { InfoTip } from './InfoTip.tsx';
 
 type SignInError = keyof typeof signInErrors | 'unavailable';
 type Props = {
@@ -126,7 +127,7 @@ export function AccountIdentities(props:LoginProps & LinkIntent & Pick<CloudStat
   return <div className="account-identities" role="group" aria-label={l('登录方式','Sign-in methods')}>
     <div className="section-head">
       <strong>{l('登录方式','Sign-in methods')}
-        <AccountInfo label={l('关于登录方式','About sign-in methods')} text={l('关联后，即使用不同邮箱，也能登录同一账户。请保留至少一种可登录主邮箱的方式。','Link another email to sign in to this account. Keep a verified sign-in for your primary email.')}/>
+        <InfoTip label={l('关于登录方式','About sign-in methods')} text={l('关联后，即使用不同邮箱，也能登录同一账户。请保留至少一种可登录主邮箱的方式。','Link another email to sign in to this account. Keep a verified sign-in for your primary email.')}/>
       </strong>
       {!props.profileSession && <button type="button" className="icon-btn sm" disabled={waiting || !!provider} aria-label={l('刷新登录方式','Refresh sign-in methods')}
         onClick={()=>void manage()}><RefreshIcon busy={props.busy==='refreshIdentities'}/></button>}
@@ -488,7 +489,7 @@ export function AccountPassword({locale,busy,waiting,retryAt,run,session,email,r
     {open && <form className="settings-stack account-editor" onSubmit={submit} onInput={()=>setError('')}>
       <input hidden type="email" autoComplete="username" readOnly value={email}/>
       {(needCurrent || passwordSet && !resetAllowed) && <PasswordField locale={locale} title={l('当前密码','Current password')}
-        inputRef={current} waiting={waiting} extra={<AccountInfo label={l('忘记密码','Forgot password')}
+        inputRef={current} waiting={waiting} extra={<InfoTip label={l('忘记密码','Forgot password')}
           text={l('退出后选择「用邮件登录」，验证邮箱后重新设置密码。','Sign out and use an email link to verify your address and reset your password.')}/>}/>}
       <NewPassword locale={locale} waiting={waiting}/>
       {needCode && <div className="cloud-email-row">

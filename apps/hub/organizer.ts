@@ -1,4 +1,6 @@
 import { citationChars, metadataChars } from './context-budget.ts';
+import { MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { mapOutsideFences } from '../../shared/markdown-utils.ts';
 import { preserveTableLayouts } from '../../shared/note-table.ts';
 import { cleanGeneratedNote, mergeNoteChanges, noteChanges, noteSectionHeadings, noteSections, splitNoteTitle } from '../../shared/note-sections.ts';
 import { prepareContext, readDocumentPageRange, trimToSentenceEnd, type AnswerChunk } from './ai.ts';
@@ -212,16 +214,29 @@ export function claimAutoNote(store: Store, reading: Reading, input: Question) {
     .run(now, basis.basisKey!, reading.source.id);
 }
 
-export function readingNoteContext(store: Store, reading: Reading, input: Question, maxChars: number) {
+// A proposed change replaces a whole section. Never show the model half a
+// section as though that were its entire prior contents.
+function previousNoteForContext(note: string, limit: number) {
+  if (note.length <= limit) return note;
+  const { prefix, content } = splitNoteTitle(note);
+  if (prefix.length > limit) return '';
+  const firstOmitted = noteSections(content).find(section => prefix.length + section.start + section.text.length > limit);
+  return note.slice(0, Math.min(limit, prefix.length + (firstOmitted?.start ?? content.length))).replace(/[\r\n]+$/, '');
+}
+
+export function readingNoteContext(store: Store, reading: Reading, input: Question, maxChars: number, modelAcceptsImages = true) {
   const basis = readingNoteBasis(store, reading);
   const excluded = new Set(input.organizer?.excludeMaterials);
   const chosen = basis.materials.filter(item => !excluded.has(item.id));
-  const previousNote = (reading.note ?? '').slice(0, Math.floor(maxChars / 4));
+  const previousNote = previousNoteForContext(reading.note ?? '', Math.floor(maxChars / 4));
   const budget = maxChars - previousNote.length;
   const explicit = chosen.filter(item => !item.dialogue);
   const dialogue = chosen.filter(item => item.dialogue);
-  const goal = [basis.purpose, input.question, ...explicit.slice(-4).map(item => item.text.slice(0, 120)),
-    ...dialogue.filter(item => !item.dialogue?.adjacent).slice(-3).map(item => item.comment)].filter(Boolean).join(' ');
+  // The question itself may only say "this chart". Search with the cited
+  // caption or passage, never with claims inferred by a previous model.
+  const topics = dialogue.filter(item => !item.dialogue?.adjacent).slice(-3).reverse()
+    .flatMap(item => [item.comment, ...(item.references ?? []).map(ref => ref.text.slice(0, 80))]);
+  const goal = [basis.purpose, input.question, ...explicit.slice(-4).map(item => item.text.slice(0, 120)), ...topics].filter(Boolean).join(' ');
   const document = prepareContext(store, { ...reading, annotations: [], insights: [], turns: [] }, { ...input, question: goal }, budget);
   const citations: Citation[] = [];
   const prior = basis.citations ?? [];
@@ -229,10 +244,11 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
   const known = new Map(prior.map(c => [key(c), c.id]));
   const included = new Set<string>();
   let next = Math.max(0, ...prior.map(c => Number(c.id.slice(1)) || 0));
-  function add(c: Citation) {
+  function add(c: Citation, related?: string[]) {
     const identity = key(c);
     const id = known.get(identity) ?? 'E' + (++next);
     known.set(identity, id);
+    related?.push(id);
     if (included.has(id)) return 0;
     included.add(id);
     citations.push({ ...c, id });
@@ -257,17 +273,33 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
       }
     }
   }
+  const explicitImages = citations.flatMap(c => c.anchor?.imageAsset ?? []);
+  const recentImages = [...dialogue].reverse().flatMap(item => item.references?.flatMap(c => c.anchor?.imageAsset ?? []) ?? []);
+  const allowedImages = new Set(explicitImages);
+  for (const asset of recentImages) {
+    if (allowedImages.size >= MAX_CHAT_IMAGES) break;
+    if (store.hasAsset(asset)) allowedImages.add(asset);
+  }
   for (const item of dialogue) {
     const limit = Math.floor(dialogueBudget / dialogue.length);
-    const ref = item.references?.[0];
-    const evidence = ref?.text.slice(0, Math.max(0, Math.floor(limit * 0.32) - metadataChars(ref))) ?? '';
-    const prompt = item.comment!.slice(0, Math.floor(limit * 0.4));
-    const lead = '候选对话 ' + item.dialogue!.group + (item.dialogue!.adjacent ? '（相邻上下文）' : '') + ' · 提问 ' + prompt + '\nAI 解释（待核对）';
-    const answerChars = limit - lead.length - evidence.length - (evidence ? metadataChars(ref) : 0);
+    const refs = item.references?.filter(c => !c.anchor?.imageAsset || allowedImages.has(c.anchor.imageAsset)) ?? [];
+    const related: string[] = [];
+    let evidenceChars = 0;
+    for (const [index, ref] of refs.entries()) {
+      const share = Math.floor((limit * 0.5 - evidenceChars) / (refs.length - index));
+      const available = share - metadataChars(ref);
+      if (available <= 0) continue;
+      const text = trimToSentenceEnd(ref.text, available);
+      if (text) evidenceChars += add({ ...ref, text }, related);
+    }
+    if (item.references?.length && !related.length) continue;
+    const prompt = trimToSentenceEnd(item.comment!, Math.floor(limit * 0.3));
+    const origin = related.length ? '（原文 ' + related.join('、') + '）' : '';
+    const lead = '候选对话 ' + item.dialogue!.group + (item.dialogue!.adjacent ? '（相邻上下文）' : '') + origin + ' · 提问 ' + prompt + '\nAI 解释（待核对）';
+    const answerChars = limit - lead.length - evidenceChars;
     if (answerChars <= 0) continue;
     add({ id: '', kind: 'insight', versionId: reading.source.versionId,
       text: lead + trimToSentenceEnd(item.text, answerChars) });
-    if (ref && evidence) add({ ...ref, text: evidence });
   }
   remaining = budget - citations.reduce((sum, item) => sum + citationChars(item), 0);
   const pdf = reading.source.kind === 'pdf' ? store.pdfIndex(reading.source.versionId) : undefined;
@@ -287,7 +319,8 @@ export function readingNoteContext(store: Store, reading: Reading, input: Questi
     const asset = /!\[[^\]\n]*\]\(assets\/([a-f0-9]{64}\.(?:png|jpg|webp))(?: "(?:width=\d{1,3}%)?(?: ?align=(?:left|center|right))?")?\)/.exec(text)?.[1];
     remaining -= add({ ...c, text, ...(asset && c.anchor && store.hasAsset(asset) ? { anchor: { ...c.anchor, imageAsset: asset } } : {}) });
   }
-  const imageAssets = [...new Set(citations.flatMap(c => c.anchor?.imageAsset ?? []))].slice(0, 4);
+  const imageAssets = modelAcceptsImages && input.includeImages !== false
+    ? [...new Set(citations.flatMap(c => c.anchor?.imageAsset ?? []))].slice(0, MAX_CHAT_IMAGES) : [];
   if (!citations.length) throw new HttpError(400, '还没有可整理的正文，请先保存网页正文或添加批注');
   const context = { ...document, previousNote, basisKey: basis.basisKey, citations, imageAssets };
   return { ...context, hash: hash(JSON.stringify([context, input.organizer])) };
@@ -307,17 +340,23 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
     basis.basisKey !== context.basisKey)) throw new HttpError(409, '笔记或依据已改变，已放弃本次自动整理');
   const original = splitNoteTitle(generated.trim());
   const known = new Set(context.citations.map(c => c.id));
+  function cleanSection(text: string, ids?: Set<string>) {
+    const cleaned = cleanGeneratedNote(text, id => { if (known.has(id)) ids?.add(id); });
+    if (!cleaned.includes('{{image:')) return cleaned;
+    return mapOutsideFences(cleaned, prose => prose.replace(/^\{\{image:(E\d+)\}\}[ \t]*$/gm, (_, id: string) => {
+      const asset = context.citations.find(c => c.id === id)?.anchor?.imageAsset;
+      if (!asset || !context.imageAssets.includes(asset)) return '';
+      ids?.add(id);
+      return '![阅读配图](assets/' + asset + ')';
+    }));
+  }
   const evidenceByHeading = new Map(noteSections(noteSectionHeadings(original.content)).map(section => {
     const ids = new Set<string>();
     const heading = cleanGeneratedNote(section.heading);
-    cleanGeneratedNote(section.text, id => { if (known.has(id)) ids.add(id); });
+    cleanSection(section.text, ids);
     return [heading, [...ids]];
   }));
-  const draft = cleanGeneratedNote(generated.trim()).replace(/^\{\{image:(E\d+)\}\}[ \t]*$/gm, (_, id: string) => {
-    const citation = context.citations.find(c => c.id === id);
-    const asset = citation?.anchor?.imageAsset;
-    return asset && context.imageAssets.includes(asset) ? '![阅读配图](assets/' + asset + ')' : '';
-  });
+  const draft = cleanSection(generated.trim());
   const current = splitNoteTitle(reading.note ?? '');
   const next = splitNoteTitle(draft);
   const pendingTitle = !current.title && basis.proposal?.noteTitle;
@@ -327,10 +366,13 @@ export function saveNoteUpdate(store: Store, reading: Reading, input: Question, 
   let body = '# ' + noteTitle + '\n\n' + content;
   if (!next.content.trim() || body.length > MAX_NOTE_CHARS) throw new HttpError(400, '生成的笔记为空或超出长度限制');
   const owned = ownedSections(store, reading.source.id);
-  const changes = noteChanges(current.content, content, owned, !!reading.note && context.previousNote === reading.note)
+  const complete = context.previousNote === (reading.note ?? '');
+  const visible = complete ? undefined : new Set(noteSections(splitNoteTitle(context.previousNote ?? '').content).map(section => section.text));
+  const changes = noteChanges(current.content, content, owned, complete)
+    .filter(change => !visible || !change.before || visible.has(change.before))
     .filter(change => !automatic || (!change.protected && !!change.after))
     .map(change => ({ ...change, evidenceIds: change.after ? evidenceByHeading.get(change.heading) ?? [] : [] }));
-  if (automatic) {
+  if (automatic || !complete) {
     const preview = mergeNoteChanges(current.content, changes, owned);
     body = keepUntitled ? preview.body : (current.prefix || '# ' + noteTitle + '\n\n') + preview.body;
     if (body.length > MAX_NOTE_CHARS) throw new HttpError(400, '更新后笔记将超过长度限制');

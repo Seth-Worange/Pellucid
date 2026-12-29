@@ -1,5 +1,5 @@
 import type { Reading, ReadingMaterial, Turn } from '../../shared/protocol.ts';
-import { chatSubject } from '../../shared/chat-attachments.ts';
+import { attachments, chatSubject } from '../../shared/chat-attachments.ts';
 import { cleanNoteReferences } from '../../shared/note-sections.ts';
 import { requestsNoteAddition } from '../../shared/note-assist.ts';
 import { hash } from './store.ts';
@@ -20,9 +20,15 @@ function terms(text: string) {
 }
 
 function references(turn: Turn, source: Reading['source']) {
-  return turn.citations.filter(c => c.versionId === source.versionId && (!c.sourceId || c.sourceId === source.id)
+  // Only cited attachments carry a verified source version. The original selection
+  // alone cannot tell us whether a screenshot still belongs to this document.
+  const refs = turn.citations.filter(c => c.versionId === source.versionId && (!c.sourceId || c.sourceId === source.id)
     && !c.anchor?.note && !c.anchor?.chat && (c.kind === 'selection' || c.kind === 'document' || c.kind === 'annotation')
-    && c.text.trim()).slice(0, 2).map(c => ({ ...c, id: '', text: c.text.slice(0, 320) }));
+    && c.text.trim());
+  const image = refs.find(c => c.anchor?.imageAsset);
+  const companion = image && (refs.find(c => !c.anchor?.imageAsset) ?? refs.find(c => c !== image));
+  const selected = image ? (companion ? [image, companion] : [image]) : refs.slice(0, 2);
+  return selected.map(c => ({ ...c, id: '', text: c.text.slice(0, 320) }));
 }
 
 export function noteDialogue(reading: Reading, purpose: string, explicit: ReadingMaterial[]): ReadingMaterial[] {
@@ -32,7 +38,7 @@ export function noteDialogue(reading: Reading, purpose: string, explicit: Readin
     ...explicit.map(item => item.answerVersion?.turnId ?? item.citation?.anchor?.chat?.turnId),
   ]);
   const subject = terms([reading.source.title, purpose, ...explicit.slice(-6).map(item => item.text.slice(0, 120))].join(' '));
-  type Candidate = { index: number; previous?: number; score: number; words: Set<string>; material: ReadingMaterial };
+  type Candidate = { index: number; previous?: number; score: number; words: Set<string>; image?: string; material: ReadingMaterial };
   const candidates: Candidate[] = [];
   const seen = new Set<string>();
   const threads = new Map<string, number>();
@@ -42,7 +48,7 @@ export function noteDialogue(reading: Reading, purpose: string, explicit: Readin
     const answer = cleanNoteReferences(turn.answer.trim().slice(0, 1200)).trim();
     const refs = references(turn, reading.source);
     // Never bridge over private, saved or out-of-scope material, even as adjacent context.
-    if (saved.has(turn.id) || turn.selection?.note || turn.selection?.chat || omit.test(turn.question)
+    if (saved.has(turn.id) || attachments(turn.selection).some(a => a.note || a.chat) || omit.test(turn.question)
       || requestsNoteAddition(turn.question) || !question || !answer || (turn.citations.length && !refs.length)) {
       threads.delete(session);
       continue;
@@ -57,7 +63,8 @@ export function noteDialogue(reading: Reading, purpose: string, explicit: Readin
     const overlap = [...words].filter(word => subject.has(word)).length;
     const relatedAnswer = !overlap && !refs.length && [...terms(answer.slice(0, 320))].filter(word => subject.has(word)).length >= 2;
     const score = Math.min(2, overlap) + Number(relatedAnswer) + (refs.length ? 2 : 0) + (refs.length && turn.selection ? 1 : 0);
-    candidates.push({ index, previous, score, words, material: { id, automatic: true, kind: 'answer', comment: question, text: answer, references: refs } });
+    candidates.push({ index, previous, score, words, image: refs[0]?.anchor?.imageAsset,
+      material: { id, automatic: true, kind: 'answer', comment: question, text: answer, references: refs } });
   }
 
   // Start from the newest grounded exchange. MMR with lexical overlap trades
@@ -76,9 +83,10 @@ export function noteDialogue(reading: Reading, purpose: string, explicit: Readin
     next = undefined;
     for (const candidate of ranked) {
       if (selected.has(candidate.i)) continue;
-      const words = candidates[candidate.i]!.words;
+      const { words, image } = candidates[candidate.i]!;
       let common = 0;
-      for (const word of words) if (current.words.has(word)) common++;
+      // Repeated prompts such as "explain this figure" can refer to different figures.
+      if (image === current.image) for (const word of words) if (current.words.has(word)) common++;
       const similarity = common / Math.max(1, words.size + current.words.size - common);
       candidate.similarity = Math.max(candidate.similarity, similarity);
       const score = candidate.rank * (1 - candidate.similarity) - candidate.similarity;

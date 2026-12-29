@@ -29,6 +29,7 @@ interface StoredSettings {
   aiKey?: string;
   aiKeyEndpoint?: string;
   aiModelContextWindow?: number;
+  aiModelReasoning?: HubSettingsView['aiModelReasoning'];
   vault?: string;
   typoraDirectory?: string;
   noteDestination?: NoteDestination;
@@ -150,6 +151,16 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
   function build(settings: StoredSettings, strict = false) {
     const cfg = effective(settings);
     const catalog = !isCliProtocol(cfg.aiProtocol) && openCodePlan(cfg.aiBaseUrl) ? settings.aiOpenCodeModels : undefined;
+    const favorites = catalog ? cfg.aiFavoriteModels.flatMap(f => catalog.find(m => m.id === f.id) ?? []) : cfg.aiFavoriteModels;
+    const listed = (model: string) => (catalog ?? favorites).find(m => m.id === model)?.capabilities;
+    const capabilities = cfg.aiModel ? listed(cfg.aiModel) ?? inferModelCapabilities(cfg.aiModel) : undefined;
+    const primary = capabilities && { ...capabilities };
+    if (primary && !isCliProtocol(cfg.aiProtocol) && !catalog) {
+      Object.assign(primary, settings.aiModelReasoning);
+      if (primary.reasoningEfforts?.length || primary.compatibleReasoning) primary.reasoning = true;
+      const size = settings.aiModelContextWindow;
+      if (size && Number.isSafeInteger(size) && size > 0) primary.contextWindow = size;
+    }
     let answer: Answer | undefined;
     let ocr: OcrFormula | undefined;
     let notion: NotionConfig | undefined;
@@ -182,6 +193,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
             protocol: cfg.aiProtocol,
             baseUrl: cfg.aiBaseUrl,
             openCodeModels: catalog,
+            modelCapabilities: (model: string) => model === cfg.aiModel ? primary : listed(model),
             contextWindow,
             model: cfg.aiModel,
             visionModel: cfg.aiVisionModel,
@@ -237,12 +249,6 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       external: cli || !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname),
     };
     const activeModelId = cfg.aiModel || (cli ? CLI_DEFAULT_MODEL_LABELS[protocol] : '');
-    const favorites = catalog ? cfg.aiFavoriteModels.flatMap(f => catalog.find(m => m.id === f.id) ?? []) : cfg.aiFavoriteModels;
-    const favMatch = (catalog ?? favorites).find(m => m.id === cfg.aiModel);
-    const capabilities = cfg.aiModel ? (favMatch?.capabilities ?? inferModelCapabilities(cfg.aiModel)) : undefined;
-    const window = settings.aiModelContextWindow;
-    const primary = !cli && !catalog && capabilities && window && Number.isSafeInteger(window) && window > 0
-      ? { ...capabilities, contextWindow: window } : capabilities;
     return {
       answer, ocr, notion, vault, typoraDirectory, noteDestination, parserUrl, modelScope, delivery,
       aiModel: activeModelId, modelId: cfg.aiModel, catalog,
@@ -288,6 +294,7 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
       aiVisionModel: cfg.aiVisionModel,
       aiFavoriteModels: cfg.aiFavoriteModels,
       aiOpenCodeModels: stored.aiOpenCodeModels,
+      aiModelReasoning: stored.aiModelReasoning,
       aiReasoningEffort: cfg.aiReasoningEffort,
       hasAiKey: Boolean(cfg.aiKey),
       vault: cfg.rawVault,
@@ -393,12 +400,15 @@ export function createRuntimeConfig(defaults: RuntimeDefaults) {
     }
     const serviceChanged = previousEndpoint !== nextEndpoint || patch.aiKey !== undefined || draft.aiProtocol !== active.aiProtocol;
     if (serviceChanged && !patch.aiFavoriteModels) {
-      next.aiFavoriteModels = next.aiFavoriteModels?.map(item => !item.capabilities?.contextWindow ? item
-        : { ...item, capabilities: { ...item.capabilities, contextWindow: undefined } });
+      next.aiFavoriteModels = next.aiFavoriteModels?.map(({id, label}) => ({id, label}));
     }
     if (serviceChanged || patch.aiModelContextWindow === null || draft.aiModel !== active.modelId) delete next.aiModelContextWindow;
     if (patch.aiModelContextWindow && !plan && !isCliProtocol(draft.aiProtocol) && draft.aiModel) {
       next.aiModelContextWindow = patch.aiModelContextWindow;
+    }
+    if (serviceChanged || patch.aiModelReasoning === null || draft.aiModel !== active.modelId) delete next.aiModelReasoning;
+    if (patch.aiModelReasoning && !plan && !isCliProtocol(draft.aiProtocol) && draft.aiModel) {
+      next.aiModelReasoning = patch.aiModelReasoning;
     }
     if (patch.vault !== undefined) next.vault = patch.vault.trim();
     if (patch.typoraDirectory !== undefined) next.typoraDirectory = patch.typoraDirectory.trim();
