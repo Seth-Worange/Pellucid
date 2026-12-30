@@ -15,7 +15,8 @@ test('Codex discovery follows the executable on PATH and shares its model catalo
   t.after(async () => {
     if (initialPath === undefined) delete process.env[pathKey];
     else process.env[pathKey] = initialPath;
-    await rm(dir, { recursive: true, force: true });
+    // On Windows cmd.exe can retain the fixture handle briefly after the CLI exits.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const path = join(dir, windows ? 'fixture.cjs' : 'codex');
   await writeFile(path, `#!/usr/bin/env node

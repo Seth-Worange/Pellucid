@@ -4,7 +4,9 @@ import { z } from 'zod';
 import { isStandaloneNote, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, type Citation, type Question, type Source } from '../../shared/protocol.ts';
 import { researchLimit, researchModes } from '../../shared/collection-research.ts';
 import { sourceCollections, within } from '../../shared/collections.ts';
-import { indexNote, readLibrarySourcePassages, sampleDocumentPassages, type Answer } from './ai.ts';
+import { mapOutsideFences } from '../../shared/markdown-utils.ts';
+import { indexNote, readLibrarySourcePassages, sampleDocumentPassages, sourceChunks, type SourceSnapshot } from './document-search.ts';
+import type { Answer } from './ai.ts';
 import { HttpError, type Store } from './store.ts';
 
 export const collectionId=z.string().regex(/^[0-9a-f]{32}$/);
@@ -17,9 +19,25 @@ export const researchRequest=z.strictObject({
 
 type Request=z.infer<typeof researchRequest> & Pick<Question,'model'|'reasoningEffort'|'cliUsage'>;
 
+// Each search assigns new E numbers. The client supplies prior answers without
+// their source maps, so old prose references cannot safely be rebound.
+function previousAnswer(answer:string) {
+  return mapOutsideFences(answer,prose=>prose.replace(
+    /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|[ \t]*(?<![!\\\[])\[[EW]\d+(?:[ \t]*[,，、][ \t]*[EW]\d+)*\](?![\](:]|\[(?![EW]\d+\]))/g,
+    (match,ticks)=>ticks ? match : ''));
+}
+
 function passages(store:Store,item:Source,query:string,budget:number,overview:boolean) {
   const note=isStandaloneNote(item) ? indexNote(store.noteVersion(item.id).body) : undefined;
-  const hits=query ? (note ? note.search(query) : readLibrarySourcePassages(store,item,query))
+  // Search and overview sampling share one version and one parse. Drop its
+  // text before moving on to the next source, even in a large collection.
+  let archive:string|undefined;
+  const snapshot:SourceSnapshot={
+    archive:()=>archive ??= store.archive(item.id,item.versionId),
+    chunks:sourceChunks(),
+    index:item.kind==='pdf' ? store.pdfIndex(item.versionId) : undefined,
+  };
+  const hits=query ? (note ? note.search(query) : readLibrarySourcePassages(store,item,query,undefined,snapshot))
     .filter(hit=>![WEB_LIVE_ARCHIVE,PDF_PENDING_ARCHIVE].includes(hit.text.trim())) : [];
   if (hits.length && !overview) return hits;
   // A broad question may match one heading repeatedly. Reserve room for the
@@ -27,7 +45,7 @@ function passages(store:Store,item:Source,query:string,budget:number,overview:bo
   const count=Math.max(1,Math.min(8,Math.floor(budget/640)));
   const ranked=hits.slice(0,Math.min(2,Math.ceil(count/3)));
   if (ranked.length===count) return ranked;
-  const sample=note ? note.sample(count-ranked.length) : sampleDocumentPassages(store,item,count-ranked.length);
+  const sample=note ? note.sample(count-ranked.length) : sampleDocumentPassages(store,item,count-ranked.length,snapshot);
   const seen=new Set(ranked.map(hit=>hit.text));
   return [...ranked,...sample.filter(hit=>!seen.has(hit.text))];
 }
@@ -49,16 +67,18 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   if (mode==='ask') {
     for (let i=request.history.length-1;i>=0;i--) {
       const turn=request.history[i]!;
-      if (!turn.question.trim() || !turn.answer.trim()) continue;
-      const size=turn.question.length+turn.answer.length;
+      const answer=previousAnswer(turn.answer);
+      if (!turn.question.trim() || !answer.trim()) continue;
+      const size=turn.question.length+answer.length;
       if (availableChars-size<minimum) break;
-      history.unshift(turn);
+      history.unshift({question:turn.question,answer});
       availableChars-=size;
     }
   }
   const budget=Math.floor(availableChars/ids.length);
   const overview=mode!=='ask' || /综述|总结|概括|归纳|核心观点|对比|比较|\b(?:overview|summar\w+|review|compar\w+|key points)\b/i.test(question);
   const citations:Citation[]=[], skipped:string[]=[];
+  const titles=new Set<string>();
   const revision=store.library.revision();
   for (const id of ids) {
     signal.throwIfAborted();
@@ -81,6 +101,7 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
       left-=title.length+text.length+24;
     }
     if (start===citations.length) skipped.push(id);
+    else titles.add(title.trim().normalize('NFKC').toLowerCase());
     await setImmediate(undefined,{signal});
   }
   if (revision!==store.library.revision()) throw stale();
@@ -91,9 +112,13 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
     id:randomUUID(),question:prompt,ephemeral:true,mode:'synthesize',
     model:request.model,reasoningEffort:request.reasoningEffort,cliUsage:request.cliUsage,
   };
+  // The model sees titles but no local IDs. If two titles collide, number
+  // sources in selection order. Keep the original titles for the UI and notes.
+  const modelCitations=titles.size===ids.length-skipped.length ? citations :
+    citations.map(c=>({...c,title:`${ids.indexOf(c.sourceId!)+1} · ${c.title}`}));
   const context:Parameters<Answer>[1]={
     sourceId:'collection:'+collectionId,versionId:input.id,hash:'',title:'',imageAssets:[],
-    research:mode,citations,history,
+    research:mode,citations:modelCitations,history,
   };
   return {input,context,evidence:{citations,skipped}};
 }

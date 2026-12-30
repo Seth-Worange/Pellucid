@@ -19,7 +19,11 @@ import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, 
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { requestsNoteAddition, selectionOnly } from '../../shared/note-assist.ts';
 import { conversationPage } from './evidence-text.ts';
-import { readingNoteFocus, indexNote, sourceChunks, extractDocumentOutline, fetchOpenCodeCatalog, listAvailableModels, prepareContext, readDocumentPageRange, readLibrarySourcePassages, refineCitationsForAnswer, searchDocumentPassages, trimToSentenceEnd, type AgentTools, type SourceSnapshot, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { allowEvidenceSupport, readingNoteFocus, fetchOpenCodeCatalog, listAvailableModels, prepareContext, refineCitationsForAnswer, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { indexNote, sourceChunks, extractDocumentOutline, prepareDocumentSearch, readDocumentPageRange, type SourceSnapshot } from './document-search.ts';
+import { agentLibrary } from './agent-library.ts';
+import { createHybridScorer, PdfVectorCache } from './hybrid-retrieval.ts';
+import { localEmbeddings } from './local-embeddings.ts';
 import { exportMarkdown } from './export.ts';
 import { openCodex, readCodexQuota, scanLocalAiProviders } from './local-ai.ts';
 import { createUsageReader } from './cli-usage.ts';
@@ -333,6 +337,8 @@ export function createHub(options: HubOptions) {
   const allowedOrigin = (origin?: string) => !origin || origin === hub.origin || extensionOrigin.test(origin);
   const app = Fastify({ bodyLimit: 30 * 1024 * 1024 });
   const runtime = createRuntimeConfig(options);
+  const embed = localEmbeddings(options.env ?? {});
+  const pdfVectors = embed && new PdfVectorCache();
   const cliUsage = createUsageReader(options.readQuota ?? readCodexQuota);
   const store = openStore(options.dataDir, runtime.autoTitle, runtime.zoteroDirectory);
   const translate = createSelectionTranslator(options.aiFetch);
@@ -390,7 +396,12 @@ export function createHub(options: HubOptions) {
     } };
   }
 
-  app.addHook('onClose', async () => { await cloud.close(); store.db.close(); });
+  app.addHook('onClose', async () => {
+    pdfVectors?.clear();
+    await embed?.close();
+    await cloud.close();
+    store.db.close();
+  });
   app.addHook('onRequest', async (request, reply) => {
     const { origin, host } = request.headers;
     if (host !== hub.host || !allowedOrigin(origin)) {
@@ -1438,6 +1449,7 @@ export function createHub(options: HubOptions) {
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
         const previous = !draft && !input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length
           ? store.conversationReader(sourceId, input.sessionId, priorTurns) : undefined;
+        let hybridScores: ReturnType<typeof createHybridScorer> | undefined;
         const agentTools: AgentTools = {
           ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {
             stageNote(markdown: string) { noteAddition ??= markdown; },
@@ -1465,7 +1477,14 @@ export function createHub(options: HubOptions) {
             const pages = store.pdfSamples(reading.source.versionId,samples);
             return { headings, pages, totalPages: index.totalPages, indexedPages: index.indexedPages, textPages: index.textPages };
           },
-          searchDocument: async (q, page, endPage) => noteFocus ? (scope?.document ? document.note().search(q) : []) : searchDocumentPassages(store, reading.source, input.livePage?.text, livePageUrl, q, page, endPage, document.archive, document),
+          searchDocument: async (q, page, endPage, seen) => {
+            if (!scope?.document) return [];
+            const support = allowEvidenceSupport(input);
+            if (noteFocus) return document.note().search(q, {page, endPage, support, seen});
+            const search = prepareDocumentSearch(store, reading.source, livePage?.text, livePageUrl, q, page, endPage, document.archive, document);
+            const scores = await hybridScores?.(search.texts, search.scores, q);
+            return support ? search.supported(scores, seen) : search.results(scores, seen);
+          },
           readPageRange: async (startPage, endPage) => noteFocus ? (scope?.document ? document.note().read(startPage,endPage) : []) : readDocumentPageRange(store, reading.source, input.livePage?.text, livePageUrl, startPage, endPage, document.archive, document),
           getNotesAndAnnotations: async () => {
             if (noteFocus) return {annotations:[],note:activeMarkdown.slice(0,4000),insightCount:0};
@@ -1481,32 +1500,18 @@ export function createHub(options: HubOptions) {
               insightCount: latest.insightCount,
             };
           },
-          searchLibrary: async q => store.searchAll(q)
-            .filter(hit => hit.sourceId !== sourceId)
-            .slice(0, 6)
-            .map(hit => ({
-              sourceId: hit.sourceId,
-              title: hit.title,
-              kind: hit.kind,
-              hitKind: hit.hitKind,
-              excerpt: hit.snippet,
-            })),
-          readLibrarySource: async (targetId, query, startPage) => {
-            if (targetId === sourceId) {
-              throw new HttpError(400, '当前正在阅读此文档，请改用 search_document 或 read_document_page');
-            }
-            const target = store.source(targetId);
-            return {
-              sourceId: target.id,
-              versionId: target.versionId,
-              title: target.title,
-              kind: target.kind,
-              passages: readLibrarySourcePassages(store, target, query, startPage),
-            };
-          },
+          ...agentLibrary(store, sourceId, scope),
           ...webTools,
         };
-        return streamAI(reply, sourceId, signal => answer(input, context, signal, images, agentTools), async (full, thinking, extraCitations, durationMs) => {
+        return streamAI(reply, sourceId, signal => {
+          // Optional semantic search is confined to explicit reads of this
+          // document. Preview, history, notes and temporary chats stay local.
+          if (embed && scope?.document && !noteFocus && !input.ephemeral && !draft && !input.excludeCitationIds?.length) {
+            const vectors = pdfIndex?.digest ? pdfVectors?.forPdf(reading.source.versionId, pdfIndex.digest) : undefined;
+            hybridScores = createHybridScorer(embed, signal, vectors);
+          }
+          return answer(input, context, signal, images, agentTools);
+        }, async (full, thinking, extraCitations, durationMs) => {
           // The streamed text stays available to copy on failure. Never replace
           // a prior turn with a draft based on an obsolete note.
           if (draft) {

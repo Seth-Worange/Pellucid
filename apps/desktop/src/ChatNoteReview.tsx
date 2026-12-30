@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, BookOpen, FilePenLine, LoaderCircle, PenLine, Plus, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Check, FilePenLine, LoaderCircle, PenLine, Plus, X } from 'lucide-react';
 import { NoteTextReview, type NoteUpdateRenderers } from '../../../shared/NoteUpdateView.tsx';
 import { MAX_NOTE_CHARS, type ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, namedNoteDestination, requestsNoteAddition } from '../../../shared/note-assist.ts';
@@ -25,7 +25,8 @@ export const ChatNoteIntent=memo(function ChatNoteIntent({locale,question,select
   const hint=plan ? L(locale,'切换为仅提问','Switch to question only') : L(locale,'生成笔记修改稿','Draft note changes');
   return <button type="button" className="note-intent" data-liquid-glass="control" aria-pressed={!!plan}
     title={target+' · '+hint} onClick={()=>onChange(!plan)}>
-    <PenLine size={14}/><span>{label} · {plan?.title || name}</span>{plan && <X size={13}/>}
+    <PenLine size={14} aria-hidden="true"/><span>{label} · {plan?.title || name}</span>
+    <i className="note-intent-check" aria-hidden="true">{plan && <Check size={12} strokeWidth={3}/>}</i>
   </button>;
 });
 

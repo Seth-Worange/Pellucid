@@ -1,6 +1,8 @@
 import { cleanGeneratedNote, cleanNoteReferences, mergeNoteChanges, noteChanges, noteDiff, noteSectionHeadings } from '../../shared/note-sections.ts';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
@@ -473,6 +475,65 @@ test('usage refresh is desktop-only, shares concurrent quota checks and isolates
   assert.equal(calls,2);
   assert.equal((await call(first)).json().windows[0].remaining,87);
   assert.equal(prompts,2);
+});
+
+test('only authorized, non-temporary document searches send a scoped batch to the configured loopback encoder', async t => {
+  const batches: string[][] = [];
+  const endpoint = createServer(async (req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    for await (const chunk of req) body += chunk;
+    const { input } = JSON.parse(body) as {input: string[]};
+    batches.push(input);
+    res.end(JSON.stringify({ data: input.map((s, index) => ({
+      index, embedding: s.startsWith('query:') || s.includes('bicycle') ? [1,0] : [0,1],
+    })) }));
+  }).listen(0, '127.0.0.1');
+  await once(endpoint, 'listening');
+  t.after(() => { endpoint.close(); endpoint.closeAllConnections(); });
+  const address = endpoint.address();
+  assert.ok(address && typeof address === 'object');
+  const { call, capture } = await fixture(t, async function* (input, _context, _signal, _images, tools) {
+    const hits = await tools!.searchDocument('commute');
+    if (input.ephemeral || input.includeDocument === false) assert.deepEqual(hits, []);
+    else assert.ok(hits[0]?.text.includes('bicycle'));
+    yield 'completed';
+  }, {env:{PELLUCID_E5_PORT:String(address.port), PELLUCID_E5_MODEL:'test-e5'}});
+  const source = await capture('The wind. '.repeat(27) + '\n\n' + 'A bicycle. '.repeat(24));
+  const path = '/v1/sources/' + source.id;
+  const question = 'Explain this section.';
+  const preview = await call(path + '/context', {id:randomUUID(), question});
+  assert.equal(preview.statusCode, 200);
+  for (const extra of [{includeDocument:false}, {ephemeral:true}, {}]) {
+    assert.equal(batches.length, 0);
+    const reply = await call(path + '/ask', {id:randomUUID(), question, ...extra});
+    assert.match(reply.body, /completed/);
+  }
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]![0], 'query: commute');
+  assert.equal(batches[0]!.length, 3);
+
+  // Web passages remain per-turn. Only a versioned, indexed PDF can
+  // reuse passage vectors, even when the passage contents are identical.
+  assert.match((await call(path + '/ask', {id:randomUUID(), question})).body, /completed/);
+  assert.deepEqual(batches[1], batches[0]);
+  for (const title of ['first', 'second']) {
+    const pdf = Buffer.from('%PDF-1.4\n% ' + title + '\n%%EOF');
+    const imported = await call('/v1/local/pdf', {title, base64:pdf.toString('base64')});
+    const {id,versionId} = imported.json<{source:Source}>().source;
+    const prefix = '/v1/sources/' + id;
+    const indexed = await call(prefix + '/pdf-index', {versionId, digest:hash(pdf), previousDigest:null,
+      totalPages:2, startPage:1, pages:['The wind.', 'A bicycle.']}, 'PUT');
+    assert.equal(indexed.statusCode, 200, indexed.body);
+    const prior: number = batches.length;
+    for (const extra of [{}, {ephemeral:true}, {includeDocument:false}, {}]) {
+      const result = await call(prefix + '/ask', {id:randomUUID(), question, ...extra});
+      assert.match(result.body, /completed/);
+    }
+    assert.deepEqual(batches.slice(prior), [
+      ['query: commute', 'passage: The wind.', 'passage: A bicycle.'], ['query: commute'],
+    ]);
+  }
 });
 
 test('note questions, previews and retrieval stay in the saved note, even for a linked article',async t=>{
@@ -2576,8 +2637,10 @@ test('agent honors tool scope, saves web citations, and falls back when tools ar
         return new Response(sseTool, { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
       const messages = body.messages as Array<{ role?: string; content?: string }>;
-      assert.ok(messages.some(m => m.role === 'tool' && String(m.content).includes('W1')));
-      const sseFinal = 'data: ' + JSON.stringify({ choices: [{ delta: { content: '结合基准测试，详见 [W1]。' } }] }) + '\n\ndata: [DONE]\n\n';
+      const result = JSON.parse(String(messages.findLast(m => m.role === 'tool')?.content)).results[0];
+      assert.equal(result.url, 'https://docs.example.org/memory');
+      assert.match(result.snippet, /semantic memory/);
+      const sseFinal = 'data: ' + JSON.stringify({ choices: [{ delta: { content: '结合基准测试，详见 [' + result.id + ']。' } }] }) + '\n\ndata: [DONE]\n\n';
       return new Response(sseFinal, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
     return new Response('not found', { status: 404 });
@@ -2618,7 +2681,8 @@ test('agent honors tool scope, saves web citations, and falls back when tools ar
   chatCall = 0;
   const before = seenToolPayloads.length;
   const verified = await call(`/v1/sources/${src.id}/ask`, verify);
-  assert.match(verified.body, /结合基准测试，详见 \[W1\]。/);
+  // W1 belongs to the previous answer. A fresh lookup must cite its own result.
+  assert.match(verified.body, /结合基准测试，详见 \[W2\]。/);
   assert.deepEqual(seenToolPayloads[before]?.tool_choice, { type: 'function', function: { name: 'web_search' } });
   assert.notDeepEqual(seenToolPayloads[before + 1]?.tool_choice, seenToolPayloads[before]?.tool_choice);
 
@@ -2690,6 +2754,7 @@ test('reading agent invokes read_document_page and get_annotations_and_notes too
   const dir = await mkdtemp(join(tmpdir(), 'pellucid-reading-tools-'));
   let step = 0;
   const toolResponses: string[] = [];
+  let pageId = '';
   const mockFetch: typeof fetch = async (input, init) => {
     const u = String(input);
     if (!u.endsWith('/chat/completions')) return new Response('not found', { status: 404 });
@@ -2714,7 +2779,7 @@ test('reading agent invokes read_document_page and get_annotations_and_notes too
     const toolMsgs = (body.messages ?? []).filter(m => m.role === 'tool').map(m => String(m.content));
     toolResponses.push(...toolMsgs);
     return new Response([
-      'data: ' + JSON.stringify({ choices: [{ delta: { content: '第 2 页确认采用双编码器架构 [E2]，并与你的批注结论一致。' }, finish_reason: 'stop' }] }) + '\n\n',
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '第 2 页确认采用双编码器架构 [' + pageId + ']，并与你的批注结论一致。' }, finish_reason: 'stop' }] }) + '\n\n',
       'data: [DONE]\n\n',
     ].join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   };
@@ -2739,12 +2804,16 @@ test('reading agent invokes read_document_page and get_annotations_and_notes too
 
   const q = { id: randomUUID(), question: '第2页采用了什么架构，和我的笔记一致吗？', includeNotes: true };
   const c = (await call(`/v1/sources/${src.id}/context`, q)).json<ContextPreview>();
+  const page = c.citations.find(item => item.anchor?.page === 2);
+  assert.ok(page && page.text.includes('双编码器架构'));
+  pageId = page.id;
   const a = await call(`/v1/sources/${src.id}/ask`, { ...q, contextHash: c.hash });
   assert.equal(a.statusCode, 200, a.body);
   assert.match(a.body, /正在精读第 2 页原文/);
   assert.match(a.body, /正在读取你的划词批注与笔记/);
   assert.match(a.body, /第 2 页确认采用双编码器架构/);
-  assert.ok(toolResponses.some(r => r.includes('双编码器架构')));
+  const repeated = toolResponses.map(r => JSON.parse(r)).find(r => r.passages);
+  assert.deepEqual(repeated.passages, [{id:pageId, page:2, alreadyProvided:true}]);
   assert.ok(toolResponses.some(r => r.includes('需核对第2页架构') && r.includes('待对比双编码器结构')));
 });
 

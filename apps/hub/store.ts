@@ -1,3 +1,6 @@
+import { candidateTerm, rankPassagesByRelevance } from './passage-ranking.ts';
+import { passageMatch } from './passage-sql.ts';
+import { splitIntoCiteChunks } from './evidence-text.ts';
 import { ensureCollections } from './collection-tree.ts';
 import { noteSourceIds, noteSourceLink } from '../../shared/note-links.ts';
 import { annotationMarkdown } from '../../shared/note-editor.ts';
@@ -159,122 +162,7 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, definitio
   if (!cols.some(col => col.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-function splitLongParagraph(paragraph: string, maxChars = 360): string[] {
-  if (paragraph.length <= maxChars) return [paragraph];
-  const sentences = paragraph.match(/[^.!?。！？\n]+(?:[.!?。！？]+["'”’)\]]*|\n+|$)/g) ?? [paragraph];
-  const result: string[] = [];
-  let buf = '';
-  for (const raw of sentences) {
-    const s = raw.trim();
-    if (!s) continue;
-    if (buf && buf.length + 1 + s.length > maxChars) {
-      result.push(buf);
-      buf = s;
-    } else {
-      buf = buf ? `${buf} ${s}` : s;
-    }
-  }
-  if (buf) result.push(buf);
-  return result.length ? result : [paragraph];
-}
-
-function passages(markdown: string): string[] {
-  const blocks = markdown.split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
-  const out: string[] = [];
-  let currentPageHeader = '';
-  let buf = '';
-
-  const flush = () => {
-    if (buf.trim()) out.push(buf.trim());
-    buf = '';
-  };
-
-  for (const block of blocks) {
-    if (/^##\s*第\s*\d+\s*页$/.test(block)) {
-      flush();
-      currentPageHeader = block;
-      continue;
-    }
-    const parts = splitLongParagraph(block, 360);
-    for (const part of parts) {
-      const piece = currentPageHeader && !buf ? `${currentPageHeader}\n\n${part}` : part;
-      if (buf && buf.length + 2 + piece.length > 420) {
-        flush();
-        buf = currentPageHeader ? `${currentPageHeader}\n\n${part}` : part;
-      } else {
-        buf = buf ? `${buf}\n\n${piece}` : piece;
-      }
-    }
-  }
-  flush();
-  return out.length ? out : [markdown.trim()].filter(Boolean);
-}
-
-function countOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0;
-  let count = 0;
-  let idx = haystack.indexOf(needle);
-  while (idx >= 0) {
-    count++;
-    idx = haystack.indexOf(needle, idx + needle.length);
-  }
-  return count;
-}
-
-export function rankPassagesByRelevance(
-  candidates: string[],
-  queryTerms: string[],
-  rawQuery = '',
-  limit = 6,
-): string[] {
-  const terms = [...new Set(queryTerms.map(t => t.trim().toLowerCase()).filter(Boolean))];
-  const compactQuery = rawQuery.replace(/\s+/g, '').toLowerCase();
-  const totalDocs = candidates.length;
-  if (!totalDocs || (!terms.length && compactQuery.length < 2)) return [];
-
-  // Count once per term/document. Keep the original BM25 weights, input
-  // order for ties and non-overlapping occurrence semantics.
-  const low = candidates.map(c => c.toLowerCase());
-  const scores = new Float64Array(totalDocs);
-  const matched = new Uint32Array(totalDocs);
-  const frequency = new Uint32Array(totalDocs);
-  if (compactQuery.length >= 2) {
-    for (let i=0; i<totalDocs; i++) {
-      const text=low[i]!;
-      if (text.length>=compactQuery.length && text.replace(/\s+/g,'').includes(compactQuery)) scores[i]=8;
-    }
-  }
-  for (const term of terms) {
-    let df=0;
-    for (let i=0;i<totalDocs;i++) {
-      const tf=countOccurrences(low[i]!,term);
-      frequency[i]=tf;
-      if (tf) df++;
-    }
-    if (!df) continue;
-    const weight=Math.log(1+totalDocs/(1+df))+0.6;
-    for (let i=0;i<totalDocs;i++) {
-      const tf=frequency[i]!;
-      if (!tf) continue;
-      matched[i]=matched[i]!+1;
-      scores[i]=scores[i]! + weight*(0.6+tf/(tf+1.2));
-    }
-  }
-
-  // Retrieval only needs a handful of winners, even for book-length input.
-  const best:number[]=[];
-  if (limit<=0) return [];
-  for (let i=0;i<totalDocs;i++) {
-    const score=scores[i]!+(matched[i] ? matched[i]!/terms.length*3 : 0);
-    if (!score || (best.length>=limit && scores[best[best.length-1]!]!>=score)) continue;
-    scores[i]=score;
-    let j=best.length;
-    while (j && scores[best[j-1]!]!<score) j--;
-    best.splice(j,0,i);
-    if (best.length>limit) best.pop();
-  }
-  return best.map(i=>candidates[i]!);
-}
+export { rankPassagesByRelevance } from './passage-ranking.ts';
 
 function inferMarkdownTitle(markdown: string, fallback: string, plain = false) {
   const lines = markdown.slice(0, 16384).split(/\r?\n/);
@@ -461,7 +349,7 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
       const hydrated=marker && db.prepare('UPDATE versions SET hash=? WHERE id=? AND source_id=? AND hash=?').run(digest,versionId,id,marker).changes;
       if (!hydrated) db.prepare('INSERT INTO versions (id, source_id, hash) VALUES (?, ?, ?)').run(versionId, id, digest);
       const insert = db.prepare('INSERT INTO passages (version_id, text) VALUES (?, ?)');
-      for (const passage of passages(markdown)) insert.run(versionId, passage.trim());
+      for (const passage of splitIntoCiteChunks(markdown)) insert.run(versionId, passage.text);
     }
     return versionId;
   }
@@ -1533,16 +1421,32 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   }
 
   function findPdfPages(versionId: string, terms: string[], start: number, end: number) {
-    const tokens = [...new Set(terms)].filter(term => [...term].length >= 2);
+    const distinct = [...new Set(terms.map(term => term.trim().toLowerCase()).filter(Boolean))];
+    const longer = distinct.filter(term => [...term].length >= 2);
+    // Singletons are noisy in a sentence, but can be the entire query.
+    const tokens = longer.length ? longer : distinct;
+    for (const term of [...tokens]) {
+      const alt = candidateTerm(term);
+      if (alt !== term && !tokens.includes(alt)) tokens.push(alt);
+    }
     const match = tokens.filter(term => [...term].length >= 3).map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ');
     const ranked = match ? db.prepare(`SELECT p.page, p.text FROM pdf_pages_fts f JOIN pdf_pages p ON p.id = f.rowid
       WHERE pdf_pages_fts MATCH ? AND p.version_id = ? AND p.page BETWEEN ? AND ? ORDER BY rank, p.page LIMIT 32`)
       .all(match, versionId, start, end) as Array<{ page: number; text: string }> : [];
-    const fallback = ranked.length ? tokens.filter(term => [...term].length < 3) : tokens;
-    if (!fallback.length) return ranked;
-    const extra = db.prepare(`SELECT page, text FROM pdf_pages WHERE version_id = ? AND page BETWEEN ? AND ?
-      AND (${fallback.map(() => "instr(lower(text), ?) > 0").join(' OR ')}) ORDER BY page LIMIT 20`)
-      .all(versionId, start, end, ...fallback.map(term => term.toLowerCase())) as Array<{ page: number; text: string }>;
+    const short = tokens.filter(term => [...term].length < 3);
+    if (!short.length) return ranked;
+    // FTS5 trigrams cannot see one- or two-character terms. Rank their intersections
+    // *before* the cutoff, so a common word on early pages cannot fill all slots.
+    // Keep the sort narrow; only materialize the text of the winning pages.
+    const coverage = tokens.map(t => passageMatch('text',t));
+    const filters = short.map(t => passageMatch('text',t));
+    const extra = db.prepare(`SELECT p.page, p.text FROM (
+      SELECT id, ${coverage.map(m=>m.sql).join(' + ')} AS coverage
+      FROM pdf_pages WHERE version_id = ? AND page BETWEEN ? AND ?
+        AND (${filters.map(m=>m.sql).join(' OR ')})
+      ORDER BY coverage DESC, page LIMIT 20
+    ) hits JOIN pdf_pages p ON p.id = hits.id ORDER BY hits.coverage DESC, p.page`)
+      .all(...coverage.map(m=>m.value), versionId, start, end, ...filters.map(m=>m.value)) as Array<{ page: number; text: string }>;
     return [...new Map([...ranked, ...extra].map(row => [row.page, row])).values()];
   }
 

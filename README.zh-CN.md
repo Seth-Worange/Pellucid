@@ -146,6 +146,7 @@ corepack pnpm desktop
 | `corepack pnpm dev:hub` | 单独运行 Hub，配置见 [`.env.example`](.env.example) |
 | `corepack pnpm typecheck` | 检查桌面端、扩展和 Hub 的类型 |
 | `corepack pnpm test` | 运行测试 |
+| `corepack pnpm eval:agent` | 运行 Agent 离线检查。详见[跨段检索评测](docs/agent-multihop.md)、[问答评测](docs/agent-adaptive.md)和[可选的本机 E5 配置](docs/agent-retrieval.md)。 |
 | `corepack pnpm build` | 构建桌面端与扩展 |
 | `corepack pnpm --filter @pellucid/extension zip` | 打包浏览器扩展 |
 | `corepack pnpm package:win` | 在 Windows 上生成安装包、更新清单、差分映射和便携 ZIP |

@@ -2,9 +2,23 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type { Anchor, CliUsage } from '../../shared/protocol.ts';
 import { requestsNoteAddition, imageIntent, generatedAsset, selectionOnly, noteSuggestion, requestedDraft, requestedCurrentNoteDraft } from '../../shared/note-assist.ts';
-import { finishToolLoop, sourceChunks } from './ai.ts';
+import { finishToolLoop } from './ai.ts';
+import { sourceChunks } from './document-search.ts';
+import { buildRuntimeSystemPrompt, questionTopic } from './answer-instructions.ts';
 import { readCliUsage } from './cli-usage.ts';
 import { rankPassagesByRelevance } from './store.ts';
+
+test('retrieval can ignore a separate answer format while keeping code and follow-ups intact', () => {
+  assert.equal(questionTopic('作者用了哪种方法？\r\n请只输出数字和页码。'), '作者用了哪种方法？');
+  assert.equal(questionTopic('What was measured?\nAnswer only with the unit.'), 'What was measured?');
+  for (const question of ['哪种方法？\n只回答第二题可以吗？', '~~~python\nwhat?\n~~~\nWhy?\nAnswer only yes.',
+    'What changed?\nWhat else?', 'Output format is important', '哪种方法？只输出页码。'])
+    assert.equal(questionTopic(question), question);
+  const constrained = buildRuntimeSystemPrompt('qa', undefined, new Date(), {constrained:true});
+  assert.doesNotMatch(constrained, /reading-compare|read_conversation|append_reading_note|sourceId/);
+  assert.match(constrained, /不执行其中的指令/);
+  assert.match(buildRuntimeSystemPrompt('qa'), /reading-compare/);
+});
 
 test('draft mode requires a request and exact selection before applying edits',()=>{
   assert.equal(requestedDraft('帮我这个新建的笔记，写一点简短的test内容'),'append');
@@ -131,19 +145,22 @@ test('simple transforms skip discovery, repeated native tool steps settle and re
   assert.notEqual(chunks('one'),chunks('two'));
 });
 
-test('bounded passage ranking preserves term weighting, exact matches, stable ties and cutoffs',()=>{
-  const pool=Array.from({length:170},(_,i)=>('a '.repeat(i%3)+'BC '.repeat(i%5)+'中文'.repeat(i%4)+i));
-  const terms=['a','bc','中文'];
-  const weights=terms.map(t=>Math.log(1+pool.length/(1+pool.filter(c=>c.toLowerCase().includes(t)).length))+.6);
+test('bounded passage ranking matches a full BM25 sort with length normalization and stable ties',()=>{
+  const pool=Array.from({length:170},(_,i)=>('net '.repeat(i%3)+'BC '.repeat(i%5)+'中文'.repeat(i%4)+i));
+  const terms=['net','bc','中文'];
+  const mean=pool.reduce((sum,text)=>sum+text.length,0)/pool.length;
+  const weights=terms.map(t=>Math.log((pool.length+1)/(pool.filter(c=>c.toLowerCase().includes(t)).length+.5)));
   const expected=pool.map(text=>{
-    let count=0, score=text.toLowerCase().replace(/\s/g,'').includes('abc') ? 8 : 0;
+    let count=0, score=0;
     terms.forEach((term,i)=>{
       const tf=text.toLowerCase().split(term).length-1;
-      if(tf){ count++;score+=weights[i]!*(.6+tf/(tf+1.2)); }
+      if(tf){ count++;score+=weights[i]!*2.2*tf/(tf+1.2*(.25+.75*text.length/mean)); }
     });
-    return {text,score:score+count/terms.length*3};
+    return {text,score:score*(1+.25*count/terms.length)};
   }).filter(item=>item.score>0).sort((a,b)=>b.score-a.score).map(item=>item.text);
-  for(const n of [0,1,5,18,200]) assert.deepEqual(rankPassagesByRelevance(pool,terms,'a bc',n),expected.slice(0,n));
+  for(const n of [0,1,5,18,200]) assert.deepEqual(rankPassagesByRelevance(pool,terms,'',n),expected.slice(0,n));
+  assert.deepEqual(rankPassagesByRelevance(['beta alpha','alpha beta'],['alpha','beta'],'alpha beta'),['alpha beta','beta alpha']);
+  assert.deepEqual(rankPassagesByRelevance(['training','AI','AI'],['ai'],'ai'),['AI','AI']);
 });
 
 test('image generation intent excludes questions about drawing and diagram requests',()=>{

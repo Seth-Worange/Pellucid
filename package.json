@@ -8,6 +8,7 @@
     "build:admin": "pnpm --filter @pellucid/admin build",
     "dev:admin": "pnpm --filter @pellucid/admin dev",
     "release": "node scripts/release.mjs",
+    "eval:agent": "node scripts/agent-eval/run.mjs && node scripts/agent-eval/tasks.mjs && node scripts/agent-eval/tasks.mjs --bridges && node --test scripts/agent-eval/*.test.mjs apps/hub/agent-trajectory.test.ts apps/hub/agent-budget.test.ts apps/hub/agent-library.test.ts apps/hub/hybrid-retrieval.test.ts apps/hub/retrieval.test.ts apps/hub/agent-flow.test.ts",
     "dev:hub": "node --env-file-if-exists=.env --watch apps/hub/main.ts",
     "start": "node --env-file-if-exists=.env apps/hub/main.ts",
     "dev:extension": "pnpm --filter @pellucid/extension dev",

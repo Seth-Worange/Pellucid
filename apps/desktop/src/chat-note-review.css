@@ -3,7 +3,7 @@
   padding:5px 6px 5px 12px; color:var(--ink); border:1px solid var(--divider);
   border-radius:18px; font-size:.9rem; background:var(--card-bg); box-shadow:var(--shadow-sm);
 }
-.note-suggestion > svg, .note-intent[aria-pressed=true] > svg { color:var(--sky) }
+.note-suggestion > svg { color:var(--sky) }
 :is(.note-suggestion,.note-intent) > span {
   min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left;
 }
@@ -14,8 +14,20 @@
 .note-intent {
   align-self:flex-start; max-width:100%; padding:5px 11px; color:var(--ink-muted); cursor:pointer;
 }
-.note-intent[aria-pressed=true] { background:var(--active-row); color:var(--ink) }
+.note-intent-check {
+  flex:none; display:grid; place-items:center; width:16px; height:16px; box-sizing:border-box;
+  border:1.5px solid var(--ink-muted); border-radius:5px;
+}
+.note-intent[aria-pressed=true] {
+  background-color:color-mix(in srgb, var(--sky) 15%, var(--card-bg)); color:var(--ink);
+  border-color:color-mix(in srgb, var(--sky) 70%, var(--divider));
+}
+.note-intent[aria-pressed=true] > svg { color:var(--accent-text) }
+.note-intent[aria-pressed=true] .note-intent-check {
+  background:var(--accent-text); color:light-dark(white, #12171d); border-color:transparent;
+}
 .note-intent:hover { border-color:var(--sky) }
+.note-intent:focus-visible { outline:2px solid var(--accent-text); outline-offset:2px }
 .ai-draft.note-review[open] { width:min(740px,92vw); max-height:86dvh; gap:12px }
 .note-review[open]:not(:has(.note-review-paper,textarea)) { width:min(470px,92vw) }
 .note-review-target {

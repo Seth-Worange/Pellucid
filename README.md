@@ -146,6 +146,7 @@ On macOS, you can also double-click [mac-start.command](scripts/mac-start.comman
 | `corepack pnpm dev:hub` | Run the Hub separately. See [`.env.example`](.env.example) |
 | `corepack pnpm typecheck` | Typecheck the desktop app, extension, and Hub |
 | `corepack pnpm test` | Run tests |
+| `corepack pnpm eval:agent` | Run the offline agent checks. See [multi-hop retrieval results](docs/agent-multihop.md), [answer evaluation](docs/agent-adaptive.md) and [optional local E5 setup](docs/agent-retrieval.md). |
 | `corepack pnpm build` | Build the desktop app and extension |
 | `corepack pnpm --filter @pellucid/extension zip` | Package the browser extension |
 | `corepack pnpm package:win` | Build the Windows installer, update manifest, block map, and portable ZIP |

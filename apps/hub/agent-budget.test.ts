@@ -35,8 +35,11 @@ test('annotation ranking preserves relevance and newest-first ties', () => {
       anchor: { start: i, prefix: '', suffix: '', pageHash: 'hash', exact: (i === 0 ? 'term value ' : i === 2 ? 'term ' : '') + i },
     })),
   };
-  const result = prepareContext({ archive: () => '' } as unknown as Store, reading, { id: 'q', question: 'term value' });
-  assert.deepEqual(result.citations.map(c => c.text), ['term value 0', 'term 2', '9', '8', '7', '6']);
+  const ask = (includeNotes?:boolean) => prepareContext({ archive: () => '' } as unknown as Store, reading,
+    { id: 'q', question: 'term value', includeNotes }).citations.map(c => c.text);
+  assert.deepEqual(ask(), ['term value 0', 'term 2']);
+  assert.deepEqual(ask(true), ['term value 0', 'term 2', '9', '8', '7', '6']);
+  assert.deepEqual(ask(false), []);
 });
 
 test('legacy replies cannot pass an unrelated selection on to another turn', () => {
@@ -94,6 +97,9 @@ test('equivalent tool calls stop the loop without suppressing a new page', () =>
     toolName: 'read_document_page', input: { startPage, endPage },
   });
   assert.equal(toolKey('search_document', { query: ' x ', page: 2 }), toolKey('search_document', { page: 2, query: 'x' }));
+  assert.equal(toolKey('search_document', {query:'x',page:2}), toolKey('search_document',{query:'x',page:2,endPage:2}));
+  assert.equal(toolKey('search_document', {query:'x',endPage:2}), toolKey('search_document',{query:'x',page:1,endPage:2}));
+  assert.notEqual(toolKey('search_document',{query:'x'}), toolKey('search_document',{query:'x',page:1}));
   assert.equal(toolKey('get_document_outline', {}), toolKey('get_document_outline', { offset: 0 }));
   const first = { toolCalls: [call(3, 60)] };
   assert.ok(finishToolLoop([first, { toolCalls: [call(3, 5)] }]));

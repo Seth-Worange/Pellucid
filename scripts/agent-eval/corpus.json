@@ -1,0 +1,847 @@
+{
+  "passages": [
+    {
+      "id": "p001",
+      "title": "沿河街区夜温调查｜布点方法",
+      "text": "每处样点各装一支空气温度探头。支架固定在距地面 1.8 米处，外加白色百叶罩。勘察时发现四处巷口紧邻餐馆排气管，安装点顺街向东移到下一个路口。"
+    },
+    {
+      "id": "p002",
+      "title": "沿河街区夜温调查｜数据清理",
+      "text": "记录器每十分钟写入一次气温。若相邻两次有效读数之间只空了一格，以两端的算术平均值补齐。连续两格或以上没有记录时保留空值，插补点另存一份清单。"
+    },
+    {
+      "id": "p003",
+      "title": "沿河街区夜温调查｜时间口径",
+      "text": "表 2 的夜间均温按当地时间 22 时至次日 5 时计算，整段计入日落当天。夏季观测期跨过一次校时，附录的原始时刻仍按记录器内部时钟列示。"
+    },
+    {
+      "id": "p004",
+      "title": "沿河街区夜温调查｜图 4",
+      "text": "图中的阴影带表示街区配对差值的 95% 置信区间。抽样单位为街区，每次重抽都带上该街区的全部观测夜。灰色竖线标出滨河步道开放的日期。"
+    },
+    {
+      "id": "p005",
+      "title": "沿河街区夜温调查｜对照街区",
+      "text": "先按建筑覆盖率分层，再在同一层内为每条临河街巷选择朝向最接近的一条内街。若有多条候选，优先采用路面材料相同的街巷。匹配前已剔除全封闭施工路段。"
+    },
+    {
+      "id": "p006",
+      "title": "沿河街区夜温调查｜地表温度",
+      "text": "移动测量车在午夜沿两条环线行驶，用红外仪扫描沥青路面。为避开积水斑块，分析只保留末次降雨结束满六小时的车次。该筛选限于车载观测。"
+    },
+    {
+      "id": "p007",
+      "title": "沿河街区数据下载页｜字段表",
+      "text": "air_qc 的取值为 0、1、2，依次表示原始读数通过检查、由程序补算、人工复核后判为异常。导出时不自动删除异常值。air_c 以摄氏度计，保留两位小数。"
+    },
+    {
+      "id": "p008",
+      "title": "沿河街区数据下载页｜移动站",
+      "text": "移动站数据按车次打包。surface_qc 是路表影像的质量标志，1 表示反光区域超出画面四分之一。time_local 为经过时钟偏移修正的拍摄时间。"
+    },
+    {
+      "id": "p009",
+      "title": "复核笔记｜夜温调查的空白处",
+      "text": "七月中旬的两周，北岸所有点位都随防汛施工撤离了。那段时间恰逢本季最热的几天，汇总时北岸的高温暴露可能被低估。复核时可以单独画一张南岸的逐日曲线。"
+    },
+    {
+      "id": "p010",
+      "title": "沿河街区夜温调查｜有效样本",
+      "text": "保留某个样点的当晚均温需要至少 36 个实测气温值，计算门槛时剔除补算值。形成配对差值还要求临河街巷与内街在同一夜都达到这一条件。"
+    },
+    {
+      "id": "p011",
+      "title": "《溪亭杂录》数字校本｜底本说明",
+      "text": "整理组见到的三个本子中，甲本刊刻最早，但卷三缺了两叶。乙本各卷齐全，正文旁还保留初刻时的圈点，故以乙本为底本。丙本只在甲乙两本分歧处参校。"
+    },
+    {
+      "id": "p012",
+      "title": "《溪亭杂录》数字校本｜纸本缺损",
+      "text": "书叶虽在，字迹却被虫蛀穿或漫漶难辨时，转写按可辨字位逐个填入白方框。连缺多少字也无法判断的地方用一个省略号代替，另在校记中描述破损范围。"
+    },
+    {
+      "id": "p013",
+      "title": "《溪亭杂录》数字校本｜整理者补文",
+      "text": "乙本漏刻而据甲本可补的文字，用六角括号括起，校记列明出处。遇到两种补法都能读通的情况，正文维持原样，两说并列收入按语。"
+    },
+    {
+      "id": "p014",
+      "title": "数字校本使用指南｜对照阅读",
+      "text": "单击正文行号，右侧影像会移动到该行所在的半叶。选择「锁定影像」后，滚动转写区不会带动右栏，适合把跨叶的句子和上一叶的批语放在一起看。"
+    },
+    {
+      "id": "p015",
+      "title": "数字校本使用指南｜下载格式",
+      "text": "网页的「纯文本」只含整理后的正文，段首保留卷次。需要校记、行号和影像定位信息时，下载「校勘包」中的 XML 文件。包里的缩略图只供离线核对版面。"
+    },
+    {
+      "id": "p016",
+      "title": "《溪亭杂录》工作日志｜重排页序",
+      "text": "装订时有一张书叶前后倒置。我们根据版心叶码和上下文恢复了阅读次序，扫描件仍按开箱时的顺序编号。引用影像时请抄录画面下方的扫描号。"
+    },
+    {
+      "id": "p017",
+      "title": "数字校本接口｜影像清单",
+      "text": "清单的 leaf_id 在同一部书内标识一张实体书叶。每叶的前后两面共用这个值，具体面别查 side 字段。重新扫描同一面会产生新的 image_id。"
+    },
+    {
+      "id": "p018",
+      "title": "数字校本接口｜段落清单",
+      "text": "一段正文可以跨过两面，甚至跨卷。接口返回的 start_leaf_id 指向段首所在书叶，end_leaf_id 指向末字所在书叶，两个端点都包含在范围内。"
+    },
+    {
+      "id": "p019",
+      "title": "《溪亭杂录》读书札记｜眉批",
+      "text": "卷二的一条眉批似乎在反驳正文，说的却是下一篇游记里的渡口。我起初以为前人读错了篇，翻回影像才注意到批语末尾有一根细线，一直牵到下栏。"
+    },
+    {
+      "id": "p020",
+      "title": "《溪亭杂录》数字校本｜异体字",
+      "text": "正文显示尽量保留乙本字形。站内检索另建了一张异体字对照表，默认会一并命中通行字和表内异体。人名中形近而音义不同的字由人工列入例外清单，不合并检索。"
+    },
+    {
+      "id": "p021",
+      "title": "南楼阅览室试点｜开放日历",
+      "text": "南楼周一闭馆整理书架，周二至周日每天 8 点开门。期末考试周，二层静音区延长开放至 23 点，一层讨论区仍在 21 点关闭。节假日安排另发公告。"
+    },
+    {
+      "id": "p022",
+      "title": "南楼阅览室试点｜到馆签到",
+      "text": "个人座位从预约开始时刻起保留十五分钟。到馆后在座位上扫桌牌即可签到。超过保留时间仍未签到，座位自动回到可约列表，读者当日可以重新预约。"
+    },
+    {
+      "id": "p023",
+      "title": "南楼阅览室试点｜暂离",
+      "text": "已经签到的读者外出用餐，可在座位页点「暂离」。午间 11 点至 13 点发起的暂离最多持续四十五分钟，其余时段为二十分钟。回到座位请再次扫描桌牌。"
+    },
+    {
+      "id": "p024",
+      "title": "南楼阅览室试点｜讨论间",
+      "text": "讨论间按房间预约，由发起人在门口刷卡。预约开始十分钟后，若现场仍不足三人，值班员可把房间开放给候补小组。讨论间内的单把座椅无法单独预订。"
+    },
+    {
+      "id": "p025",
+      "title": "南楼阅览室试点｜开放数据字典",
+      "text": "seat_minutes 表示一张座位当天处于已签到状态的累计分钟数，扣除所有已登记的暂离时长。每行对应一个座位和一个开放日，关门时尚未签退的记录统一截到闭馆时刻。"
+    },
+    {
+      "id": "p026",
+      "title": "南楼阅览室试点｜预约日志",
+      "text": "日志按申请时间排序。reserved_minutes 根据预约时填报的起止时间计算，读者提前离开也不会改写这一列。已取消的申请保留一行，状态记作 cancelled。"
+    },
+    {
+      "id": "p027",
+      "title": "南楼试点评估｜抽查办法",
+      "text": "每个开放日随机选取三个整点，观察员从入口起逐排记录各座位实际是否有人。只见背包或摊开的书也算空位。抽查进行期间不向观察员展示预约系统的座位图。"
+    },
+    {
+      "id": "p028",
+      "title": "南楼试点评估｜图 3 勘误",
+      "text": "图 3 初版将维修中的座位也计入可用总数，压低了静音区第二周的上座率。修订图按每日可使用的席位重算，分子仍取现场抽查时坐有读者的席位数。"
+    },
+    {
+      "id": "p029",
+      "title": "南楼试点评估｜走访摘记",
+      "text": "两位值班员都提到窗边长桌。傍晚西晒时，读者往往转到书架背后的空位，电脑和书却还留在窗边。下轮走访打算分别记录拉帘前后的换座情况。"
+    },
+    {
+      "id": "p030",
+      "title": "南楼阅览室试点｜候补通知",
+      "text": "个人座位放出后依候补顺序逐人发送站内通知。收到通知的人有五分钟确认，逾期顺延到下一位。确认以后，预约页显示新的开始时刻，签到期限从这个时刻算起。"
+    },
+    {
+      "id": "p031",
+      "title": "墨潮批注工具｜网页定位",
+      "text": "重新打开页面时，墨潮先去原位置核对划线内容。文字已移动就改用整段引文搜索，若同一句话出现了多次，再比较划线前后的各二十个字符。仍有并列时交给读者选择。"
+    },
+    {
+      "id": "p032",
+      "title": "墨潮批注工具｜扫描件定位",
+      "text": "没有文字层的扫描页采用区域批注。导入时将框选区域的四个坐标除以页面的宽、高，保存为比例值。渲染时再乘上当前尺寸，因此放大扫描件不会改变标记在纸面上的相对位置。"
+    },
+    {
+      "id": "p033",
+      "title": "墨潮批注工具｜冲突副本",
+      "text": "两台设备离线修改同一条批注，联网时若双方都改过正文，后上传的版本会作为副本出现在原批注下方。合并后副本移入回收站，三十天内仍可恢复。"
+    },
+    {
+      "id": "p034",
+      "title": "墨潮批注工具｜导出阅读卡",
+      "text": "阅读卡按原文位置排列。默认的 Markdown 模板会把划线文本放在引用块里，读者的想法紧随其后。模板中的 {{source_url}} 会替换成资料初次导入时保存的网址。"
+    },
+    {
+      "id": "p035",
+      "title": "墨潮插件手册｜订阅事件",
+      "text": "调用 onNoteSaved(fn) 注册一个监听器，保存事务提交后才执行 fn。返回值是取消订阅的函数。关闭面板时应调用它，否则每次重新打开面板都会多收到一份事件。"
+    },
+    {
+      "id": "p036",
+      "title": "墨潮插件手册｜写入前校验",
+      "text": "onNoteSave(fn) 在提交之前运行，可用于检查必填标签。回调返回 false 会中断这次写入。回调抛出的异常会显示在插件日志中，编辑器保留未提交的草稿。"
+    },
+    {
+      "id": "p037",
+      "title": "墨潮插件手册｜批量读取",
+      "text": "listNotes() 每次最多返回五十条批注。响应末尾若带有 nextCursor，将它作为下一次调用的 cursor 传回即可继续。最后一页没有这个属性，空资料则直接返回空数组。"
+    },
+    {
+      "id": "p038",
+      "title": "墨潮批注工具｜本地索引",
+      "text": "搜索框右侧的小钟表示全文索引尚未追上最新的编辑记录。此时新写的句子可以在原批注里看到，搜索结果却可能仍显示修改前的文字。索引完成后小钟会自行消失。"
+    },
+    {
+      "id": "p039",
+      "title": "墨潮批注工具｜备份与恢复",
+      "text": "从「资料库」选择「完整备份」会生成一个压缩包，包含原始附件、批注和自定义模板。为缩小体积，备份中省去了搜索索引和页面缩略图，首次恢复时由程序重新生成。"
+    },
+    {
+      "id": "p040",
+      "title": "墨潮排查笔记｜阅读卡里的空图",
+      "text": "复现了一次换电脑后图片全空的问题。阅读卡里的图仍然指向旧电脑的本地附件目录，单独拷走 Markdown 文件没有把图带走。纯文字的卡片在两台机器上显示一致。"
+    },
+    {
+      "id": "p041",
+      "title": "A lighting trial at Fern Ridge · Site selection",
+      "text": "Sixteen footpaths were eligible for the trial. We paired paths by tree cover and width, then drew lots within each pair to choose which path would receive shields. The other path kept its existing lamps for the entire season."
+    },
+    {
+      "id": "p042",
+      "title": "A lighting trial at Fern Ridge · Instrument checks",
+      "text": "On the first evening of each month, all sky meters were placed side by side in the meadow for an hour. For each unit we took the median of its differences from a reference meter. We subtracted this offset from the unit's readings until the next check."
+    },
+    {
+      "id": "p043",
+      "title": "A lighting trial at Fern Ridge · Sky brightness",
+      "text": "The roof sensors faced straight up. For each night we took the median of the five readings nearest local midnight. We excluded nights when the moon was above the horizon at any of those five observations."
+    },
+    {
+      "id": "p044",
+      "title": "A lighting trial at Fern Ridge · Pedestrian visibility",
+      "text": "A volunteer standing at the bend read a series of letters printed on a board. An assistant moved the board away in steps of two metres until the volunteer missed two letters in a row. We recorded the last successful distance."
+    },
+    {
+      "id": "p045",
+      "title": "A lighting trial at Fern Ridge · Figure 5",
+      "text": "Each point represents one pair of paths. The vertical bars span the middle half of the nightly differences in sky brightness within that pair. Open circles indicate pairs with fewer than ten usable nights."
+    },
+    {
+      "id": "p046",
+      "title": "Fern Ridge field notes · Week four",
+      "text": "In daylight it finally became clear why the meadow camera saw a flash every few minutes. The new sign on the gate caught the headlights of passing buses. We covered the reflective strip for the remaining sessions."
+    },
+    {
+      "id": "p047",
+      "title": "Fern Ridge data guide · Exposure flags",
+      "text": "In the camera table, glare_flag is set when more than three percent of the pixels in the centre crop reach the sensor ceiling. Flagged frames are available in the download but were left out of the image analysis."
+    },
+    {
+      "id": "p048",
+      "title": "Fern Ridge data guide · Meter flags",
+      "text": "The sky table has one row per minute and device. The field glare_count gives the number of nearby cameras that reported a saturated frame during that minute. Use station_id to join the table to the site register."
+    },
+    {
+      "id": "p049",
+      "title": "A lighting trial at Fern Ridge · Interviews",
+      "text": "We approached every fifth person leaving a study path after dusk. Interviewers asked each participant to mark the darkest part of the walk on a blank map before showing them a photograph of the new lamp shields."
+    },
+    {
+      "id": "p050",
+      "title": "A lighting trial at Fern Ridge · Follow-up",
+      "text": "In the spring we revisited the eight paths fitted with shields. Two shields had rotated in heavy winds and one had been removed for repairs. These visits took place after the winter observation window had closed."
+    },
+    {
+      "id": "p051",
+      "title": "Following two lines of dialogue · Participants",
+      "text": "Of 86 volunteers who started the session, six could already recite one of the clips and were set aside before assignment. The rest were evenly split between two subtitle layouts. All reported reading the language of the captions daily."
+    },
+    {
+      "id": "p052",
+      "title": "Following two lines of dialogue · Stimuli",
+      "text": "Both groups watched the same eight clips. In one layout a new line began at a phrase boundary. In the other, we balanced the lengths of the two lines even if that split a phrase. Font, timing and wording were identical."
+    },
+    {
+      "id": "p053",
+      "title": "Following two lines of dialogue · Eye tracking",
+      "text": "The tracker logged a gaze sample every eight milliseconds. A clip left the gaze analysis if the tracker lost the pupil for more than a fifth of its running time. Answers to comprehension questions from that clip were retained."
+    },
+    {
+      "id": "p054",
+      "title": "Following two lines of dialogue · Immediate test",
+      "text": "After each clip, viewers chose one of four endings to an unfinished sentence. We gave one point for a correct choice, zero for a wrong answer or a blank, and averaged over the eight clips."
+    },
+    {
+      "id": "p055",
+      "title": "Following two lines of dialogue · Delayed test",
+      "text": "Two days later we sent each viewer a set of stills with the captions removed. Viewers typed what they remembered of the dialogue. Two readers independently counted how many of the original ideas survived, allowing different wording."
+    },
+    {
+      "id": "p056",
+      "title": "Caption study notebook · Order effects",
+      "text": "During the pilot, the jokes in the final scene landed less often. Several viewers mentioned being tired by then. For the main session we rotated the starting clip so that each scene appeared equally often at the end."
+    },
+    {
+      "id": "p057",
+      "title": "Caption study files · Gaze events",
+      "text": "The field return_ms starts when the eyes leave the caption box for the picture and stops on the next fixation inside the box. If the caption vanishes before a return, the cell is empty. A zero is a measured interval."
+    },
+    {
+      "id": "p058",
+      "title": "Caption study files · Playback events",
+      "text": "The player writes seek_ms only after a manual jump. Negative values mean the viewer went backwards. A row with event_type set to replay marks a fresh viewing of the whole clip, regardless of the last seek position."
+    },
+    {
+      "id": "p059",
+      "title": "Following two lines of dialogue · Retention",
+      "text": "Seventy viewers completed the follow-up. We compared the two layouts on delayed recall using only those complete responses. We made no attempt to assign a score to viewers who never returned the form."
+    },
+    {
+      "id": "p060",
+      "title": "Following two lines of dialogue · Appendix B",
+      "text": "The practice clip used a third layout with one line of text at a time. Participants could ask to see this clip again until they were comfortable with the player. None of its sentences appeared in either test."
+    },
+    {
+      "id": "p061",
+      "title": "Marsh Voices archive · Recording plan",
+      "text": "We placed a matched pair of recorders at each pool. One microphone sat just above the reeds and the other faced the open water. Both units woke half an hour before sunrise and captured ten minutes of sound each hour until noon."
+    },
+    {
+      "id": "p062",
+      "title": "Marsh Voices archive · Listening copies",
+      "text": "The web player streams a single channel mixed from both microphones. To hear which side a call came from, choose the paired download. It includes the two uncompressed recordings and a text file with the original start times."
+    },
+    {
+      "id": "p063",
+      "title": "Marsh Voices archive · Time alignment",
+      "text": "We struck a wooden block between the units at the beginning and end of every visit. The change in the gap between the two clicks gave us an estimate of relative clock drift. We stretched the shorter track to align both clicks."
+    },
+    {
+      "id": "p064",
+      "title": "Marsh Voices archive · Missing visits",
+      "text": "A blank square on the calendar means that nobody visited that pool on that date. A crossed square means the team went out but brought back no usable sound. The visit log usually gives the reason."
+    },
+    {
+      "id": "p065",
+      "title": "Marsh Voices archive · Tagging rules",
+      "text": "Two listeners marked each call independently. If they agreed a call was present but chose different species, a third listener heard the clip without seeing the earlier labels. A call that still lacked agreement went into the broad category 'unknown bird'."
+    },
+    {
+      "id": "p066",
+      "title": "Marsh Voices archive · Survey report",
+      "text": "The report totals count a call only once when the same bird can be heard on both microphones. We consider detections a match if their start times fall within 0.4 seconds after alignment and their species labels agree."
+    },
+    {
+      "id": "p067",
+      "title": "Marsh Voices SDK · Clip export",
+      "text": "The command `marsh export --pad-ms 250` adds a quarter of a second at each end of the selected call. At a file boundary the export stops at the first or last sample available. It never inserts silence."
+    },
+    {
+      "id": "p068",
+      "title": "Marsh Voices SDK · Clip detection",
+      "text": "Use `marsh detect --gap-ms 250` to join bursts separated by less than a quarter of a second. The detector applies this rule before discarding events shorter than the requested minimum duration."
+    },
+    {
+      "id": "p069",
+      "title": "Marsh Voices notebook · Pool C",
+      "text": "The low rumble is loudest on days when the pump runs. It nearly disappears if I listen to the microphone above the reeds by itself. For the next visit I marked the pump switch on our sketch of the bank."
+    },
+    {
+      "id": "p070",
+      "title": "Marsh Voices archive · Comparison plots",
+      "text": "The small charts on the pool pages show calls per recorded hour. We left out the first and last five seconds of each file because the microphone housing often clicked as the unit switched on or off."
+    },
+    {
+      "id": "p071",
+      "title": "Tideglass atlas · Edition history",
+      "text": "The 2018 coastline was traced from aerial photographs taken at low tide. For the 2022 edition the survey team walked the high-water mark with a receiver. The change in reference level alone can move the mapped shore by several metres on a flat beach."
+    },
+    {
+      "id": "p072",
+      "title": "Tideglass atlas · Print view",
+      "text": "The scale bar on a printed map applies at the centre of the page. For maps spanning several islands we recommend using the measurement tool on the interactive map, which sums the lengths of individual segments along a route."
+    },
+    {
+      "id": "p073",
+      "title": "Tideglass atlas · Saving a view",
+      "text": "A bookmark stores the centre, zoom level, visible layers and date slider position. It does not freeze the data behind those layers. Opening an old bookmark will show any later corrections to that edition."
+    },
+    {
+      "id": "p074",
+      "title": "Tideglass atlas · Offline fieldwork",
+      "text": "Choose an island and select Download for fieldwork while connected. This stores the base map and the island's survey points on the device. A dotted border on the overview shows the area available without a connection."
+    },
+    {
+      "id": "p075",
+      "title": "Tideglass atlas · Notes from the field",
+      "text": "Observations made offline remain on the device until you open the field notebook and choose Send queued notes. A tick appears beside each entry that has reached the project. Closing the atlas midway leaves any unsent entries in the queue."
+    },
+    {
+      "id": "p076",
+      "title": "Tideglass atlas API · Layer visibility",
+      "text": "`setLayerVisible(id, false)` hides a layer without releasing its tiles or clearing the current selection. The next call with true restores it immediately. Unknown IDs raise `LayerNotFound`."
+    },
+    {
+      "id": "p077",
+      "title": "Tideglass atlas API · Layer removal",
+      "text": "`removeLayer(id)` frees the tile cache for that layer and clears any selection belonging to it. The layer also disappears from the legend. Adding it back requires a fresh request for its source."
+    },
+    {
+      "id": "p078",
+      "title": "Tideglass atlas API · Feature export",
+      "text": "The GeoJSON download contains every feature inside the current viewport, including features hidden by the style filter. To restrict a download to the highlighted features, choose Export selection from the details panel."
+    },
+    {
+      "id": "p079",
+      "title": "Tideglass atlas · Printing field sheets",
+      "text": "A PDF field sheet includes the visible map, its legend and a blank space for observations. Pop-up descriptions are omitted. To print the description of a single survey point, open its details panel and choose Print record."
+    },
+    {
+      "id": "p080",
+      "title": "Tideglass atlas · Field notebook",
+      "text": "Each saved observation keeps the coordinates recorded at the moment the note was started. Moving the map while typing only changes the view. To change the recorded location, drag the pin before saving the entry."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q001",
+      "group": "zh",
+      "text": "夜温调查里，周二凌晨两点的气温归哪一天？",
+      "relevant": [
+        "p003"
+      ]
+    },
+    {
+      "id": "q002",
+      "group": "zh",
+      "text": "图 4 里置信区间是按街区抽样还是按观测夜抽样？",
+      "relevant": [
+        "p004"
+      ]
+    },
+    {
+      "id": "q003",
+      "group": "identifier",
+      "text": "air_qc = 1 是什么意思？",
+      "relevant": [
+        "p007"
+      ]
+    },
+    {
+      "id": "q004",
+      "group": "near-miss",
+      "text": "雨后要等多久才能把测量车采的路面温度纳入分析？",
+      "relevant": [
+        "p006"
+      ]
+    },
+    {
+      "id": "q005",
+      "group": "paraphrase",
+      "text": "为什么这项调查可能低估了北岸居民挨热的程度？",
+      "relevant": [
+        "p009"
+      ]
+    },
+    {
+      "id": "q006",
+      "group": "multi",
+      "text": "固定站偶尔漏记一次气温会怎么补？补出来的数能凑够当晚的样本门槛吗？",
+      "relevant": [
+        "p002",
+        "p010"
+      ]
+    },
+    {
+      "id": "q007",
+      "group": "unanswerable",
+      "text": "沿河调查用的空气温度探头是哪家厂商生产的？",
+      "relevant": []
+    },
+    {
+      "id": "q008",
+      "group": "zh",
+      "text": "《溪亭杂录》为什么不用最早的甲本做底本？",
+      "relevant": [
+        "p011"
+      ]
+    },
+    {
+      "id": "q009",
+      "group": "zh",
+      "text": "校本检索会把人名里的形近字都当成异体字吗？",
+      "relevant": [
+        "p020"
+      ]
+    },
+    {
+      "id": "q010",
+      "group": "identifier",
+      "text": "两张扫描图的 leaf_id 一样，靠哪个字段判断正反面？",
+      "relevant": [
+        "p017"
+      ]
+    },
+    {
+      "id": "q011",
+      "group": "near-miss",
+      "text": "纸上损坏的字如果连字数都看不出来，转写里用什么符号？",
+      "relevant": [
+        "p012"
+      ]
+    },
+    {
+      "id": "q012",
+      "group": "paraphrase",
+      "text": "读下一页的转录时，怎样让旁边的原书照片停在原处？",
+      "relevant": [
+        "p014"
+      ]
+    },
+    {
+      "id": "q013",
+      "group": "multi",
+      "text": "据甲本补上的漏字用什么括号标？想离线查每处补字的出处该下载哪个文件？",
+      "relevant": [
+        "p013",
+        "p015"
+      ]
+    },
+    {
+      "id": "q014",
+      "group": "unanswerable",
+      "text": "《溪亭杂录》丙本的藏书印上刻着哪几个字？",
+      "relevant": []
+    },
+    {
+      "id": "q015",
+      "group": "zh",
+      "text": "考试周南楼二层比一层晚关几个小时？",
+      "relevant": [
+        "p021"
+      ]
+    },
+    {
+      "id": "q016",
+      "group": "zh",
+      "text": "南楼静音区第二周的上座率最初为什么算低了？",
+      "relevant": [
+        "p028"
+      ]
+    },
+    {
+      "id": "q017",
+      "group": "identifier",
+      "text": "中午登记过暂离，seat_minutes 还算那段时间吗？",
+      "relevant": [
+        "p025"
+      ]
+    },
+    {
+      "id": "q018",
+      "group": "near-miss",
+      "text": "讨论间到点了但只来了两人，过多久值班员可以让候补组进来？",
+      "relevant": [
+        "p024"
+      ]
+    },
+    {
+      "id": "q019",
+      "group": "paraphrase",
+      "text": "南楼的现场调查怎么判定那些拿书包占着却没人坐的位置？",
+      "relevant": [
+        "p027"
+      ]
+    },
+    {
+      "id": "q020",
+      "group": "multi",
+      "text": "候补到个人座位后有多久可以接受？接受了又要在什么时候之前扫码？",
+      "relevant": [
+        "p030",
+        "p022"
+      ]
+    },
+    {
+      "id": "q021",
+      "group": "unanswerable",
+      "text": "南楼试点期间一共发出过多少条个人座位候补通知？",
+      "relevant": []
+    },
+    {
+      "id": "q022",
+      "group": "zh",
+      "text": "墨潮怎么让扫描页上的框在放大后仍对准原来的内容？",
+      "relevant": [
+        "p032"
+      ]
+    },
+    {
+      "id": "q023",
+      "group": "zh",
+      "text": "两台设备离线改了同一条批注正文，后上传的版本会放在哪里？",
+      "relevant": [
+        "p033"
+      ]
+    },
+    {
+      "id": "q024",
+      "group": "identifier",
+      "text": "onNoteSaved(fn) 的返回值在面板关闭时怎么用？",
+      "relevant": [
+        "p035"
+      ]
+    },
+    {
+      "id": "q025",
+      "group": "near-miss",
+      "text": "想让墨潮插件在缺少标签时拦住保存，回调应该返回什么？",
+      "relevant": [
+        "p036"
+      ]
+    },
+    {
+      "id": "q026",
+      "group": "paraphrase",
+      "text": "我刚改的句子明明能读到，怎么一搜还是旧的？",
+      "relevant": [
+        "p038"
+      ]
+    },
+    {
+      "id": "q027",
+      "group": "multi",
+      "text": "换电脑时为什么只拷走墨潮阅读卡会丢图？哪种备份可以把原始附件和模板一起带走？",
+      "relevant": [
+        "p040",
+        "p039"
+      ]
+    },
+    {
+      "id": "q028",
+      "group": "unanswerable",
+      "text": "墨潮插件同时最多可以注册多少个保存事件监听器？",
+      "relevant": []
+    },
+    {
+      "id": "q029",
+      "group": "en",
+      "text": "How were the shielded paths chosen within each pair at Fern Ridge?",
+      "relevant": [
+        "p041"
+      ]
+    },
+    {
+      "id": "q030",
+      "group": "en",
+      "text": "What had walkers been asked to do before they saw a photo of the shields?",
+      "relevant": [
+        "p049"
+      ]
+    },
+    {
+      "id": "q031",
+      "group": "identifier",
+      "text": "How much of a frame has to saturate to trigger glare_flag?",
+      "relevant": [
+        "p047"
+      ]
+    },
+    {
+      "id": "q032",
+      "group": "near-miss",
+      "text": "Do the bars in Figure 5 show a confidence interval or the spread of the nightly differences?",
+      "relevant": [
+        "p045"
+      ]
+    },
+    {
+      "id": "q033",
+      "group": "paraphrase",
+      "text": "What made bright spots keep showing up in the meadow pictures?",
+      "relevant": [
+        "p046"
+      ]
+    },
+    {
+      "id": "q034",
+      "group": "multi",
+      "text": "How did the team correct for differences between sky meters, and how did they turn the corrected readings into one brightness value per night?",
+      "relevant": [
+        "p042",
+        "p043"
+      ]
+    },
+    {
+      "id": "q035",
+      "group": "unanswerable",
+      "text": "What was the installation cost per lamp shield at Fern Ridge?",
+      "relevant": []
+    },
+    {
+      "id": "q036",
+      "group": "en",
+      "text": "Which features of the captions were held constant across the two layouts?",
+      "relevant": [
+        "p052"
+      ]
+    },
+    {
+      "id": "q037",
+      "group": "en",
+      "text": "When did a clip get dropped from the eye-tracking analysis, and did the quiz answers get dropped too?",
+      "relevant": [
+        "p053"
+      ]
+    },
+    {
+      "id": "q038",
+      "group": "identifier",
+      "text": "Does a blank return_ms mean the viewer looked back instantly?",
+      "relevant": [
+        "p057"
+      ]
+    },
+    {
+      "id": "q039",
+      "group": "near-miss",
+      "text": "How much credit did a skipped multiple-choice item earn right after a clip?",
+      "relevant": [
+        "p054"
+      ]
+    },
+    {
+      "id": "q040",
+      "group": "paraphrase",
+      "text": "Why did the researchers stop showing everybody the scenes in the same order?",
+      "relevant": [
+        "p056"
+      ]
+    },
+    {
+      "id": "q041",
+      "group": "multi",
+      "text": "What fraction of those assigned a subtitle layout completed the later test? What counted as remembering a line on that test?",
+      "relevant": [
+        "p051",
+        "p059",
+        "p055"
+      ]
+    },
+    {
+      "id": "q042",
+      "group": "unanswerable",
+      "text": "What was the median age of the viewers who completed the caption follow-up?",
+      "relevant": []
+    },
+    {
+      "id": "q043",
+      "group": "en",
+      "text": "How did the marsh survey team estimate the drift between the two recorder clocks?",
+      "relevant": [
+        "p063"
+      ]
+    },
+    {
+      "id": "q044",
+      "group": "en",
+      "text": "Why are the edges of each recording left out of the pool charts?",
+      "relevant": [
+        "p070"
+      ]
+    },
+    {
+      "id": "q045",
+      "group": "identifier",
+      "text": "If a call begins 100 ms into a file, will --pad-ms 250 fill the missing lead-in with silence?",
+      "relevant": [
+        "p067"
+      ]
+    },
+    {
+      "id": "q046",
+      "group": "near-miss",
+      "text": "On the marsh calendar, how do I tell a failed recording trip from a day with no trip?",
+      "relevant": [
+        "p064"
+      ]
+    },
+    {
+      "id": "q047",
+      "group": "paraphrase",
+      "text": "The player blends everything together. How can I listen to the two sides of the pool separately?",
+      "relevant": [
+        "p062"
+      ]
+    },
+    {
+      "id": "q048",
+      "group": "multi",
+      "text": "How did listeners resolve species disagreements, and what qualified as a duplicate call across the two marsh microphones?",
+      "relevant": [
+        "p065",
+        "p066"
+      ]
+    },
+    {
+      "id": "q049",
+      "group": "unanswerable",
+      "text": "What sample rate did the marsh recorders use?",
+      "relevant": []
+    },
+    {
+      "id": "q050",
+      "group": "en",
+      "text": "Why could the 2018 and 2022 coastlines differ even if no beach had eroded?",
+      "relevant": [
+        "p071"
+      ]
+    },
+    {
+      "id": "q051",
+      "group": "en",
+      "text": "Does panning the atlas while typing a field note move the observation too?",
+      "relevant": [
+        "p080"
+      ]
+    },
+    {
+      "id": "q052",
+      "group": "identifier",
+      "text": "Will setLayerVisible(id, false) wipe the selected feature or release the tiles?",
+      "relevant": [
+        "p076"
+      ]
+    },
+    {
+      "id": "q053",
+      "group": "near-miss",
+      "text": "How do I get the description of one Tideglass survey point onto paper?",
+      "relevant": [
+        "p079"
+      ]
+    },
+    {
+      "id": "q054",
+      "group": "paraphrase",
+      "text": "I saved a link to the atlas last year. How come I can see fixes made yesterday when I reopen it?",
+      "relevant": [
+        "p073"
+      ]
+    },
+    {
+      "id": "q055",
+      "group": "multi",
+      "text": "What should I download before visiting an island with no signal, and how do I get my observations back to the project afterwards?",
+      "relevant": [
+        "p074",
+        "p075"
+      ]
+    },
+    {
+      "id": "q056",
+      "group": "unanswerable",
+      "text": "How many islands can I keep offline at the same time in Tideglass?",
+      "relevant": []
+    }
+  ]
+}

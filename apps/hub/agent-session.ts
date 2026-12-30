@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { tool } from 'ai';
 import { z } from 'zod';
-import type { Anchor, Citation, ContextPreview, Question, Source } from '../../shared/protocol.ts';
+import type { Citation, ContextPreview, Question, Source } from '../../shared/protocol.ts';
 import { evaluateMathExpression } from './agent-calculator.ts';
-import { trimToSentenceEnd } from './evidence-text.ts';
+import { documentKey, readEnd, searchPages, trimToSentenceEnd, type DocumentHit } from './evidence-text.ts';
 import { HttpError } from './store.ts';
 import { publicQuery, userProvidedLink, webPolicy } from './web-policy.ts';
 import type { WebSearchResult } from './web-search.ts';
@@ -31,8 +31,8 @@ export interface AgentTools {
     indexedPages?: number;
     textPages?: number;
   }>;
-  searchDocument: (query: string, page?: number, endPage?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
-  readPageRange: (startPage: number, endPage?: number) => Promise<Array<{ text: string; page?: number; anchor?: Anchor }>>;
+  searchDocument: (query: string, page?: number, endPage?: number, seen?: (hit: DocumentHit) => boolean) => Promise<DocumentHit[]>;
+  readPageRange: (startPage: number, endPage?: number) => Promise<DocumentHit[]>;
   getNotesAndAnnotations: () => Promise<{
     annotations: Array<{ color: string; exact: string; comment: string; page?: number }>;
     note: string;
@@ -44,7 +44,7 @@ export interface AgentTools {
     versionId: string;
     title: string;
     kind: Source['kind'];
-    passages: Array<{ text: string; page?: number; anchor?: Anchor }>;
+    passages: DocumentHit[];
   }>;
   searchWeb: (query: string, signal: AbortSignal) => Promise<WebSearchResult[]>;
   fetchWebpage: (url: string, signal: AbortSignal) => Promise<{ title: string; url: string; excerpt: string } | null>;
@@ -81,33 +81,71 @@ function outlinePage({ headings, pages, ...meta }: Outline, offset: number) {
     ...(end < count ? { nextOffset: end } : {}) };
 }
 
+// A reference can replace a passage only if its text and location are identical.
+// Keep whitespace (e.g. code indentation) and pages without an anchor distinct.
+export function webToolUrl(url: string) {
+  return url.trim().replace(/#.*$/, '');
+}
+
+// A read may be retried by the model, never by a hidden second dispatch.
+// Only typed failures carry this permission. Don't forward provider messages
+// or local paths as tool instructions.
+function transientRead(error: unknown) {
+  if (error instanceof HttpError) return [408, 503, 504].includes(error.status);
+  return error instanceof Error && (error.name === 'TimeoutError' ||
+    ('code' in error && error.code === 'ERR_SQLITE_ERROR' && 'errcode' in error && (error.errcode === 5 || error.errcode === 6)));
+}
+
+class RetrievalLimit extends Error {}
+
+function readFailure(error: unknown, message: string) {
+  if (error instanceof Error && error.name === 'AbortError') throw error;
+  if (error instanceof RetrievalLimit) return { error: error.message };
+  if (transientRead(error)) return { error: message + '，服务暂时不可用，可用相同参数重试一次。', recovery: 'retry_once' };
+  if (error instanceof HttpError && (error.status === 401 || error.status === 403)) return { error: message + '，无访问权限。' };
+  if (error instanceof HttpError && error.status === 429) return { error: message + '，服务限流，请使用已有证据。' };
+  return { error: message };
+}
+
+const refreshLibrary = { error: '资料已变更。请重新调用 search_library，仅使用这次找到的来源。', recovery: 'refresh_library' };
+
 export class AgentSession {
   private nextDocIdx: number;
   private nextWebIdx: number;
   private documentIds = new Map<string, string>();
   private libraryMatches = new Set<string>();
+  private libraryRevision = 0;
   private retrievals = new Map<string, Promise<unknown>>();
+  private transientFailures = new Set<string>();
+  private retrievalAttempts = 0;
   private searches = 0;
 
   private retrieve<T>(toolName: string, args: unknown[], run: () => Promise<T>): Promise<T> {
     const key = JSON.stringify([toolName, args]);
     const cached = this.retrievals.get(key);
     if (cached) return cached as Promise<T>;
-    if (toolName === 'web_search' && ++this.searches > 2) {
-      return Promise.reject(new HttpError(429, '本轮已尝试两次搜索，请根据已有证据回答'));
+    if (toolName === 'web_search' && this.searches >= 2) {
+      return Promise.reject(new RetrievalLimit('本轮已尝试两次搜索，请根据已有证据回答'));
     }
-    if (this.retrievals.size >= 16) return Promise.reject(new HttpError(429, '本轮已达到检索上限，请使用已有证据回答'));
+    // Even failed attempts consume a dispatch. Reserve before starting work
+    // so concurrent calls and retries share the same limit.
+    if (this.retrievalAttempts >= 16) return Promise.reject(new RetrievalLimit('本轮已达到检索上限，请使用已有证据回答'));
+    this.retrievalAttempts++;
+    if (toolName === 'web_search') this.searches++;
     const result = Promise.resolve().then(run).catch(err => {
+      // Only transient failures release their slot for one retry. Refreshing
+      // a changed source uses a different key, leaving hard denials intact.
+      if (!transientRead(err)) throw err;
+      if (this.transientFailures.has(key) || this.retrievalAttempts >= 16 || (toolName === 'web_search' && this.searches >= 2))
+        throw new RetrievalLimit('本轮无法继续重试该项，请使用其他可用证据或说明缺少的依据。');
+      this.transientFailures.add(key);
       if (this.retrievals.get(key) === result) this.retrievals.delete(key);
       throw err;
     });
     this.retrievals.set(key, result);
     return result;
   }
-  private documentKey(text: string, anchor?: Anchor, sourceId?: string) {
-    return JSON.stringify([sourceId, anchor?.page, anchor?.pageUrl, anchor?.start, text.replace(/\s+/g, ' ').trim()]);
-  }
-  private seenWebUrls = new Map<string, string>();
+  private webCitations = new Map<string, { url: string; title?: string; excerpt?: string }>();
   readonly tools: AgentTools;
   readonly versionId: string;
   readonly scope: ContextPreview['toolScope'];
@@ -135,9 +173,10 @@ export class AgentSession {
       if (c.id.startsWith('E')) maxE = Math.max(maxE, Number(c.id.slice(1)) || 0);
       if (c.id.startsWith('W')) {
         maxW = Math.max(maxW, Number(c.id.slice(1)) || 0);
-        if (c.url) this.seenWebUrls.set(c.url.replace(/#.*$/, ''), c.id);
+        // A historical link permits a fresh lookup, but is not a result of it.
+        if (c.url) this.webCitations.set(c.id, { url: webToolUrl(c.url) });
       }
-      if (c.kind === 'document') this.documentIds.set(this.documentKey(c.text, c.anchor, c.sourceId), c.id);
+      if (c.kind === 'document') this.documentIds.set(documentKey(c), c.id);
     }
     this.nextDocIdx = maxE + 1;
     this.nextWebIdx = maxW + 1;
@@ -195,13 +234,17 @@ export class AgentSession {
     return q ? `正在检索当前文档「${q}」…` : '正在检索当前文档更多片段…';
   }
 
-  private registerDocPassages(hits: Array<{ text: string; page?: number; anchor?: Anchor }>, pendingCitations: Citation[],
+  private passage(hit: DocumentHit, source?: Pick<Citation, 'sourceId' | 'versionId'>) {
+    const text = trimToSentenceEnd(hit.text, 1_100);
+    const key = documentKey({ ...hit, text, versionId: source?.versionId ?? this.versionId, sourceId: source?.sourceId });
+    return { key, text, existing: this.documentIds.get(key) };
+  }
+
+  private registerDocPassages(hits: DocumentHit[], pendingCitations: Citation[],
     source?: { sourceId: string; versionId: string; title: string }) {
     return hits.map(hit => {
-      const cleanText = trimToSentenceEnd(hit.text, 1_100);
-      const key = this.documentKey(cleanText, hit.anchor, source?.sourceId);
-      const existing = this.documentIds.get(key);
-      if (existing) return { id: existing, page: hit.page, text: cleanText };
+      const { key, text: cleanText, existing } = this.passage(hit, source);
+      if (existing) return { id: existing, page: hit.page, alreadyProvided: true };
       const id = `E${this.nextDocIdx++}`;
       this.documentIds.set(key, id);
       const citation: Citation = {
@@ -217,6 +260,19 @@ export class AgentSession {
     });
   }
 
+  private registerWebCitation({ title, url }: { title: string; url: string }, excerpt: string, limit: number, pending: Citation[]) {
+    const normalized = webToolUrl(url);
+    // A search snippet and a subsequent page read can support different claims.
+    for (const [id, prior] of this.webCitations) {
+      if (prior.url === normalized && prior.title === title && prior.excerpt === excerpt) return { id, alreadyProvided: true };
+    }
+    const id = `W${this.nextWebIdx++}`;
+    this.webCitations.set(id, { url: normalized, title, excerpt });
+    const text = trimToSentenceEnd(`${title}\n${excerpt}\nURL: ${url}`, limit);
+    pending.push({ id, versionId: this.versionId, kind: 'web', title, url, text });
+    return { id };
+  }
+
   // Text tools run serially. Only the current, unreported batch can be
   // rolled back. Keep earlier citations and the underlying retrieval cache.
   discardUnsentCitations(pending: Citation[]) {
@@ -225,10 +281,7 @@ export class AgentSession {
       this.documentIds.delete(key);
       this.nextDocIdx--;
     }
-    for (const [url,id] of this.seenWebUrls) if (unsent.has(id)) {
-      this.seenWebUrls.delete(url);
-      this.nextWebIdx--;
-    }
+    for (const id of unsent) if (this.webCitations.delete(id)) this.nextWebIdx--;
     pending.length = 0;
   }
 
@@ -249,17 +302,16 @@ export class AgentSession {
           description: 'Read more of an earlier reply in this conversation. turnsBack=1 reads the previous reply. Pass nextOffset as offset to continue.',
           inputSchema: z.object({ turnsBack: z.number().int().min(1), offset: z.number().int().nonnegative().default(0) }),
           execute: async ({ turnsBack, offset }) => this.retrieve('read_conversation',[turnsBack,offset],
-            async()=>this.tools.readConversation!(turnsBack,offset) ?? {error:'没有这轮对话'}),
+            async()=>this.tools.readConversation!(turnsBack,offset) ?? {error:'没有这轮对话'})
+            .catch(err => readFailure(err, '读取会话失败')),
         }),
       } : {}),
       ...(this.scope?.document && this.tools.getOutline ? {
         get_document_outline: tool({
           description: 'Read headings and page previews. Pass nextOffset as offset for the next page if needed.',
           inputSchema: z.object({ offset: z.number().int().nonnegative().default(0) }),
-          execute: async ({ offset }) => {
-            const snapshot = await this.retrieve('get_document_outline', [], () => this.tools.getOutline!());
-            return outlinePage(snapshot, offset);
-          },
+          execute: async ({ offset }) => this.retrieve('get_document_outline', [], () => this.tools.getOutline!())
+            .then(snapshot => outlinePage(snapshot, offset), err => readFailure(err, '读取目录失败')),
         }),
       } : {}),
       ...(this.scope?.document ? {
@@ -274,10 +326,14 @@ export class AgentSession {
             const clean = query.trim();
             if (!clean) return { error: '缺少检索关键词 query' };
             try {
-              const hits = await this.retrieve('search_document', [clean, page, endPage], () => this.tools.searchDocument(clean, page, endPage));
+              // A cached call always replays the same window. Only a new search
+              // can use already delivered passages to make room for new evidence.
+              const scope = searchPages(page, endPage);
+              const hits = await this.retrieve('search_document', [clean, scope.page, scope.endPage], () =>
+                this.tools.searchDocument(clean, scope.page, scope.endPage, hit => this.passage(hit).existing !== undefined));
               return { passages: this.registerDocPassages(hits, pendingCitations) };
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '文档检索失败' };
+              return readFailure(err, '文档检索失败');
             }
           },
         }),
@@ -289,11 +345,11 @@ export class AgentSession {
           }),
           execute: async ({ startPage, endPage }) => {
             try {
-              const end=Math.min(startPage+2,Math.max(startPage,endPage??startPage));
+              const end = readEnd(startPage, endPage);
               const hits = await this.retrieve('read_document_page', [startPage, end], () => this.tools.readPageRange(startPage, end));
               return { passages: this.registerDocPassages(hits, pendingCitations) };
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '读取页码失败' };
+              return readFailure(err, '读取页码失败');
             }
           },
         }),
@@ -302,10 +358,8 @@ export class AgentSession {
         get_annotations_and_notes: tool({
           description: 'Read the draft note and recent annotations. Pass nextOffset as offset only if more annotations are needed. The draft is included on the first page.',
           inputSchema: z.object({ offset: z.number().int().nonnegative().default(0) }),
-          execute: async ({ offset }) => {
-            const snapshot = await this.retrieve('get_annotations_and_notes', [], () => this.tools.getNotesAndAnnotations());
-            return notePage(snapshot, offset);
-          },
+          execute: async ({ offset }) => this.retrieve('get_annotations_and_notes', [], () => this.tools.getNotesAndAnnotations())
+            .then(snapshot => notePage(snapshot, offset), err => readFailure(err, '读取批注和笔记失败')),
         }),
       } : {}),
       ...(this.scope?.library ? {
@@ -318,11 +372,13 @@ export class AgentSession {
             const clean = query.trim();
             if (!clean) return { error: '缺少检索词 query' };
             try {
-              const items = await this.retrieve('search_library', [clean], () => this.tools.searchLibrary(clean));
+              const revision = this.libraryRevision;
+              const items = await this.retrieve('search_library', [revision, clean], () => this.tools.searchLibrary(clean));
+              if (revision !== this.libraryRevision) return refreshLibrary;
               for (const item of items) this.libraryMatches.add(item.sourceId);
               return { items };
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '资料库检索失败' };
+              return readFailure(err, '资料库检索失败');
             }
           },
         }),
@@ -336,12 +392,19 @@ export class AgentSession {
             startPage: z.number().int().positive().optional().describe('Optional 1-based starting page number.'),
           }),
           execute: async ({ sourceId, query, startPage }) => {
+            if (!this.libraryMatches.has(sourceId)) return { error: '请先通过 search_library 找到这份资料', recovery: 'search_library' };
+            const revision = this.libraryRevision;
             try {
-              if (!this.libraryMatches.has(sourceId)) return { error: '请先通过 search_library 找到这份资料' };
-              const source = await this.retrieve('read_library_source', [sourceId, query, startPage], () => this.tools.readLibrarySource!(sourceId, query, startPage));
+              const source = await this.retrieve('read_library_source', [revision, sourceId, query, startPage], () => this.tools.readLibrarySource!(sourceId, query, startPage));
+              if (revision !== this.libraryRevision) return refreshLibrary;
               return { sourceId, title: source.title, kind: source.kind, passages: this.registerDocPassages(source.passages, pendingCitations, source) };
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '无法读取该资料内容' };
+              if (err instanceof HttpError && err.status === 409) {
+                this.libraryMatches.delete(sourceId);
+                if (revision === this.libraryRevision) this.libraryRevision++;
+                return refreshLibrary;
+              }
+              return readFailure(err, '无法读取该资料内容');
             }
           },
         }),
@@ -372,7 +435,7 @@ export class AgentSession {
             try {
               results = await this.retrieve('web_search', [clean.toLowerCase()], () => this.tools.searchWeb(clean, abortSignal ?? fallbackSignal));
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '联网检索失败' };
+              return readFailure(err, '联网检索失败');
             }
             if (!results.length) {
               return {
@@ -380,18 +443,9 @@ export class AgentSession {
                 hint: '未检索到公开结果，可尝试更换或简化关键词（例如使用英文术语）重试一次，若仍无结果请如实说明网络或搜索源暂不可达。',
               };
             }
-            const formatted = results.slice(0, 5).map(r => {
-              const normUrl = r.url.replace(/#.*$/, '');
-              const existingId = this.seenWebUrls.get(normUrl);
-              if (existingId) {
-                return { id: existingId, title: r.title, url: r.url, snippet: r.snippet };
-              }
-              const id = `W${this.nextWebIdx++}`;
-              this.seenWebUrls.set(normUrl, id);
-              const text = trimToSentenceEnd(`${r.title}\n${r.snippet}\nURL: ${r.url}`, 700);
-              pendingCitations.push({ id, versionId: this.versionId, kind: 'web', title: r.title, url: r.url, text });
-              return { id, title: r.title, url: r.url, snippet: r.snippet };
-            });
+            const formatted = results.slice(0, 5).map(r => ({
+              ...this.registerWebCitation(r, r.snippet, 700, pendingCitations), title: r.title, url: r.url, snippet: r.snippet,
+            }));
             return { results: formatted };
           },
         }),
@@ -401,32 +455,19 @@ export class AgentSession {
             url: z.string().max(2_048).describe('Full http:// or https:// webpage URL to read.'),
           }),
           execute: async ({ url: rawUrl }, { abortSignal }) => {
-            const url = rawUrl.trim().replace(/#.*$/, '');
-            if (!this.seenWebUrls.has(url) && !userProvidedLink(this.question, url)) {
-              return { error: '请先搜索公开网页，或使用用户本轮提供的网址。' };
+            const url = webToolUrl(rawUrl);
+            if (![...this.webCitations.values()].some(c => c.url === url) && !userProvidedLink(this.question, url)) {
+              return { error: '请先搜索公开网页，或使用用户本轮提供的网址。', recovery: 'web_search' };
             }
             let page: Awaited<ReturnType<AgentTools['fetchWebpage']>>;
             try {
               page = await this.retrieve('fetch_webpage', [url], () => this.tools.fetchWebpage(url, abortSignal ?? fallbackSignal));
             } catch (err) {
-              return { error: err instanceof Error ? err.message : '无法读取该网页的正文内容' };
+              return readFailure(err, '无法读取该网页的正文内容');
             }
             if (!page) return { error: '无法读取该网页的正文内容' };
-            const normUrl = page.url.replace(/#.*$/, '');
-            let id = this.seenWebUrls.get(normUrl);
-            if (!id) {
-              id = `W${this.nextWebIdx++}`;
-              this.seenWebUrls.set(normUrl, id);
-              pendingCitations.push({
-                id,
-                versionId: this.versionId,
-                kind: 'web',
-                title: page.title,
-                url: page.url,
-                text: trimToSentenceEnd(`${page.title}\n${page.excerpt}\nURL: ${page.url}`, 900),
-              });
-            }
-            return { id, title: page.title, url: page.url, excerpt: page.excerpt };
+            const citation = this.registerWebCitation(page, page.excerpt, 900, pendingCitations);
+            return { ...citation, title: page.title, url: page.url, excerpt: page.excerpt };
           },
         }),
       } : {}),
