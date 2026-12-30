@@ -456,7 +456,9 @@ test('usage refresh is desktop-only, shares concurrent quota checks and isolates
   assert.equal((await call(url+'&sampleId=bad')).statusCode,400);
   assert.equal((await call('/v1/ai/cli-usage?protocol=claude-cli')).statusCode,409);
   assert.equal(calls,0);
-  assert.deepEqual((await call(url)).json(),{windows:[{remaining:89}]});
+  const initial=await Promise.all([call(url),call(url)]);
+  for (const res of initial) assert.deepEqual(res.json(),{windows:[{remaining:89}]});
+  assert.equal(calls,1);
   assert.equal(prompts,0);
   const source=await capture('example');
   async function ask() {
@@ -470,10 +472,10 @@ test('usage refresh is desktop-only, shares concurrent quota checks and isolates
   const [a,b]=await Promise.all([call(first),call(second)]);
   assert.equal(a.json().context.used,100);
   assert.equal(b.json().context.used,200);
-  assert.equal(a.json().windows[0].remaining,88);
-  assert.equal(b.json().windows[0].remaining,88);
-  assert.equal(calls,2);
-  assert.equal((await call(first)).json().windows[0].remaining,87);
+  assert.equal(a.json().windows[0].remaining,89);
+  assert.equal(b.json().windows[0].remaining,89);
+  assert.equal((await call(first)).json().windows[0].remaining,89);
+  assert.equal(calls,1);
   assert.equal(prompts,2);
 });
 
@@ -3593,7 +3595,7 @@ test('collection research limits retrieval to selected descendants, supports thr
   const chat={...request,mode:'ask',question:'Radar',model:'selected-model',reasoningEffort:'high',
     cliUsage:true,history:[{question:'First',answer:'Earlier answer'}]};
   for (const bad of [{model:'x'.repeat(161)},{reasoningEffort:'invalid'},{cliUsage:'yes'},{question:' '},
-    {history:Array(3).fill(chat.history[0])},{includeLibrary:true}]) {
+    {history:Array(10).fill({question:'Question', answer:'A'.repeat(2400)})},{includeLibrary:true}]) {
     assert.equal((await call(path,{...chat,...bad})).statusCode,400);
   }
   for (const ids of [[outside,note],[note,note],[note],[note,empty]]) {
@@ -3712,7 +3714,11 @@ test('a new selection starts a fresh question, including regeneration and follow
       return;
     }
     assert.deepEqual(images, []);
-    assert.equal(tools?.readConversation?.(1, 0)?.question, question);
+    if (input.selection) assert.equal(tools?.readConversation, undefined);
+    else {
+      assert.equal(tools?.readConversation?.(1, 0)?.question, question);
+      assert.equal(tools?.readConversation?.(2, 0), undefined);
+    }
     yield '转置 [E1]';
   });
   const png = 'data:image/png;base64,iVBORw0KGgo=';
@@ -3810,6 +3816,31 @@ test('a new text selection drops historical images and screenshot annotations be
   assert.match(String(sent[1]!.messages[0]!.content), /本轮用户选中或附带的材料是 \[E1\]/);
   assert.ok(String(sent[1]!.messages[1]!.content).includes(title.exact));
   assert.doesNotMatch(JSON.stringify(sent[1]!.messages), /剪枝图|无关截图|image_url|x\.transpose/);
+});
+
+test('temporary history is budgeted, with older excerpts kept separate in one API request', async t => {
+  const requests: string[] = [];
+  const answer = modelFromConfig({protocol:'openai', model:'text-model', baseUrl:'http://localhost:9000/v1',
+    fetchImpl: async (_url, init) => {
+      const {messages} = JSON.parse(String(init?.body));
+      requests.push(String(messages.at(-1).content));
+      return new Response('data: ' + JSON.stringify({choices:[{delta:{content:'OK'},finish_reason:'stop'}]}) +
+        '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
+    }});
+  const {call} = await fixture(t, answer);
+  const old = {question:'Zephyr calibration interval',answer:'Every 23 ms [W92]'};
+  const filler = {question:'Later',answer:'X'.repeat(900)};
+  const path = '/v1/temporary/ask';
+  const input = {question:'What was the Zephyr calibration interval?', webSearch:false,
+    temporaryHistory:[old,...Array(20).fill(filler)]};
+  const reply = await call(path,{id:randomUUID(),...input});
+  assert.match(reply.body, /"type":"done"/);
+  assert.equal(requests.length,1);
+  assert.match(requests[0]!, /"turnsBack":21/);
+  assert.match(requests[0]!, /Every 23 ms/);
+  assert.doesNotMatch(requests[0]!, /W92/);
+  assert.equal((await call(path,{id:randomUUID(),...input,temporaryHistory:Array(30).fill(filler)})).statusCode,400);
+  assert.equal(requests.length,1);
 });
 
 test('temporary chats can compare earlier text on demand without replaying an earlier topic', async t => {

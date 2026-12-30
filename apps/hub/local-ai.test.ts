@@ -56,6 +56,8 @@ if (process.argv[2] === 'app-server') {
     if (input.includes('CLI_FIXTURE')) {
       const tag = input.match(/<pellucid-call-[a-f0-9]+>/)?.[0];
       const reply = input.includes('CLI_FIXTURE_REPAIR') && !input.includes('未收到有效检索请求') ? '我无法联网。' :
+        input.includes('CLI_FIXTURE_MEMORY') && input.includes('"earlierExcerpts":[{"turnsBack":21') &&
+          input.includes('23 ms') && input.includes('"previousTurns":[{"question":"Recent"') ? 'Found earlier turn' :
         input.includes('CLI_FIXTURE_SELECTION') && input.includes('本轮用户选中或附带的材料是 [E1]、[E3]') &&
           input.includes('"instruction":"讲解一下"') && input.includes('"text":"x.transpose(1, 0)"') ? '转置 [E3]' :
         input.includes('CLI_FIXTURE_DRAFT') && !tag && input.includes('"previousNote":"原始笔记"') &&
@@ -120,6 +122,12 @@ if (process.argv[2] === 'app-server') {
   assert.match(JSON.stringify(chunks),/unique page content/);
   assert.doesNotMatch(JSON.stringify(chunks),/pellucid-call/);
   assert.equal(chunks.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Answer [E1]');
+  const memory = [];
+  for await (const part of ask({id:'memory',question:'CLI_FIXTURE_MEMORY'}, {
+    title:'Test',sourceId:'s',versionId:'v',hash:'h',history:[{question:'Recent',answer:'Answer'}],
+    earlierExcerpts:[{turnsBack:21,question:'Interval?',answer:'23 ms'}],imageAssets:[],citations:[],
+  },AbortSignal.timeout(15000))) memory.push(part);
+  assert.equal(memory.map(p=>typeof p==='string'?p:p.kind==='text'?p.text:'').join(''),'Found earlier turn');
   const webChunks = [];
   for await (const part of ask({id:'lookup',question:'CLI_FIXTURE_LOOKUP 有后续研究吗？'}, {
     title:'PDF',sourceId:'s',versionId:'v',hash:'h',history:[],imageAssets:[],citations:[],

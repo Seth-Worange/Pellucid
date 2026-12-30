@@ -324,7 +324,17 @@ function nodeToMarkdown(node) {
   if (['script', 'style', 'noscript', 'template', 'nav', 'footer', 'aside', 'iframe', 'svg', 'button', 'form'].includes(tag)) {
     return '';
   }
-  if (el.getAttribute('aria-hidden') === 'true' || el.hidden) return '';
+  if (el.getAttribute('aria-hidden') === 'true' || el.hidden || el.matches('a.header-anchor')) return '';
+
+  // KaTeX includes several representations of one formula. Retain the
+  // source once, including fractions which innerText would flatten.
+  if (el.classList.contains('katex')) {
+    const tex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+    if (tex) {
+      const fence = el.closest('.katex-display') ? '$$' : '$';
+      return fence + tex + fence;
+    }
+  }
 
   if (tag === 'pre') {
     const codeEl = el.querySelector('code');
@@ -410,7 +420,8 @@ function nodeToMarkdown(node) {
   return children;
 }
 
-function extractCurrentPage() {
+function extractCurrentPage(locatingSelection) {
+  const limit = locatingSelection ? 400000 : 140000;
   const root = document.querySelector('.vp-doc, article, main, [role="main"], .markdown-body, .prose') || document.body;
   const rawMd = root ? nodeToMarkdown(root) : '';
   const markdown = rawMd
@@ -419,15 +430,15 @@ function extractCurrentPage() {
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .slice(0, 140000);
-  const text = (root ? root.innerText : document.body?.innerText || '').trim().slice(0, 140000);
+    .slice(0, limit);
+  const text = markdown || (root ? root.innerText : document.body?.innerText || '').trim().slice(0, limit);
   const h1 = document.querySelector('h1')?.innerText?.trim();
   const title = (h1 || document.title || location.hostname).trim().slice(0, 400);
   return {
     url: normalizePageUrl(location.href),
     title,
-    markdown: markdown || text,
-    text: markdown || text,
+    ...(locatingSelection ? {} : { markdown: text }),
+    text,
   };
 }
 
@@ -518,7 +529,7 @@ ipcRenderer.on('pellucid:locate', (_event, payload) => {
 });
 
 ipcRenderer.on('pellucid:extract-page', (_event, payload) => {
-  const data = extractCurrentPage();
+  const data = extractCurrentPage(payload?.locatingSelection === true);
   ipcRenderer.sendToHost('pellucid:page-content', { reqId: payload?.reqId, ...data });
 });
 

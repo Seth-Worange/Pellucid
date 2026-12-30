@@ -19,7 +19,9 @@ import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, Source, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
-import { RECENT_CHAT_TURNS, isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
+import { MAX_CARD_TURNS, isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
+import { exchangeCost, MAX_RECENT_CHARS } from './conversation-window.ts';
+import { CHAT_EXCERPT } from '../../shared/history-window.ts';
 
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -470,20 +472,17 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     }
   }
 
-  function turns(id: string, scope?: { turnIds: string[] } | { sessionId: string | null; recent: boolean }): Turn[] {
+  function turns(id: string, scope?: { turnIds: string[] }): Turn[] {
     const params: (string | null)[] = [id];
     let filter = '';
-    if (scope && 'sessionId' in scope) {
-      filter = ' AND session_id IS ?';
-      params.push(scope.sessionId);
-    } else if (scope) {
+    if (scope) {
       filter = ` AND id IN (${scope.turnIds.map(() => '?').join(',')})`;
       params.push(...scope.turnIds);
     }
-    const recent = scope && 'recent' in scope && scope.recent;
-    const order = recent ? 'DESC LIMIT ' + RECENT_CHAT_TURNS : 'ASC';
-    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, duration_ms, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns WHERE source_id = ?${filter} ORDER BY rowid ${order}`).all(...params);
-    if (recent) rows.reverse();
+    // For a handful of turn IDs SQLite may otherwise scan the entire source
+    // in insertion order to avoid sorting the small result.
+    const index = scope ? ' INDEXED BY turns_source_id' : '';
+    const rows = db.prepare(`SELECT id, session_id, question, answer, thinking, duration_ms, citations, selection, revisions, active_revision AS activeRevision, created_at AS createdAt FROM turns${index} WHERE source_id = ?${filter} ORDER BY rowid ASC`).all(...params);
     return rows.map(row => {
       const revisions = parseRevisions(row.revisions);
       const hasMulti = revisions && revisions.length > 1;
@@ -511,11 +510,48 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     return { source: item, annotations: annotations(id), note: draft.revision ? draft.body : null, noteRevision: draft.revision };
   }
 
-  function readingForQuestion(id: string, input: Pick<Question, 'mode' | 'sessionId' | 'replaceTurnId'>): Reading {
-    // Synthesis can cite cards and answers across sessions. QA and distillation
-    // only use the selected conversation, including its earlier revisions.
+  // Scan cheap text projections before decoding citations and revisions.
+  // Regeneration includes the target for revision lookup but never later turns.
+  function recentTurnIds(id: string, input: Partial<Question>) {
+    const session = input.sessionId ?? null;
+    const target = input.replaceTurnId;
+    const params = target ? [id, session, target, id, session] : [id, session];
+    const bound = target ? ' AND rowid <= (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)' : '';
+    const rows = db.prepare(`SELECT id, substr(question,1,${CHAT_EXCERPT.question}) AS question, substr(answer,1,${CHAT_EXCERPT.answer}) AS answer
+      FROM turns WHERE source_id = ? AND session_id IS ?${bound} ORDER BY rowid DESC`).iterate(...params);
+    const ids: string[] = [];
+    let spent = 0;
+    for (const row of rows) {
+      if (row.id !== target) {
+        if (input.mode === 'distill') {
+          if (ids.length >= MAX_CARD_TURNS + (target ? 1 : 0)) break;
+        } else {
+          spent += exchangeCost({ question: String(row.question), answer: String(row.answer) }, spent).cost;
+          if (spent > MAX_RECENT_CHARS) break;
+        }
+      }
+      ids.push(String(row.id));
+    }
+    return ids;
+  }
+
+  function readingForQuestion(id: string, input: Partial<Question>): Reading {
     if (input.mode === 'synthesize') return reading(id);
-    return { ...readingBase(id), turns: turns(id, { sessionId: input.sessionId ?? null, recent: !input.replaceTurnId }), insights: [] };
+    const turnIds = input.ephemeral || (input.includeHistory === false && !input.replaceTurnId) ? [] : recentTurnIds(id, input);
+    return { ...readingBase(id), turns: turnIds.length ? turns(id, { turnIds }) : [], insights: [] };
+  }
+
+  // Text only, newest first. The caller stops at its local scan budget.
+  function *historyBefore(sourceId: string, sessionId: string | undefined, beforeId: string) {
+    const rows = db.prepare(`SELECT substr(question,1,${CHAT_EXCERPT.question}) AS question, substr(answer,1,${CHAT_EXCERPT.answer}) AS answer,
+        selection IS NOT NULL AND selection <> 'null' AS attached
+      FROM turns WHERE source_id = ? AND session_id IS ?
+        AND rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)
+      ORDER BY rowid DESC`).iterate(sourceId, sessionId ?? null, beforeId, sourceId, sessionId ?? null);
+    for (const row of rows) {
+      if (row.attached) break;
+      yield { question: String(row.question), answer: String(row.answer) };
+    }
   }
 
   // Only inspect active citations in this conversation, never past answers
@@ -1723,13 +1759,22 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   // The session index covers rowid, not the UUID. Snapshot positions without
   // loading overflow pages from every old answer. The first recent turn is
   // the high-water mark: if it goes away, fail closed on recycled positions.
-  function conversationReader(sourceId: string, sessionId: string | undefined, recent: Turn[]) {
-    const older = recent.length === RECENT_CHAT_TURNS
-      ? db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
-          AND rowid < (SELECT rowid FROM turns WHERE id = ?) ORDER BY rowid DESC`)
-        .all(sourceId, sessionId ?? null, recent[0]!.id)
-      : [];
+  function olderPositions(sourceId: string, session: string | null, beforeId: string, sameSubject: boolean) {
+    const first = db.prepare('SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?')
+      .get(beforeId, sourceId, session)?.rowid;
+    if (first == null) return [];
+    const start = sameSubject ? db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
+      AND selection IS NOT NULL AND selection <> 'null' AND rowid < ? ORDER BY rowid DESC LIMIT 1`)
+      .get(sourceId, session, first)?.rowid : undefined;
+    return db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
+      AND rowid >= ? AND rowid < ? ORDER BY rowid DESC`).all(sourceId, session, start ?? 0, first);
+  }
+
+  function conversationReader(sourceId: string, sessionId: string | undefined, recent: Turn[], access: 'subject' | 'session' = 'subject') {
+    const boundary = access === 'subject' ? recent.findLastIndex(turn => turn.selection) : -1;
+    const older = boundary < 0 && recent.length ? olderPositions(sourceId, sessionId ?? null, recent[0]!.id, access === 'subject') : [];
     return (turnsBack: number) => {
+      if (boundary >= 0 && turnsBack > recent.length - boundary) return;
       if (turnsBack <= recent.length) return recent.at(-turnsBack);
       const slot = older[turnsBack - recent.length - 1];
       if (!slot) return;
@@ -1969,7 +2014,7 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
   configureZotero(zoteroDirectory);
   return {
     sweepAttachments: attachments.sweep,
-    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, selectionBefore, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, historyBefore, selectionBefore, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
     addAnnotation, archive, citedPageVersions, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,

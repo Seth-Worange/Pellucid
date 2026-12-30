@@ -5,7 +5,7 @@ import { requestsNoteAddition, imageIntent, generatedAsset, selectionOnly, noteS
 import { finishToolLoop } from './ai.ts';
 import { sourceChunks } from './document-search.ts';
 import { buildRuntimeSystemPrompt, questionTopic } from './answer-instructions.ts';
-import { readCliUsage } from './cli-usage.ts';
+import { createUsageReader, readCliUsage } from './cli-usage.ts';
 import { rankPassagesByRelevance } from './store.ts';
 
 test('retrieval can ignore a separate answer format while keeping code and follow-ups intact', () => {
@@ -127,6 +127,43 @@ test('CLI telemetry accepts reported windows only and ignores unknown counters',
   assert.deepEqual(fallback,{turnInput:88});
   readCliUsage({type:'turn.completed',usage:{input_tokens:50,output_tokens:20,model_context_window:120}},fallback);
   assert.deepEqual(fallback,{context:{used:70,limit:120}});
+});
+
+test('quota snapshots expire on reset or after 15s and never share context across requests', async()=>{
+  let now=1000, calls=0;
+  const reader=createUsageReader(async()=>[{remaining:80-++calls}],()=>now);
+  const read=(sample='a',scope='codex')=>reader.read('codex-cli',scope,sample);
+  reader.record('a','codex',{context:{used:3,limit:100},windows:[{remaining:90,resetsAt:5}]});
+  reader.record('a','codex',{context:{used:4}});
+  assert.deepEqual((await read()).context,{used:4,limit:100});
+  assert.deepEqual(await read('b'),{windows:[{remaining:90,resetsAt:5}]});
+  assert.equal(calls,0);
+  now=5000;
+  assert.equal((await read()).windows?.[0]?.remaining,79);
+  now+=14999;
+  await read();
+  assert.equal(calls,1);
+  now++;
+  await Promise.all([read(),read('b')]);
+  assert.equal(calls,2);
+  assert.deepEqual(await read('a','other'),{windows:[{remaining:77}]});
+  assert.equal(calls,3);
+});
+
+test('live quota supersedes an older pending refresh and failures do not erase context', async()=>{
+  const pending=Promise.withResolvers<CliUsage['windows']>();
+  let now=0;
+  const reader=createUsageReader(()=>now ? Promise.reject(new Error('offline')) : pending.promise,()=>now);
+  const read=()=>reader.read('codex-cli','scope','a');
+  const inflight=read();
+  reader.record('a','scope',{context:{used:25},windows:[{remaining:84}]});
+  pending.resolve([{remaining:90}]);
+  assert.deepEqual((await inflight).windows,[{remaining:84}]);
+  assert.deepEqual((await read()).windows,[{remaining:84}]);
+  now=16_000;
+  const result=await read();
+  assert.equal(result.windows,undefined);
+  assert.deepEqual(result.context,{used:25});
 });
 
 test('simple transforms skip discovery, repeated native tool steps settle and retrieval reuses chunks',()=>{

@@ -28,7 +28,8 @@ function qaInstructions({scope,tools,constrained}: AnswerOptions) {
   ];
   if (tools && scope?.document) lines.push('指定页码就读该页。需要串联多处依据时，先确认原文中的对象、名称或编号，再用它核对下一环，分别引用。只补查缺口，不重复检索。');
   if (tools && scope?.library) lines.push('跨资料查证时先搜索资料库，再按返回的 sourceId 读取原文。');
-  if (tools?.readConversation) lines.push('需要时用 read_conversation 回看较长回复。');
+  lines.push('当前选文和附图优先。较早对话节选（earlierExcerpts）只用于理解上下文，冲突时以用户最新更正为准，不把旧回答当作原文。');
+  if (tools?.readConversation) lines.push('需要核对旧回复时用 read_conversation，turnsBack 表示距当前的轮数。只有用户要求回看或对比时才跨选文查找。');
   if (tools?.stageNote && scope?.notes) lines.push('用户明确要求追加时调用 append_reading_note，仅提交本次新增的 Markdown，省略引用编号和位置，已附图片用 {{image:E1}}。');
   if (constrained) lines.push('只输出用户指定的结果，严格遵守格式。不要附加说明、示例或复述问题。');
   else lines.push('数学公式使用 $...$ 和 $$...$$。', presentation);

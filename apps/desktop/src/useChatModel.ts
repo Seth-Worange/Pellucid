@@ -2,6 +2,7 @@ import { chatModelOptions } from '../../../shared/chat-model.ts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isCliProtocol, type CliUsage, type HubStatus, type ReasoningEffort } from '../../../shared/protocol.ts';
 import { useCliUsageEnabled } from './CliUsage.tsx';
+import { mergeUsage, startUsage, type ChatUsage } from './chat-usage.ts';
 import { desktopBridge } from './desktop-bridge.ts';
 import { api } from './hub-client.ts';
 
@@ -20,7 +21,7 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
   }, [hubStatus.aiReasoningEffort]);
   const usageChoice = useCliUsageEnabled();
   const usageEnabled = usageChoice && !!hubStatus.aiEnabled;
-  const [cliUsage, setCliUsage] = useState<CliUsage>();
+  const [cliUsage, setCliUsage] = useState<ChatUsage>();
   const generation=useRef(0);
   const clearUsage=useCallback(()=>{
     generation.current++;
@@ -29,13 +30,12 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
   useLayoutEffect(clearUsage,[clearUsage,usageEnabled,hubStatus.aiProtocol,activeModel]);
 
   // A stream may finish after the user changes provider, model or conversation.
-  // Keep a still-valid CLI quota while replacing only the per-request reading.
   function beginUsage() {
     const id=++generation.current;
-    if (usageEnabled) setCliUsage(previous=>previous?.windows ? {windows:previous.windows} : undefined);
+    if (usageEnabled) setCliUsage(startUsage);
     return (update?:CliUsage)=>{
       if (usageEnabled && generation.current===id)
-        setCliUsage(previous=>update ? {...previous,...update} : previous ?? {});
+        setCliUsage(previous=>mergeUsage(previous,update));
     };
   }
 
@@ -50,10 +50,10 @@ export function useChatModel(hubStatus: HubStatus, token: string, onStatusChange
     signal.throwIfAborted();
     if (generation.current!==id) return;
     // A newer stream event, new question or conversation switch wins over an older read.
-    if (update.context?.used !== undefined && (update.context.used !== cliUsage?.context?.used || update.context.limit !== cliUsage?.context?.limit)
-      || update.turnInput !== undefined && update.turnInput !== cliUsage?.turnInput
+    if (update.context && (cliUsage?.previous || update.context.used !== cliUsage?.context?.used || update.context.limit !== cliUsage?.context?.limit)
+      || update.turnInput !== undefined && (cliUsage?.previous || update.turnInput !== cliUsage?.turnInput)
       || update.windows && JSON.stringify(update.windows) !== JSON.stringify(cliUsage?.windows)) {
-      setCliUsage(current => current === cliUsage ? {...current, ...update} : current);
+      setCliUsage(current => current === cliUsage ? mergeUsage(current,update) : current);
     }
     return protocol !== 'codex-cli' || !!update.windows?.length;
   }

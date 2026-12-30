@@ -4,6 +4,7 @@ import type { ChatSelection } from '../../../shared/protocol.ts';
 import { generatedAsset, imageIntent, selectionOnly, requestsNoteAddition, type NoteSuggestion } from '../../../shared/note-assist.ts';
 import { useChatModel } from './useChatModel.ts';
 import { chatPageContext, chatRequestOptions, matchesRetryDraft, preferredChatSession, readChatTarget, visibleChatTurns, withChatHistory } from './chat-session.ts';
+import { previousPassage } from '../../../shared/heading-context.ts';
 import { parseChatNoteCommand, runChatNoteCommand, type ChatNoteResult } from './chat-note-command.ts';
 import { canUseChapterPage, chapterRetry, draftQuestion, editedReview, planNote, reviewNote, reviewStatus, type ChapterRetry, type ChatNoteReview, type NoteTarget } from './chat-note-review.ts';
 import { ChatNoteIntent, ChatNoteReviewBar, MissingChapterBar } from './ChatNoteReview.tsx';
@@ -1157,7 +1158,8 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
       }
       if (isWeb && reading && (!effectiveInput.noteContext || plan) && !selectionOnly(effectiveInput) &&
           effectiveInput.includeDocument !== false && !effectiveInput.livePage && !effectiveInput.selection?.note) {
-        const page = await chatPageContext(effectiveInput.selection, reading.source.url, item.liveUrl, webLiveRef.current);
+        const focus = effectiveInput.selection ?? previousPassage(effectiveInput, reading.turns);
+        const page = await chatPageContext(focus, reading.source.url, item.liveUrl, webLiveRef.current);
         if (!page) throw Error(L(locale, '无法读取提问时的网页，请回到原页后重试', 'Return to the original page and try again.'));
         effectiveInput = { ...effectiveInput, ...page };
       }

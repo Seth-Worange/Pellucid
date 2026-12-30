@@ -17,7 +17,7 @@ export interface LivePageSnapshot {
 }
 
 export interface WebLiveViewerHandle {
-  extractPage: () => Promise<LivePageSnapshot | null>;
+  extractPage: (locatingSelection?: boolean) => Promise<LivePageSnapshot | null>;
   locate: (target: { anchor?: Anchor; text?: string }) => void;
   clearNativeSelection: () => void;
   navigate: (url: string) => void;
@@ -121,7 +121,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
     } catch { /* webview not attached yet */ }
   }, []);
 
-  const extractPage = useCallback((): Promise<LivePageSnapshot | null> => {
+  const extractPage = useCallback((locatingSelection = false): Promise<LivePageSnapshot | null> => {
     const wv = webviewRef.current;
     if (!wv) return Promise.resolve(null);
     return new Promise(resolve => {
@@ -135,7 +135,7 @@ export const WebLiveViewer = forwardRef<WebLiveViewerHandle, Props>(function Web
         resolve(result);
       });
       try {
-        wv.send('pellucid:extract-page', { reqId });
+        wv.send('pellucid:extract-page', { reqId, locatingSelection });
       } catch {
         window.clearTimeout(timer);
         pendingExtractRef.current.delete(reqId);

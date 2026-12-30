@@ -26,4 +26,14 @@
 .cli-detail header, .cli-detail span, .cli-detail small { color:var(--ink-muted); }
 .cli-detail strong, .cli-detail b { font-weight:550; overflow-wrap:anywhere; }
 .cli-detail header strong { color:var(--ink); }
+.cli-detail header small { flex:none; }
+.cli-detail .cli-refreshing {
+  box-sizing:border-box; width:13px; height:13px; border-radius:50%;
+  border:1.5px solid var(--divider); border-top-color:var(--accent-text);
+  animation:cli-refresh .8s linear infinite;
+}
+@keyframes cli-refresh { to { transform:rotate(1turn) } }
+@media (prefers-reduced-motion:reduce) {
+  .cli-detail .cli-refreshing { animation:none; border-right-color:var(--accent-text); }
+}
 .cli-row strong { text-align:end; }

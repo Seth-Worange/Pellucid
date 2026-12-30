@@ -1,4 +1,6 @@
 import { matchesSelectionPage } from '../../../shared/chat-attachments.ts';
+import { selectedSection } from '../../../shared/heading-context.ts';
+import { locateTextMark } from '../../../shared/note-anchor.ts';
 import { sourceUrl, type Question, type Reading } from '../../../shared/protocol.ts';
 import type { WebLiveViewerHandle } from './WebLiveViewer.tsx';
 
@@ -39,10 +41,14 @@ export async function chatPageContext(
     try { return sourceUrl(liveUrl) === sourceUrl(url); } catch { return false; }
   };
   if (!viewer || !samePage(viewer.currentUrl())) return unavailable;
-  const snap = await viewer.extractPage();
+  const snap = await viewer.extractPage(!!selection);
   if (snap && !samePage(snap.url)) return unavailable;
   if (!snap?.text.trim()) return samePage(archiveUrl) ? {} : unavailable;
-  return { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(0, 120_000) } };
+  const size = 120_000;
+  const position = selection && snap.text.length > size && !selection.imageAsset && !selection.chat && !selection.note
+    ? selectedSection(snap.text, selection)?.start ?? locateTextMark(snap.text, selection)?.from : undefined;
+  const start = position === undefined ? 0 : Math.max(0, Math.min(position - 12_000, snap.text.length - size));
+  return { livePage: { url: snap.url, title: snap.title, text: snap.text.slice(start, start + size) } };
 }
 
 // The history dialog can see a newer Hub snapshot than an open (or hidden)

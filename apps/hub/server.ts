@@ -1,4 +1,5 @@
 import { chatSubject, hasChatContent, matchesSelectionPage, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { CHAT_EXCERPT, EXCHANGE_OVERHEAD, fitsHistoryRequest, MAX_WIRE_EXCHANGES } from '../../shared/history-window.ts';
 import { collectionId, prepareResearch, researchRequest } from './collection-research.ts';
 import { collectionPathLimit, membershipLimit, validPath } from '../../shared/collections.ts';
 import { EXTENSION_ID } from '../../shared/extension-identity.ts';
@@ -15,10 +16,11 @@ import { z } from 'zod';
 import { anchor, chatSelectionSchema, drawing } from './annotation-schema.ts';
 import { ASSET_NAME } from './asset-cleanup.ts';
 import { openCodePlan } from '../../shared/opencode.ts';
-import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
+import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, MAX_ARCHIVE_CHARS, MAX_CARD_TURNS, MAX_NOTE_CHARS, MAX_PDF_INDEX_PAGES, MAX_QUOTE_CHARS, NOTE_DESTINATIONS, PDF_INDEX_BATCH, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, WEB_LIVE_ARCHIVE, isCliProtocol, isWebTranslator, normalizeMathDelimiters, sourceUrl } from '../../shared/protocol.ts';
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { requestsNoteAddition, selectionOnly } from '../../shared/note-assist.ts';
 import { conversationPage } from './evidence-text.ts';
+import { conversationAccess } from './chat-history.ts';
 import { allowEvidenceSupport, readingNoteFocus, fetchOpenCodeCatalog, listAvailableModels, prepareContext, refineCitationsForAnswer, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { indexNote, sourceChunks, extractDocumentOutline, prepareDocumentSearch, readDocumentPageRange, type SourceSnapshot } from './document-search.ts';
 import { agentLibrary } from './agent-library.ts';
@@ -113,8 +115,8 @@ const questionFields = z.object({
   reasoningEffort: reasoningEffort.optional(),
   ephemeral: z.boolean().optional(),
   temporaryHistory: z.array(z.object({
-    question: z.string().max(500), answer: z.string().max(1_200), hasSelection: z.boolean().optional(),
-  })).max(6).optional(),
+    question: z.string().max(CHAT_EXCERPT.question), answer: z.string().max(CHAT_EXCERPT.answer), hasSelection: z.boolean().optional(),
+  })).max(MAX_WIRE_EXCHANGES).refine(fitsHistoryRequest).optional(),
   replaceTurnId: uuid.optional(),
 });
 const collectionQuestion = researchRequest.safeExtend(questionFields.pick({
@@ -170,8 +172,7 @@ const temporaryAskRequest = askRequest.extend({
 // in temporary chats can still use the text supplied by this request alone.
 function temporaryReader(input: Question): AgentTools['readConversation'] {
   const prior = input.temporaryHistory;
-  if (!input.ephemeral || !input.selection || !prior?.length || input.noteDraft ||
-      input.includeHistory === false || input.excludeCitationIds?.length || selectionOnly(input)) return;
+  if (!input.ephemeral || !prior?.length || conversationAccess(input) !== 'session' || selectionOnly(input)) return;
   return (turnsBack, offset) => {
     const turn = prior.at(-turnsBack);
     if (turn) return conversationPage({ ...turn, citations: [] }, offset);
@@ -274,9 +275,9 @@ const ocrBody = z.object({
 const card = z.object({
   text: z.string().trim().min(1).max(MAX_REPLY_CHARS),
   provenance: z.object({
-    turnIds: z.array(uuid).min(1).max(6),
-    questions: z.array(z.string().max(4_000)).max(6).optional(),
-    revisionKeys: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(6).optional(),
+    turnIds: z.array(uuid).min(1).max(MAX_CARD_TURNS),
+    questions: z.array(z.string().max(4_000)).max(MAX_CARD_TURNS).optional(),
+    revisionKeys: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(MAX_CARD_TURNS).optional(),
     citations: z.array(z.object({
       id: z.string().regex(/^[EW][1-9]\d*$/), versionId: uuid,
       kind: z.enum(['selection', 'document', 'annotation', 'insight', 'web']),
@@ -381,9 +382,9 @@ export function createHub(options: HubOptions) {
     // when that changes the available capacity and the current plan won't fit.
     if (result.context.imageAssets.length > images) {
       const reduced = budget(result.context.imageAssets.length);
-      const { citations, history, previousNote } = result.context;
+      const { citations, history, previousNote, earlierExcerpts } = result.context;
       const used = reserve + (previousNote?.length ?? 0) + citations.reduce((n, c) => n + citationChars(c), 0)
-        + history.reduce((n, h) => n + h.question.length + h.answer.length, 0);
+        + [...history,...(earlierExcerpts ?? [])].reduce((n, h) => n + EXCHANGE_OVERHEAD + h.question.length + h.answer.length, 0);
       if (reduced < result.maxChars && (used > reduced || pdf)) result = plan(reduced);
     }
     const { context, materials, maxChars } = result;
@@ -1447,8 +1448,9 @@ export function createHub(options: HubOptions) {
         if (!noteFocus && activeMarkdown.includes('##')) for (const match of activeMarkdown.matchAll(/^##\s*第\s*(\d+)\s*页$/gm)) maxPage=Math.max(maxPage,Number(match[1]));
         let noteAddition: string | undefined;
         const priorTurns = input.replaceTurnId ? sessionTurns.slice(0, sessionTurns.findIndex(t => t.id === input.replaceTurnId)) : sessionTurns;
-        const previous = !draft && !input.ephemeral && input.includeHistory !== false && !input.excludeCitationIds?.length && priorTurns.length
-          ? store.conversationReader(sourceId, input.sessionId, priorTurns) : undefined;
+        const access = !input.ephemeral && !selectionOnly(input) && conversationAccess(input);
+        const previous = access && priorTurns.length
+          ? store.conversationReader(sourceId, input.sessionId, priorTurns, access) : undefined;
         let hybridScores: ReturnType<typeof createHybridScorer> | undefined;
         const agentTools: AgentTools = {
           ...(!draft && !input.ephemeral && !input.replaceTurnId && scope?.notes && requestsNoteAddition(input.question) ? {

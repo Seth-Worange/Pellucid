@@ -11,6 +11,43 @@ import { createHub } from '../../hub/server.ts';
 import { canUseChapterPage, chapterRetry, draftQuestion, planNote, reviewedBody, reviewNote } from '../src/chat-note-review.ts';
 import { chatPageContext } from '../src/chat-session.ts';
 import { api, consumeSSE, hubRequest, MissingChaptersError } from '../src/hub-client.ts';
+import { previousPassage, selectedSection } from '../../../shared/heading-context.ts';
+
+test('a selected heading on a long page requests an append preview with its source', async () => {
+  const url = 'https://example.org/chapter3';
+  const selection = {exact:'算术强度的定义',prefix:'7.3 ',suffix:'',start:0,pageHash:'0'.repeat(16),pageUrl:url};
+  const question = '这个部分需要整理进笔记';
+  const input = {id:randomUUID(),question,selection};
+  assert.equal(planNote(input,false)?.mode,'append');
+  assert.equal(planNote(input,false,true)?.mode,'append');
+  assert.equal(planNote(input,false,false),undefined);
+  for (const phrase of [question+'吗？','这个部分不需要整理进笔记','是否需要整理进笔记']) {
+    assert.equal(planNote({...input,question:phrase},false),undefined);
+  }
+  assert.equal(draftQuestion(input,'append',1,false).includeDocument,true);
+  assert.equal(draftQuestion({...input,includeDocument:false},'append',1,false).includeDocument,false);
+  assert.equal(draftQuestion(input,'append',1,true).includeDocument,false);
+  const text = '[算术强度的定义](#toc)\n\n' + 'Intro.\n'.repeat(23_000) +
+    '\n### 7.3 算术强度的定义\n\nFormula\n\n### 7.4 Other\n\nEnd';
+  const page = await chatPageContext(selection,url,url,{currentUrl:()=>url,extractPage:async locate=>{
+    assert.equal(locate,true);
+    return {url,text};
+  }});
+  assert.ok(page.livePage.text.length <= 120_000);
+  assert.match(page.livePage.text,/Formula/);
+  const section = selectedSection(page.livePage.text,selection);
+  assert.equal(page.livePage.text.slice(section.start,section.end).trim(),'### 7.3 算术强度的定义\n\nFormula');
+  const double = '### 算术强度的定义\n\nFirst\n\n### 算术强度的定义\n\nSecond';
+  assert.equal(selectedSection(double,selection),undefined);
+  assert.equal(selectedSection('~~~md\n'+double+'\n~~~',selection),undefined);
+  const previous = [{...input,answer:'只有标题',citations:[]}];
+  const followUp = {id:randomUUID(),question:'你找不到正文吗'};
+  assert.equal(previousPassage(followUp,previous),selection);
+  for (const change of [{selection:{exact:'新选文'}},{question:'帮我找第 4 章的正文'},{sessionId:'other'},
+    {includeHistory:false},{excludeCitationIds:['E1']},{ephemeral:true}]) {
+    assert.equal(previousPassage({...followUp,...change},previous),undefined);
+  }
+});
 
 test('a chat request from the article previews chapters 2 and 3 before renaming and saving the linked note',
   t => reviewFromArticle(t, false));

@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ContextPreview } from '../../shared/protocol.ts';
-import { initialEvidenceBudget, materialBudget, recentHistory } from './context-budget.ts';
+import { initialEvidenceBudget, materialBudget } from './context-budget.ts';
+import { recentHistory } from './conversation-window.ts';
+import { EXCHANGE_OVERHEAD } from '../../shared/history-window.ts';
 import { createHub } from './server.ts';
 import { createRuntimeConfig } from './settings.ts';
 
@@ -99,8 +101,10 @@ test('bound material after question and images, then retain only complete recent
   assert.equal(materialBudget(1_000_000, ''), 120000);
   assert.throws(() => materialBudget(1024, 'x'.repeat(512)), { status: 400 });
   const turns = [{ question: 'first', answer: 'a'.repeat(1000) }, { question: 'last', answer: 'b' }];
-  assert.deepEqual(recentHistory(turns, 5), { turns: [turns[1]], used: 5 });
-  assert.deepEqual(recentHistory(turns, 4), { turns: [], used: 0 });
+  const fit = 5 + EXCHANGE_OVERHEAD;
+  assert.deepEqual(recentHistory(turns, fit).turns, [turns[1]]);
+  assert.equal(recentHistory(turns, fit).used, fit);
+  assert.deepEqual(recentHistory(turns, fit - 1).turns, []);
 });
 
 test('first retrieval scales with model capacity while preserving explicit selections', () => {

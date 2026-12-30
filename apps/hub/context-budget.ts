@@ -1,5 +1,5 @@
 import { attachments, packAttachments } from '../../shared/chat-attachments.ts';
-import { RECENT_CHAT_TURNS, type Anchor, type Citation, type Question } from '../../shared/protocol.ts';
+import type { Anchor, Citation, Question } from '../../shared/protocol.ts';
 import { HttpError } from './store.ts';
 
 // The provider window is in tokens. This is an evidence budget in UTF-16
@@ -42,20 +42,6 @@ export function initialEvidenceBudget(input: Question, available: number, select
   const focused = input.selection?.exact && /翻译|润色|改写|translate|rephrase|proofread/iu.test(input.question);
   const target = focused ? 6_000 : Math.min(24_000, Math.max(6_000, Math.floor(available / 2)));
   return Math.min(available, Math.max(target, selected));
-}
-
-// Keep only complete recent exchanges. Explicit material has priority.
-export function recentHistory<T extends { question: string; answer: string }>(turns: T[], capacity: number) {
-  let start = turns.length;
-  let used = 0;
-  while (start && turns.length - start < RECENT_CHAT_TURNS) {
-    const turn = turns[start - 1]!;
-    const size = Math.min(500, turn.question.length) + Math.min(1200, turn.answer.length);
-    if (used + size > capacity) break;
-    used += size;
-    start--;
-  }
-  return { turns: turns.slice(start), used };
 }
 
 export function metadataChars(citation?: Citation) {

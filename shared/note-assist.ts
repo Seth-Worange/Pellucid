@@ -69,6 +69,10 @@ function previewMode(question:string, selection:Anchor|undefined, editor:boolean
   if (/不要|不用|无需|不必|不需要|不想|不许|不执行|不保存|请勿|禁止|暂时?不|先不|先别|(?<![区區分差性特])[別别](?:帮|给|动|改|写|编辑|整理|更新|操作|添加|替换|重命名)|\b(?:not|never|without|don['’]t|whether)\b/i.test(input)) return;
   if (/[?？]|[吗呢][。！!]*$|能否|是否|可否|([\u4e00-\u9fff])不\1|如何|怎[么样]|什么|哪些|几次|(?:修改|编辑|整理|笔记)的?(?:方法|建议|步骤|教程|记录|示例)|\b(?:how to|can i)\b/i.test(input)) return;
   if (noteRenameClause(input)) return 'replace';
+  // "This section belongs in my notes" is a proposal, not permission to
+  // replace the whole reading note. Source selections keep their own scope.
+  if (selection && !selection.note && !selection.chat &&
+      /^(?:(?:这个|这一|该|这)(?:部分|段落?|小?节|一段|块)|选中(?:的)?(?:内容|部分))\s*(?:也|还)?(?:需要|要|请|帮我|应该)?\s*(?:整理|总结|归纳|补充|写|记|加|放|保存|收录)(?:一下)?(?:进|到|入|至)(?:我的|当前)?(?:阅读)?笔记(?:里|中|里面)?[。！!]*$/u.test(input)) return 'append';
   if (requestsNoteAddition(input)) {
     // Keep the article's ordinary "save this passage to notes" tool path.
     if (editor || /(?:当前|这[篇份个本条])(?:的)?(?:阅读)?笔记|\b(?:current|this) (?:reading )?note\b/i.test(input)) return 'append';

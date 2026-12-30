@@ -6,7 +6,8 @@ import { endsWithReadingUpdate, finishToolLoop, MAX_AGENT_STEPS, streamTextTools
 import { documentKey, queryTerms, segmenter, splitIntoCiteChunks, stopWords, trimToSentenceEnd } from './evidence-text.ts';
 export { trimToSentenceEnd, finishToolLoop, type AnswerChunk, type AgentRuntimeMeta, type AgentTools };
 export { evaluateMathExpression } from './agent-calculator.ts';
-import { attachments, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { attachments, matchesSelectionPage, MAX_CHAT_IMAGES } from '../../shared/chat-attachments.ts';
+import { previousPassage, selectedSection } from '../../shared/heading-context.ts';
 import { cliBursts } from './cli-output.ts';
 import type { ResearchMode } from '../../shared/collection-research.ts';
 import { selectionOnly } from '../../shared/note-assist.ts';
@@ -28,7 +29,7 @@ import {
   type LanguageModel, type ModelMessage, type UserContent,
 } from 'ai';
 import {
-  MAX_QUOTE_CHARS, RECENT_CHAT_TURNS, CLI_PROVIDER_LABELS, insightMarkdown, isCliProtocol, normalizeMathDelimiters, WEB_LIVE_ARCHIVE, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningLevels, reasoningProfile,
+  MAX_QUOTE_CHARS, MAX_CARD_TURNS, CLI_PROVIDER_LABELS, insightMarkdown, isCliProtocol, normalizeMathDelimiters, WEB_LIVE_ARCHIVE, PDF_PENDING_ARCHIVE, REASONING_EFFORTS, reasoningLevels, reasoningProfile,
   type AiProtocol, type Anchor, type Citation, type CliProtocol, type ContextPreview, type ModelCapabilities, type ModelOption, type Question, type Reading, type ReasoningEffort, type Source,
 } from '../../shared/protocol.ts';
 import { CLAUDE_CLI_RECOMMENDED_MODELS, listCodexModels, listDoubaoModels, resolveCliLaunch, runClaudeCli, openCodex, runCodexCli, runWorkCli } from './local-ai.ts';
@@ -383,6 +384,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   const distill = input.mode === 'distill';
   const sessionTurns = input.ephemeral || lean ? [] : turns.filter(turn => turn.sessionId === input.sessionId);
   const replaceIdx = input.replaceTurnId ? sessionTurns.findIndex(t => t.id === input.replaceTurnId) : -1;
+  const scopedTurns = replaceIdx >= 0 ? sessionTurns.slice(0, replaceIdx) : sessionTurns;
   let sceneExcerpt: string | undefined;
   if (!synthesize && !distill && input.replaceTurnId && input.presentation === 'scene'
     && input.includeHistory !== false && !input.excludeCitationIds?.length) {
@@ -400,12 +402,16 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     }
   }
   const topic = input.noteDraft || synthesize || distill ? input.question : questionTopic(input.question);
+  const previous = !lean && !noteFocus && includeDocument ? previousPassage(input,sessionTurns) : undefined;
+  const passage = input.selection ?? (previous && (source.kind !== 'web' ||
+    matchesSelectionPage(previous,livePageUrl ?? source.url,source.url)) ? previous : undefined);
+  const subjects = attached.length ? attached : passage ? [passage] : [];
   let searchText: string | undefined;
   const seed = () => searchText ??= synthesize
     ? `${input.question} ${includeNotes ? annotations.map(a => `${a.anchor.exact.slice(0, 80)} ${a.comment ?? ''}`).join(' ') : ''}`
     : distill
-      ? `${input.question} ${sessionTurns.slice(-RECENT_CHAT_TURNS).map(t => t.question).join(' ')}`
-      : `${topic} ${attached.map(a => a.exact.slice(0, 200)).join(' ')} ${sceneExcerpt ?? ''}`;
+      ? `${input.question} ${scopedTurns.slice(-MAX_CARD_TURNS).map(t => t.question).join(' ')}`
+      : `${topic} ${subjects.map(a => a.exact.slice(0, 200)).join(' ')} ${sceneExcerpt ?? ''}`;
   let terms: string[] | undefined;
   const rankingTerms = () => terms ??= queryTerms(seed(), false);
 
@@ -413,17 +419,18 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   let documentIndex = 0;
   let webIndex = 0;
   const selected = attached.reduce((size, a) => size + a.exact.length, 0);
-  const scopedTurns = replaceIdx >= 0 ? sessionTurns.slice(0, replaceIdx) : sessionTurns;
   const requestedNotes = input.includeNotes === true || notesIntent.test(input.question);
   const available = maxChars - (sceneExcerpt?.length ?? 0);
   const chapters = draftChapters(input, reading.note ?? '');
   if (input.noteDraft?.pages && !chapters) throw new HttpError(400, '仅在按章节整理网页阅读笔记时可补入页面');
   // A chapter synthesis can use the underlying cited pages, not prior chats
   // as a substitute for the requested source text.
-  const historyInput = chapters ? { ...input, includeHistory: false } : input;
+  const sourceDraft = input.noteDraft && input.selection && !input.selection.note && !input.selection.chat;
+  const historyInput = chapters || (sourceDraft && input.includeHistory !== true) ? { ...input, includeHistory: false } : input;
   const historyPlan = planChatHistory(historyInput, scopedTurns, Math.max(0, available - selected), {
     selectionOnly: lean, noteFocus, includeDocument, includeNotes,
     selectionBefore: beforeId => store.selectionBefore(source.id, input.sessionId, beforeId),
+    historyBefore: beforeId => store.historyBefore(source.id, input.sessionId, beforeId),
   });
   let remaining = initialEvidenceBudget(input, available - historyPlan.used, selected);
   const support = allowEvidenceSupport(input);
@@ -458,6 +465,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
     return id;
   });
   const history = historyPlan.render(add);
+  let sectionIncluded = false;
 
   if (synthesize) {
     for (const annotation of includeNotes ? annotations : []) {
@@ -471,18 +479,26 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       add({ versionId: source.versionId, kind: 'insight', text }, 900);
     }
   } else {
-    if (!chapters && !noteFocus && includeDocument && input.selection?.exact && !input.selection.note && !input.selection.chat) {
-      const selectedPage = input.selection.page;
+    if (!chapters && !noteFocus && includeDocument && passage?.exact && !passage.note && !passage.chat) {
+      const selectedPage = passage.page;
       const nearby = pdfIndex?.indexedPages && selectedPage
         ? store.pdfPages(source.versionId, selectedPage, selectedPage)[0]?.text
           ?? (source.parseStatus === 'parsed' ? (document?.archive() ?? store.archive(source.id, source.versionId)) : '')
         : markdown;
-      // A heading often occurs in both the table of contents and the body.
-      const position = nearby !== markdown || markdown.length > remaining
-        ? locateTextMark(nearby, input.selection)?.from : undefined;
+      // Resolve a selected heading before keyword ranking. Its body can be
+      // several chunks away, with no shared terms (equations, tables, code).
+      const section = !distill && !passage.additional?.length && source.kind !== 'pdf'
+        ? selectedSection(nearby,passage) : undefined;
+      if (section) {
+        const text = trimToSentenceEnd(nearby.slice(section.start,section.end), Math.min(remaining, 6_000));
+        sectionIncluded = !!add({versionId:source.versionId, kind:'document',text,
+          anchor:makeDocCiteAnchor(text,undefined,livePageUrl)},6_000);
+      }
+      const position = !sectionIncluded && (nearby !== markdown || markdown.length > remaining)
+        ? locateTextMark(nearby, passage)?.from : undefined;
       if (position !== undefined) {
         const snippet = alignWindowToSentences(nearby, position - 360, position + 640);
-        const page = input.selection.page ?? parsePageNumber(snippet);
+        const page = passage.page ?? parsePageNumber(snippet);
         add({ versionId: source.versionId, kind: 'document', text: snippet, anchor: makeDocCiteAnchor(snippet, page, livePageUrl) }, 1_100);
       }
     }
@@ -579,7 +595,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
       if (heading && !/^#\s*(?:第.{1,6}章|chapter\s*\d|\d+\b)/i.test(heading)) retained.unshift(heading);
     }
     chapterDraft = { numbers, note: retained.join('\n\n') };
-  } else if (remaining <= 0 || !includeDocument || markdown === PDF_PENDING_ARCHIVE && !pdfIndex?.indexedPages) {
+  } else if (sectionIncluded || remaining <= 0 || !includeDocument || markdown === PDF_PENDING_ARCHIVE && !pdfIndex?.indexedPages) {
     // Selections and annotations have their own scope.
   } else if (noteFocus) {
     const note=document?.note?.() ?? indexNote(markdown);
@@ -736,6 +752,7 @@ export function prepareContext(store: Store, reading: Reading, input: Question, 
   };
   const title=noteFocus ? '当前笔记 · '+(source.noteTitleOverride || source.title) : source.title;
   const visible = { title, citations: filteredCitations, history: excludedSet && !distill ? [] : history, imageAssets, toolScope,
+    ...(!excludedSet && historyPlan.earlierExcerpts ? { earlierExcerpts: historyPlan.earlierExcerpts } : {}),
     ...(chapterDraft ? { chapterDraft } : {}),
     ...(sceneExcerpt ? { sceneExcerpt } : {}),
     ...(distill ? { turnIds: scopedTurns.slice(scopedTurns.length - historyPlan.count).map(turn => turn.id) } : {}) };
@@ -937,6 +954,7 @@ function buildPayloadText(input: Question, context: ContextPreview): string {
     sourceTitle: context.title,
     previousNote: input.noteDraft ? context.previousNote : context.previousNote && stripTableLayouts(context.previousNote),
     previousTurns: context.history,
+    ...(context.earlierExcerpts ? { earlierExcerpts: context.earlierExcerpts } : {}),
     ...(context.sceneExcerpt ? { [sceneTopicLabel]: context.sceneExcerpt } : {}),
     evidence: context.citations.map(({ id, kind, title, url, text, anchor }) => ({
       id,
@@ -1236,6 +1254,7 @@ function buildTurnMessages(input: Question, context: ContextPreview, images?: st
     messages.push({ role: 'assistant', content: a });
   }
   const sections: string[] = [`[当前资料标题] ${context.title}`];
+  if (context.earlierExcerpts) sections.push('[较早对话节选，距当前的轮数为 turnsBack]\n' + JSON.stringify(context.earlierExcerpts));
   if (recentRequests.length) sections.push('[近期问题，仅供判断意图]\n' + JSON.stringify(recentRequests));
   if (context.sceneExcerpt) sections.push(`[${sceneTopicLabel}]\n${JSON.stringify(context.sceneExcerpt)}`);
   if (context.previousNote) sections.push(`[已有笔记]\n${stripTableLayouts(context.previousNote)}`);

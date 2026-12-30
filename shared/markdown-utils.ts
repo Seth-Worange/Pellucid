@@ -1,13 +1,13 @@
 // Only a matching marker at least as long as the opener closes a fence.
 // An incomplete stream can end inside a code sample.
-export function mapOutsideFences(text: string, transform: (prose: string) => string): string {
+export function mapOutsideFences(text: string, transform: (prose: string, offset: number) => string): string {
   const lines = /^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm;
   let start = 0, fence = '', result = '';
   for (const match of text.matchAll(lines)) {
     const marker = match[1]!, suffix = match[2]!;
     if (!fence) {
       if (marker[0] === '\x60' && suffix.includes('\x60')) continue;
-      result += transform(text.slice(start, match.index));
+      result += transform(text.slice(start, match.index), start);
       start = match.index;
       fence = marker;
     } else if (marker.startsWith(fence) && !suffix.trim()) {
@@ -17,7 +17,7 @@ export function mapOutsideFences(text: string, transform: (prose: string) => str
       fence = '';
     }
   }
-  return result + (fence ? text.slice(start) : transform(text.slice(start)));
+  return result + (fence ? text.slice(start) : transform(text.slice(start), start));
 }
 
 // A literal (escaped) pipe in prose doesn't make it a table row.

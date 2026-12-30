@@ -22,8 +22,10 @@ export function currentNoteEdit(input:Question, empty=false, retryDraft?:DraftMo
 }
 
 export function editNeedsSource(input:Question) {
-  return input.includeDocument!==false &&
-    /原文|文章|论文|这份资料|资料中|网页|章节|[零一二三四五六七八九十百\d]\s*[章节]|(?:article|paper|document|chapters?|web\s?page)\b/i.test(input.question);
+  if (input.includeDocument === false) return false;
+  const anchor = input.selection;
+  if (anchor?.exact && !anchor.note && !anchor.chat && !anchor.imageAsset) return true;
+  return /原文|文章|论文|这份资料|资料中|网页|章节|[零一二三四五六七八九十百\d]\s*[章节]|(?:article|paper|document|chapters?|web\s?page)\b/i.test(input.question);
 }
 
 const quotes: Record<string,string> = {'「':'」','『':'』','《':'》','【':'】','“':'”','‘':'’','"':'"',"'":"'"};

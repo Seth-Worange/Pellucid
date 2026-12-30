@@ -3,18 +3,22 @@ import { setImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isStandaloneNote, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, type Citation, type Question, type Source } from '../../shared/protocol.ts';
 import { researchLimit, researchModes } from '../../shared/collection-research.ts';
+import { COLLECTION_EXCERPT, fitsHistoryRequest, MAX_WIRE_EXCHANGES, EXCHANGE_OVERHEAD } from '../../shared/history-window.ts';
 import { sourceCollections, within } from '../../shared/collections.ts';
 import { mapOutsideFences } from '../../shared/markdown-utils.ts';
 import { indexNote, readLibrarySourcePassages, sampleDocumentPassages, sourceChunks, type SourceSnapshot } from './document-search.ts';
 import type { Answer } from './ai.ts';
 import { HttpError, type Store } from './store.ts';
+import { historyBudget } from './conversation-window.ts';
 
 export const collectionId=z.string().regex(/^[0-9a-f]{32}$/);
 export const researchRequest=z.strictObject({
   collectionId, mode:z.enum(researchModes), english:z.boolean().default(false),
   question:z.string().trim().max(4000).default(''),
   ids:z.array(z.uuid()).min(1).max(researchLimit).refine(ids=>new Set(ids).size===ids.length),
-  history:z.array(z.strictObject({question:z.string().max(4000),answer:z.string().max(2400)})).max(2).default([]),
+  history:z.array(z.strictObject({
+    question:z.string().max(COLLECTION_EXCERPT.question), answer:z.string().max(COLLECTION_EXCERPT.answer),
+  })).max(MAX_WIRE_EXCHANGES).refine(fitsHistoryRequest).default([]),
 }).refine(r=>r.mode!=='ask' || !!r.question).refine(r=>r.mode!=='compare' || r.ids.length>=2);
 
 type Request=z.infer<typeof researchRequest> & Pick<Question,'model'|'reasoningEffort'|'cliUsage'>;
@@ -65,12 +69,15 @@ export async function prepareResearch(store:Store,request:Request,maxChars:numbe
   const history:Request['history']=[];
   let availableChars=maxChars;
   if (mode==='ask') {
+    // In small windows the per-source minimum already tightly bounds replay.
+    let left = Math.max(256, historyBudget(maxChars));
     for (let i=request.history.length-1;i>=0;i--) {
       const turn=request.history[i]!;
       const answer=previousAnswer(turn.answer);
       if (!turn.question.trim() || !answer.trim()) continue;
       const size=turn.question.length+answer.length;
-      if (availableChars-size<minimum) break;
+      if (availableChars-size<minimum || size>left) break;
+      left-=size+EXCHANGE_OVERHEAD;
       history.unshift({question:turn.question,answer});
       availableChars-=size;
     }

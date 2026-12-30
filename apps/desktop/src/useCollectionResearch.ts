@@ -1,4 +1,5 @@
 import { createChatPreview } from '../../../shared/chat-preview.ts';
+import { COLLECTION_EXCERPT, historyRequest } from '../../../shared/history-window.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type ResearchEvidence, researchMarkdown } from '../../../shared/collection-research.ts';
 import type { Reading, SynthesizeEvent } from '../../../shared/protocol.ts';
@@ -41,7 +42,7 @@ export function useCollectionResearch({token, collectionId, path, locale}: Optio
     setStreamStatus('');
     const fromDraft = text === question;
     if (fromDraft) setQuestion('');
-    const history = turns.slice(-2).map(({question, answer}) => ({question, answer: answer.slice(0, 2400)}));
+    const history = historyRequest(turns, turns.length, COLLECTION_EXCERPT);
     const { requestModel, requestEffort, usageEnabled } = models;
     const recordUsage=models.beginUsage();
     let thinking = '', done = false, showingStatus = false;

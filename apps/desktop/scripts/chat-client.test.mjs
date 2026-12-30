@@ -24,10 +24,13 @@ test('temporary history marks selections without sending earlier attachments or 
   assert.deepEqual(temporaryHistory(turns, 'a'), []);
 });
 
-test('regeneration takes the last six preceding exchanges and respects temporary text limits', () => {
+test('regeneration uses a bounded text tail before the target without a fixed exchange count', () => {
   const turns = Array.from({ length: 12 }, (_, i) => ({ id: String(i), question: 'q'.repeat(510), answer: i + 'a'.repeat(1300) }));
   const context = temporaryHistory(turns, '8');
-  assert.deepEqual(context.map(t => t.answer[0]), ['2', '3', '4', '5', '6', '7']);
+  assert.deepEqual(context.map(t => t.answer[0]), ['0', '1', '2', '3', '4', '5', '6', '7']);
+  const long = temporaryHistory(Array(100).fill(turns[0]));
+  assert.ok(long.length > context.length && long.length < 100);
+  assert.ok(long.reduce((n,t) => n + t.answer.length + t.question.length, 0) <= 24_000);
   assert.ok(context.every(t => t.question.length === 500 && t.answer.length === 1200));
   assert.deepEqual(temporaryHistory(turns, 'missing'), temporaryHistory(turns));
 });

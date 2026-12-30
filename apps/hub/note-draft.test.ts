@@ -27,6 +27,30 @@ async function fixture(t: TestContext, original: string, answer: HubOptions['ans
 }
 
 const chapterQuestion = '把该资料对应笔记的标题改为CS336 Learning，然后笔记内容目前只整理第2，3章涉及的内容';
+test('a selected heading supplies its section, even on a follow-up to an uncited refusal', async t => {
+  const seen: string[] = [];
+  const {call,path,page,read} = await fixture(t,'保留已有段落',async function* (_input,context) {
+    seen.push(JSON.stringify({citations:context.citations,history:context.history}));
+    yield '当前只有标题';
+  });
+  const exact = '算术强度的定义';
+  const selection = {exact,start:0,prefix:'7.3 ',suffix:'',pageHash:'0'.repeat(16),pageUrl:page.url};
+  const text = '[算术强度的定义](#toc)\n\n### 7.2 autocast\n\n旧主题\n\n### 7.3 **算术强度的定义** [\u200b](#7-3)\n\n' +
+    '定义\n\n$$FLOPs / Bytes$$\n\n#### 例子\n\n295 FLOP/byte\n\n### 7.4 其他算子\n\n无关表格';
+  const livePage = {...page,text};
+  const ask = (request:object) => call(path+'/ask',{id:randomUUID(),livePage,...request});
+  assert.match((await ask({question:'这个部分需要整理进笔记',selection,includeDocument:true,noteContext:true,
+    noteDraft:{mode:'append',revision:1}})).body,/"type":"done"/);
+  assert.equal((await read()).note,'保留已有段落');
+  assert.match((await ask({question:'你找不到正文吗'})).body,/"type":"done"/);
+  assert.equal(seen.length,2);
+  for (const payload of seen) {
+    assert.match(payload,/FLOPs \/ Bytes/);
+    assert.match(payload,/295 FLOP/);
+    assert.doesNotMatch(payload,/旧主题|无关表格|PRIVATE_ARCHIVE/);
+  }
+});
+
 const chapterEdit = { question: chapterQuestion, noteDraft: { mode: 'replace', revision: 1 },
   noteContext: true, includeNotes: true, includeDocument: true, includeLibrary: false, webSearch: false };
 

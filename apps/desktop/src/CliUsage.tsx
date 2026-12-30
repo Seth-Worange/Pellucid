@@ -1,6 +1,6 @@
 import { useComposerPopover } from '../../../shared/useComposerPopover.ts';
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
-import type { CliUsage } from '../../../shared/protocol.ts';
+import type { ChatUsage } from './chat-usage.ts';
 import { L, type Locale } from './i18n.ts';
 import './cli-usage.css';
 
@@ -59,28 +59,34 @@ function useUsageRefresh(enabled: boolean, open: boolean, refresh: Refresh) {
   const [state,setState]=useState<'idle'|'checking'|'failed'>('idle');
   const read=useEffectEvent(refresh);
   useEffect(()=>{
+    setState('idle');
     if (!enabled) return;
     let timer: ReturnType<typeof setTimeout>;
+    let delay: ReturnType<typeof setTimeout>;
     let pending: AbortController | undefined;
     function schedule() { timer=setTimeout(check,open ? 30_000 : 120_000); }
     async function check() {
       if (document.hidden || pending) return;
       const request=new AbortController();
       pending=request;
-      if (open) setState('checking');
+      // Don't flash the spinner when the Hub already has a fresh snapshot.
+      if (open) delay=setTimeout(()=>setState('checking'),160);
       const ok=await read(AbortSignal.any([request.signal,AbortSignal.timeout(12_000)])).catch(()=>false);
       if (request.signal.aborted) return;
+      clearTimeout(delay);
       pending=undefined;
       setState(ok===false?'failed':'idle');
       schedule();
     }
     function pause() {
       clearTimeout(timer);
+      clearTimeout(delay);
       pending?.abort();
       pending=undefined;
     }
     function visible() {
       pause();
+      setState('idle');
       if (!document.hidden) void check();
     }
     if (open) void check();
@@ -92,10 +98,11 @@ function useUsageRefresh(enabled: boolean, open: boolean, refresh: Refresh) {
 }
 
 export function CliUsageButton({usage,locale,streaming,model,active,cli,refresh}:{
-  usage:CliUsage|null;locale:Locale;streaming:boolean;model:string;active:boolean;cli:boolean;refresh:Refresh;
+  usage:ChatUsage|null;locale:Locale;streaming:boolean;model:string;active:boolean;cli:boolean;refresh:Refresh;
 }) {
   const {popoverId,triggerRef,popoverRef,togglePopover,open}=useComposerPopover();
-  const state=useUsageRefresh(active && cli,open,refresh);
+  // The running CLI supplies live events. Avoid launching a second CLI for the popover.
+  const state=useUsageRefresh(active && cli && !streaming,open,refresh);
   const [,update]=useState(0);
   const now=Date.now();
   const {context,windows,turnInput}=usage ?? {};
@@ -113,7 +120,12 @@ export function CliUsageButton({usage,locale,streaming,model,active,cli,refresh}
   const ratio=context?.limit ? Math.min(100,context.used/context.limit*100) : undefined;
   const percent=ratio===undefined ? undefined : Math.round(ratio);
   const remaining=quotas.length ? Math.min(...quotas.map(w=>w.remaining)) : undefined;
-  const contextLabel=cli ? context ? l('上下文占用','Context used') : l('本轮输入','Turn input') : l('上次请求输入','Last request input');
+  const waiting=streaming && (tokens===undefined || !!usage?.previous);
+  const refreshing=waiting || state==='checking';
+  const contextLabel=!cli ? l('上次请求输入','Last request input')
+    : context ? usage?.previous ? l('上次上下文','Previous context') : l('本轮上下文','Turn context')
+    : usage?.previous ? l('上次输入','Previous input') : l('本轮输入','Turn input');
+  const contextHint=cli && context ? l('最近一次模型调用的用量，包含指令、选取的对话和资料。','Usage of the latest model call, including instructions, selected history and sources.') : undefined;
   const share=percent===undefined ? undefined : percent===0 && tokens ? '<1%' : percent+'%';
   const quotaLabel=l('剩余额度','Quota remaining');
   const unavailable=streaming ? l('获取中…','Checking…') : !usage || (cli && windows && !usage.sampleId)
@@ -124,22 +136,22 @@ export function CliUsageButton({usage,locale,streaming,model,active,cli,refresh}
   ].filter(Boolean).join(' · ') || unavailable;
   return <>
     <button type="button" ref={triggerRef} popoverTarget={popoverId} className="icon-btn sm cli-trigger"
-      aria-label={label} aria-description={tooltip} aria-expanded={open} title={tooltip}>
+      aria-label={label} aria-description={tooltip} aria-expanded={open} aria-busy={waiting} title={tooltip}>
       <UsageRings used={ratio} remaining={remaining}/>
       {tokens!==undefined && ratio===undefined && compact(tokens)}
     </button>
     <div popover="auto" id={popoverId} ref={popoverRef} onToggle={togglePopover} role="group" aria-label={label} data-liquid-glass="popover" className="cli-detail">
       <section>
         <header className="cli-row"><strong>{model}</strong>
-          {cli && <small role="status">{state==='checking' ? l('刷新中…','Refreshing…') :
-            state==='failed' ? quotas.length ? l('上次结果','Last known') : l('刷新失败','Refresh failed') : ''}</small>}
+          {refreshing ? <small role="status" className="cli-refreshing" aria-label={l('刷新中','Refreshing')}/>
+            : state==='failed' && <small role="status">{quotas.length ? l('上次额度','Last known quota') : l('额度不可用','Quota unavailable')}</small>}
         </header>
         {tokens!==undefined ? <>
-          <div className="cli-row"><span>{contextLabel}</span>
+          <div className="cli-row" title={contextHint}><span>{contextLabel}</span>
             <strong className="cli-metric">{share ?? number(tokens)+' tokens'}{ratio!==undefined && <UsageRings used={ratio}/>}</strong>
           </div>
           {context?.limit ? <small>{number(tokens)} / {number(context.limit)} tokens</small> : null}
-        </> : !quotas.length && state!=='checking' && <span>{unavailable}</span>}
+        </> : <span>{unavailable}</span>}
       </section>
       {!!quotas.length && <section>
         <header>{quotaLabel}</header>
