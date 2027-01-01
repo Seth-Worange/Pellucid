@@ -1,6 +1,7 @@
 // Only a matching marker at least as long as the opener closes a fence.
 // An incomplete stream can end inside a code sample.
-export function mapOutsideFences(text: string, transform: (prose: string, offset: number) => string): string {
+type MarkdownTransform = (text: string, offset: number) => string;
+export function mapOutsideFences(text: string, transform: MarkdownTransform, closedFence?: MarkdownTransform): string {
   const lines = /^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm;
   let start = 0, fence = '', result = '';
   for (const match of text.matchAll(lines)) {
@@ -12,7 +13,8 @@ export function mapOutsideFences(text: string, transform: (prose: string, offset
       fence = marker;
     } else if (marker.startsWith(fence) && !suffix.trim()) {
       const end = match.index + match[0].length;
-      result += text.slice(start, end);
+      const block = text.slice(start, end);
+      result += closedFence ? closedFence(block, start) : block;
       start = end;
       fence = '';
     }

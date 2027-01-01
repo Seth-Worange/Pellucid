@@ -44,7 +44,7 @@ export function initialEvidenceBudget(input: Question, available: number, select
   return Math.min(available, Math.max(target, selected));
 }
 
-export function metadataChars(citation?: Citation) {
+export function metadataChars(citation?: Pick<Citation, 'title' | 'url'>) {
   return (citation?.title?.length ?? 0) + (citation?.url?.length ?? 0);
 }
 

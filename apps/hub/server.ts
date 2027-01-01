@@ -20,8 +20,10 @@ import { TRANSLATORS, AI_PROTOCOLS, HIGHLIGHT_COLORS, HUB_URL, PREVIEW_HUB_URL, 
 import type { AnswerEvent, CatalogResult, Citation, Question, Reading, SynthesizeEvent, Turn } from '../../shared/protocol.ts';
 import { requestsNoteAddition, selectionOnly } from '../../shared/note-assist.ts';
 import { conversationPage } from './evidence-text.ts';
-import { conversationAccess } from './chat-history.ts';
-import { allowEvidenceSupport, readingNoteFocus, fetchOpenCodeCatalog, listAvailableModels, prepareContext, refineCitationsForAnswer, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
+import { conversationAccess } from './conversation-window.ts';
+import { allowEvidenceSupport, prepareContext, readingNoteFocus } from './answer-context.ts';
+import { bindReferences } from './answer-references.ts';
+import { fetchOpenCodeCatalog, listAvailableModels, refineCitationsForAnswer, trimToSentenceEnd, type AgentTools, type Answer, type AnswerChunk, type OcrFormula } from './ai.ts';
 import { indexNote, sourceChunks, extractDocumentOutline, prepareDocumentSearch, readDocumentPageRange, type SourceSnapshot } from './document-search.ts';
 import { agentLibrary } from './agent-library.ts';
 import { createHybridScorer, PdfVectorCache } from './hybrid-retrieval.ts';
@@ -778,7 +780,7 @@ export function createHub(options: HubOptions) {
       try {
         const {input,context,evidence}=await prepareResearch(store,task,materialBudget(runtime.contextWindow(task.model),task.question),signal);
         return streamAI(reply,context.sourceId,signal=>answer(input,context,signal),
-          (full,_thinking,_extra,durationMs)=>({type:'done',note:full.trim(),evidence,durationMs}));
+          (full,_thinking,_extra,durationMs)=>({type:'done',note:bindReferences(full.trim(),evidence.citations).answer,evidence,durationMs}));
       } finally { cleanup(); }
     });
     api.get('/chat-projects', () => ({ projects: store.listChatProjects() }));
@@ -925,9 +927,9 @@ export function createHub(options: HubOptions) {
         getNotesAndAnnotations: async () => ({ annotations: [], note: '', insightCount: 0 }),
       } : undefined;
       return streamAI(reply, 'temporary:' + input.id, signal => answer(input, context, signal, context.imageAssets.map(name => supplied.get(name)!), tools), (full, thinking, extra, durationMs) => ({
-        type: 'done', turn: { id: input.id, durationMs, question: input.question, answer: normalizeMathDelimiters(full),
+        type: 'done', turn: { id: input.id, durationMs, question: input.question,
           createdAt: new Date().toISOString(), selection: sentSelection(input) ?? null, thinking: thinking || undefined,
-          citations: [...context.citations, ...extra].filter(item => full.includes('[' + item.id + ']')) },
+          ...bindReferences(normalizeMathDelimiters(full), [...context.citations, ...extra]) },
       }));
     });
     api.post('/local/welcome', request => {
@@ -1523,12 +1525,10 @@ export function createHub(options: HubOptions) {
           }
           // Preserve untouched Markdown. Existing [E1] markers refer to the
           // note's own evidence, not a newly supplied page with the same ID.
-          const normalized = draft ? full : normalizeMathDelimiters(full);
           const allCitations = [...context.citations, ...extraCitations];
-          const usedCitations = draft ? [] : refineCitationsForAnswer(
-            normalized,
-            allCitations.filter(citation => normalized.includes(`[${citation.id}]`)),
-          );
+          const { answer: normalized, citations } = draft ? { answer: full, citations: [] }
+            : bindReferences(normalizeMathDelimiters(full), allCitations);
+          const usedCitations = refineCitationsForAnswer(normalized, citations);
           const nextThinking = thinking ? normalizeMathDelimiters(thinking) : undefined;
           const createdAt = new Date().toISOString();
           if (input.replaceTurnId) {

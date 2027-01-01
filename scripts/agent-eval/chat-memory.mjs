@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { prepareContext } from '../../apps/hub/ai.ts';
+import { prepareContext } from '../../apps/hub/answer-context.ts';
 import { openStore } from '../../apps/hub/store.ts';
 
 const dir = mkdtempDisposableSync(join(tmpdir(), 'pellucid-memory-replay-'));

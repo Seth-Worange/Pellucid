@@ -1,8 +1,9 @@
 import { attachmentKey, attachments } from '../../shared/chat-attachments.ts';
 import { CHAT_EXCERPT, clipHistoryText, EXCHANGE_OVERHEAD, type Exchange } from '../../shared/history-window.ts';
 import { MAX_QUOTE_CHARS, MAX_CARD_TURNS, type Citation, type Question, type Turn } from '../../shared/protocol.ts';
-import { historyBudget, MAX_RECENT_CHARS, recentHistory } from './conversation-window.ts';
+import { pastReference, historyBudget, MAX_RECENT_CHARS, recentHistory } from './conversation-window.ts';
 import { recallHistory } from './chat-recall.ts';
+import { citedIds, mapReferences } from './answer-references.ts';
 import { trimToSentenceEnd } from './evidence-text.ts';
 import { HttpError } from './store.ts';
 
@@ -19,14 +20,7 @@ function selectionKey(c: Citation) {
   if (c.kind === 'selection' && c.anchor) return JSON.stringify([c.sourceId, c.versionId, attachmentKey(c.anchor)]);
 }
 
-// A request to compare with previous material permits a deliberate tool
-// lookup, never automatic replay of old images or historical evidence IDs.
-const pastReference = /上(?:一|次|文)|刚才|刚刚|此前|之前|前面|前文|前一|先前|第[一二三四五六七八九十\d]+轮|\b(?:previous|earlier|prior|last (?:turn|reply|answer|question|image))\b/i;
-export function conversationAccess(input: Question) {
-  if (input.noteDraft || input.includeHistory === false || input.excludeCitationIds?.length) return;
-  if (input.includeHistory === true || pastReference.test(input.question)) return 'session';
-  if (!input.selection) return 'subject';
-}
+export { conversationAccess } from './conversation-window.ts';
 
 // Plan before allocating evidence space, but assign historical citation IDs
 // only after this turn's attachments have received theirs.
@@ -79,11 +73,12 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
   // A long answer may first cite an attachment beyond the visible excerpt.
   // Only the most recent answer can carry its subject forward.
   const inherited = new Map<string, Citation>();
-  if (qa && !fresh && !input.ephemeral && !scope.noteFocus && latest) {
+  if (qa && !fresh && !input.ephemeral && !scope.noteFocus && latest?.citations?.some(c => c.kind === 'selection')) {
     const cited = new Set<string>();
-    for (const c of latest.citations ?? []) {
+    const used = citedIds(latest.answer);
+    for (const c of latest.citations) {
       const key = selectionKey(c);
-      if (key && latest.answer.includes('[' + c.id + ']')) cited.add(key);
+      if (key && used.has(c.id)) cited.add(key);
     }
     const origin = turns[start] ?? (cited.size && prior.length ? scope.selectionBefore?.(prior[0]!.id) : undefined);
     // Old replies can cite another question's selection. Require a match
@@ -109,9 +104,10 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
     if (qa && !fresh && !scope.noteFocus) {
       for (let i = recent.turns.length - 1; i >= 0 && allowance > 0; i--) {
         const t = recent.turns[i]!;
-        const excerpt = t.answer.slice(0, recent.limits[i]);
-        for (const c of t.citations ?? []) {
-          if (c.kind === 'selection' || c.anchor?.imageAsset || !excerpt.includes('[' + c.id + ']')) continue;
+        if (!t.citations?.length) continue;
+        const used = citedIds(trimToSentenceEnd(t.answer, recent.limits[i]!));
+        for (const c of t.citations) {
+          if (c.kind === 'selection' || c.anchor?.imageAsset || !used.has(c.id)) continue;
           const cost = Math.min(500,c.text.length) + (c.title?.length ?? 0) + (c.url?.length ?? 0);
           if (cost > allowance) continue;
           permitted.add(c);
@@ -137,10 +133,9 @@ export function planChatHistory(input: Question, prior: Turn[], capacity: number
       if (input.noteDraft) return { question, answer: excerpt };
       const original = new Map(turn.citations?.map(c => [c.id, c]));
       const references = new Map<string, string | undefined>();
-      const answer = excerpt.replace(/\[([EW]\d+)\]/g, (_match, id: string) => {
+      const answer = mapReferences(excerpt, id => {
         if (!references.has(id)) references.set(id, restore(original.get(id)));
-        const reference = references.get(id);
-        return reference ? '[' + reference + ']' : '';
+        return references.get(id);
       });
       return { question, answer };
     });

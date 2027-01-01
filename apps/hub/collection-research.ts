@@ -5,7 +5,7 @@ import { isStandaloneNote, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, type Citation,
 import { researchLimit, researchModes } from '../../shared/collection-research.ts';
 import { COLLECTION_EXCERPT, fitsHistoryRequest, MAX_WIRE_EXCHANGES, EXCHANGE_OVERHEAD } from '../../shared/history-window.ts';
 import { sourceCollections, within } from '../../shared/collections.ts';
-import { mapOutsideFences } from '../../shared/markdown-utils.ts';
+import { mapReferences } from './answer-references.ts';
 import { indexNote, readLibrarySourcePassages, sampleDocumentPassages, sourceChunks, type SourceSnapshot } from './document-search.ts';
 import type { Answer } from './ai.ts';
 import { HttpError, type Store } from './store.ts';
@@ -25,11 +25,7 @@ type Request=z.infer<typeof researchRequest> & Pick<Question,'model'|'reasoningE
 
 // Each search assigns new E numbers. The client supplies prior answers without
 // their source maps, so old prose references cannot safely be rebound.
-function previousAnswer(answer:string) {
-  return mapOutsideFences(answer,prose=>prose.replace(
-    /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|[ \t]*(?<![!\\\[])\[[EW]\d+(?:[ \t]*[,，、][ \t]*[EW]\d+)*\](?![\](:]|\[(?![EW]\d+\]))/g,
-    (match,ticks)=>ticks ? match : ''));
-}
+const previousAnswer = (answer: string) => mapReferences(answer, () => undefined);
 
 function passages(store:Store,item:Source,query:string,budget:number,overview:boolean) {
   const note=isStandaloneNote(item) ? indexNote(store.noteVersion(item.id).body) : undefined;

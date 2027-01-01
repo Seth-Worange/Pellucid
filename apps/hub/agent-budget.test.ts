@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Reading } from '../../shared/protocol.ts';
 import { prepareContext } from './ai.ts';
+import { citationChars } from './context-budget.ts';
 import { finishToolLoop, streamTextTools, toolKey } from './agent-loop.ts';
 import { AgentSession, type AgentTools } from './agent-session.ts';
 import { conversationPage, queryTerms, trimToSentenceEnd } from './evidence-text.ts';
@@ -24,6 +25,20 @@ test('bounded terms preserve compound words and the first 20 distinct words', ()
   const terms = Array.from({ length: 30 }, (_, i) => 'word' + i);
   assert.deepEqual(queryTerms('word0 WORD0 ' + terms.join(' ')), terms.slice(0, 20));
   assert.equal(trimToSentenceEnd('abc😌reply', 4), 'abc');
+});
+
+test('web snippets, titles and URLs share the remaining evidence budget', () => {
+  const reading: Reading = {
+    source: { url: 'https://example.org', id: 's', versionId: 'v', kind: 'web', title: 'A' },
+    annotations: [], turns: [], insights: [], note: null, noteRevision: 0,
+  };
+  const result = { title: 'Research', url: 'https://example.org/page', snippet: 'x'.repeat(600) };
+  const { citations } = prepareContext({} as Store, reading, { ...input, includeDocument: false }, 200, [
+    { ...result, url: result.url + 'a'.repeat(201) }, result, { ...result, title: 'Next' },
+  ]);
+  assert.deepEqual(citations.map(c => [c.id, c.url]), [['W1', result.url]]);
+  assert.ok(citations[0]!.text.includes('xxx'));
+  assert.ok(citations.reduce((n, c) => n + citationChars(c), 0) <= 200);
 });
 
 test('annotation ranking preserves relevance and newest-first ties', () => {
@@ -121,6 +136,17 @@ test('earlier answers have bounded pages with offsets into the original answer',
     offset = page.nextOffset;
   }
   assert.equal(visible, answer.replaceAll('[W1]', ' (' + url + ')'));
+});
+
+test('conversation tools preserve literal markers and expand grouped links across a page boundary', () => {
+  const answer = 'x'.repeat(4998) + '[W1，W2]\n~~~ts\nconst a = [W1]\n~~~';
+  const citations = ['W1','W2'].map(id => ({id, url: 'https://example.org/' + id, kind: 'web' as const, text:'ok',versionId:'v'}));
+  const turn = { answer, citations, question: 'Explain' };
+  const first = conversationPage(turn, 0);
+  assert.equal(first.nextOffset, 4998);
+  const last = conversationPage(turn, first.nextOffset!);
+  assert.equal(last.text, ' (https://example.org/W1) (https://example.org/W2)\n~~~ts\nconst a = [W1]\n~~~');
+  assert.equal(last.more, false);
 });
 
 for (const retained of [false, true]) {

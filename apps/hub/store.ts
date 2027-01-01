@@ -19,9 +19,8 @@ import type {
   Annotation, Capture, CardEvidence, CardProvenance, ChatConversation, ChatProject, Citation, CreateAnnotation, HighlightColor, Insight,
   LocalMarkdownImport, LocalPdfImport, NoteSaveResult, NoteVersion, PageDrawing, ParseStatus, PdfDrawingEdit, PdfIndexHeading, PdfIndexStatus, Question, Reading, ReadingOrganizer, Source, Turn, TurnRevision, ZoteroCatalog,
 } from '../../shared/protocol.ts';
-import { MAX_CARD_TURNS, isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
-import { exchangeCost, MAX_RECENT_CHARS } from './conversation-window.ts';
-import { CHAT_EXCERPT } from '../../shared/history-window.ts';
+import { isStandaloneNote, MAX_ARCHIVE_CHARS, MAX_NOTE_CHARS, PDF_PENDING_ARCHIVE, WEB_LIVE_ARCHIVE, SHAPE_COLORS, annotationDrawing, shapeAnnotation, sourceUrl } from '../../shared/protocol.ts';
+import { openConversationHistory } from './conversation-store.ts';
 
 const ASSET_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
@@ -510,82 +509,10 @@ export function openStore(directory: string, autoTitle = () => true, zoteroDirec
     return { source: item, annotations: annotations(id), note: draft.revision ? draft.body : null, noteRevision: draft.revision };
   }
 
-  // Scan cheap text projections before decoding citations and revisions.
-  // Regeneration includes the target for revision lookup but never later turns.
-  function recentTurnIds(id: string, input: Partial<Question>) {
-    const session = input.sessionId ?? null;
-    const target = input.replaceTurnId;
-    const params = target ? [id, session, target, id, session] : [id, session];
-    const bound = target ? ' AND rowid <= (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)' : '';
-    const rows = db.prepare(`SELECT id, substr(question,1,${CHAT_EXCERPT.question}) AS question, substr(answer,1,${CHAT_EXCERPT.answer}) AS answer
-      FROM turns WHERE source_id = ? AND session_id IS ?${bound} ORDER BY rowid DESC`).iterate(...params);
-    const ids: string[] = [];
-    let spent = 0;
-    for (const row of rows) {
-      if (row.id !== target) {
-        if (input.mode === 'distill') {
-          if (ids.length >= MAX_CARD_TURNS + (target ? 1 : 0)) break;
-        } else {
-          spent += exchangeCost({ question: String(row.question), answer: String(row.answer) }, spent).cost;
-          if (spent > MAX_RECENT_CHARS) break;
-        }
-      }
-      ids.push(String(row.id));
-    }
-    return ids;
-  }
-
   function readingForQuestion(id: string, input: Partial<Question>): Reading {
     if (input.mode === 'synthesize') return reading(id);
-    const turnIds = input.ephemeral || (input.includeHistory === false && !input.replaceTurnId) ? [] : recentTurnIds(id, input);
+    const turnIds = recentTurnIds(id, input);
     return { ...readingBase(id), turns: turnIds.length ? turns(id, { turnIds }) : [], insights: [] };
-  }
-
-  // Text only, newest first. The caller stops at its local scan budget.
-  function *historyBefore(sourceId: string, sessionId: string | undefined, beforeId: string) {
-    const rows = db.prepare(`SELECT substr(question,1,${CHAT_EXCERPT.question}) AS question, substr(answer,1,${CHAT_EXCERPT.answer}) AS answer,
-        selection IS NOT NULL AND selection <> 'null' AS attached
-      FROM turns WHERE source_id = ? AND session_id IS ?
-        AND rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)
-      ORDER BY rowid DESC`).iterate(sourceId, sessionId ?? null, beforeId, sourceId, sessionId ?? null);
-    for (const row of rows) {
-      if (row.attached) break;
-      yield { question: String(row.question), answer: String(row.answer) };
-    }
-  }
-
-  // Only inspect active citations in this conversation, never past answers
-  // or inactive revisions. A retry must not see pages cited after its turn.
-  function citedPageVersions(sourceId: string, pageOrigin: string, sessionId?: string, before?: string) {
-    const rows = db.prepare(`SELECT citations FROM turns WHERE source_id = ? AND session_id IS ?
-      AND (? IS NULL OR rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?))
-      ORDER BY rowid DESC LIMIT 24`).all(sourceId, sessionId ?? null, before ?? null, before ?? null, sourceId, sessionId ?? null);
-    const pages = new Map<string, string>();
-    for (const row of rows) {
-      for (const { kind, anchor, versionId, sourceId: origin } of JSON.parse(String(row.citations)) as Citation[]) {
-        if ((kind !== 'document' && kind !== 'selection') || !anchor?.pageUrl || anchor.note || anchor.chat ||
-            (origin && origin !== sourceId) || pages.has(versionId)) continue;
-        // Navigating to another site in the same tab must not mix chapters.
-        const page = URL.parse(anchor.pageUrl);
-        if (!page || page.username || page.password || page.origin !== pageOrigin) continue;
-        pages.set(versionId, anchor.pageUrl);
-        if (pages.size >= 6) return pages;
-      }
-    }
-    return pages;
-  }
-
-  // Resolve the subject just before the recent window without loading older
-  // answers or revisions. Never skip a newer selection to find a matching one.
-  function selectionBefore(sourceId: string, sessionId: string | undefined, beforeTurnId: string) {
-    const row = db.prepare(`SELECT selection, citations FROM turns
-      WHERE source_id = ? AND session_id IS ? AND selection IS NOT NULL AND selection <> 'null'
-        AND rowid < (SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?)
-      ORDER BY rowid DESC LIMIT 1`).get(sourceId, sessionId ?? null, beforeTurnId, sourceId, sessionId ?? null);
-    if (row) return {
-      selection: JSON.parse(String(row.selection)) as Turn['selection'],
-      citations: JSON.parse(String(row.citations)) as Citation[],
-    };
   }
 
   function reading(id: string): Reading {
@@ -1756,38 +1683,6 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     return turns(sourceId, { turnIds: [input.id] })[0];
   }
 
-  // The session index covers rowid, not the UUID. Snapshot positions without
-  // loading overflow pages from every old answer. The first recent turn is
-  // the high-water mark: if it goes away, fail closed on recycled positions.
-  function olderPositions(sourceId: string, session: string | null, beforeId: string, sameSubject: boolean) {
-    const first = db.prepare('SELECT rowid FROM turns WHERE id = ? AND source_id = ? AND session_id IS ?')
-      .get(beforeId, sourceId, session)?.rowid;
-    if (first == null) return [];
-    const start = sameSubject ? db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
-      AND selection IS NOT NULL AND selection <> 'null' AND rowid < ? ORDER BY rowid DESC LIMIT 1`)
-      .get(sourceId, session, first)?.rowid : undefined;
-    return db.prepare(`SELECT rowid FROM turns WHERE source_id = ? AND session_id IS ?
-      AND rowid >= ? AND rowid < ? ORDER BY rowid DESC`).all(sourceId, session, start ?? 0, first);
-  }
-
-  function conversationReader(sourceId: string, sessionId: string | undefined, recent: Turn[], access: 'subject' | 'session' = 'subject') {
-    const boundary = access === 'subject' ? recent.findLastIndex(turn => turn.selection) : -1;
-    const older = boundary < 0 && recent.length ? olderPositions(sourceId, sessionId ?? null, recent[0]!.id, access === 'subject') : [];
-    return (turnsBack: number) => {
-      if (boundary >= 0 && turnsBack > recent.length - boundary) return;
-      if (turnsBack <= recent.length) return recent.at(-turnsBack);
-      const slot = older[turnsBack - recent.length - 1];
-      if (!slot) return;
-      const row = db.prepare(`SELECT id, question, answer, citations FROM turns
-        WHERE rowid = ? AND source_id = ? AND session_id IS ?
-        AND rowid < (SELECT rowid FROM turns WHERE id = ?)`)
-        .get(slot.rowid, sourceId, sessionId ?? null, recent[0]!.id);
-      if (!row) return;
-      return { id: String(row.id), question: String(row.question), answer: String(row.answer),
-        citations: JSON.parse(String(row.citations)) as Citation[] };
-    };
-  }
-
   function insight(sourceId: string, turnId: string, text: string, createdAt?: string) {
     const row = db.prepare('SELECT question, citations, created_at FROM turns WHERE source_id = ? AND id = ?').get(sourceId, turnId);
     if (!row) throw new HttpError(404, '找不到关联的问答');
@@ -2008,17 +1903,18 @@ Find the walkthrough and illustrated guide in **Settings → Help**.` :
     throw error;
   }
 
+  const { recentTurnIds, ...conversation } = openConversationHistory(db);
   const library = openLibrary(db);
   const catalog = openCatalog(db);
   const attachments = openAssetCleanup(db,assetsDir,scanArchive);
   configureZotero(zoteroDirectory);
   return {
     sweepAttachments: attachments.sweep,
-    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, historyBefore, selectionBefore, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
+    db, library, ...catalog, configureZotero, matchZoteroCatalog, upsertVersion, source, setParseStatus, updateSource, moveToCollection, reading, readingForQuestion, ...conversation, annotations, idForUrl, capture, createNote, copyReadingNote, noteLinks, citeSource, importMarkdown, importPdf,
     readPdfBinary, localPdfActivity, pdfIndex, savePdfPages, pdfPages, pdfSamples, findPdfPages, noteSummary, saveAsset, readAsset, readAssetDataUrl, hasAsset, reloadLocal,
     updateArchive, deleteSource, trashSource, restoreSource, purgeSource, purgeSyncedSource, emptyTrash, trashSummary,
-    addAnnotation, archive, citedPageVersions, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
-    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, existingTurn, conversationReader, createChatSession, requireChatSession, listChatProjects,
+    addAnnotation, archive, retrieve, pdfDrawings, editPdfDrawings, recordPdfTitle,
+    updateAnnotation, deleteAnnotation, saveTurn, reviseTurn, selectTurnRevision, deleteTurn, clearTurns, existingTurn, createChatSession, requireChatSession, listChatProjects,
     renameChatProject, renameChatSession, chatTitleTurns, saveAutomaticChatTitle, needsAutomaticChatTitle, saveAutomaticProjectTitle, needsAutomaticProjectTitle,
     insight, deleteInsight, saveKnowledgeCard, knowledgeCardEvidence, noteVersion, saveNote, deleteReadingNote, noteForPublication, applyReadingProposal, undoReadingUpdate, openWelcome,
   };

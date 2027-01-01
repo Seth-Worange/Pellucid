@@ -13,7 +13,8 @@ test('Codex windows use only discovered model IDs and tolerate an unavailable lo
     else process.env.PATH = PATH;
     if (CODEX_HOME === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = CODEX_HOME;
-    await rm(dir, { recursive: true, force: true });
+    // Windows may still hold the .cmd wrapper while the test CLI exits.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const windows = process.platform === 'win32';
   const fixture = join(dir, windows ? 'fixture.cjs' : 'codex');

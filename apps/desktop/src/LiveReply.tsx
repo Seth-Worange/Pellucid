@@ -2,6 +2,7 @@ import { WaitTime } from '../../../shared/TurnContext.tsx';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import type { ChatPreview } from '../../../shared/chat-preview.ts';
+import type { DocumentPreview } from './chat-stream.ts';
 import type { Citation } from '../../../shared/protocol.ts';
 import { RichText } from './MarkdownView.tsx';
 import { L, type Locale } from './i18n.ts';
@@ -51,6 +52,16 @@ export function InterruptedReply({ preview, locale }: { preview: ChatPreview; lo
 }
 
 const pausedSubscription = () => () => {};
+
+export function StreamingCard({ preview, locale }: { preview: ChatPreview; locale: Locale }) {
+  const { text } = useSyncExternalStore(preview.subscribe, preview.getSnapshot);
+  return <RichText locale={locale} text={text} citations={liveCitations} onCite={ignoreCitation} streaming />;
+}
+
+export function DocumentReply({ active, locale, preview }: { active: boolean; locale: Locale; preview: DocumentPreview }) {
+  const { status, steps } = useSyncExternalStore(active ? preview.subscribeProgress : pausedSubscription, preview.getProgress);
+  return <StreamingReplyBody active={active} locale={locale} preview={preview} streamStatus={status} streamSteps={steps} />;
+}
 
 export function StreamingReplyBody({
   active, locale, streamStatus, streamSteps, preview,

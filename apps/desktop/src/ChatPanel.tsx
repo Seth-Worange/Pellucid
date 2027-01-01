@@ -1,7 +1,8 @@
 import { ComposerAttachments, imageFiles } from '../../../shared/ComposerAttachments.tsx';
 import { chatSubject, hasChatContent } from '../../../shared/chat-attachments.ts';
 import type { ChatSelection } from '../../../shared/protocol.ts';
-import { ThinkingBlock, InterruptedReply, StreamingReplyBody } from './LiveReply.tsx';
+import { DocumentReply, ThinkingBlock, InterruptedReply, StreamingCard } from './LiveReply.tsx';
+import type { DocumentPreview } from './chat-stream.ts';
 import { QuestionSelection, ReplyDuration } from '../../../shared/TurnContext.tsx';
 import { ChatComposer } from './ChatComposer.tsx';
 import { ChatCopyButton, ChatStage, ChatWelcome } from './ChatStage.tsx';
@@ -14,7 +15,7 @@ import { ChatRecoveryAction } from '../../../shared/ChatRecoveryAction.tsx';
 import { useChatScroll } from '../../../shared/use-chat-scroll.ts';
 import { ChatPassage } from '../../../shared/chat-passage.tsx';
 import { PaneGrip, startPaneDrag } from './PaneLayout.tsx';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle, ArrowUp, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ExternalLink,
   History, Image as ImageIcon, Layers, ListPlus, MapPin, MessageSquareDashed, PenLine, Plus, RefreshCw, RotateCcw, Trash2, X,
@@ -141,8 +142,6 @@ interface ChatPanelProps {
   busy: boolean;
   ephemeralMode: boolean;
   onToggleEphemeral: () => void;
-  streamStatus?: string;
-  streamSteps?: string[];
   focusComposerSeq?: number;
   onEditTurn: (turn: Turn, nextQuestion: string) => void;
   onRegenerateTurn: (turn: Turn, presentation?: Question['presentation']) => void;
@@ -155,12 +154,12 @@ interface ChatPanelProps {
   question: string;
   setQuestion: (v: string) => void;
   pendingTurn?: Question;
-  preview: ChatPreview;
+  preview: DocumentPreview;
   queuedQuestions: QueuedQuestion[];
   onRemoveQueued: (id: string) => void;
   onStartQueued: (item: QueuedQuestion) => void;
   distillCard?: { text: string; provenance: CardProvenance };
-  distillPartial?: string;
+  distillPreview?: ChatPreview;
   evidence?: Citation;
   chatError?: string;
   onRetryError?: () => void;
@@ -187,21 +186,32 @@ interface ChatPanelProps {
   onOpenModelSettings: () => void;
 }
 
+const noTurns: Turn[] = [];
+// Only mounted turn controls depend on busy. Starting a new request can
+// disable those controls without creating elements for every deferred turn.
+const TurnBusy = createContext(false);
+
 export function ChatPanel({
   noteContext, noteAction, models, imageMode, onGenerateImage,
   active = true, targetTurnId,
-  locale, sourceKind, hasAnnotations, turns, insights, hubStatus, token, busy,
+  locale, sourceKind, hasAnnotations, turns: sessionTurns, insights, hubStatus, token, busy,
   sessionTitle, onNewSession, onOpenHistory,
-  ephemeralMode, onToggleEphemeral, streamStatus, streamSteps, focusComposerSeq,
+  ephemeralMode, onToggleEphemeral, focusComposerSeq,
   onEditTurn, onRegenerateTurn, onSwitchTurnRevision, onWithdrawPending, onDeleteTurn, onClearTurns,
   selection, attaching, question, setQuestion, pendingTurn,
   preview, queuedQuestions, onRemoveQueued, onStartQueued,
-  distillCard, distillPartial, evidence, chatError, onRetryError, onDismissError,
+  distillCard, distillPreview, evidence, chatError, onRetryError, onDismissError,
   onSelectCitation, onCloseEvidence, onClearSelection, onSubmitQuestion,
   onStopStream, onSaveInsight, onCollectTurn, onCollectSelection, onInsertInsightToNote, onOpenSavedTab,
   onDistill, onCancelDistill,
   onDismissDistillCard, onLocateCitation, onOpenLibraryCitation, onOpenWebCitationUrl, onImportWebCitation, onAttachImage, onOpenModelSettings,
 }: ChatPanelProps) {
+  // The idle warmup only needs the composer. Once opened, keep the same
+  // history mounted across tab changes to preserve scroll and local edits.
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  const showHistory = active || visited;
+  const turns = showHistory ? sessionTurns : noTurns;
   const [confirmClear, setConfirmClear] = useState(false);
   const streaming = !!pendingTurn;
   const { question: pendingQuestion, selection: pendingSelection, replaceTurnId: replacement } = pendingTurn ?? {};
@@ -246,11 +256,12 @@ export function ChatPanel({
 
   const savedCountByTurnId = useMemo(() => {
     const map = new Map<string, number>();
+    if (!showHistory) return map;
     for (const item of insights) {
       if (item.turnId) map.set(item.turnId, (map.get(item.turnId) ?? 0) + 1);
     }
     return map;
-  }, [insights]);
+  }, [insights, showHistory]);
 
   const stableCite = useCallback((c: Citation) => turnActionsRef.current.onSelectCitation(c), []);
   const stableLocate = useCallback((c: Citation) => turnActionsRef.current.onLocateCitation(c), []);
@@ -279,8 +290,6 @@ export function ChatPanel({
   const canOpenLibrary = Boolean(onOpenLibraryCitation);
   // Appending a reply or typing in the composer does not change earlier turns.
   const replacementQuestion = replacement ? pendingQuestion : undefined;
-  const replacementStatus = replacement ? streamStatus : undefined;
-  const replacementSteps = replacement ? streamSteps : undefined;
   const replacementActive = !!replacement && active;
   const history = useMemo(() => turns.map((turn, index) => {
     const isReplacing = replacement === turn.id;
@@ -291,7 +300,6 @@ export function ChatPanel({
           locale={locale}
           turn={turn}
           savedCount={savedCountByTurnId.get(turn.id) ?? 0}
-          busy={busy}
           canRegenerate={aiEnabled}
           ephemeral={ephemeralMode}
           canCollect={canCollect}
@@ -299,8 +307,6 @@ export function ChatPanel({
           isReplacing={isReplacing}
           live={isReplacing && replacementActive}
           liveQuestion={isReplacing ? replacementQuestion : undefined}
-          streamStatus={isReplacing ? replacementStatus : undefined}
-          streamSteps={isReplacing ? replacementSteps : undefined}
           preview={isReplacing ? preview : undefined}
           onCite={stableCite}
           onLocate={stableLocate}
@@ -316,9 +322,9 @@ export function ChatPanel({
         />
       </ChatTurnSlot>
     );
-  }), [turns, token, locale, savedCountByTurnId, busy, aiEnabled, ephemeralMode, canCollect, canOpenWebUrl,
-    canOpenLibrary, targetTurnId, observeTurn, replacement, replacementQuestion, replacementStatus,
-    replacementSteps, replacementActive, preview, stableCite, stableLocate, stableOpenLibrary, stableOpenWebUrl,
+  }), [turns, token, locale, savedCountByTurnId, aiEnabled, ephemeralMode, canCollect, canOpenWebUrl,
+    canOpenLibrary, targetTurnId, observeTurn, replacement, replacementQuestion,
+    replacementActive, preview, stableCite, stableLocate, stableOpenLibrary, stableOpenWebUrl,
     stableSave, stableCollect, stableEdit, stableRegenerate, stableSwitchRevision, stableDelete, stableOpenSaved]);
 
   const prompts = suggestedPrompts(locale, sourceKind, hasAnnotations);
@@ -523,7 +529,7 @@ export function ChatPanel({
               prompts={prompts} busy={busy} triggerSend={triggerSend} />
           )}
 
-          {history}
+          <TurnBusy.Provider value={busy}>{history}</TurnBusy.Provider>
 
           {streaming && !replacement && (
             <div className="chat-turn">
@@ -549,39 +555,30 @@ export function ChatPanel({
                 </div>
               )}
               <div className="chat-ai-row">
-                <StreamingReplyBody
-                  active={active}
-                  locale={locale}
-                  streamStatus={streamStatus}
-                  streamSteps={streamSteps}
-                  preview={preview}
-                />
+                <DocumentReply active={active} locale={locale} preview={preview} />
               </div>
             </div>
           )}
 
-          {(distillCard || distillPartial !== undefined) && (
+          {(distillCard || distillPreview) && (
             <div className="chat-inline-card distill-card">
               <div className="section-head">
                 <strong>
                   <Layers size={14} />{' '}
-                  {distillPartial !== undefined
+                  {distillPreview
                     ? L(locale, '正在提炼知识卡…', 'Distilling Knowledge Card…')
                     : L(locale, '知识卡已自动收录', 'Knowledge Card Saved')}
                 </strong>
-                {distillPartial !== undefined && <button type="button" className="tool-btn" onClick={onCancelDistill}>{L(locale, '停止', 'Stop')}</button>}
+                {distillPreview && <button type="button" className="tool-btn" onClick={onCancelDistill}>{L(locale, '停止', 'Stop')}</button>}
                 <button type="button" className="icon-btn xs" disabled={busy} onClick={onDismissDistillCard} aria-label={L(locale, '关闭', 'Close')}>
                   <X size={13} />
                 </button>
               </div>
-              <RichText
-                locale={locale}
-                text={distillPartial ?? distillCard?.text ?? ''}
-                streaming={distillPartial !== undefined}
-                citations={distillPartial === undefined ? distillCard?.provenance.citations ?? [] : []}
-                onCite={onSelectCitation}
-              />
-              {distillCard && distillPartial === undefined && (
+              {distillPreview
+                ? active && <StreamingCard preview={distillPreview} locale={locale} />
+                : distillCard && <RichText locale={locale} text={distillCard.text}
+                    citations={distillCard.provenance.citations} onCite={onSelectCitation} />}
+              {distillCard && !distillPreview && (
                 <div className="actions">
                   <button type="button" className="primary" onClick={() => { onDismissDistillCard(); onOpenSavedTab(); }}>
                     <Bookmark size={13} /> {L(locale, '在收录中查看', 'View in Saved')}
@@ -671,15 +668,14 @@ export function ChatPanel({
 }
 
 const ChatTurnItem = memo(function ChatTurnItem({
-  token, locale, turn, savedCount, busy, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
-  live, isReplacing, liveQuestion, streamStatus, streamSteps, preview,
+  token, locale, turn, savedCount, canRegenerate, ephemeral, canCollect, canOpenWebUrl,
+  live, isReplacing, liveQuestion, preview,
   onCite, onLocate, onOpenLibrary, onOpenWebUrl, onSave, onCollect, onEdit, onRegenerate, onSwitchRevision, onDelete, onOpenSaved,
 }: {
   token: string;
   locale: Locale;
   turn: Turn;
   savedCount: number;
-  busy: boolean;
   canRegenerate: boolean;
   ephemeral?: boolean;
   canCollect?: boolean;
@@ -687,9 +683,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   live: boolean;
   isReplacing?: boolean;
   liveQuestion?: string;
-  streamStatus?: string;
-  streamSteps?: string[];
-  preview?: ChatPreview;
+  preview?: DocumentPreview;
   onCite: (c: Citation) => void;
   onLocate: (c: Citation) => void;
   onOpenLibrary?: (c: Citation) => void;
@@ -702,6 +696,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
   onDelete: (turnId: string) => void;
   onOpenSaved: () => void;
 }) {
+  const busy = useContext(TurnBusy);
   const answerRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
   const [justSaved, setJustSaved] = useState(false);
@@ -821,13 +816,7 @@ const ChatTurnItem = memo(function ChatTurnItem({
 
       <div className="chat-ai-row">
         {isReplacing && preview ? (
-          <StreamingReplyBody
-            active={live}
-            locale={locale}
-            streamStatus={streamStatus}
-            streamSteps={streamSteps}
-            preview={preview}
-          />
+          <DocumentReply active={live} locale={locale} preview={preview} />
         ) : (
           <div className="chat-ai-body">
             <ReplyDuration ms={turn.durationMs} english={locale==='en'}/>

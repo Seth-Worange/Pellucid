@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { Question } from '../../shared/protocol.ts';
-import { prepareContext } from './ai.ts';
+import { prepareContext } from './answer-context.ts';
 import { openStore } from './store.ts';
 
 function fixture(t: TestContext) {
@@ -111,6 +111,24 @@ test('search resolves tied timestamps before applying annotation and note limits
   }
 });
 
+test('a fresh selection can bypass unrelated turns without hiding comparison, retry or caption history', t => {
+  const store = fixture(t);
+  const { id } = store.capture({ title: 'Page', url: 'https://example.org/quotes', markdown: 'New text' });
+  const sessionId = store.createChatSession(id);
+  const turn = store.saveTurn(id, { id: randomUUID(), sessionId, question: 'Translate', answer: 'Old', citations: [] });
+  const selection = { exact: 'New text', start: 0, prefix: '', suffix: '', pageHash: '0'.repeat(16) };
+  const input = { id: randomUUID(), sessionId, question: 'Explain', selection };
+  const full = store.reading(id);
+  for (const extra of [{ question: '' }, { question: 'Compare with the previous example' },
+    { includeHistory: true }, { replaceTurnId: turn.id }]) {
+    assert.equal(store.readingForQuestion(id, { ...input, ...extra }).turns[0]?.id, turn.id);
+  }
+  store.db.prepare("UPDATE turns SET citations='broken' WHERE id=?").run(turn.id);
+  const lean = store.readingForQuestion(id, input);
+  assert.deepEqual(lean.turns, []);
+  assert.deepEqual(prepareContext(store, lean, input), prepareContext(store, full, input));
+});
+
 test('a long conversation reads recent turns first, with stable earlier positions and safe replay', t => {
   const store = fixture(t);
   const { id } = store.capture({ title: 'Long conversation', url: 'https://example.org/long', markdown: 'sample' });
@@ -138,6 +156,8 @@ test('a long conversation reads recent turns first, with stable earlier position
   assert.equal(prior(7)?.id, saved[5]!.id);
   assert.equal(prior(12)?.id, saved[0]!.id);
   assert.equal(prior(13), undefined);
+  assert.equal(prior(0), undefined);
+  assert.equal(prior(-1), undefined);
   store.deleteTurn(id, saved[5]!.id);
   save('Next', sessionId);
   assert.equal(prior(7), undefined);
@@ -146,5 +166,8 @@ test('a long conversation reads recent turns first, with stable earlier position
   assert.ok(store.readingForQuestion(id, input).turns.length < saved.length);
   store.db.prepare('DELETE FROM turns WHERE source_id=?').run(id);
   save('Reused position', sessionId);
+  assert.equal(prior(12), undefined);
+  // Cloud rebuilds can restore the original UUID in a different row.
+  store.saveTurn(id, saved.at(-recent.turns.length)!);
   assert.equal(prior(12), undefined);
 });

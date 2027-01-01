@@ -1,7 +1,8 @@
 import { metadataChars } from './context-budget.ts';
 import type { PdfIndexStatus, Question } from '../../shared/protocol.ts';
 import { cleanGeneratedNote } from '../../shared/note-sections.ts';
-import { trimToSentenceEnd, type Answer, type AnswerChunk } from './ai.ts';
+import type { Answer, AnswerChunk } from './ai.ts';
+import { trimToSentenceEnd } from './evidence-text.ts';
 import { hash, HttpError, type Store } from './store.ts';
 
 type NoteContext = Parameters<Answer>[1];

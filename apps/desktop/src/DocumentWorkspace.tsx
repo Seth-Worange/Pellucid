@@ -19,7 +19,8 @@ import { sourceLinkId } from '../../../shared/note-links.ts';
 import { AnnotationCard } from './AnnotationCard.tsx';
 import { PaneGrip } from './PaneLayout.tsx';
 import { RefreshIcon } from '../../../shared/RefreshIcon.tsx';
-import { createChatPreview } from '../../../shared/chat-preview.ts';
+import { createChatPreview, type ChatPreview } from '../../../shared/chat-preview.ts';
+import { createDocumentPreview, streamKnowledgeCard } from './chat-stream.ts';
 import { sceneSource } from '../../../shared/chat-recovery.ts';
 import { ReaderFind } from './ReaderFind.tsx';
 import { createReaderLocator, locateFuzzyTextInRoot, locateInReader, makeAnchor } from '../../../shared/text-anchor.ts';
@@ -47,9 +48,9 @@ import { createAnnotationEdits } from '../../../shared/annotation-edits.ts';
 import { appendNoteText, createNoteEditor, insertNoteAnnotation } from '../../../shared/note-editor.ts';
 import { useNoteAccess } from '../../../shared/NoteAccess.tsx';
 import type {
-  Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation, ContextPreview,
+  Anchor, Annotation, AnswerEvent, CardEvidence, CardProvenance, ChatProject, Citation,
   HighlightColor, HubStatus, NoteSaveResult, NotionExportResult, NotionExportTarget, PdfIndexStatus, Question,
-  Reading, ReadingOrganizer, Source, SynthesizeEvent, Turn,
+  Reading, ReadingOrganizer, Source, Turn,
 } from '../../../shared/protocol.ts';
 import { ChatPanel, SavedInsightCard, type QueuedQuestion } from './ChatPanel.tsx';
 import { CopyLinkButton } from './CopyLinkButton.tsx';
@@ -156,7 +157,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const showNote = section === 'note' || detached === 'note';
   const showChat = section === 'questions' || detached === 'questions';
   const [chatOpened, setChatOpened] = useState(showChat);
-  // Mount the composer during idle time. History stays virtualized while hidden.
+  // Warm up the composer at idle. ChatPanel defers history until its first visit.
   useEffect(() => {
     if (chatOpened) return;
     if (showChat) { setChatOpened(true); return; }
@@ -231,13 +232,11 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     void perform(async () => setOrganizer(await api<ReadingOrganizer>(path + '/organizer/preferences', token, patch, 'PUT')));
   }
   const [distillCard, setDistillCard] = useState<{ text: string; provenance: CardProvenance }>();
-  const [distillPartial, setDistillPartial] = useState<string>();
+  const [distillPreview, setDistillPreview] = useState<ChatPreview>();
   const [showNotionPublish, setShowNotionPublish] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<Question>();
   const streaming = !!pendingTurn;
-  const [streamStatus, setStreamStatus] = useState('');
-  const [streamSteps, setStreamSteps] = useState<string[]>([]);
-  const [chatPreview] = useState(createChatPreview);
+  const [chatPreview] = useState(createDocumentPreview);
   const [queuedQuestions, setQueuedQuestions] = useState<QueuedQuestion[]>([]);
   const queuedRef = useRef<QueuedQuestion[]>([]);
   const composerRef = useRef({ question, selection });
@@ -255,7 +254,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   const [notice, setNotice] = useState('');
   const busyCountRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const chatBusy = busy || streaming || distillPartial !== undefined;
+  const chatBusy = busy || streaming || !!distillPreview;
 
   const articleRef = useRef<HTMLElement>(null);
   const archiveSelectionStarted = useRef(false);
@@ -934,12 +933,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }
 
   async function runAskStream(input: Question, signal: AbortSignal, snapshot?:NoteTarget) {
-    setStreamStatus(input.generateImage ? L(locale,'正在生成图片…','Generating image…')
-      : input.noteDraft ? L(locale,'正在起草笔记修改…','Drafting changes…') : '');
-    setStreamSteps([]);
+    chatPreview.status(input.generateImage ? L(locale,'正在生成图片…','Generating image…')
+      : input.noteDraft ? L(locale,'正在起草笔记修改…','Drafting changes…') : '', false);
     const recordUsage=models.beginUsage();
     let deliveryKey: string | undefined;
-    let showingStatus = false;
     let finished = false;
     const res = await hubRequest(`${path}/ask`, token, {
       method: 'POST', signal, headers: { ...(usageEnabled && { 'X-Pellucid-Cli-Usage': '1' }), ...(input.noteDraft && { 'X-Pellucid-Note-Draft': '1' }),
@@ -949,23 +946,14 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     await consumeSSE<AnswerEvent>(res, event => {
       signal.throwIfAborted();
       if (event.type === 'error') throw new Error(event.message);
-      if (event.type === 'status') {
-        showingStatus = Boolean(event.text);
-        setStreamStatus(event.text);
-        if (event.text && event.text !== '正在结合检索结果生成回答…') {
-          setStreamSteps(prev => (prev.at(-1) === event.text ? prev : [...prev, event.text].slice(-8)));
-        }
-      }
+      if (event.type === 'status') chatPreview.status(event.text);
       if (event.type === 'usage') recordUsage(event.usage);
       if (event.type === 'thinking' || event.type === 'delta') {
         if (input.generateImage) return;
-        if (showingStatus) { showingStatus = false; setStreamStatus(''); }
         chatPreview.append(event.type, event.text);
       }
       if (event.type === 'done') {
         recordUsage();
-        setStreamStatus('');
-        setStreamSteps([]);
         deliveryKey = event.deliveryKey;
         if (event.noteWriteDeferred) setNotice(L(locale,'回答已保存，未写入笔记。请核对后重试。','Answer saved. The note was unchanged. Review and retry.'));
         if (event.note) {
@@ -1093,8 +1081,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     setNotice('');
     chatPreview.finish();
     setPendingTurn(effectiveInput);
-    setStreamStatus('');
-    setStreamSteps([]);
     setError('');
     let ok = false;
     try {
@@ -1190,8 +1176,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     } finally {
       pendingStream.current = null;
       setPendingTurn(undefined);
-      setStreamStatus('');
-      setStreamSteps([]);
       chatPreview.finish(!ok && !controller.signal.aborted);
       // Keep subsequent questions in their original queue. Automatically
       // sending one here could navigate again or discard the review prompt.
@@ -1341,7 +1325,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
   }, [active, turns, sessionIds, chatBusy, acceptPending, openSectionHint, targetTime, path, token]);
 
   useEffect(() => {
-    if (!chatRemoval || lastChatRemoval.current === chatRemoval || acceptPending || streaming) return;
+    if (!chatRemoval || lastChatRemoval.current === chatRemoval || acceptPending || streaming || distillPreview) return;
     lastChatRemoval.current = chatRemoval;
     const { sessionId, reading: current } = chatRemoval;
     if (sessionId === chatSessionId) {
@@ -1354,7 +1338,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     }
     chatDrafts.current.delete(sessionId);
     setReading(previous => previous && withChatHistory(previous, current));
-  }, [chatRemoval, chatSessionId, ephemeralMode, acceptPending, streaming]);
+  }, [chatRemoval, chatSessionId, ephemeralMode, acceptPending, streaming, distillPreview]);
 
   function createChatSession() {
     if (chatBusy || pendingStream.current || ephemeralMode || acceptPending) return;
@@ -1506,18 +1490,10 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
     void (async () => {
       const controller = new AbortController();
       pendingStream.current = controller;
-      let finished: { text: string; provenance: CardProvenance } | undefined;
-      setDistillPartial('');
+      const preview = createChatPreview();
+      setDistillPreview(preview);
       try {
-        const context = await api<ContextPreview>(path + '/context', token, input);
-        const res = await hubRequest(`${path}/synthesize`, token, {
-          method: 'POST', signal: controller.signal, body: JSON.stringify({ ...input, contextHash: context.hash }),
-        });
-        await consumeSSE<SynthesizeEvent>(res, event => {
-          if (event.type === 'error') throw new Error(event.message);
-          if (event.type === 'delta') setDistillPartial(current => (current ?? '') + event.text);
-          if (event.type === 'done' && event.provenance) finished = { text: event.note, provenance: event.provenance };
-        });
+        const finished = await streamKnowledgeCard(path, token, input, preview, controller.signal);
         if (controller.signal.aborted) return;
         if (!finished) throw new Error(L(locale, '提炼中断，请重试', 'Distillation interrupted, please retry'));
         // Auto-persist distilled knowledge card immediately so it survives reloads/switching docs
@@ -1530,7 +1506,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
         if (!controller.signal.aborted) setError(err instanceof Error ? err.message : L(locale, '操作失败', 'Operation failed'));
       } finally {
         pendingStream.current = null;
-        setDistillPartial(undefined);
+        setDistillPreview(undefined);
       }
     })();
   }
@@ -2315,7 +2291,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               onGenerateImage={canGenerate && !attaching && !selection ? () => {
                 setImageChoice(!wantsImage(question));setFocusComposerSeq(n=>n+1);
               } : undefined}
-              key={chatSessionId ?? 'original'}
+              key={ephemeralMode ? 'temporary' : chatSessionId ?? 'original'}
               targetTurnId={chatTarget?.chat?.turnId}
               active={active && showRight && showChat}
               locale={locale}
@@ -2361,8 +2337,6 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
                   void onChatProjectsChanged();
                 });
               }}
-              streamStatus={streamStatus}
-              streamSteps={streamSteps}
               selection={selection}
               question={question}
               setQuestion={text=>{
@@ -2376,7 +2350,7 @@ export const DocumentWorkspace = memo(function DocumentWorkspace({ created, guid
               onRemoveQueued={qid => updateQueue(items => items.filter(item => item.input.id !== qid))}
               onStartQueued={startQueuedQuestion}
               distillCard={distillCard}
-              distillPartial={distillPartial}
+              distillPreview={distillPreview}
               evidence={evidence}
               chatError={(!chapters && chatError?.message) || (showChat ? error : '')}
               onRetryError={retryItem && !chapters ? retryQuestion : undefined}

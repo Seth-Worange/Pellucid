@@ -1,4 +1,5 @@
 import type { Anchor, Citation, TurnRevision } from '../../shared/protocol.ts';
+import { referenceSpans } from './answer-references.ts';
 
 export type DocumentHit = { text: string; page?: number; anchor?: Anchor };
 
@@ -137,17 +138,21 @@ export function conversationPage({ answer, question, citations }: TurnRevision, 
   let text = '';
   const limit = 5000;
   let end = Math.min(answer.length, offset + limit);
-  for (const match of answer.slice(offset, end + 20).matchAll(/\[([EW]\d+)\]/g)) {
-    const at = offset + match.index;
-    if (at >= end || text.length + at - cursor > limit) break;
-    const citation = refs.get(match[1]!);
-    const label = citation?.url ? ' (' + citation.url + ')' : citation?.anchor?.page ? '（第 ' + citation.anchor.page + ' 页）' : '';
+  for (const { start: at, end: after, ids } of referenceSpans(answer, offset, end)) {
+    if (text.length + at - cursor > limit) break;
+    let label = '';
+    for (const id of ids) {
+      const citation = refs.get(id);
+      const part = citation?.url ? ' (' + citation.url + ')' : citation?.anchor?.page ? '（第 ' + citation.anchor.page + ' 页）' : '';
+      if (label.length + part.length > limit) break;
+      label += part;
+    }
     if (at > offset && text.length + at - cursor + label.length > limit) {
       end = at;
       break;
     }
     text += answer.slice(cursor, at) + label;
-    cursor = at + match[0].length;
+    cursor = after;
   }
   end = Math.max(cursor, Math.min(end, cursor + limit - text.length));
   if (end > cursor && /[\uD800-\uDBFF]/.test(answer[end - 1]!)) end--;

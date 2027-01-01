@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Citation, Question } from '../../shared/protocol.ts';
-import { type AgentSession, webToolUrl } from './agent-session.ts';
+import { type AgentSession, libraryReadScope, webToolUrl } from './agent-session.ts';
 import { readEnd, searchPages } from './evidence-text.ts';
 import { HttpError } from './store.ts';
 import { publicQuery } from './web-policy.ts';
@@ -33,6 +33,13 @@ export function toolKey(name: string, input: unknown) {
   if (name === 'search_document' && (values.page === undefined || typeof values.page === 'number') &&
       (values.endPage === undefined || typeof values.endPage === 'number')) {
     Object.assign(values, searchPages(values.page, values.endPage));
+  }
+  if (name === 'read_library_source' && (values.query === undefined || typeof values.query === 'string') &&
+      (values.startPage === undefined || typeof values.startPage === 'number')) {
+    const scope = libraryReadScope(values.query, values.startPage);
+    delete values.query;
+    delete values.startPage;
+    Object.assign(values, scope);
   }
   if (['read_conversation', 'get_annotations_and_notes', 'get_document_outline'].includes(name)) values.offset ??= 0;
   if (name === 'fetch_webpage' && typeof values.url === 'string') values.url = webToolUrl(values.url);
@@ -92,7 +99,7 @@ function repeatedEvidence({ toolCalls, toolResults }: ToolStep) {
     if (toolName === 'web_search') return true;
     if (toolName !== 'search_document' && toolName !== 'read_library_source') return false;
     return !!input && typeof input === 'object' && 'query' in input && typeof input.query === 'string' &&
-      !!input.query.trim() && !('page' in input || 'endPage' in input || 'startPage' in input);
+      !!input.query.trim() && (toolName === 'read_library_source' || !('page' in input || 'endPage' in input || 'startPage' in input));
   })) return;
   const ids = new Set<string>();
   for (const { output } of toolResults) {

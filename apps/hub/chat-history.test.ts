@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { imageAttachmentAnchor, type Anchor, type Citation, type Question, type Reading, type Turn } from '../../shared/protocol.ts';
-import { prepareContext } from './ai.ts';
+import { prepareContext } from './answer-context.ts';
 import { openStore, type Store } from './store.ts';
 import { temporaryHistory } from '../../shared/chat-attachments.ts';
 import { conversationAccess } from './chat-history.ts';
+import { bindReferences } from './answer-references.ts';
+import { recallHistory } from './chat-recall.ts';
 
 const code = { exact: '    y = x.transpose(0, 1)\n', start: 0, prefix: '', suffix: '', pageHash: '0'.repeat(16) };
 const photo = imageAttachmentAnchor('a'.repeat(64) + '.png', 'A');
@@ -81,6 +83,49 @@ test('a reference outside the window must continue the most recent explicit sele
 const filler = (count: number, length = 500): Turn[] => Array.from({length:count}, (_, i) => ({
   id: String(i), question: 'Topic ' + i, answer: 'Some other material. '.repeat(length).slice(0, length), citations: [],
 }));
+
+test('an example, a Markdown link or escaped brackets cannot reattach an old image', () => {
+  const answer = ['`[E1]`', '[E1](https://example.org)', '\\[E1]', '~~~js', 'const list = [E1]', '~~~'].join('\n');
+  const next = context([{ id: 'sample', selection: photo, question: 'Explain', answer, citations: [cite(photo)] }]);
+  assert.deepEqual(next.imageAssets, []);
+  assert.deepEqual(next.citations, []);
+  assert.equal(next.history[0]!.answer, answer);
+});
+
+test('grouped references use this request’s IDs, never an unrelated old E number', () => {
+  const next = context([{ id: 'sample', selection: photo, question: 'Explain', answer: 'See [E8, W7、E1].',
+    citations: [cite(photo, 'E8'), { id:'W7', kind:'web', versionId:'v', text:'reference', url:'https://example.org/' }] }]);
+  assert.deepEqual(next.imageAssets, [photo.imageAsset]);
+  assert.equal(next.history[0]!.answer, 'See [E1][W1].');
+  assert.deepEqual(next.citations.map(c => c.id), ['E1','W1']);
+});
+
+test('saved references distinguish interactive evidence from source code and Markdown examples', () => {
+  const answers = ['See [E2，E1].', '~~~reading-lab', '{"summary":"Summary [E3]"}', '~~~',
+    '\x60\x60\x60js', 'const a = [E4]', '\x60\x60\x60', '\x60[E5]\x60 [E6](https://example.org)'];
+  const bound = bindReferences(answers.join('\n'), Array.from({ length: 6 }, (_, i) => cite(code, 'E' + (i + 1))));
+  assert.deepEqual(bound.citations.map(c => c.id), ['E1','E2','E3']);
+  assert.equal(bound.answer, ['See [E2][E1].', ...answers.slice(1)].join('\n'));
+});
+
+test('comparison cards with backtick fences keep citations at their original offsets', () => {
+  const body = ['See below', '```reading-compare', '{"values":["A [E1, E2]","B"]}', '```'].join('\r\n');
+  const bound = bindReferences(body, [cite(code), cite(code, 'E2')]);
+  assert.equal(bound.answer, body.replace('[E1, E2]', '[E1][E2]'));
+  assert.deepEqual(bound.citations.map(c => c.id), ['E1', 'E2']);
+});
+
+test('a short Chinese topic can recover a distinctive prior user constraint, not an incidental or ubiquitous mention', () => {
+  const older = filler(24, 72);
+  const request = '之前的预算是多少？';
+  const constraint = { question: '预算控制在 3500 元以内', answer: '好的' };
+  const find = (turns: typeof constraint[]) => recallHistory(request, turns, [], 1024).excerpts;
+  assert.deepEqual(find([...older, constraint]), [{...constraint, turnsBack:25}]);
+  assert.deepEqual(find([...older, { question:'怎么选？', answer:constraint.question }]), []);
+  assert.deepEqual(find(older.map(t => ({ ...t, question:'预算 ' + t.question }))), []);
+  const unexpected = { *[Symbol.iterator]() { throw Error('must not scan older messages'); } };
+  assert.deepEqual(recallHistory(request, unexpected, [constraint], 1024).excerpts, []);
+});
 
 test('recent context scales with the text, not exchange count, and small windows keep the nearest question', () => {
   const short = filler(24, 18);

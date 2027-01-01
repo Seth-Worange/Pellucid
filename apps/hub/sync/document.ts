@@ -414,6 +414,13 @@ export function hasPrivateContent(store:Store,key:string) {
     !!db.prepare("SELECT 1 FROM annotations WHERE source_id=? AND json_extract(anchor,'$.chat') IS NOT NULL LIMIT 1").get(key);
 }
 
+// created_at follows the active answer. The first retained revision is the
+// earliest available timestamp for positioning a turn on another device.
+function conversationStamp(row: Record<string, string | number | null>) {
+  const first = row.revisions ? JSON.parse(String(row.revisions))[0]?.createdAt : undefined;
+  return String(first ?? row.created_at);
+}
+
 function applyDocument(store: Store, key: string, parts: Parts) {
   const { db } = store;
   const current = db.prepare('SELECT * FROM sources WHERE id=?').get(id.parse(key));
@@ -488,18 +495,28 @@ function applyDocument(store: Store, key: string, parts: Parts) {
   // rolls back the entire remote edit rather than applying a partial document.
   const names = Object.keys({ ...before, ...parts }).filter(k => before[k] !== parts[k]);
   const affected = new Set(names.map(k => k.split(':')[0]));
-  // A chronological append cannot invalidate existing foreign keys, rowids
-  // or insights. Out-of-order inserts and parent changes still rebuild.
-  const added=names.filter(k=>k.startsWith('turns:'));
-  let appendTurns=false;
-  if (current && added.length && !affected.has('chat_sessions') && added.every(k=>!Object.hasOwn(before,k))) {
-    const last=db.prepare('SELECT max(coalesce(created_at,\'null\')) AS stamp FROM turns WHERE source_id=?').get(key)?.stamp;
-    appendTurns=!last || added.every(k=>String(JSON.parse(parts[k]).created_at).localeCompare(String(last))>0);
+  // Keep existing rowids on title/reply edits and chronological appends.
+  // A deletion or backfill still rebuilds the group and its FK dependents.
+  const incremental = new Map<string, string[]>();
+  for (const [table, child] of [['chat_sessions', 'turns'], ['turns', 'insights']]) {
+    if (!affected.has(table)) continue;
+    const changed = names.filter(k => k.startsWith(table + ':'));
+    const rebuildParent = table === 'turns' && affected.has('chat_sessions') && !incremental.has('chat_sessions');
+    if (!current || rebuildParent || changed.some(k => !Object.hasOwn(parts, k))) {
+      affected.add(child);
+      continue;
+    }
+    const added = changed.filter(k => !Object.hasOwn(before, k));
+    const last = added.length && db.prepare(`SELECT max(coalesce(created_at,'null')) AS stamp
+      FROM ${table} WHERE source_id=?`).get(key)?.stamp;
+    if (last && added.some(k => conversationStamp(JSON.parse(parts[k])).localeCompare(String(last)) <= 0)) {
+      affected.add(child);
+      continue;
+    }
+    incremental.set(table, changed);
   }
-  if (affected.has('chat_sessions')) affected.add('turns');
-  if (affected.has('turns') && !appendTurns) affected.add('insights');
   for (const [table] of tables.slice().reverse()) {
-    if (table==='turns' && appendTurns) continue;
+    if (incremental.has(table)) continue;
     if (affected.has(table)) db.prepare('DELETE FROM ' + table + ' WHERE ' + scope(table)
       + (!chats && table==='annotations' ? " AND json_extract(anchor,'$.chat') IS NULL" : '')).run(key);
   }
@@ -508,20 +525,27 @@ function applyDocument(store: Store, key: string, parts: Parts) {
     const columns = Object.keys(schema.shape);
     const fields = table === 'insights' ? columns : ['source_id', ...columns];
     const insert = db.prepare('INSERT INTO ' + table + '(' + fields.join(',') + ') VALUES(' + fields.map(() => '?').join(',') + ')');
-    const keys=table==='turns' && appendTurns ? added : Object.keys(parts).filter(k=>k.startsWith(table+':'));
+    const keys = incremental.get(table) ?? Object.keys(parts).filter(k => k.startsWith(table + ':'));
+    const mutable = columns.filter(c => c !== 'id');
+    const update = incremental.has(table) && db.prepare('UPDATE ' + table + ' SET ' +
+      mutable.map(c => c + '=?').join(',') + ' WHERE source_id=? AND id=?');
+    const ordered = keys.length > 1 && (table === 'turns' || table === 'chat_sessions');
     const rows = keys.map(k => {
       const v=parts[k];
       const row = schema.parse(JSON.parse(v));
       if (k !== table + ':' + row.id) throw Error('invalid row identity');
-      return { source_id: key, ...row } as Record<string, string | number | null>;
+      const values = {source_id: key, ...row} as Record<string, string | number | null>;
+      return {values, stamp: ordered ? conversationStamp(values) : ''};
     });
-    if (table === 'turns' || table === 'chat_sessions') rows.sort((a,b) => String(a.created_at).localeCompare(String(b.created_at)));
-    for (const row of rows) {
+    if (ordered) rows.sort((a,b) => a.stamp.localeCompare(b.stamp));
+    for (const {values: row} of rows) {
       if (table === 'annotations') anchor.parse(JSON.parse(String(row.anchor)));
       if (table === 'annotations' && !Object.hasOwn(parts, 'version:' + row.versionId)) throw Error('unrelated version');
       if (table === 'turns' && row.session_id && !Object.hasOwn(parts,'chat_sessions:' + row.session_id)) throw Error('unrelated session');
       if (table === 'insights' && !Object.hasOwn(parts,'turns:' + row.turnId)) throw Error('unrelated turn');
-      insert.run(...fields.map(c => c === 'duration_ms' ? row[c] ?? null : row[c]!));
+      if (update && Object.hasOwn(before, table + ':' + row.id)) {
+        update.run(...mutable.map(c => row[c] ?? null), key, row.id);
+      } else insert.run(...fields.map(c => row[c] ?? null));
     }
   }
   if (affected.has('drawing')) {

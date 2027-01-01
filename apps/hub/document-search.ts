@@ -451,10 +451,11 @@ export function samplePositions(length:number,count:number) {
 
 // A single web chapter can span many screens. Spread its budget across
 // the whole text to retain later sections when the prompt cannot fit it all.
-export function sampleWebChapter(text: string, limit: number) {
-  const count = Math.min(5, Math.floor(limit / 600));
-  if (text.length <= limit || count < 2) return [text];
-  const width = Math.floor(limit / count);
+export function sampleWebChapter(text: string, budget: number, titleSize = 0) {
+  const count = Math.min(5, Math.floor(budget / (600 + titleSize)));
+  if (text.length + titleSize <= budget || count < 2) return [text];
+  // Account for each title before positioning the last sample at the end.
+  const width = Math.floor(budget / count) - titleSize;
   return samplePositions(text.length - width + 1, count).map(start => {
     if (/[\uDC00-\uDFFF]/.test(text[start]!)) start++;
     return trimToSentenceEnd(text.slice(start, start + width + 1), width);
